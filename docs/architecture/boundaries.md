@@ -28,8 +28,10 @@
 | 超时 | 仅用于通信与故障保护，不作业务完成边界。 |
 | 执行设备 | 任务对执行设备（人工叉车/AGV）保持中立。 |
 | 第三方源码 | 许可证未审查前不得进入产品核心。 |
+| Core 独立 | **Standard WMS Core 不依赖 MES、ERP、RCS**（D0004）；三者仅经 Adapter 接入。 |
+| 参考实施 | **司能只是首个参考实施项目**，其业务特征不得固化为核心系统的业务边界。 |
 
 ## 决策边界
 
-P0000 不决定最终 WMS 技术选型。二开（GreaterWMS/OpenWMS/Odoo-OCA）或自研 Kernel
-路线须经 P0001/P0002 验证后由 P0003 正式 Decision 确定。
+P0000 不决定最终 WMS 技术选型。二开（Q7 Simple WMS / InvenTree / GreaterWMS 等）或自研 Kernel
+路线须经 P0001/P0001.1 验证后由 P0003 正式 Decision 确定。

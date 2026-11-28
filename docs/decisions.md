@@ -41,9 +41,21 @@
 - 当前状态：ACTIVE
 - 后续复审条件：若后续出现机密资料入库风险或商业化/开源策略变化，复审是否恢复 Private。
 
+### D0004 — FactoryFlow 采用 Standard WMS Core + Business Plugins + Integration Adapters
+
+- 决策编号与日期：D0004，2026-11-28
+- 决策事项：FactoryFlow WMS 目标架构形态
+- 备选方案：(a) 直接二开某底座并修改其核心；(b) Standard WMS Core + Business Plugins + Integration Adapters
+- 最终决定：(b)。**Core 不依赖 MES、ERP、RCS**；业务扩展经 Plugin，外部系统经 Adapter 隔离；
+  **司能只是首个参考实施项目**，不构成核心系统的业务边界。
+- 决策依据：P0001.1 §二；P0000 §3.2 架构约束（Domain First / Integration First / Transaction First / Execution Neutral）。
+- 影响范围：整体架构形态、目录结构语义、后续开发与复用边界（见 `docs/architecture/overview.md`、`docs/architecture/boundaries.md`）。
+- 当前状态：ACTIVE
+- 后续复审条件：P0003 确定二开底座或自研 Kernel 后复审。
+
 ## 待决策（不得由执行 Agent 擅自确定）
 
 - 技术栈：语言与运行时版本、依赖管理器与锁文件、格式化与静态检查、数据库与迁移、
   自动化测试框架、CI 验证命令、版本升级策略。
-- WMS 路线：二开 GreaterWMS / 二开 InvenTree / 自研 Kernel（P0003，等待 ChatGPT 审核 P0001 证据）。
+- WMS 路线：二开 Q7 Simple WMS / 二开 InvenTree / 自研 Kernel（P0003，等待 ChatGPT 审核 P0001/P0001.1 证据）。
 - 开源许可证与商业化策略（注意 GreaterWMS 前端 `app/` 为 AGPL-3.0）。

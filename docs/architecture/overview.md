@@ -2,6 +2,17 @@
 
 > 状态：基线文档。技术栈未定，本文件描述目标逻辑架构与原则，不描述具体实现。
 
+## 目标架构（D0004）
+
+FactoryFlow 采用 **Standard WMS Core + Business Plugins + Integration Adapters**：
+
+- **Standard WMS Core**：标准库存核心（物料/库存/库位/HU/批次/预占/库存事务与追溯），不依赖具体 ERP/MES/AGV 厂商。
+- **Business Plugins**：生产补料等业务扩展经插件机制接入，不修改库存核心。
+- **Integration Adapters**：ERP/MES/RCS 等外部系统经独立 Adapter 隔离，厂商协议字段不进入核心。
+
+参考候选（Q7 Simple WMS / InvenTree 等）仅在 Core 复用评估范畴内，见
+`docs/research/core-reuse-boundaries.md`。
+
 ## 原则
 
 见根目录 `README.md` 与 [boundaries.md](boundaries.md)。
@@ -39,5 +50,6 @@ apps (api / web)
 
 ## 关键决策
 
-技术栈、二开底座或自研 Kernel 均待决策，见 `docs/decisions.md` 与
-`docs/research/wms-candidates.md`。
+- 架构形态已定：Standard WMS Core + Business Plugins + Integration Adapters（D0004）。
+- 技术栈、二开底座（Q7/InvenTree/其他）或自研 Kernel 均待决策，见 `docs/decisions.md` 与
+  `docs/research/core-reuse-boundaries.md`。
