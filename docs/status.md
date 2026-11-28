@@ -9,6 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 当前阶段：P0001.1 已完成（核心复用验证与架构决策落地），等待 ChatGPT 审核选型意见
 - 技术栈：未确定
+- 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test`
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
