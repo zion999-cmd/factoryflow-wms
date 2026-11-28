@@ -1,0 +1,46 @@
+# ============================================================
+# FactoryFlow WMS — 仓库级忽略规则
+# ============================================================
+# 覆盖用户全局 core.excludesFile 中与本项目冲突的规则，
+# 确保 docs/ 与本 .gitignore 本身被纳入版本管理。
+
+# --- 强制纳入版本管理（覆盖全局忽略） ---
+!.gitignore
+!docs/
+!docs/**
+
+# --- 密钥与凭证（严禁提交） ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.token
+*.secret
+secrets.*
+credentials.*
+
+# --- 厂商协议文档与脱敏前资料（严禁提交，统一放入被忽略的 vendor/） ---
+vendor/
+docs/vendor/
+
+# --- 客户与现场资料（严禁提交） ---
+site/
+customer-data/
+*.dwg
+*.dxf
+*.dgn
+
+# --- 通用临时与生成文件 ---
+.DS_Store
+*~
+*.bak
+*.tmp
+*.swp
+*.log
+.idea/
+.vscode/
