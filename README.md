@@ -50,12 +50,17 @@ FactoryFlow WMS 面向制造型企业，负责物料与库存状态、仓库/库
 - 决策：`docs/decisions.md`
 - 协作规范（面向 Agent Runtime）：`AGENTS.md`
 
-## 技术选型
+## 技术路线（D0005）
 
-尚未确定。候选研究对象（GreaterWMS、OpenWMS、Odoo/OCA）登记于
-[docs/research/wms-candidates.md](docs/research/wms-candidates.md)，均处于候选状态，未形成最终选型。
+- 后端：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic
+- 前端：React + TypeScript（本阶段不开发）；PDA：Web/PWA（本阶段不开发）
+- 首选源码复用来源：Q7 Simple WMS（MIT，固定 commit `d0b1cbe`）；领域与工程设计参考：InvenTree（MIT）
+- 工程骨架见 `backend/`；复用清单见 [docs/research/q7-reuse-manifest.md](docs/research/q7-reuse-manifest.md)；
+  技术基线与契约见 [docs/architecture/technical-baseline.md](docs/architecture/technical-baseline.md)。
+- 候选研究对象（GreaterWMS、OpenWMS、Odoo/OCA）登记于
+  [docs/research/wms-candidates.md](docs/research/wms-candidates.md)。
 
 ## 许可证
 
-本仓库初始为 Private，暂不添加产品开源许可证，待商业化与开源策略正式决策
-（见 `docs/decisions.md`）。
+仓库现为 Public（D0003）。FactoryFlow 自身产品开源许可证待商业化与开源策略正式决策
+（见 `docs/decisions.md`）；复用第三方代码保留 MIT 声明。

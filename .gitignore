@@ -44,3 +44,17 @@ customer-data/
 *.log
 .idea/
 .vscode/
+
+# --- Python 生成物与本地环境 ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+*.sqlite3
+db.sqlite3

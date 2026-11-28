@@ -26,8 +26,8 @@
   不代表已选定 TypeScript、Python 或其他最终技术栈。
 - 决策依据：P0000 §4「仓库目录规范」。
 - 影响范围：仓库目录结构。
-- 当前状态：ACTIVE
-- 后续复审条件：若选定现有 WMS 二开，可通过正式 Decision 调整目录结构。
+- 当前状态：**SUPERSEDED**（被 D0005 替代：技术栈确定后改为实际工程骨架）
+- 后续复审条件：—
 
 ### D0003 — 项目仓库调整为 Public
 
@@ -49,13 +49,28 @@
 - 最终决定：(b)。**Core 不依赖 MES、ERP、RCS**；业务扩展经 Plugin，外部系统经 Adapter 隔离；
   **司能只是首个参考实施项目**，不构成核心系统的业务边界。
 - 决策依据：P0001.1 §二；P0000 §3.2 架构约束（Domain First / Integration First / Transaction First / Execution Neutral）。
-- 影响范围：整体架构形态、目录结构语义、后续开发与复用边界（见 `docs/architecture/overview.md`、`docs/architecture/boundaries.md`）。
+- 影响范围：整体架构形态、目录结构语义、后续开发与复用边界。
 - 当前状态：ACTIVE
 - 后续复审条件：P0003 确定二开底座或自研 Kernel 后复审。
 
+### D0005 — FactoryFlow 技术路线与工程基线
+
+- 决策编号与日期：D0005，2026-11-28
+- 决策事项：技术栈与源码复用路线
+- 备选方案：(a) 二开 GreaterWMS；(b) 二开 InvenTree；(c) 自研 Core + 复用 Q7/InvenTree 设计
+- 最终决定：(c)。**Standard WMS Core + Business Plugins + Integration Adapters**。
+  后端 **Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic**；前端 **React + TypeScript**（本阶段不开发）；PDA 为 Web/PWA。
+  首选源码复用来源 **Q7 Simple WMS**（固定 Commit `d0b1cbe76ea5dc1ba0ebb68ac444522263cd075f`）；
+  领域与工程设计参考 **InvenTree**。保留所有复用代码适用的版权与 MIT 许可声明；FactoryFlow 自身许可证另行决定。
+  禁止将 Q7 原仓库整体复制后更名。
+- 决策依据：P0001/P0001.1 证据（Q7 追加流水/统一任务/HU/并发与幂等最贴合 FactoryFlow 原则；InvenTree 插件/设备集成/测试成熟；二者均 MIT）；
+  P0003 §1。
+- 影响范围：技术栈、目录结构（替代 D0002 逻辑目录为实际工程骨架）、后续开发方式与复用边界。
+- 当前状态：ACTIVE
+- 后续复审条件：若 Q7 上游重大变更、或商业化/开源策略变化，复审复用来源与许可证。
+
 ## 待决策（不得由执行 Agent 擅自确定）
 
-- 技术栈：语言与运行时版本、依赖管理器与锁文件、格式化与静态检查、数据库与迁移、
-  自动化测试框架、CI 验证命令、版本升级策略。
-- WMS 路线：二开 Q7 Simple WMS / 二开 InvenTree / 自研 Kernel（P0003，等待 ChatGPT 审核 P0001/P0001.1 证据）。
-- 开源许可证与商业化策略（注意 GreaterWMS 前端 `app/` 为 AGPL-3.0）。
+- FactoryFlow 自身开源许可证与商业化策略。
+- MES 接口契约（待接口文档取得后）。
+- 前端与 PDA 的正式启动范围（P0004 及以后）。

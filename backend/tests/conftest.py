@@ -1,0 +1,76 @@
+"""Test database setup.
+
+The test database URL comes from FFWMS_TEST_DATABASE_URL (credentials are never
+committed). The test database is created if missing, then migrated with Alembic
+so the append-only trigger is exercised for real.
+"""
+
+import os
+
+TEST_DATABASE_URL = os.environ.get(
+    "FFWMS_TEST_DATABASE_URL",
+    "postgresql+psycopg://localhost:5433/factoryflow_test",
+)
+# Route the application engine at the test database before factoryflow imports.
+os.environ["FFWMS_DATABASE_URL"] = TEST_DATABASE_URL
+
+from types import SimpleNamespace  # noqa: E402
+
+import pytest  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+
+def _ensure_database() -> None:
+    admin_url = TEST_DATABASE_URL.rsplit("/", 1)[0] + "/postgres"
+    name = TEST_DATABASE_URL.rsplit("/", 1)[1]
+    eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with eng.connect() as conn:
+        exists = conn.execute(
+            text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name}
+        ).scalar()
+        if not exists:
+            conn.execute(text(f'CREATE DATABASE "{name}"'))
+    eng.dispose()
+
+
+@pytest.fixture(scope="session")
+def engine():
+    _ensure_database()
+    eng = create_engine(TEST_DATABASE_URL)
+    with eng.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
+    command.upgrade(cfg, "head")
+
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture()
+def db(engine):
+    session = Session(engine)
+    yield session
+    session.rollback()
+    session.close()
+
+
+@pytest.fixture()
+def structure(db):
+    from uuid import uuid4
+
+    from factoryflow.domain.models import Location, Product, Warehouse
+
+    u = uuid4().hex[:8]
+    wh = Warehouse(code=f"WH-{u}", name="Test Warehouse")
+    loc = Location(warehouse=wh, code=f"L-{u}", name="Test Location", kind="bulk")
+    prod = Product(sku=f"SKU-{u}", name="Test Product", uom="EA")
+    db.add_all([wh, loc, prod])
+    db.commit()
+    return SimpleNamespace(warehouse=wh, location=loc, product=prod)
