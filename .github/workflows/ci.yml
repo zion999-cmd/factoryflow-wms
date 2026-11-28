@@ -23,9 +23,9 @@ jobs:
           --health-timeout 3s
           --health-retries 10
 
-    defaults:
-      run:
-        working-directory: backend
+    env:
+      FFWMS_TEST_DATABASE_URL: postgresql+psycopg://factoryflow:factoryflow@localhost:5432/factoryflow_test
+      FFWMS_DATABASE_URL: postgresql+psycopg://factoryflow:factoryflow@localhost:5432/factoryflow_dev
 
     steps:
       - uses: actions/checkout@v4
@@ -35,9 +35,21 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/pip install --upgrade pip
+          backend/.venv/bin/pip install -e "backend[dev]"
 
-      - name: Run tests
-        env:
-          FFWMS_TEST_DATABASE_URL: postgresql+psycopg://factoryflow:factoryflow@localhost:5432/factoryflow_test
-        run: pytest
+      - name: Create dev database (migration check target)
+        run: |
+          PGPASSWORD=factoryflow psql -h localhost -U factoryflow -d postgres \
+            -c "CREATE DATABASE factoryflow_dev;"
+
+      - name: Migration check
+        run: make migrate
+
+      - name: Static compile check
+        run: make lint
+
+      - name: Tests
+        run: make test
