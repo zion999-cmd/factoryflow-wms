@@ -1,6 +1,7 @@
 # 技术基线（Technical Baseline）
 
-> 状态：P0003 确立技术基线；P0003.1 修正库存核心（幂等、多行事务、约束、测试库安全）。
+> 状态：P0003 确立技术基线；P0003.1 修正库存核心；P0003.2/.2.1/.2.2/.2.3 补齐工程基础；
+> P0004 追加**目标领域结构**（设计态）。**已实现**与**计划中**在此明确分开。
 
 ## 1. 技术栈
 
@@ -14,6 +15,23 @@
 | PDA | Web / PWA | 本阶段不开发 |
 | 复用来源 | Q7 Simple WMS @ `d0b1cbe…` | MIT；见 `docs/research/q7-reuse-manifest.md` |
 | 设计参考 | InvenTree | MIT；插件/设备集成/并发/审计模式 |
+
+## 1.1 已实现 vs 计划中（P0004 §8.4）
+
+| 项 | 状态 |
+|----|------|
+| FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16 | **IMPLEMENTED** |
+| 统一过账 / PostingCommand 幂等 / 并发安全 / 余额重建 | **IMPLEMENTED** |
+| 追加只读（流水、审计） | **IMPLEMENTED** |
+| 结构化日志 / 关联 ID / 错误分类 / 配置校验 / 健康检查 / 审计同事务 | **IMPLEMENTED**（见 `observability.md`、`error-handling.md`） |
+| InventoryIdentity（owner/status/HU/serial 维度） | **PLANNED**（P0004.1） |
+| Zone / LocationType / Capacity / Uom / Lot / Serial / PackagingSpec | **PLANNED**（P0004.1） |
+| HandlingUnit / HUContent / Carrier | **PLANNED**（P0004.1） |
+| StockReservation / StockHold / `rebuild_reserved()` | **PLANNED**（P0004.1） |
+| 业务单据与仓储任务 | **PLANNED**（P0004.2） |
+
+历史已生效的技术选型（D0005：Python 3.12/FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16；
+D0006：幂等命令与流水分层）**不在 P0004 中修改**。
 
 ## 2. 工程结构
 
@@ -96,6 +114,13 @@ adapters ───┘（只做协议转换/事件，不得直接写核心库）
 
 `tests/conftest.py` 在执行任何 `DROP SCHEMA` / `CREATE DATABASE` 之前调用该校验；
 因此 `mydb`、`postgres`、`factoryflow_dev`、`template0` 等一律被拒绝（有自动化测试）。
+
+## 7.1 相关工程基线引用
+
+- 可观测性（日志/关联/健康）：`docs/architecture/observability.md`
+- 错误分类与脱敏规范：`docs/architecture/error-handling.md`
+- 可靠性待办（RB-001..RB-006 均已有结论）：`docs/architecture/reliability-backlog.md`
+- 目标领域结构（设计态）：`docs/domain/wms-domain-model.md`、`docs/domain/wms-lifecycles.md`
 
 ## 8. 产品约束落地
 

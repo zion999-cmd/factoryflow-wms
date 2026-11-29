@@ -9,7 +9,8 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0003.2.3 已完成（日志脱敏路径收口 + 测试统计口径修正），等待 ChatGPT 审核
+- 当前阶段：P0004 设计阶段已完成（标准 WMS 业务架构 / 领域模型 / 生命周期 / 场景 / 覆盖矩阵），
+  等待 ChatGPT 领域完整性审核
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -26,8 +27,22 @@
 | P0003.2 | FactoryFlow 工程基础建设 | DONE | PASS | 见 `docs/handoffs/P0003.2.md`；`make test` 167 passed，`make contract` 83 passed |
 | P0003.2.1 | 工程基础小范围加固 | DONE | PASS | 见 `docs/handoffs/P0003.2.1.md`；`make test` 194 passed，`make contract` 83 passed |
 | P0003.2.2 | 工程基础二次加固 | DONE | PASS | 见 `docs/handoffs/P0003.2.2.md`；`make test` 222 passed，`make contract` 83 passed |
-| P0003.2.3 | 日志脱敏收口与统计口径修正 | DONE | PASS | 见 `docs/handoffs/P0003.2.3.md`；`make test` 237 passed，`make contract` 83 passed |
-| P0004 | Warehouse Minimal Vertical Slice | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0003.2.3 | 日志脱敏收口与统计口径修正 | REVIEWED | PASS | 见 `docs/handoffs/P0003.2.3.md`；审核通过（日志脱敏统一 + 统计口径修正） |
+| P0004 | **Standard WMS Business Lifecycle**（设计阶段） | DONE | NOT_APPLICABLE | 见 `docs/handoffs/P0004.md`；设计交付；业务能力 12/74 IMPLEMENTED（全为工程基座） |
+| P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 | PROPOSED | NOT_APPLICABLE | 未授权（待 P0004 审核通过） |
+| P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
+
+## 工程测试结果 vs 业务功能完成度（必须分开阅读）
+
+| 维度 | 当前数值 | 含义 |
+|------|----------|------|
+| 自动化测试 | backend **237** passed、contract **83** passed | 仅证明**工程基座**与**RCS 协议 Mock**可靠 |
+| 业务能力 | **12 / 74** IMPLEMENTED（6 PARTIAL，56 DESIGNED） | 12 项全部为工程基座；标准 WMS 业务**尚未交付** |
+| 可重放业务场景 | **0 / 12**（S-01~S-12 均未实现） | 无端到端业务闭环 |
+
+> **不得**用测试通过数量推导业务完成百分比；业务完成度以
+> `docs/domain/wms-capability-coverage.md` 为准（P0004 §6.2）。
 
 ## 状态与验证术语
 

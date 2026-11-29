@@ -2,7 +2,8 @@
 
 > 状态：P0002 定义的最小契约。**不含任何海康字段**；海康协议字段只在
 > `tools/rcs-mock/` 的协议映射层与未来的 Adapter 内出现。
-> 本文件不是完整 WarehouseTask 状态机（该状态机尚未批准，见 P0004）。
+> 本文件不是完整 WarehouseTask 状态机。P0004 已给出设计（未实现），见
+> `docs/domain/wms-lifecycles.md` §9 与 `docs/domain/wms-domain-model.md` §6。
 
 ## 1. 分层与职责
 
@@ -134,6 +135,43 @@ accepted ──► in_progress ──► execution_completed ──► handover_
 | 同一回调重复到达 | Adapter 去重并保留接收记录（区分「重复上报」与「合法重复阶段」） |
 | 提交成功但响应丢失 | 以 `transport_request_id` 查询恢复，禁止盲目二次创建 |
 | 厂商返回「任务不存在」（取消场景） | 视为已达成取消意图，不重复取消 |
+
+## 5.1 与未来 WarehouseTask 状态机、任务交接、库存过账时点的关系（P0004 §8.5）
+
+本契约**保持独立地位**，不得改写为海康专用契约，也不得让运输任务替代仓储任务。
+
+| 概念 | 归属 | 说明 |
+|------|------|------|
+| `WarehouseTask` | 标准 WMS Core | 仓储作业任务（上架/拣货/移库/盘点…），**执行者中立** |
+| `TransportRequest` / `TransportStatus`（本契约） | Integration Adapter 边界 | 一次**运输执行**的厂商无关描述 |
+| `robotTaskCode` 等海康字段 | Adapter 内部 | 不得进入 Core 模型，不得进入库存身份/流水键 |
+
+**关系**：
+
+```text
+WarehouseTask (Core)
+   │  可选：通过 transport_request_id 委托给运输执行
+   ▼
+TransportRequest ──Adapter──▶ RCS/AGV
+   │
+   └─ TransportEvent(execution_completed) ──▶ 任务状态推进到「已执行」
+                                                    │
+                                    现场交接确认（handover_confirmed）
+                                                    │
+                                    统一过账 posting.post() ──▶ StockLedger
+```
+
+**三条硬性规则**：
+
+1. **执行完成 ≠ 库存过账**：`execution_completed` / `TASK_COMPLETE` 只表示机器人动作结束；
+   库存事实只由 Core 的统一过账在业务单据依据下写入。
+2. **运输任务是执行通道，不是仓储任务**：一个 `WarehouseTask` 可以由人工完成，
+   也可以委托给运输执行；`TransportRequest` 无业务单据语义。
+3. **ID 隔离**：`transport_request_id` / `vendor_task_code` 只出现在任务与 Adapter 侧，
+   **不得**成为 `InventoryIdentity` 的维度、`stock_ledger` 的键或 `command_ref` 的替代。
+
+**过账时点**：`handover_confirmed` 之后才允许任务请求过账；过账失败不回滚机器人执行结果，
+而是形成待处理差异（任务停留在 `confirmed` 可重试，见 lifecycles §4/§7）。
 
 ## 6. 未决事项（标记 ASSUMPTION）
 

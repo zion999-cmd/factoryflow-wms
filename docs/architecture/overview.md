@@ -1,6 +1,8 @@
 # 架构总览（Architecture Overview）
 
-> 状态：P0003 已确立技术基线与工程骨架（D0005）。
+> 状态：P0003 技术基线 + P0003.2 工程基础（均已实现）；P0004 目标领域架构（**设计态，未实现**）。
+> P0004 的候选模型**不是**已实现结构；实现状态以
+> `docs/domain/wms-capability-coverage.md` 为准。
 
 ## 目标架构（D0004）
 
@@ -54,8 +56,36 @@ adapters ───┘（只做协议转换/事件，不得直接写核心库）
 
 详细契约见 [technical-baseline.md](technical-baseline.md)。
 
+## 目标领域架构（P0004，DESIGNED / 未实现）
+
+```text
+主数据:    Warehouse → Zone → Location(类型/容量)   Owner  Product  Uom  Lot  Serial
+资源/HU:   HandlingUnit(可嵌套) ─ HUContent ─ Carrier
+库存核心:  InventoryIdentity → StockBalance；StockLedger(追加只读)；StockReservation / StockHold
+单据:      InboundOrder→Receipt→Variance | PutawayOrder | TransferOrder
+           OutboundOrder→Allocation→PickTask→Shipment | CountPlan→Adjustment | ReturnOrder
+执行:      WarehouseTask(执行中立：人/叉车/AGV) ─ TaskExecution/TaskEvidence/ManualOverride
+审计:      AuditEvent(只追加)   BusinessEvent
+```
+
+**当前已实现 vs 目标设计**：
+
+| 层 | 已实现 | 设计态 |
+|----|--------|--------|
+| 库存核心 | `stock_ledger`/`stock_balance`/`posting_command` + 统一过账 + 幂等 + 并发 | InventoryIdentity（owner/status/HU/serial）、StockReservation、StockHold |
+| 主数据 | `warehouse`/`location`(扁平)/`product` | Zone、LocationType/Capacity、Owner、Uom、Lot、Serial、PackagingSpec |
+| 单据/任务 | — | 全部（入库/上架/移库/出库/盘点/逆向/任务） |
+| 审计 | `audit_event` + 同事务写入 | BusinessEvent、业务状态转换留痕 |
+| 集成 | RCS 协议 Mock + Adapter 契约 | 正式 Adapter、Plugin 实现 |
+
+详细设计见：`docs/domain/wms-domain-model.md`、`wms-lifecycles.md`、
+`wms-business-scenarios.md`、`wms-capability-coverage.md`、
+`docs/architecture/wms-implementation-roadmap.md`。
+
 ## 关键决策
 
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）。
 - 技术路线：Python 3.12/FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；复用 Q7 + 参考 InvenTree（D0005）。
 - 生产就绪阻断项登记：见 [reliability-backlog.md](reliability-backlog.md)。
+- P0004 提出候选决策 D0007（库存身份）、D0008（HU 原生建模）、D0009（派生量落库策略），
+  **状态 PROPOSED，未获批前不得视为 ACTIVE**（见 `docs/domain/wms-domain-model.md` §9）。
