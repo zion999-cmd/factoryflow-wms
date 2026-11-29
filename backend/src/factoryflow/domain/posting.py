@@ -27,7 +27,9 @@ from factoryflow.domain.errors import (
     PostingConflict,
     UomMismatch,
 )
+from factoryflow.domain.masterdata import QUALITY_STATUSES, Lot, Owner, Serial
 from factoryflow.domain.models import (
+    InventoryIdentity,
     Location,
     PostingCommand,
     Product,
@@ -50,6 +52,14 @@ class PostingLine:
     task_ref: str | None = None
     note: str | None = None
     at: datetime | None = None
+    # --- P0004.1 (D0007): identity dimensions ----------------------------
+    #: Existing identity id; when omitted it is resolved from the dimensions.
+    identity_id: int | None = None
+    owner_id: int | None = None
+    quality_status: str = "AVAILABLE"
+    hu_id: int | None = None
+    serial_no: str | None = None
+    received_at: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -58,21 +68,28 @@ class PostingResult:
     ledger_rows: list[StockLedger]
     replayed: bool
 
+    @property
+    def identity_ids(self) -> list[int]:
+        return [row.identity_id for row in self.ledger_rows if row.identity_id]
+
 
 def compute_payload_hash(lines: list[PostingLine]) -> str:
     """Canonical hash of a posting's request content (order-independent)."""
+    # None must be normalised before sorting: comparing None with str raises,
+    # and the hash must stay stable for "no batch" lines.
     canonical = sorted(
-        [
+        json.dumps(
             [
                 line.location_id,
                 line.product_id,
-                line.batch,
+                "" if line.batch is None else line.batch,
                 str(line.qty_change),
                 line.uom,
                 line.movement_type,
+                -1 if line.identity_id is None else line.identity_id,
             ]
-            for line in lines
-        ]
+        )
+        for line in lines
     )
     return hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
 
@@ -111,10 +128,139 @@ def _prepare_lines(
     if conserving and total != 0:
         raise ValueError(f"conserving posting must net to zero, got {total}")
 
+    # Resolve the identity for each line (D0007) so that locking can be ordered
+    # by the real balance key and writes are keyed by (location, identity).
+    for line in prepared:
+        if line.identity_id is None:
+            identity = resolve_identity(
+                session,
+                product_id=line.product_id,
+                owner_id=line.owner_id,
+                uom=line.uom,
+                lot_code=line.batch,
+                serial_no=line.serial_no,
+                quality_status=line.quality_status,
+                hu_id=line.hu_id,
+            )
+            line.identity_id = identity.id
+        if line.hu_id is None:
+            identity = session.get(InventoryIdentity, line.identity_id)
+            line.hu_id = identity.hu_id if identity else None
+        if line.owner_id is None:
+            identity = session.get(InventoryIdentity, line.identity_id)
+            line.owner_id = identity.owner_id if identity else None
+
     # Deterministic lock order to avoid deadlocks between opposing moves.
     return sorted(
-        prepared, key=lambda ln: (ln.location_id, ln.product_id, ln.batch or "")
+        prepared, key=lambda ln: (ln.location_id, ln.identity_id or 0, ln.batch or "")
     )
+
+
+def resolve_identity(
+    session: Session,
+    *,
+    product_id: int,
+    owner_id: int | None,
+    uom: str,
+    lot_code: str | None,
+    serial_no: str | None,
+    quality_status: str,
+    hu_id: int | None,
+) -> InventoryIdentity:
+    """Resolve (or create) the immutable 7-attribute identity (D0007).
+
+    Resolution order: owner falls back to the product's owner, then DEFAULT.
+    Lot/serial codes are resolved to their master rows, creating them when the
+    code is not yet known (mirrors Q7: "a receipt that names a batch creates the
+    row if it is missing").
+    """
+    if quality_status not in QUALITY_STATUSES:
+        raise ValueError(f"unknown quality_status {quality_status!r}")
+
+    if owner_id is None:
+        product = session.get(Product, product_id)
+        owner_id = (product.owner_id if product and product.owner_id else None)
+    if owner_id is None:
+        default_owner = session.execute(
+            select(Owner).where(Owner.code == "DEFAULT")
+        ).scalar_one_or_none()
+        if default_owner is None:
+            default_owner = Owner(code="DEFAULT", name="Default owner")
+            session.add(default_owner)
+            session.flush()
+        owner_id = default_owner.id
+
+    # Lot / Serial masters are created on demand. Both use ON CONFLICT DO
+    # NOTHING + re-select so two concurrent receipts of the same new code do
+    # not race on the unique constraint (same discipline as RB-001).
+    lot_id: int | None = None
+    if lot_code:
+        session.execute(
+            pg_insert(Lot)
+            .values(product_id=product_id, code=lot_code)
+            .on_conflict_do_nothing(index_elements=["product_id", "code"])
+        )
+        lot_id = session.execute(
+            select(Lot.id).where(Lot.product_id == product_id, Lot.code == lot_code)
+        ).scalar_one()
+
+    serial_id: int | None = None
+    if serial_no:
+        session.execute(
+            pg_insert(Serial)
+            .values(product_id=product_id, serial_no=serial_no)
+            .on_conflict_do_nothing(index_elements=["product_id", "serial_no"])
+        )
+        serial_id = session.execute(
+            select(Serial.id).where(
+                Serial.product_id == product_id, Serial.serial_no == serial_no
+            )
+        ).scalar_one()
+
+    key_filter = (
+        InventoryIdentity.owner_id == owner_id,
+        InventoryIdentity.product_id == product_id,
+        InventoryIdentity.uom == uom,
+        InventoryIdentity.lot_id.is_not_distinct_from(lot_id),
+        InventoryIdentity.serial_id.is_not_distinct_from(serial_id),
+        InventoryIdentity.quality_status == quality_status,
+        InventoryIdentity.hu_id.is_not_distinct_from(hu_id),
+    )
+    existing = session.execute(
+        select(InventoryIdentity).where(*key_filter)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    # Concurrent first-creation of the same identity: the INSERT is idempotent
+    # and the winner is re-read afterwards.
+    session.execute(
+        pg_insert(InventoryIdentity)
+        .values(
+            owner_id=owner_id,
+            product_id=product_id,
+            uom=uom,
+            lot_id=lot_id,
+            serial_id=serial_id,
+            quality_status=quality_status,
+            hu_id=hu_id,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[
+                "owner_id",
+                "product_id",
+                "uom",
+                "lot_id",
+                "serial_id",
+                "quality_status",
+                "hu_id",
+            ],
+            index_where=None,
+        )
+    )
+    return session.execute(
+        select(InventoryIdentity).where(*key_filter).with_for_update()
+    ).scalar_one()
 
 
 def _get_or_create_balance(
@@ -122,35 +268,34 @@ def _get_or_create_balance(
     *,
     warehouse_id: int,
     location_id: int,
-    product_id: int,
+    identity: InventoryIdentity,
     batch: str | None,
-    uom: str,
 ) -> StockBalance:
-    """Ensure a balance row exists, then lock it for update.
+    """Ensure the (location, identity) balance row exists, then lock it.
 
-    Handles the concurrent first-creation race: the INSERT is idempotent via
-    ON CONFLICT DO NOTHING, and the subsequent SELECT .. FOR UPDATE serialises
-    the quantity application.
+    The INSERT is idempotent via ON CONFLICT DO NOTHING; the following
+    SELECT .. FOR UPDATE serialises the quantity application (RB-001 fix).
     """
     session.execute(
         pg_insert(StockBalance)
         .values(
             warehouse_id=warehouse_id,
             location_id=location_id,
-            product_id=product_id,
+            product_id=identity.product_id,
             batch=batch,
             on_hand=Decimal(0),
             reserved=Decimal(0),
-            uom=uom,
+            held=Decimal(0),
+            uom=identity.uom,
+            identity_id=identity.id,
         )
-        .on_conflict_do_nothing(index_elements=["location_id", "product_id", "batch"])
+        .on_conflict_do_nothing(index_elements=["location_id", "identity_id"])
     )
     return session.execute(
         select(StockBalance)
         .where(
             StockBalance.location_id == location_id,
-            StockBalance.product_id == product_id,
-            StockBalance.batch.is_not_distinct_from(batch),
+            StockBalance.identity_id == identity.id,
         )
         .with_for_update()
     ).scalar_one()
@@ -165,13 +310,16 @@ def _apply_lines(
         if location is None:
             raise ValueError(f"unknown location {line.location_id}")
 
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is None:
+            raise ValueError(f"unknown identity {line.identity_id}")
+
         balance = _get_or_create_balance(
             session,
             warehouse_id=location.warehouse_id,
             location_id=line.location_id,
-            product_id=line.product_id,
+            identity=identity,
             batch=line.batch,
-            uom=line.uom,
         )
 
         on_hand = balance.on_hand
@@ -197,9 +345,14 @@ def _apply_lines(
             task_ref=line.task_ref,
             actor=line.actor,
             note=line.note,
+            identity_id=identity.id,
+            hu_id=identity.hu_id,
+            owner_id=identity.owner_id,
         )
         if line.at is not None:
             row.at = line.at
+        if line.received_at is not None:
+            row.received_at = line.received_at
         session.add(row)
         rows.append(row)
         balance.on_hand = new_on_hand
@@ -286,6 +439,11 @@ def move(
     actor: str = "system",
     note: str | None = None,
     payload_hash: str | None = None,
+    identity_id: int | None = None,
+    owner_id: int | None = None,
+    quality_status: str = "AVAILABLE",
+    hu_id: int | None = None,
+    serial_no: str | None = None,
 ) -> PostingResult:
     """Quantity-conserving move from one location to another.
 
@@ -293,27 +451,22 @@ def move(
     atomically with a deterministic lock order.
     """
     quantity = Decimal(str(qty))
+    common = dict(
+        product_id=product_id,
+        uom=uom,
+        movement_type="move",
+        batch=batch,
+        actor=actor,
+        note=note,
+        identity_id=identity_id,
+        owner_id=owner_id,
+        quality_status=quality_status,
+        hu_id=hu_id,
+        serial_no=serial_no,
+    )
     lines = [
-        PostingLine(
-            location_id=from_location_id,
-            product_id=product_id,
-            qty_change=-quantity,
-            uom=uom,
-            movement_type="move",
-            batch=batch,
-            actor=actor,
-            note=note,
-        ),
-        PostingLine(
-            location_id=to_location_id,
-            product_id=product_id,
-            qty_change=quantity,
-            uom=uom,
-            movement_type="move",
-            batch=batch,
-            actor=actor,
-            note=note,
-        ),
+        PostingLine(location_id=from_location_id, qty_change=-quantity, **common),
+        PostingLine(location_id=to_location_id, qty_change=quantity, **common),
     ]
     return post(
         session,
@@ -325,13 +478,37 @@ def move(
 
 
 def rebuild_balances(session: Session) -> int:
-    """Rebuild on_hand per key from the ledger alone.
+    """Rebuild on_hand per balance key from the ledger alone.
 
-    ``reserved`` is NOT derived from the ledger and is preserved for existing
-    rows (see ``rebuild_reserved``); it is never silently zeroed.
+    The balance key is ``(location_id, identity_id)`` (D0007). ``batch`` and
+    ``uom`` are denormalised mirrors derived from the identity, so they must NOT
+    participate in the grouping — doing so would split one identity into several
+    balance rows and violate ``uq_stock_balance_identity``.
+
+    Rows written before the identity backfill (``identity_id IS NULL``) are
+    grouped by the legacy key so a partially migrated database still rebuilds.
+
+    ``reserved`` and ``held`` are preserved: they come from reservation/hold
+    records, never from the ledger.
     """
-    sums: dict[tuple[int, int, str | None], tuple[int, str, Decimal]] = {}
-    for warehouse_id, location_id, product_id, batch, uom, on_hand in session.execute(
+    from factoryflow.domain.masterdata import Lot
+
+    identity_sums = session.execute(
+        select(
+            StockLedger.warehouse_id,
+            StockLedger.location_id,
+            StockLedger.identity_id,
+            func.sum(StockLedger.qty_change).label("on_hand"),
+        )
+        .where(StockLedger.identity_id.is_not(None))
+        .group_by(
+            StockLedger.warehouse_id,
+            StockLedger.location_id,
+            StockLedger.identity_id,
+        )
+    ).all()
+
+    legacy_sums = session.execute(
         select(
             StockLedger.warehouse_id,
             StockLedger.location_id,
@@ -339,31 +516,56 @@ def rebuild_balances(session: Session) -> int:
             StockLedger.batch,
             func.max(StockLedger.uom).label("uom"),
             func.sum(StockLedger.qty_change).label("on_hand"),
-        ).group_by(
+        )
+        .where(StockLedger.identity_id.is_(None))
+        .group_by(
             StockLedger.warehouse_id,
             StockLedger.location_id,
             StockLedger.product_id,
             StockLedger.batch,
         )
-    ).all():
-        sums[(location_id, product_id, batch)] = (warehouse_id, uom, on_hand)
+    ).all()
 
-    count = 0
+    targets: dict[tuple[int, int | None], tuple[int, int, str, str | None, Decimal]] = {}
+    for warehouse_id, location_id, identity_id, on_hand in identity_sums:
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            continue
+        lot_code = None
+        if identity.lot_id is not None:
+            lot = session.get(Lot, identity.lot_id)
+            lot_code = lot.code if lot else None
+        targets[(location_id, identity_id)] = (
+            warehouse_id,
+            identity.product_id,
+            identity.uom,
+            lot_code,
+            on_hand,
+        )
+    for warehouse_id, location_id, product_id, batch, uom, on_hand in legacy_sums:
+        targets[(location_id, None)] = (warehouse_id, product_id, uom, batch, on_hand)
+
     existing = {
-        (b.location_id, b.product_id, b.batch): b
+        (b.location_id, b.identity_id): b
         for b in session.execute(select(StockBalance)).scalars().all()
     }
+
+    count = 0
     for key, balance in existing.items():
-        if key in sums:
-            warehouse_id, uom, on_hand = sums.pop(key)
+        if key in targets:
+            warehouse_id, product_id, uom, batch, on_hand = targets.pop(key)
             balance.warehouse_id = warehouse_id
+            balance.product_id = product_id
             balance.uom = uom
+            balance.batch = batch
             balance.on_hand = on_hand
         else:
+            # The key no longer exists in the ledger; zero it but keep the row
+            # so reservation/hold references stay resolvable.
             balance.on_hand = Decimal(0)
         count += 1
 
-    for (location_id, product_id, batch), (warehouse_id, uom, on_hand) in sums.items():
+    for (location_id, identity_id), (warehouse_id, product_id, uom, batch, on_hand) in targets.items():
         if on_hand == 0:
             continue
         session.add(
@@ -374,7 +576,9 @@ def rebuild_balances(session: Session) -> int:
                 batch=batch,
                 on_hand=on_hand,
                 reserved=Decimal(0),
+                held=Decimal(0),
                 uom=uom,
+                identity_id=identity_id,
             )
         )
         count += 1

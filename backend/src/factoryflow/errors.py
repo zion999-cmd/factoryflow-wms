@@ -165,6 +165,21 @@ class IntegrationError(AppError):
     expose_details = False
 
 
+class DataIntegrityError(AppError):
+    """Stored data contradicts itself (e.g. a negative available quantity).
+
+    Raised instead of silently clamping, so the defect surfaces in
+    reconciliation rather than being absorbed.
+    """
+
+    code = "DATA_INTEGRITY_ERROR"
+    http_status = 409
+    retryable = False
+    default_message = "stored data is inconsistent"
+    expose_message = True
+    expose_details = True
+
+
 class InfrastructureError(AppError):
     """A local dependency (database, cache…) is unavailable.
 

@@ -70,35 +70,50 @@ def db(engine):
     session.close()
 
 
-@pytest.fixture()
-def structure(db):
+def _foundation(db, code_prefix: str, *, two_locations: bool = False):
+    """Site → warehouse → zone → location(s) + owner + product, all committed."""
     from uuid import uuid4
 
+    from factoryflow.domain.masterdata import Owner, Site, Zone
     from factoryflow.domain.models import Location, Product, Warehouse
 
     u = uuid4().hex[:8]
-    wh = Warehouse(code=f"WH-{u}", name="Test Warehouse")
-    loc = Location(warehouse=wh, code=f"L-{u}", name="Test Location", kind="bulk")
-    prod = Product(sku=f"SKU-{u}", name="Test Product", uom="EA")
-    db.add_all([wh, loc, prod])
+    site = Site(code=f"S{u}", name="Test Site")
+    wh = Warehouse(code=f"WH-{u}", name="Test Warehouse", site_id=None)
+    db.add_all([site, wh])
+    db.flush()
+    wh.site_id = site.id
+    owner = Owner(code=f"OW-{u}", name="Test Owner")
+    db.add(owner)
+    db.flush()
+    zone = Zone(warehouse_id=wh.id, code=f"Z{u}", name="Bulk", kind="bulk")
+    db.add(zone)
+    db.flush()
+    loc_a = Location(
+        warehouse_id=wh.id, code=f"A-{u}", name="Loc A", kind="bulk", zone_id=zone.id,
+        pick_sequence=1,
+    )
+    loc_b = Location(
+        warehouse_id=wh.id, code=f"B-{u}", name="Loc B", kind="bulk", zone_id=zone.id,
+        pick_sequence=2,
+    )
+    db.add_all([loc_a, loc_b])
+    db.flush()
+    prod = Product(sku=f"SKU-{u}", name="Test Product", uom="EA", owner_id=owner.id)
+    db.add(prod)
     db.commit()
-    return SimpleNamespace(warehouse=wh, location=loc, product=prod)
+    return SimpleNamespace(
+        site=site, warehouse=wh, zone=zone, owner=owner,
+        loc_a=loc_a, loc_b=loc_b, location=loc_a, product=prod,
+    )
+
+
+@pytest.fixture()
+def structure(db):
+    return _foundation(db, "s")
 
 
 @pytest.fixture()
 def two_locations(db):
-    """One warehouse with two locations in it, plus a product."""
-    from uuid import uuid4
-
-    from factoryflow.domain.models import Location, Product, Warehouse
-
-    u = uuid4().hex[:8]
-    wh = Warehouse(code=f"WH-{u}", name="Test Warehouse")
-    loc_a = Location(warehouse=wh, code=f"A-{u}", name="Bulk A", kind="bulk")
-    loc_b = Location(warehouse=wh, code=f"B-{u}", name="Bulk B", kind="bulk")
-    prod = Product(sku=f"SKU-{u}", name="Test Product", uom="EA")
-    db.add_all([wh, loc_a, loc_b, prod])
-    db.commit()
-    return SimpleNamespace(
-        warehouse=wh, loc_a=loc_a, loc_b=loc_b, product=prod
-    )
+    """Same foundation; kept for the earlier tests that expect loc_a/loc_b."""
+    return _foundation(db, "t", two_locations=True)

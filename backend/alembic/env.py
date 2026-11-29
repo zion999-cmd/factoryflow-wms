@@ -12,7 +12,10 @@ from sqlalchemy import engine_from_config, pool
 from factoryflow.config import settings
 from factoryflow.db import Base
 from factoryflow.audit import models as audit_models  # noqa: F401  (register models)
+from factoryflow.domain import hu as hu_models  # noqa: F401  (register HU models)
+from factoryflow.domain import masterdata as md_models  # noqa: F401
 from factoryflow.domain import models  # noqa: F401  (register all models)
+from factoryflow.domain import reservation as reservation_models  # noqa: F401
 
 config = context.config
 

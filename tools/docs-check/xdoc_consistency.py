@@ -83,7 +83,8 @@ for l in rows:
         bad_rows.append((cells[0], scope))
     status = None
     for c in reversed(cells):
-        m = re.match(r"^(IMPLEMENTED|PARTIAL|DESIGNED|NOT_IMPLEMENTED)", c)
+        plain = c.replace("*", "").strip()
+        m = re.match(r"^(IMPLEMENTED|PARTIAL|DESIGNED|NOT_IMPLEMENTED)", plain)
         if m:
             status = m.group(1); break
     if status is None:
@@ -98,10 +99,16 @@ expected = {"BASELINE": 12, "STANDARD": 75, "PLUGIN": 3, "ADAPTER": 4}
 if dict(totals) != expected:
     fails.append(f"C3 scope totals {dict(totals)} != documented {expected}")
 std_impl = stat[("STANDARD", "IMPLEMENTED")]
-if std_impl != 0:
-    fails.append(f"C3 STANDARD IMPLEMENTED should be 0, got {std_impl}")
-if "| `STANDARD` | 75 | 0 | 4 | 71 |" not in files["cov"]:
-    fails.append("C3 §0.4 STANDARD row does not match computed (75/0/4/71)")
+std_partial = stat[("STANDARD", "PARTIAL")]
+std_designed = stat[("STANDARD", "DESIGNED")]
+expected_row = (
+    f"| `STANDARD` | 75 | **{std_impl}** | **{std_partial}** | {std_designed} |"
+)
+if expected_row not in files["cov"]:
+    fails.append(
+        f"C3 §0.4 STANDARD row mismatch: expected {expected_row!r} "
+        f"from the matrix rows"
+    )
 
 # C4: outbound numbers must agree across three documents
 def must(cond, msg):

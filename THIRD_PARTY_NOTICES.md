@@ -1,0 +1,71 @@
+# Third-Party Notices
+
+FactoryFlow WMS contains code derived from third-party open-source projects.
+This file records what was used, under which licence, and where it lives.
+
+The authoritative reuse analysis is `docs/research/wms-reuse-gap-matrix.md`,
+`docs/research/wms-reuse-decisions.md` and `docs/research/wms-reuse-provenance.md`.
+
+---
+
+## Q7 Simple WMS
+
+- **Source**: https://github.com/q7-technology/simple-wms
+- **Fixed commit**: `d0b1cbe76ea5dc1ba0ebb68ac444522263cd075f`
+- **Licence**: MIT
+- **Copyright**: Copyright (c) 2026 Q7 Technology
+
+### Where it is used
+
+| FactoryFlow file | Q7 source | Nature |
+|------------------|-----------|--------|
+| `backend/src/factoryflow/domain/posting.py` | `api/wms/services/ledger.py` | Adapted: unified posting, idempotent command, row-locked balance update, `rebuild_balances` |
+| `backend/alembic/versions/0001_initial.py` | `api/wms/alembic/versions/0001_skeleton.py` | Copied: the `block_change()` trigger + append-only `stock_ledger` guard |
+| `backend/src/factoryflow/domain/models.py` | `api/wms/models/stock.py` | Adapted: ledger/balance shape, then extended for `InventoryIdentity` (D0007) |
+| `backend/src/factoryflow/services/hu_service.py` | `api/wms/services/containers.py` | Adapted: `CAN_HOLD` matrix, nesting with cycle detection, family move, content-from-ledger |
+| `backend/src/factoryflow/services/masterdata_service.py` | `api/wms/models/structure.py` | Adapted: site/warehouse/zone/location vocabulary, `Zone.kind`, `Location.access/mixing/capacity` |
+| `backend/src/factoryflow/services/reservation_service.py` | `api/wms/services/reservations.py` | Adapted: rebuild-from-open-records, FEFO→FIFO ordering, `with_for_update` |
+
+### What was deliberately **not** taken
+
+- `max(0, reserved - qty)` release clamping (loses newer reservations) — replaced by idempotent, state-guarded release.
+- Zero-then-rebuild of `reserved` — replaced by advisory-locked, per-key absolute assignment.
+- Container codes as free-text content keys — replaced by `hu_id` foreign keys.
+- The React/Vite/Scanner frontend, printing, SSO, and the demo seed data.
+
+---
+
+## InvenTree
+
+- **Source**: https://github.com/inventree/InvenTree
+- **Fixed commit**: `4ec57581ea4e63932299dbb47b314974c915c3c4`
+- **Licence**: MIT
+- **Copyright**: Copyright (c) 2017 - InvenTree Developers
+
+### Where it is used
+
+No InvenTree source code has been copied. The following **designs** were reused
+and re-implemented against the FactoryFlow/SQLAlchemy stack:
+
+| Design | InvenTree reference | Re-implementation |
+|--------|--------------------|-------------------|
+| Conditional serial uniqueness + lock-before-create | `stock/models.py:514-529`, `_lock_serial_numbers()` | `serial` unique constraint + `ON CONFLICT DO NOTHING` + re-select |
+| Computed (not stored) availability | `StockItem.unallocated_quantity` | `inventory_service.available()` (F08) |
+| Multi-value quality status vocabulary | `stock/status_codes.py` | 4 gate values + `reason_code` detail (ADJ-2) |
+| Owner entity with location inheritance | `users/models.py:Owner`, `get_location_owner()` | `owner` entity + product-owner fallback |
+
+---
+
+## Evaluated but not used
+
+| Project | Licence | Reason |
+|---------|---------|--------|
+| GreaterWMS | Apache-2.0 (backend) + **AGPL-3.0** (frontend) | Counter-based stock, no ledger, no concurrency control; AGPL frontend carries copyleft risk |
+| ModernWMS | Apache-2.0 | Counter-based stock, no effective test suite, no concurrency versioning |
+
+---
+
+## FactoryFlow's own licence
+
+**Not yet decided.** Until the project owner approves a licence, no product
+licence file is added and the third-party notices above must be preserved.

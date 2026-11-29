@@ -1,0 +1,412 @@
+[
+  {
+    "capability_id": "CAP-HU-007",
+    "name": "Query HU contents",
+    "description": "Return what a handling unit currently carries, derived from the stock ledger. Optionally includes nested HUs. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "hu_code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "hu_code": {
+          "type": "string"
+        },
+        "include_nested": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "HU exists"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-hu-007-query-hu-contents.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  },
+  {
+    "capability_id": "CAP-INV-014",
+    "name": "Query available quantity",
+    "description": "Compute allocatable quantity for one (location, identity) pair using the quality gate, the zone gate and the raw-availability subtraction. Returns the reason when a gate zeroes the result.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "location_id",
+        "identity_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "identity_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "protected_free": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "on_hand",
+        "reserved",
+        "held",
+        "allocatable"
+      ],
+      "properties": {
+        "on_hand": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        },
+        "reserved": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        },
+        "held": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        },
+        "protected_free": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        },
+        "allocatable": {
+          "type": "string",
+          "pattern": "^-?\\d+(\\.\\d+)?$"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "balance row exists or returns zero"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "DATA_INTEGRITY_ERROR",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-inv-014-query-available.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  },
+  {
+    "capability_id": "CAP-INV-015",
+    "name": "Rebuild reserved (dry run)",
+    "description": "Recompute reserved quantities from open reservations and report every difference. Dry run only: it never writes balances, so it is safe for agents to call before requesting an authorised apply.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threshold": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "mode",
+        "mismatch_count",
+        "outcome"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "dry_run"
+          ]
+        },
+        "keys_checked": {
+          "type": "integer"
+        },
+        "mismatch_count": {
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "reservation records are consistent"
+    ],
+    "permissions": [
+      "stock.read",
+      "stock.reconcile"
+    ],
+    "effects": [
+      "write:rebuild_run"
+    ],
+    "side_effect_level": "draft",
+    "idempotency": "idempotent (same snapshot → same report)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "DATA_INTEGRITY_ERROR",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "stock.reservation_rebuild"
+    ],
+    "documentation_ref": "help/capabilities/cap-inv-015-rebuild-reserved-dry-run.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  },
+  {
+    "capability_id": "CAP-INV-016",
+    "name": "Rebuild reserved (authorised apply)",
+    "description": "Apply the reserved recomputation. Requires an approver, a reason and an approval count that matches the observed mismatch count from the dry run. High risk: only an authorised human/service principal may call it.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "authorized_by",
+        "reason",
+        "approved_mismatch_count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threshold": {
+          "type": "integer"
+        },
+        "authorized_by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "approved_mismatch_count": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "mode",
+        "keys_changed",
+        "outcome"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "apply"
+          ]
+        },
+        "keys_changed": {
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "a dry run with the same snapshot has been reviewed"
+    ],
+    "permissions": [
+      "stock.reconcile",
+      "stock.reconcile.apply"
+    ],
+    "effects": [
+      "write:stock_reserved"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "idempotent (per-key absolute assignment)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "DATA_INTEGRITY_ERROR",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "stock.reservation_rebuild"
+    ],
+    "documentation_ref": "help/capabilities/cap-inv-016-rebuild-reserved-apply.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  },
+  {
+    "capability_id": "CAP-MD-001",
+    "name": "Query product stock",
+    "description": "Return the on-hand/reserved/held quantities of one product, split by location and inventory identity. Read-only; never mutates stock.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "product_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "product exists"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-md-001-query-product-stock.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  },
+  {
+    "capability_id": "CAP-MD-008",
+    "name": "Create inventory zone",
+    "description": "Create a zone inside a warehouse. The zone kind determines whether its stock may be promised to orders. Writes master data only; no stock effect.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "code",
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "bulk",
+            "pickface",
+            "packing",
+            "staging",
+            "in_transit",
+            "overflow",
+            "line_side",
+            "returns"
+          ]
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "zone_id",
+        "promisable"
+      ],
+      "properties": {
+        "zone_id": {
+          "type": "integer"
+        },
+        "promisable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "warehouse exists",
+      "zone code unique within warehouse"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "draft",
+    "idempotency": "rejected on duplicate (code, warehouse)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "masterdata.zone_created"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-008-create-zone.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard"
+  }
+]

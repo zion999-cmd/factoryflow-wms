@@ -4,6 +4,11 @@ The stock ledger is append-only: a database trigger (created in the initial
 migration) blocks UPDATE and DELETE. StockBalance is a materialised view that
 is always rebuildable from StockLedger alone. A PostingCommand records one
 idempotent business operation and may be linked by many ledger rows.
+
+P0004.1 (D0007) adds ``InventoryIdentity``: the 7-attribute immutable identity,
+with the balance keyed by ``(location_id, identity_id)``. Legacy columns
+(``product_id``/``batch``/``uom``) stay on ledger and balance as denormalised
+mirrors during the M1–M4 transition and are removed in M5.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -24,6 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factoryflow.db import Base
+from factoryflow.domain.masterdata import QUALITY_STATUSES
 
 
 class Warehouse(Base):
@@ -32,6 +39,7 @@ class Warehouse(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(255))
+    site_id: Mapped[int | None] = mapped_column(ForeignKey("site.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -47,10 +55,28 @@ class Location(Base):
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
     code: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
-    # vendor-neutral kind: bulk / pickface / dock / line_side
+    # vendor-neutral kind: bulk / pickface / dock / line_side / staging / ...
     kind: Mapped[str] = mapped_column(String(32), default="bulk")
+    # --- P0004.1 additions -------------------------------------------------
+    zone_id: Mapped[int | None] = mapped_column(ForeignKey("zone.id"), index=True)
+    location_type_id: Mapped[int | None] = mapped_column(
+        ForeignKey("location_type.id"), index=True
+    )
+    barcode: Mapped[str | None] = mapped_column(String(128), unique=True)
+    #: ground / step / forklift (Q7 `Location.access`)
+    access: Mapped[str] = mapped_column(String(16), default="ground")
+    #: mixed / single_sku / single_batch (Q7 `Location.mixing`)
+    mixing: Mapped[str] = mapped_column(String(16), default="mixed")
+    capacity: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    capacity_uom: Mapped[str | None] = mapped_column(String(16))
+    max_weight: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    pick_sequence: Mapped[int] = mapped_column(Numeric(20, 0), default=0)
+    #: Single-cell override for candidates; NULL = inherit from zone/type.
+    allocatable_override: Mapped[bool | None] = mapped_column(Boolean)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     warehouse: Mapped[Warehouse] = relationship()
+    zone = relationship("Zone")
 
 
 class Product(Base):
@@ -61,15 +87,22 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(255))
     uom: Mapped[str] = mapped_column(String(16), default="EA")
     batch_tracked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # --- P0004.1 additions -------------------------------------------------
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
+    decimals_allowed: Mapped[bool] = mapped_column(Boolean, default=False)
+    serial_controlled: Mapped[bool] = mapped_column(Boolean, default=False)
+    preferred_zone: Mapped[str | None] = mapped_column(String(32))
+    pickface_min: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    pickface_max: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+#: Alias kept for callers that imported the historical name.
+TrackingPolicy = Product
 
 
 class PostingCommand(Base):
-    """Idempotency record for one business operation.
-
-    ``command_ref`` is the caller's unique operation key; ``payload_hash`` is a
-    canonical hash of the request content. Replaying the same (ref, hash) is a
-    no-op; the same ref with a different hash is a conflict.
-    """
+    """Idempotency record for one business operation."""
 
     __tablename__ = "posting_command"
 
@@ -81,6 +114,50 @@ class PostingCommand(Base):
     )
 
 
+class InventoryIdentity(Base):
+    """The immutable 7-attribute stock identity (D0007).
+
+    Any change (quality status, HU attribution, merge/split) is performed as a
+    *conserving posting pair* ``-q @old / +q @new`` at the same location — never
+    as an UPDATE of this row.
+    """
+
+    __tablename__ = "inventory_identity"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "product_id",
+            "uom",
+            "lot_id",
+            "serial_id",
+            "quality_status",
+            "hu_id",
+            name="uq_inventory_identity_key",
+            postgresql_nulls_not_distinct=True,
+        ),
+        CheckConstraint(
+            "quality_status IN ('" + "','".join(QUALITY_STATUSES) + "')",
+            name="ck_identity_quality_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    uom: Mapped[str] = mapped_column(String(16))
+    lot_id: Mapped[int | None] = mapped_column(ForeignKey("lot.id"), index=True)
+    serial_id: Mapped[int | None] = mapped_column(ForeignKey("serial.id"), index=True)
+    quality_status: Mapped[str] = mapped_column(String(16), default="AVAILABLE")
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    product = relationship("Product")
+    lot = relationship("Lot")
+    hu = relationship("HandlingUnit")
+
+
 class StockLedger(Base):
     """Every movement. Append-only: a DB trigger blocks UPDATE and DELETE."""
 
@@ -88,6 +165,8 @@ class StockLedger(Base):
     __table_args__ = (
         Index("ix_stock_ledger_key", "location_id", "product_id", "batch"),
         Index("ix_stock_ledger_product_at", "product_id", "at"),
+        Index("ix_stock_ledger_identity", "identity_id"),
+        Index("ix_stock_ledger_hu", "hu_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -104,29 +183,35 @@ class StockLedger(Base):
     # signed: positive into this location, negative out of it
     qty_change: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
-    # receipt / putaway / move / pick / ship / adjust / count / transfer_in /
-    # transfer_out / production_issue / production_receipt
     movement_type: Mapped[str] = mapped_column(String(32))
-    # vendor-neutral references (no RCS/MES/ERP field names leak into core)
     task_ref: Mapped[str | None] = mapped_column(String(64))
     actor: Mapped[str] = mapped_column(String(64), default="system")
     note: Mapped[str | None] = mapped_column(String(500))
+    # --- P0004.1 additions -------------------------------------------------
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     command: Mapped[PostingCommand | None] = relationship()
+    identity = relationship("InventoryIdentity")
 
 
 class StockBalance(Base):
-    """Materialised on-hand per location, product and batch. Rebuilt from the ledger."""
+    """Materialised on-hand per (location, identity). Rebuilt from the ledger."""
 
     __tablename__ = "stock_balance"
     __table_args__ = (
+        # The legacy (location, product, batch) uniqueness was replaced by
+        # (location, identity) in P0004.1: two identities of the same product and
+        # batch may legitimately coexist (different owner or quality status).
+        # The legacy columns remain as denormalised mirrors until M5.
         UniqueConstraint(
-            "location_id",
-            "product_id",
-            "batch",
-            name="uq_stock_balance_key",
-            postgresql_nulls_not_distinct=True,
+            "location_id", "identity_id", name="uq_stock_balance_identity"
         ),
+        Index("ix_stock_balance_legacy", "location_id", "product_id", "batch"),
         Index("ix_stock_balance_product", "product_id", "warehouse_id"),
     )
 
@@ -137,7 +222,13 @@ class StockBalance(Base):
     batch: Mapped[str | None] = mapped_column(String(64))
     on_hand: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     reserved: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    held: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     uom: Mapped[str] = mapped_column(String(16))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+
+    identity = relationship("InventoryIdentity")

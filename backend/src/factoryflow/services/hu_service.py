@@ -1,0 +1,456 @@
+"""Handling-unit operations.
+
+Reference: Q7 Simple WMS `api/wms/services/containers.py` (MIT, commit
+d0b1cbe) — `CAN_HOLD` matrix, `nest`/`unnest` with cycle detection,
+family-wide conserving move, and content read from the ledger.
+
+Deliberate differences (see wms-reuse-provenance.md):
+  * content is aggregated by `stock_ledger.hu_id` (FK), not a container code;
+  * `hu_relation` records split/merge/repack/load/unload history;
+  * no authoritative `hu_content` table.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from factoryflow.domain.hu import CAN_HOLD, HU_RELATION_KINDS, Carrier, HandlingUnit, HuRelation
+from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
+from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
+
+
+# ------------------------------------------------------------------ create
+def create_hu(
+    session: Session,
+    *,
+    code: str,
+    owner_id: int,
+    hu_type: str = "pallet",
+    warehouse_id: int,
+    sscc: str | None = None,
+    carrier_id: int | None = None,
+) -> HandlingUnit:
+    if hu_type not in CAN_HOLD:
+        raise ValidationError(f"unknown HU type {hu_type!r}", details={"allowed": sorted(CAN_HOLD)})
+    dup = session.execute(select(HandlingUnit).where(HandlingUnit.code == code)).scalar_one_or_none()
+    if dup:
+        raise ConflictError(f"HU code {code!r} already exists")
+    hu = HandlingUnit(
+        code=code, owner_id=owner_id, hu_type=hu_type,
+        warehouse_id=warehouse_id, sscc=sscc, carrier_id=carrier_id, status="empty",
+    )
+    session.add(hu)
+    session.flush()
+    if carrier_id is not None:
+        carrier = session.get(Carrier, carrier_id)
+        if carrier is not None:
+            if carrier.current_hu_id not in (None, hu.id):
+                raise ConflictError(f"carrier {carrier.code} already carries another HU")
+            carrier.current_hu_id = hu.id
+    return hu
+
+
+def sscc_check_digit(body: str) -> str:
+    """GS1 mod-10 (Q7 `sscc_check_digit`)."""
+    total = 0
+    for index, char in enumerate(reversed(body)):
+        digit = int(char)
+        total += digit * (3 if index % 2 == 0 else 1)
+    return str((10 - total % 10) % 10)
+
+
+def make_sscc(prefix: str, extension: int, serial: int) -> str:
+    body = f"{extension}{prefix}{serial:0{17 - len(prefix) - 1}d}"
+    return body + sscc_check_digit(body)
+
+
+# -------------------------------------------------------------- hierarchy
+def descendants(session: Session, hu: HandlingUnit) -> list[HandlingUnit]:
+    """Breadth-first, cycle-safe (Q7 `descendants`)."""
+    out: list[HandlingUnit] = []
+    queue = list(hu.children)
+    seen = {hu.id}
+    while queue:
+        child = queue.pop(0)
+        if child.id in seen:
+            continue
+        seen.add(child.id)
+        out.append(child)
+        queue.extend(child.children)
+    return out
+
+
+def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str = "system") -> None:
+    if hu.id == parent.id:
+        raise ValidationError("a HU cannot contain itself")
+    if parent.status not in ("empty", "loading"):
+        raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
+    allowed = CAN_HOLD.get(parent.hu_type, ())
+    if hu.hu_type not in allowed:
+        raise ValidationError(
+            f"a {parent.hu_type} cannot hold a {hu.hu_type}",
+            details={"parent_type": parent.hu_type, "child_type": hu.hu_type},
+        )
+    # Cycle check: the parent must not already be inside the child.
+    if parent.id in {c.id for c in descendants(session, hu)}:
+        raise ValidationError(f"{parent.code} is already inside {hu.code}")
+    if hu.warehouse_id != parent.warehouse_id:
+        raise ValidationError("a HU can only nest in the same warehouse")
+
+    hu.parent_hu_id = parent.id
+    hu.location_id = parent.location_id
+    for child in descendants(session, hu):
+        child.location_id = parent.location_id
+    session.add(
+        HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=parent.id, actor=actor)
+    )
+    session.flush()
+
+
+def unnest(session: Session, *, hu: HandlingUnit, actor: str = "system") -> None:
+    parent_id = hu.parent_hu_id
+    hu.parent_hu_id = None
+    session.add(HuRelation(kind="unnest", from_hu_id=hu.id, to_hu_id=parent_id, actor=actor))
+    session.flush()
+
+
+# ------------------------------------------------------------- content read
+def content_codes(session: Session, hu: HandlingUnit, *, include_nested: bool = False) -> list[int]:
+    codes = [hu.id]
+    if include_nested:
+        codes += [c.id for c in descendants(session, hu)]
+    return codes
+
+
+def contents(session: Session, hu: HandlingUnit, *, include_nested: bool = False) -> list[dict]:
+    """Current content, derived from the ledger (never from a content table).
+
+    `SUM(qty_change) HAVING <> 0`, `MIN(received_at)` for the FIFO date, owner
+    isolation on both ledger and identity (F07).
+    """
+    hu_ids = content_codes(session, hu, include_nested=include_nested)
+    rows = session.execute(
+        select(
+            StockLedger.identity_id,
+            StockLedger.uom,
+            func.sum(StockLedger.qty_change).label("qty"),
+            func.min(StockLedger.at).label("first_at"),
+        )
+        .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
+        .where(
+            StockLedger.hu_id.in_(hu_ids),
+            StockLedger.owner_id == hu.owner_id,
+            InventoryIdentity.owner_id == hu.owner_id,
+            InventoryIdentity.hu_id == StockLedger.hu_id,
+        )
+        .group_by(StockLedger.identity_id, StockLedger.uom)
+        .having(func.sum(StockLedger.qty_change) != 0)
+        .order_by(StockLedger.identity_id)
+    ).all()
+    out = []
+    for identity_id, uom, qty, first_at in rows:
+        identity = session.get(InventoryIdentity, identity_id)
+        out.append(
+            {
+                "identity_id": identity_id,
+                "product_id": identity.product_id if identity else None,
+                "lot_id": identity.lot_id if identity else None,
+                "quality_status": identity.quality_status if identity else None,
+                "qty": str(qty),
+                "uom": uom,
+                "first_at": first_at,
+            }
+        )
+    return out
+
+
+def content_total(session: Session, hu: HandlingUnit, *, include_nested: bool = False) -> Decimal:
+    return sum(
+        (Decimal(item["qty"]) for item in contents(session, hu, include_nested=include_nested)),
+        Decimal(0),
+    )
+
+
+# ------------------------------------------------------------------ move
+def move(
+    session: Session,
+    *,
+    hu: HandlingUnit,
+    to_location_id: int,
+    command_ref: str,
+    actor: str = "system",
+    reason: str | None = None,
+) -> Decimal:
+    """Move the HU and its whole family; conserving per identity (Q7 `move`)."""
+    to_location = session.get(Location, to_location_id)
+    if to_location is None:
+        raise ValidationError(f"unknown location {to_location_id}")
+    if to_location.warehouse_id != hu.warehouse_id:
+        raise ValidationError("use a transfer for another warehouse")
+    if hu.location_id == to_location_id:
+        raise ValidationError(f"{hu.code} is already at {to_location.code}")
+
+    family = [hu, *descendants(session, hu)]
+    items: list[tuple[HandlingUnit, int, int, Decimal, str]] = []
+    for member in family:
+        if member.location_id is None:
+            continue
+        for row in session.execute(
+            select(StockBalance, InventoryIdentity)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(
+                StockBalance.location_id == member.location_id,
+                InventoryIdentity.hu_id == member.id,
+            )
+        ).all():
+            if row[0].on_hand == 0:
+                continue
+            items.append((member, row[0].identity_id, row[0].location_id, row[0].on_hand, row[0].uom))
+
+    if not items:
+        for member in family:
+            member.location_id = to_location_id
+        session.flush()
+        return Decimal(0)
+
+    lines = []
+    moved = Decimal(0)
+    for member, identity_id, source_location, qty, uom in items:
+        common = dict(
+            product_id=session.get(InventoryIdentity, identity_id).product_id,
+            uom=uom,
+            movement_type="hu_move",
+            actor=actor,
+            note=reason or f"HU {hu.code}",
+            identity_id=identity_id,
+        )
+        lines.append(PostingLine(location_id=source_location, qty_change=-qty, **common))
+        lines.append(PostingLine(location_id=to_location_id, qty_change=qty, **common))
+        moved += qty
+    post(
+        session,
+        command_ref=command_ref,
+        payload_hash=compute_payload_hash(lines),
+        lines=lines,
+        conserving=True,
+    )
+    for member in family:
+        member.location_id = to_location_id
+    session.add(HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=None,
+                           actor=actor, reason=reason or "move"))
+    session.flush()
+    return moved
+
+
+# ------------------------------------------------- split / merge / repack
+def _identity_transition(
+    session: Session,
+    *,
+    command_ref: str,
+    actor: str,
+    location_id: int,
+    from_identity_id: int,
+    to_hu_id: int | None,
+    qty: Decimal,
+    kind: str,
+    reason: str | None = None,
+) -> int:
+    """Conserving `-q @old / +q @new` at one location (D0007 §3.3)."""
+    from_identity = session.get(InventoryIdentity, from_identity_id)
+    if from_identity is None:
+        raise ValidationError(f"unknown identity {from_identity_id}")
+
+    lines = [
+        PostingLine(
+            location_id=location_id,
+            product_id=from_identity.product_id,
+            qty_change=-qty,
+            uom=from_identity.uom,
+            movement_type=f"hu_{kind}_out",
+            actor=actor,
+            identity_id=from_identity.id,
+            note=reason,
+        ),
+        PostingLine(
+            location_id=location_id,
+            product_id=from_identity.product_id,
+            qty_change=qty,
+            uom=from_identity.uom,
+            movement_type=f"hu_{kind}_in",
+            actor=actor,
+            owner_id=from_identity.owner_id,
+            quality_status=from_identity.quality_status,
+            batch=None,
+            hu_id=to_hu_id,
+            note=reason,
+        ),
+    ]
+    # Keep the lot when the identity carries one (posting resolves it by code).
+    if from_identity.lot_id is not None:
+        from factoryflow.domain.masterdata import Lot
+
+        lot = session.get(Lot, from_identity.lot_id)
+        if lot is not None:
+            lines[1].batch = lot.code
+    result = post(
+        session,
+        command_ref=command_ref,
+        payload_hash=compute_payload_hash(lines),
+        lines=lines,
+        conserving=True,
+    )
+    return result.identity_ids[-1]
+
+
+def load(
+    session: Session, *, hu: HandlingUnit, location_id: int, identity_id: int,
+    qty: Decimal, command_ref: str, actor: str = "system",
+) -> int:
+    """Put stock into an HU (散货 → HU): conserving identity transition."""
+    new_identity = _identity_transition(
+        session, command_ref=f"{command_ref}:load", actor=actor, location_id=location_id,
+        from_identity_id=identity_id, to_hu_id=hu.id, qty=qty, kind="load",
+    )
+    hu.status = "loading" if hu.status == "empty" else hu.status
+    if hu.location_id is None:
+        hu.location_id = location_id
+    session.add(HuRelation(kind="load", to_hu_id=hu.id, identity_id=new_identity,
+                           qty=qty, actor=actor, command_ref=command_ref))
+    session.flush()
+    return new_identity
+
+
+def unload(
+    session: Session, *, hu: HandlingUnit, identity_id: int, qty: Decimal,
+    command_ref: str, actor: str = "system",
+) -> int:
+    """Take stock out of an HU (HU → 散货)."""
+    if hu.location_id is None:
+        raise ValidationError(f"HU {hu.code} has no location")
+    new_identity = _identity_transition(
+        session, command_ref=f"{command_ref}:unload", actor=actor,
+        location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=None,
+        qty=qty, kind="unload",
+    )
+    session.add(HuRelation(kind="unload", from_hu_id=hu.id, identity_id=new_identity,
+                           qty=qty, actor=actor, command_ref=command_ref))
+    session.flush()
+    return new_identity
+
+
+def repack(
+    session: Session, *, from_hu: HandlingUnit, to_hu: HandlingUnit, identity_id: int,
+    qty: Decimal, command_ref: str, actor: str = "system", reason: str | None = None,
+) -> int:
+    """Change the container of stock (箱→托), conserving quantity."""
+    if from_hu.location_id is None:
+        raise ValidationError(f"HU {from_hu.code} has no location")
+    new_identity = _identity_transition(
+        session, command_ref=f"{command_ref}:repack", actor=actor,
+        location_id=from_hu.location_id, from_identity_id=identity_id,
+        to_hu_id=to_hu.id, qty=qty, kind="repack", reason=reason,
+    )
+    session.add(HuRelation(kind="repack", from_hu_id=from_hu.id, to_hu_id=to_hu.id,
+                           identity_id=new_identity, qty=qty, actor=actor,
+                           command_ref=command_ref, reason=reason))
+    session.flush()
+    return new_identity
+
+
+def split(
+    session: Session, *, hu: HandlingUnit, identity_id: int, qty: Decimal,
+    new_hu: HandlingUnit, command_ref: str, actor: str = "system",
+) -> int:
+    """Move part of an HU's content into a new HU (same location)."""
+    new_identity = _identity_transition(
+        session, command_ref=f"{command_ref}:split", actor=actor,
+        location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=new_hu.id,
+        qty=qty, kind="split",
+    )
+    new_hu.location_id = hu.location_id
+    session.add(HuRelation(kind="split", from_hu_id=hu.id, to_hu_id=new_hu.id,
+                           identity_id=new_identity, qty=qty, actor=actor,
+                           command_ref=command_ref))
+    session.flush()
+    return new_identity
+
+
+def merge_hus(
+    session: Session, *, sources: list[HandlingUnit], target: HandlingUnit,
+    command_ref: str, actor: str = "system",
+) -> list[int]:
+    """Move every identity of the sources into the target HU."""
+    if target.location_id is None:
+        raise ValidationError(f"target HU {target.code} has no location")
+    new_ids: list[int] = []
+    index = 0
+    for source in sources:
+        for item in contents(session, source):
+            index += 1
+            new_ids.append(
+                _identity_transition(
+                    session, command_ref=f"{command_ref}:merge:{index}", actor=actor,
+                    location_id=source.location_id, from_identity_id=item["identity_id"],
+                    to_hu_id=target.id, qty=Decimal(item["qty"]), kind="merge",
+                )
+            )
+        session.add(HuRelation(kind="merge", from_hu_id=source.id, to_hu_id=target.id,
+                               actor=actor, command_ref=command_ref))
+    session.flush()
+    return new_ids
+
+
+# ------------------------------------------------------------ reconciliation
+def reconcile_hus(session: Session, *, warehouse_id: int | None = None) -> list[dict]:
+    """Two consistency rules from wms-domain-model §4.1b (F07)."""
+    problems: list[dict] = []
+
+    # ① ledger.hu_id must equal the identity's hu_id.
+    for row in session.execute(
+        select(StockLedger.id, StockLedger.hu_id, InventoryIdentity.hu_id)
+        .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
+        .where(StockLedger.hu_id.is_distinct_from(InventoryIdentity.hu_id))
+    ).all():
+        problems.append(
+            {"rule": "ledger_identity_hu_mismatch", "ledger_id": row[0],
+             "ledger_hu": row[1], "identity_hu": row[2]}
+        )
+
+    # ② HU location must equal the location of its non-zero balances.
+    stmt = (
+        select(HandlingUnit.id, HandlingUnit.code, HandlingUnit.location_id,
+               StockBalance.location_id)
+        .join(InventoryIdentity, InventoryIdentity.hu_id == HandlingUnit.id)
+        .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
+        .where(StockBalance.on_hand != 0)
+        .where(HandlingUnit.location_id.is_distinct_from(StockBalance.location_id))
+    )
+    if warehouse_id is not None:
+        stmt = stmt.where(HandlingUnit.warehouse_id == warehouse_id)
+    for hu_id, code, hu_loc, balance_loc in session.execute(stmt).all():
+        problems.append(
+            {"rule": "hu_location_mismatch", "hu_id": hu_id, "hu_code": code,
+             "hu_location_id": hu_loc, "balance_location_id": balance_loc}
+        )
+    return problems
+
+
+def history(session: Session, hu: HandlingUnit) -> list[dict]:
+    """Append-only HU relation history for one HU."""
+    rows = session.execute(
+        select(HuRelation)
+        .where((HuRelation.from_hu_id == hu.id) | (HuRelation.to_hu_id == hu.id))
+        .order_by(HuRelation.id)
+    ).scalars()
+    return [
+        {
+            "kind": r.kind, "from_hu_id": r.from_hu_id, "to_hu_id": r.to_hu_id,
+            "identity_id": r.identity_id, "qty": None if r.qty is None else str(r.qty),
+            "command_ref": r.command_ref, "actor": r.actor, "at": r.at,
+        }
+        for r in rows
+    ]

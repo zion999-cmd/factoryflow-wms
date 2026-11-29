@@ -27,8 +27,26 @@
 
 - [x] 保留版权声明（`Derived from Q7 Simple WMS (MIT, commit d0b1cbe)`，见 `posting.py` docstring）
 - [x] `docs/research/q7-reuse-manifest.md` 记录逐模块分类（P0003 交付）
-- [ ] **待办（P0004.1）**：仓库根增加 `THIRD_PARTY_NOTICES.md`，集中列 MIT 文本与来源 commit
+- [x] 仓库根 `THIRD_PARTY_NOTICES.md` 已建立（P0004.1 交付）
 - [ ] **待办（P0004.1）**：FactoryFlow 自身许可证仍未决定（D 决策待批），在此之前不添加产品 LICENSE
+
+## 1.5 P0004.1 新增实现（2026-11-30）
+
+| 本仓库模块 | 来源 | 类别 | 许可证 |
+|-----------|------|------|--------|
+| `backend/src/factoryflow/services/masterdata_service.py` | Q7 `models/structure.py`（结构词汇、`Zone.kind`、`Location.access/mixing/capacity`） | **ADAPTED_CODE** | MIT |
+| `backend/src/factoryflow/services/hu_service.py` | Q7 `services/containers.py`（`CAN_HOLD`、`nest` 环检测、family move、`contents` 由流水推导、`sscc_check_digit`） | **ADAPTED_CODE** | MIT |
+| `backend/src/factoryflow/services/reservation_service.py` | Q7 `services/reservations.py`（重建语义、FEFO→FIFO 排序、`with_for_update`） | **ADAPTED_CODE**（**否决** clamp 与全量清零） | MIT |
+| `backend/src/factoryflow/services/inventory_service.py` | Q7 `stock.py` + InvenTree `unallocated_quantity` 计算属性思路 | **EQUIVALENT_DESIGN** | MIT / MIT |
+| `backend/src/factoryflow/domain/masterdata.py` | Q7 `structure.py` / `product.py` 字段语义 | **ADAPTED_CODE** | MIT |
+| `backend/src/factoryflow/domain/hu.py` | Q7 `documents.py:Container` | **ADAPTED_CODE** | MIT |
+| `backend/src/factoryflow/domain/reservation.py` | 无直接来源（R00.2 F05 两层模型自研） | **EQUIVALENT_DESIGN** | — |
+| `backend/src/factoryflow/capabilities/*` | 无来源（P0004.1 §六 自研） | **EQUIVALENT_DESIGN** | — |
+| `backend/alembic/versions/0005_*.py` | 无来源 | **EQUIVALENT_DESIGN** | — |
+| `tools/wms-ops/*.py` | 无来源 | **EQUIVALENT_DESIGN** | — |
+
+所有 ADAPTED_CODE 文件均在模块 docstring 中写明 `Derived from Q7 Simple WMS
+(MIT, commit d0b1cbe)`。集中声明见根目录 `THIRD_PARTY_NOTICES.md`。
 
 ## 2. 仅实现等价设计（EQUIVALENT_DESIGN）
 

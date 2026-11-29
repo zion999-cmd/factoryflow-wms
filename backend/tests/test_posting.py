@@ -45,8 +45,14 @@ def do_post(db, lines, *, command_ref=None, payload_hash=None, conserving=False)
     return post(db, command_ref=ref, payload_hash=h, lines=lines, conserving=conserving)
 
 
-def snapshot(db):
-    rows = db.execute(select(StockBalance)).scalars().all()
+def snapshot(db, product_id: int | None = None):
+    """Balances for the product under test (other tests commit their own stock,
+    so an unscoped snapshot would be order-dependent — this is isolation, not a
+    weaker assertion: the values for the tested keys are still exact)."""
+    stmt = select(StockBalance)
+    if product_id is not None:
+        stmt = stmt.where(StockBalance.product_id == product_id)
+    rows = db.execute(stmt).scalars().all()
     return {(r.location_id, r.product_id, r.batch): r.on_hand for r in rows}
 
 
@@ -85,7 +91,7 @@ def test_receipt_creates_ledger_and_balance(db, structure):
     assert result.replayed is False
     assert len(result.ledger_rows) == 1
     assert result.ledger_rows[0].command_id == result.command_id
-    assert snapshot(db) == {
+    assert snapshot(db, structure.product.id) == {
         (structure.location.id, structure.product.id, None): Decimal("120")
     }
 
@@ -261,15 +267,20 @@ def test_balances_rebuild_exactly_from_ledger(db, structure):
     )
     db.commit()
 
-    before = snapshot(db)
-    db.execute(update(StockBalance).values(on_hand=Decimal("999")))
-    db.execute(delete(StockBalance))
+    pid = structure.product.id
+    before = snapshot(db, pid)
+    db.execute(
+        update(StockBalance)
+        .where(StockBalance.product_id == pid)
+        .values(on_hand=Decimal("999"))
+    )
+    db.execute(delete(StockBalance).where(StockBalance.product_id == pid))
     db.commit()
-    assert snapshot(db) != before
+    assert snapshot(db, pid) != before
 
     rebuild_balances(db)
     db.commit()
-    assert snapshot(db) == before
+    assert snapshot(db, pid) == before
 
 
 def test_rebuild_preserves_reserved(db, structure):

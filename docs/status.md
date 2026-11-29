@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004-R00.2 最终一致性修正完成（F05 预占两层模型、F06 重建双模式、F07 HU 引用一致性、F08 可用量公式、F09 全文档清扫），等待复审
+- 当前阶段：P0004.1 领域基础实施完成（D0007–D0009 落地、HU/预占/冻结/重建、AI-Ready 契约），等待复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -31,7 +31,7 @@
 | P0004-R00 | Mature WMS Reuse & Gap Review | REVIEWED | PASS | 见 `docs/handoffs/P0004-R00.md`；审查通过，复用路线认可 |
 | P0004-R00.1 | R00 收口（F01–F04） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.1 章节 |
 | P0004-R00.2 | 最终一致性修正（F05–F09） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.2 章节；`make docs-check` **C1–C22** 通过；`make test` 237 + `make contract` 83 |
-| P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 | PROPOSED | NOT_APPLICABLE | 未授权（待 P0004 / R00 审核通过） |
+| P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 / AI-Ready 契约 | DONE | PARTIAL（见 Handoff §三） | 见 `docs/handoffs/P0004.1.md`；`make test` 251 passed；`STANDARD` 实现覆盖 15/75 |
 | P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -39,9 +39,9 @@
 
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
-| 自动化测试 | backend **237** passed、contract **83** passed | 仅证明**工程基座**与**RCS 协议 Mock**可靠 |
-| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **0/75**、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **0.0%** |
-| 可重放业务场景 | **0 / 19**（S-01~S-19 均未实现） | 无端到端业务闭环 |
+| 自动化测试 | backend **251** passed、contract **83** passed | 证明工程基座、领域基础与 RCS 协议 Mock 可靠；**不含任何业务单据** |
+| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **15/75**（+13 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **20.0%**（P0004.1 前为 0.0%） |
+| 可重放业务场景 | **0 / 19**（S-01~S-19 均未实现）；另有领域基础场景 14/14 通过 | 业务闭环仍未交付 |
 
 > **不得**用测试通过数量推导业务完成百分比；业务完成度以
 > `docs/domain/wms-capability-coverage.md` §0.4 为准（P0004 §6.2）。
@@ -85,6 +85,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 依据：Q7 `d0b1cbe`（MIT）、InvenTree `4ec5758`（MIT）。
 详见 `docs/research/wms-reuse-gap-matrix.md`、`docs/research/wms-reuse-decisions.md`。
+
+## 领域基础（P0004.1 已落地）
+
+- `InventoryIdentity`（7 属性身份，守恒转换过账）、货主/批次/序列号/UOM 换算/包装规格
+- HU：嵌套+环检测、装载/卸载/拆分/合并/换装、整托 family 移动、内容由流水推导、`hu_relation`
+- 预占两层模型（`ReservationGroup`/`ReservationAllocation`）+ 幂等释放 + generation 重分配
+- `StockHold` 冻结；`rebuild_reserved()` dry-run/apply 双模式 + 运行记录
+- 可用量 F08 规则（门槛先行、负值抛错、禁止 clamp）
+- AI-Ready 契约：6 项能力契约 + 校验器 + 确定性客户端 + 帮助文档 + manifest
+
+未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
 ## 待决策事项
 

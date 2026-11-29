@@ -1,0 +1,237 @@
+"""Master data: site/zone/location structure, owner, uom, lot, serial, packaging.
+
+Derived from Q7 Simple WMS (MIT, commit d0b1cbe) `api/wms/models/structure.py`
+and `api/wms/models/product.py`, adapted to the FactoryFlow identity model
+(D0007) and the R05 stack/nesting separation.
+
+Reuse classification is recorded in `docs/research/wms-reuse-provenance.md`.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from factoryflow.db import Base
+
+#: Zone kinds from the vendor-neutral vocabulary (Q7 `Zone.kind` superset).
+ZONE_KINDS = (
+    "bulk",
+    "pickface",
+    "packing",
+    "staging",
+    "in_transit",
+    "overflow",
+    "line_side",
+    "returns",
+)
+
+#: Kinds that may never be promised to an order (Q7 `HELD_ZONE_KINDS`).
+NON_PROMISABLE_ZONE_KINDS = frozenset(
+    {"packing", "staging", "in_transit", "line_side", "returns"}
+)
+
+LOCATION_TYPES = (
+    "shelf",
+    "rack",
+    "floor",
+    "dock",
+    "staging",
+    "line_side",
+    "in_transit",
+    "quarantine",
+    "scrap",
+)
+
+QUALITY_STATUSES = ("AVAILABLE", "QUARANTINE", "BLOCKED", "SCRAPPED")
+
+
+class Site(Base):
+    __tablename__ = "site"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Zone(Base):
+    """A storage area. ``kind`` drives the ``promisable`` default (ADJ-7/F03)."""
+
+    __tablename__ = "zone"
+    __table_args__ = (UniqueConstraint("warehouse_id", "code", name="uq_zone_warehouse_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(32), default="bulk")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Explicit override of the kind-derived default. NULL = use the default.
+    promisable_override: Mapped[bool | None] = mapped_column(Boolean)
+    override_reason: Mapped[str | None] = mapped_column(String(200))
+    override_approved_by: Mapped[str | None] = mapped_column(String(64))
+
+    @property
+    def default_promisable(self) -> bool:
+        return self.kind not in NON_PROMISABLE_ZONE_KINDS
+
+    @property
+    def promisable(self) -> bool:
+        if self.promisable_override is not None:
+            return self.promisable_override
+        return self.default_promisable
+
+    def assert_override_allowed(self, value: bool) -> None:
+        """`in_transit` can never be promised (would double-commit in-flight stock)."""
+        if value and self.kind == "in_transit":
+            raise ValueError("in_transit zone must never be promisable")
+
+
+class LocationType(Base):
+    """Location type with its default allocatability and capacity template."""
+
+    __tablename__ = "location_type"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    #: Mirrors the historical `Location.kind` vocabulary.
+    kind: Mapped[str] = mapped_column(String(32), default="shelf")
+    allocatable: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Owner(Base):
+    __tablename__ = "owner"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Uom(Base):
+    __tablename__ = "uom"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(16), unique=True)
+    name: Mapped[str] = mapped_column(String(64))
+    decimals_allowed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class UomConversion(Base):
+    """`1 from_uom = factor to_uom`. Must be exact; approximate chains are refused."""
+
+    __tablename__ = "uom_conversion"
+    __table_args__ = (
+        UniqueConstraint("from_uom", "to_uom", name="uq_uom_conversion_pair"),
+        CheckConstraint("factor > 0", name="ck_uom_conversion_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_uom: Mapped[str] = mapped_column(String(16), index=True)
+    to_uom: Mapped[str] = mapped_column(String(16), index=True)
+    factor: Mapped[Decimal] = mapped_column(Numeric(20, 6))
+    #: False = the pair is not an exact integer/terminating conversion
+    exact: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PackagingSpec(Base):
+    """How many base units one logistic unit carries (Q7 ProductBarcode.qty_per)."""
+
+    __tablename__ = "packaging_spec"
+    __table_args__ = (UniqueConstraint("product_id", "code", name="uq_packaging_product_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    qty_per: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+
+
+class Lot(Base):
+    """Batch master (Q7 `Batch`): expiry/manufactured/supplier lot + hold status."""
+
+    __tablename__ = "lot"
+    __table_args__ = (UniqueConstraint("product_id", "code", name="uq_lot_product_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    code: Mapped[str] = mapped_column(String(64))
+    expiry_date: Mapped[date | None] = mapped_column(Date, index=True)
+    manufactured_on: Mapped[date | None] = mapped_column(Date)
+    supplier_lot: Mapped[str | None] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    #: Batch-level block; quality *per identity* is authoritative (D0007/ADJ-2).
+    batch_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Serial(Base):
+    """Serial number master (InvenTree `StockItem.serial` + conditional uniqueness)."""
+
+    __tablename__ = "serial"
+    __table_args__ = (
+        UniqueConstraint("product_id", "serial_no", name="uq_serial_product_no"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    serial_no: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StorageStack(Base):
+    """Physical stacking of HUs in one location (R05) — unrelated to HU nesting."""
+
+    __tablename__ = "storage_stack"
+    __table_args__ = (
+        UniqueConstraint("location_id", "code", name="uq_stack_location_code"),
+        CheckConstraint("max_layers >= 1", name="ck_stack_layers"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    max_layers: Mapped[int] = mapped_column(Integer, default=2)
+    max_total_weight: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class StackPosition(Base):
+    __tablename__ = "stack_position"
+    __table_args__ = (
+        UniqueConstraint("stack_id", "layer_no", "position_no", name="uq_stack_position"),
+        CheckConstraint("layer_no >= 1", name="ck_stack_position_layer"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    stack_id: Mapped[int] = mapped_column(ForeignKey("storage_stack.id"), index=True)
+    layer_no: Mapped[int] = mapped_column(Integer)
+    position_no: Mapped[int] = mapped_column(Integer, default=1)
+    weight_limit: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    occupied_by_hu_id: Mapped[int | None] = mapped_column(
+        ForeignKey("handling_unit.id"), index=True
+    )
+    #: DIRECT / BLOCKED_BY_ABOVE / BLOCKED_BY_FRONT / SHUTTLE_REQUIRED
+    accessibility: Mapped[str] = mapped_column(String(24), default="DIRECT")

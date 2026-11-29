@@ -85,6 +85,55 @@
 - 当前状态：ACTIVE
 - 后续复审条件：引入跨系统分布式事务或外部事件去重需求时复审。
 
+### D0007 — 库存身份显式化为 `InventoryIdentity`
+
+- 决策编号与日期：D0007，2026-11-30
+- 决策事项：库存唯一性维度。
+- 备选方案：(a) 维持 `(location, product, batch)`；(b) 显式 7 属性身份 + 余额键分离。
+- **最终决定**：(b)。身份键 = `(owner_id, product_id, uom, lot_id, serial_id,
+  quality_status, hu_id)`，全部不可变；余额键 = `(location_id, identity_id)`；
+  质量状态 / HU 归属 / 拆分 / 合并 / 换装 一律走「同库位守恒流水对 + 溯源记录」。
+- 决策依据：Q7 的 4 属性复合键验证「键即身份」可行；InvenTree 的 `StockItem` 验证
+  「状态必须参与身份区分」；两者均未覆盖 owner/quality/HU/serial，故取并集。
+  明确否决 Q7 把质量状态放在 `Batch` 上（无法表达同批次部分待检）。
+- 影响范围：`inventory_identity` 新表；`stock_balance` 改按 `(location, identity)` 唯一；
+  `stock_ledger` 增加 `identity_id/hu_id/owner_id`；迁移 0005（M1–M4）。
+  遗留唯一键 `uq_stock_balance_key` 必须同时降级为普通索引，否则多身份无法共存。
+- 当前状态：**ACTIVE**
+- 批准依据：项目负责人授权执行 P0004.1（该提案 §二 明确要求先批准 D0007–D0009
+  方可执行依赖它们的结构变更）。**若审核否定，需回退迁移 0005 与本节状态。**
+- 后续复审条件：P0004.1 迁移在真实数据上通过影子比对后再复审一次。
+
+### D0008 — HU 原生建模；内容由流水推导；Carrier 与堆叠独立
+
+- 决策编号与日期：D0008，2026-11-30
+- 决策事项：容器、器具与物理摆放如何建模。
+- 备选方案：(a) 用自由字段模拟；(b) 原生 HU + 嵌套 + `hu_relation` 历史，
+  内容由 `stock_ledger.hu_id` 聚合推导；`Carrier` 与 `StorageStack` 独立。
+- **最终决定**：(b)。**不建 `HUContent` 权威表**；物化视图仅可作缓存。
+  明确否决「用 HU 嵌套表达托盘叠托盘」。
+- 决策依据：Q7 `services/containers.py` 已验证嵌套 + 环检测 + family 守恒搬运 +
+  「内容由流水推导」；物理堆叠在四个候选中均不存在（GAP，需自研）。
+- 影响范围：`handling_unit` / `hu_relation` / `carrier` / `storage_stack` / `stack_position`。
+- 当前状态：**ACTIVE**
+- 批准依据：同 D0007。
+- 后续复审条件：P0004.1 实测流水聚合性能不达标时，评估物化视图策略。
+
+### D0009 — 派生量落库边界
+
+- 决策编号与日期：D0009，2026-11-30
+- 决策事项：余额表存哪些派生量。
+- 备选方案：(a) 全部落库；(b) 只落 `on_hand`；(c) 折中。
+- **最终决定**：(c)。`on_hand` 物化；`reserved` / `held` 落库但可从
+  开放预占/冻结记录重建；`protected_free` 与 `allocatable` **不落库**。
+  计算式：门槛先行（质量、区域）→ `raw_available = on_hand - reserved - held - protected_free`
+  → 负值抛 `DataIntegrityError`（**禁止 `max(0, …)`**）→ `allocatable = raw_available`。
+- 决策依据：InvenTree 的可用量是计算属性而非列；Q7 的 `reserved` 可从开放行重建。
+- 影响范围：`stock_balance` 增加 `held`；`reserved/held` 的重建服务；查询路径。
+- 当前状态：**ACTIVE**
+- 批准依据：同 D0007。
+- 后续复审条件：查询性能不达标时可加物化视图，但不得成为业务写入目标。
+
 ## 待决策（不得由执行 Agent 擅自确定）
 
 - FactoryFlow 自身开源许可证与商业化策略。

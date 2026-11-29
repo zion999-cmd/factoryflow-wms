@@ -37,15 +37,27 @@
 统计脚本：按本文件全部 `| CAP-` 行解析 `Scope` 列与行内首个状态词，逐行累加。
 **同一能力只登记一次**（避免早期版本 `rebuild_balances`、`并发扣减`、`审计追加只读` 被重复计数）。
 
+**P0004.1 交付后（脚本重算，2026-11-30）**：
+
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | 0 | 4 | 71 | 100% | **0.0%** |
+| `STANDARD` | 75 | **15** | **13** | 47 | 100% | **20.0%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
-| **合计** | **94** | **13** | **6** | **75** | 100% | 13.8% |
+| **合计** | **94** | **28** | **15** | **51** | 100% | 29.8% |
 
-**场景验收**：已通过 **0 / 19**（S-01~S-19）。其中 S-13 是"已实现基座的展示"，不计入业务场景。
+> **P0004.1 之前**：`STANDARD` 实现覆盖为 **0.0%**（0/75）。
+> **P0004.1 之后**：**20.0%**（15/75），另有 13 项 PARTIAL。
+> 增量来自：主数据服务、`InventoryIdentity`、HU 全套操作、预占两层模型 + 重建、
+> 冻结、可用量计算、质量/HU 转换过账。**仍未实现**：入库/上架/出库/盘点/逆向单据与任务、
+> 在途保护（`TaskTransit`）、堆叠服务、容量校验。
+
+**场景验收**：业务场景 S-01~S-19 仍为 **0 / 19**（业务单据未实现）。
+P0004.1 另有**领域基础场景** `test_domain_foundation.py` 14 项全部通过（S1–S11，
+覆盖 owner/quality 隔离、跨库位分配、generation 重分配、重放释放、并发不超发、
+HU 五种操作守恒、内容对账、重建授权、契约校验），它们验证的是**领域基础**，
+不等于任何标准业务场景已交付。
 
 > **关键结论**：`STANDARD` 实现覆盖率 = **0.0%**。13 项 IMPLEMENTED 中
 > 12 项属 `BASELINE`、1 项属 `ADAPTER`（RCS 协议 Mock）。
@@ -102,52 +114,52 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | PARTIAL | NOT_TESTED |
-| CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | DESIGNED | NOT_TESTED |
-| CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | DESIGNED | NOT_TESTED |
-| CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | DESIGNED | NOT_TESTED |
-| CAP-MD-005 | STANDARD | 主数据 | 批次 Lot（有效期/质量属性） | S-03 | 无 | DESIGNED | NOT_TESTED |
-| CAP-MD-006 | STANDARD | 主数据 | 序列号管控（唯一、单件） | — | 无 | DESIGNED | NOT_TESTED |
-| CAP-MD-007 | STANDARD | 主数据 | 包装规格（1 单元 = N 基本单位） | S-01 | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-MD-005 | STANDARD | 主数据 | 批次 Lot（有效期/质量属性） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-MD-006 | STANDARD | 主数据 | 序列号管控（唯一、单件） | — | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-007 | STANDARD | 主数据 | 包装规格（1 单元 = N 基本单位） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 
 ## 3. STANDARD — 仓储资源与堆叠（7 项）
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | DESIGNED | NOT_TESTED |
-| CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | DESIGNED | NOT_TESTED |
+| CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | **PARTIAL** | **PARTIAL** |
 | CAP-RES-003 | STANDARD | 资源 | 站点/工作站与库位解耦 | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | DESIGNED | NOT_TESTED |
+| CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | **PARTIAL** | **PARTIAL** |
 
 ## 4. STANDARD — HU 管理（6 项）
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | S-01 | 数量不变，归属改变 | DESIGNED | NOT_TESTED |
-| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | DESIGNED | NOT_TESTED |
-| CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | DESIGNED | NOT_TESTED |
-| CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | DESIGNED | NOT_TESTED |
+| CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | S-01 | 数量不变，归属改变 | **IMPLEMENTED** | **PASS** |
+| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-005 | STANDARD | HU | 非标准载具（IBC/桶） | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-HU-006 | STANDARD | HU | HU 位置与内容位置一致性对账 | S-16 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-HU-006 | STANDARD | HU | HU 位置与内容位置一致性对账 | S-16 | 冻结 | **IMPLEMENTED** | **PASS** |
 
 ## 5. STANDARD — 库存语义（13 项）
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
 | CAP-INV-001 | STANDARD | 库存 | 现存与流水（**业务单据来源**） | S-01 | 过账写入 | PARTIAL | PARTIAL |
-| CAP-INV-003 | STANDARD | 库存 | **InventoryIdentity**（7 属性身份键） | S-03 | 键定义 | DESIGNED | NOT_TESTED |
+| CAP-INV-003 | STANDARD | 库存 | **InventoryIdentity**（7 属性身份键） | S-03 | 键定义 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-004 | STANDARD | 库存 | 补偿过账（不删流水） | S-09 | 负向过账 | PARTIAL | PARTIAL |
-| CAP-INV-006 | STANDARD | 库存 | 冻结 StockHold（独立事实） | S-07 | held+ | DESIGNED | NOT_TESTED |
-| CAP-INV-007 | STANDARD | 库存 | **allocatable 计算式**（质量前置门槛） | S-07 | 派生 | DESIGNED | NOT_TESTED |
-| CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | DESIGNED | NOT_TESTED |
-| CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
-| CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
+| CAP-INV-006 | STANDARD | 库存 | 冻结 StockHold（独立事实） | S-07 | held+ | **IMPLEMENTED** | **PASS** |
+| CAP-INV-007 | STANDARD | 库存 | **allocatable 计算式**（质量前置门槛） | S-07 | 派生 | **IMPLEMENTED** | **PASS** |
+| CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | **PARTIAL** | **PARTIAL** |
+| CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
+| CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + `quantity_source` 区分 + 保护量（ADJ-4） | S-16 | 派生 protected_free | DESIGNED | NOT_TESTED |
 | CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | DESIGNED | NOT_TESTED |
-| CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | DESIGNED | NOT_TESTED |
+| CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | **IMPLEMENTED** | **PASS** |
 
 > **去重说明**：`rebuild_balances()`（余额重建）与"并发扣减不超卖"的**原语**已在
 > BASELINE 中作为 `CAP-ENG-003` / `CAP-ENG-011` 登记，**不在本域重复计数**。

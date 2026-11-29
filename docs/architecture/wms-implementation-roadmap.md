@@ -17,6 +17,22 @@
 | 测试 | 237 backend + 83 contract（均为工程/协议层） |
 | 业务能力 | 7/43 IMPLEMENTED（见 `wms-capability-coverage.md`） |
 
+## 0.5 P0004.1 交付状态（2026-11-30）
+
+| 项 | 状态 |
+|----|------|
+| M1 结构扩展 | ✅ 迁移 `0005`（19 张新表 + 列扩展） |
+| M2 回填 | ✅ 默认货主 / identity / `identity_id` 回填；**演练在含历史数据的隔离库验证** |
+| M3 影子校验 | ✅ `tools/wms-ops/shadow_compare.py`（drill 库差异 = 0） |
+| M4 写路径切换 | ✅ 过账服务按 `(location, identity)` 写入 |
+| M5 收敛（删旧列/旧键） | ⛔ **未执行**；但遗留唯一键 `uq_stock_balance_key` 已在 0005 降级为普通索引（见下） |
+| 迁移演练证据 | `factoryflow_mig_drill` 库：0004→0005，守恒差异 0，触发器恢复 |
+
+**关于遗留唯一键的例外说明**：`(location_id, product_id, batch)` 唯一约束与 D0007
+**不可共存**——同一库位同一批次的两种身份（不同货主 / 可用 vs 待检）会被它拒绝。
+因此本次迁移把它降级为普通索引 `ix_stock_balance_legacy`，这是 M5 中唯一必须提前执行的部分。
+其余 M5 内容（删除 `stock_ledger/stock_balance` 的冗余列）仍待影子比对稳定期后单独执行。
+
 ## 1. 阶段划分与进入条件
 
 | 阶段 | 核心交付 | 进入条件 | 出口（验收关口） |

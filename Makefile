@@ -10,7 +10,7 @@ PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate test contract docs-check check lint ci clean
+.PHONY: help venv install migrate test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
@@ -19,6 +19,8 @@ help:
 	@echo "make test      运行测试（需 FFWMS_TEST_DATABASE_URL）"
 	@echo "make contract  RCS mock 合同测试（RC-01~RC-12，无需数据库）"
 	@echo "make docs-check 领域设计文档跨文档一致性检查（无需依赖）"
+	@echo "make capabilities 校验 AI-Ready 能力契约与帮助文档，导出 manifest"
+	@echo "make invariants  校验库存不变量（只读）"
 	@echo "make check     迁移校验 + 测试（CI 使用同一套命令）"
 	@echo "make ci        lint + contract + check"
 	@echo "make clean     清理 Python 生成物与本地虚拟环境"
@@ -45,13 +47,25 @@ contract:
 docs-check:
 	$(PYTHON) tools/docs-check/xdoc_consistency.py
 
+capabilities:
+	$(PYTHON) tools/wms-ops/validate_capabilities.py
+
+invariants:
+	cd backend && ../$(PYTHON) ../tools/wms-ops/verify_invariants.py
+
+reconcile:
+	cd backend && ../$(PYTHON) ../tools/wms-ops/reconcile.py
+
+shadow-check:
+	cd backend && ../$(PYTHON) ../tools/wms-ops/shadow_compare.py
+
 lint:
 	$(PYTHON) -m compileall -q backend/src backend/tests
 	tools/rcs-mock/.venv/bin/python -m compileall -q tools/rcs-mock/rcs_mock tests/contract
 
 check: test
 
-ci: lint contract check
+ci: lint docs-check capabilities contract check
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +
