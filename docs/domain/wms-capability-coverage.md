@@ -52,6 +52,20 @@
 > 因此"标准 WMS 业务能力完成度"当前为 **0 / 75**。
 > 这与 backend 237 + contract 83 的测试通过数**没有任何推导关系**。
 
+### 0.4b 复用决策（P0004-R00 补充，不改变上表状态）
+
+逐能力的成熟实现复用结论见 `docs/research/wms-reuse-gap-matrix.md`，
+汇总见 `docs/research/wms-reuse-decisions.md`。
+
+**重要**：复用决策决定"如何实现"，**不改变**本矩阵的"是否已实现"。
+即 `ADAPT` 的能力仍然是 `DESIGNED`（代码未落地）；`BUILD` 也不等于已实现。
+
+| 决策 | 影响 |
+|------|------|
+| `DIRECT_REUSE` / `ADAPT` | 减少从零开发量，但**仍需编写代码与测试** |
+| `DESIGN_REUSE` | 复用语义与验收场景，实现自研 |
+| `BUILD` | 无成熟参考（堆叠/可达性、UOM 换算等），风险最高 |
+
 ### 0.5 为什么数字从 74 变成 94（口径变更记录）
 
 | 版本 | 数字 | 原因 |
@@ -112,7 +126,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架 | S-01 | 数量不变，归属改变 | DESIGNED | NOT_TESTED |
+| CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | S-01 | 数量不变，归属改变 | DESIGNED | NOT_TESTED |
 | CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | DESIGNED | NOT_TESTED |
 | CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | DESIGNED | NOT_TESTED |
 | CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | DESIGNED | NOT_TESTED |
@@ -131,8 +145,8 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | DESIGNED | NOT_TESTED |
 | CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
 | CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
-| CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + 保护量 | S-16 | 派生 protected | DESIGNED | NOT_TESTED |
-| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch） | S-16 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + `quantity_source` 区分 + 保护量（ADJ-4） | S-16 | 派生 protected_free | DESIGNED | NOT_TESTED |
+| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | DESIGNED | NOT_TESTED |
 | CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | DESIGNED | NOT_TESTED |
 
 > **去重说明**：`rebuild_balances()`（余额重建）与"并发扣减不超卖"的**原语**已在
@@ -181,7 +195,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-OUT-007 | STANDARD | 出库 | 重复分配/扫描幂等 | S-06b, S-06c | 不重复 | DESIGNED | NOT_TESTED |
 | CAP-OUT-008 | STANDARD | 出库 | 取消释放预占 | S-05, S-18 | 回源补偿 | DESIGNED | NOT_TESTED |
 | CAP-OUT-009 | STANDARD | 出库 | **StagingBinding**（暂存归属 + 不可再分配） | S-05, S-06g | 绑定 | DESIGNED | NOT_TESTED |
-| CAP-OUT-010 | STANDARD | 出库 | 暂存区不可分配（`allocatable=false`） | S-06g | 分配过滤 | DESIGNED | NOT_TESTED |
+| CAP-OUT-010 | STANDARD | 出库 | 暂存区不可分配（`Zone.promisable=false`，ADJ-7） | S-06g | 分配过滤 | DESIGNED | NOT_TESTED |
 | CAP-OUT-011 | STANDARD | 出库 | 部分发运收口（再发/回源/报废） | S-18 | 按路径 | DESIGNED | NOT_TESTED |
 
 ## 10. STANDARD — 盘点（7 项）

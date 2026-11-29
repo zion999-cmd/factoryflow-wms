@@ -281,7 +281,8 @@
 
 | 事件 | 任务状态 | TaskTransit | 余额 | `protected_in_transit` | 过账 |
 |------|----------|-------------|------|------------------------|------|
-| 开始位移 | `in_progress` | `PENDING` | 不变（仍在源库位） | +q @源 | 无 |
+| 开始位移（`quantity_source=FREE`） | `in_progress` | `PENDING` | 不变（仍在源库位） | +q @源 | 无 |
+| 开始位移（`quantity_source=RESERVED`，履约搬运） | `in_progress` | `PENDING` | 不变 | **+0**（只转移预占） | 无 |
 | 到达确认 | `confirmed → posted` | `CONFIRMED_ARRIVAL` | 源 −q / 目标 +q | −q | 守恒移库 |
 | 执行中断 | `paused`/`exception` | 保持 `PENDING` | **不变** | **保持**（防重复分配） | 无 |
 | 重复确认 | 幂等 | 唯一约束阻止重复 | 不变 | — | 同 `command_ref` 幂等 |
@@ -289,6 +290,10 @@
 | 回源（已确认后） | `exception`→人工 | `RETURNED` | 补偿移库 `dst→src` | −q | 补偿过账 |
 | 超时 | `paused` + 对账 | 保持 `PENDING` | 不变 | 保持 | **无**（绝不判定到达/丢失） |
 | 判定丢失 | 人工核实 | `LOST` | 差异流程 + `StockHold` | −q | 差异过账 |
+
+**跨仓库调拨例外（ADJ-4 修正 1）**：跨 warehouse / 跨站点调拨**不使用** `TaskTransit` 保护，
+而是过账进入真实的 `in_transit` 位置桶（`Zone.kind=in_transit`，`promisable=false`）。
+源库位余额在发运腿过账后即为 0，因此**不得**再施加 `protected_free`（否则在途双计，INV-A7）。
 
 **硬性规则**：
 
@@ -393,6 +398,9 @@
 | INV-12 | 每个余额行 `reserved + held + protected_in_transit <= on_hand` | 服务校验 + 对账 |
 | INV-13 | `quality_status != AVAILABLE` 的行：`reserved = 0` 且不在分配候选集 | 分配前过滤 + 对账 |
 | INV-14 | 在途（`TaskTransit.PENDING`）期间余额仍在源库位 | 过账时点规则 |
+| INV-15 | `TaskTransit.quantity_source=RESERVED` 时 `protected_free` 不增加 | 任务服务校验 |
+| INV-16 | 在途桶余额与 `protected_free` 不得对同一数量同时存在 | 对账（INV-A7） |
+| INV-17 | `zone.kind ∈ {packing, staging, in_transit, line_side, returns}` 的行不进入分配候选 | 分配前过滤（ADJ-7） |
 
 ## 11. 与其他文档的关系
 

@@ -64,6 +64,8 @@ StorageConstraint（混放规则、承重、叠层限制）、
 - **物理堆叠 ≠ HU 嵌套**：堆叠是「托叠托」的空间关系（`StorageStack`），
   嵌套是「箱⊂托」的容器关系（`parent_hu_id`）。两者必须分开建模（R05）。
 - 取货可达性（`Accessibility`）非 `DIRECT` 时必须先重排，不得强行取货。
+- **区域可分配性**（ADJ-7）：`Zone.promisable` 由 `kind` 决定，非 promisable 区域的行不进入分配候选——
+  这是 Q7 的成熟做法（`promisable(zone_kind)`），比逐库位布尔更不易漏配。
 
 **库存影响时点**：无直接库存影响；容量/类型是过账的前置校验。
 
@@ -182,8 +184,10 @@ StockFreeze/Hold、StockStatusChange（质量状态转换）。
 - 冻结是独立的业务事实，必须可查询「为什么冻结、谁冻结、何时释放」。
 - 状态转换（可用→待检→不良→报废）是**身份转换过账**（`−q@old / +q@new`，同库位），
   必须记录原因码与审批人；不得 `UPDATE quality_status`。
-- **在途**：位移确认前余额留在源库位，用 `TaskTransit` + `protected_in_transit` 防止重复分配；
-  到达确认才过账；超时只进入对账，不判定到达/丢失（domain-model §6.4）。
+- **在途**（ADJ-4）：仓库内位移用 `TaskTransit` + `protected_free` 防止重复分配，到达确认才过账；
+  跨仓库/跨站点调拨改用真实 `in_transit` 位置桶（Q7 已验证）。两者**不得混用**；
+  `TaskTransit.quantity_source ∈ {RESERVED, FREE}` 必须声明，避免与 `reserved` 重复扣减。
+  超时只进入对账，不判定到达/丢失（domain-model §6.4）。
 - **堆叠取货**：`Accessibility != DIRECT` 时先生成 `RearrangeTask`，不得强行取货。
 
 **库存影响时点**：执行确认时过账（`move` / `replenish` / `freeze` / `status_change`）。
@@ -217,8 +221,9 @@ StockFreeze/Hold、StockStatusChange（质量状态转换）。
 
 - **分配与预占都不改变现存量**；只有拣货（守恒）与发运（减少总量）过账。
 - **发运只能从发运暂存区扣减**，禁止直接从存储库位扣减（避免"未拣货就发货"）。
-- **暂存库存必须绑定出库需求**（`StagingBinding`），暂存库位 `allocatable=false`，
-  因此不可能被再次自由分配。
+- **暂存库存必须绑定出库需求**（`StagingBinding`），且暂存区 `promisable=false`
+  （ADJ-7：`Zone.kind ∈ {packing, staging, in_transit, line_side, returns}`），
+  因此不可能被再次自由分配。Q7 用同一名单实现（`HELD_ZONE_KINDS`），已验证。
 - **不得重复扣减**：同一 `command_ref` 幂等；发货前校验 `ship_qty <= staged_qty`。
 - **不得出现负数可用量**：`allocatable` 以质量状态为前置门槛后计算（domain-model §5.2）。
 - **不得出现失去归属的暂存库存**：取消时先解绑再回源（守恒补偿），解绑与回源同事务。

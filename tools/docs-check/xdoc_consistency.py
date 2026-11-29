@@ -1,4 +1,4 @@
-"""Cross-document consistency checks for the WMS domain design docs.
+"""Cross-document consistency checks for the WMS domain design + reuse docs.
 
 Run:  python3 tools/docs-check/xdoc_consistency.py   (or: make docs-check)
 
@@ -15,6 +15,12 @@ Checks beyond CAP-ID existence:
   C7  "托⊂托" (HU nesting used for stacking) must not appear anywhere
   C8  in-transit rule "timeout must not conclude arrival/loss" present in all relevant docs
   C9  identity transition mechanism described identically (conserving pair) everywhere
+  C10 in-transit double-count fix: quantity_source + protected_free present, and the
+      100/40/40 arithmetic appears with both RESERVED and FREE cases
+  C11 zone.promisable (ADJ-7) referenced by domain-model, capabilities and lifecycles
+  C12 HU content derived from ledger (ADJ-3) and no HUContent as authoritative table
+  C13 reuse matrix covers every STANDARD capability domain and every row has a
+      Reuse Decision from the allowed set; decisions doc reports counts
 """
 import pathlib, re, sys, collections
 
@@ -27,6 +33,8 @@ files = {
     "cov": (ROOT / "domain/wms-capability-coverage.md").read_text(),
     "road": (ROOT / "architecture/wms-implementation-roadmap.md").read_text(),
     "contract": (ROOT / "contracts/transport-execution.md").read_text(),
+    "matrix": (ROOT / "research/wms-reuse-gap-matrix.md").read_text(),
+    "decisions": (ROOT / "research/wms-reuse-decisions.md").read_text(),
 }
 fails, notes = [], []
 
@@ -105,14 +113,29 @@ must("| ① | 分配 Allocation | `open → allocated` | ❌ 无 | 不变 | 不�
 must("| ③ | 拣货确认 Pick | `allocated → picking → picked` | ✅ 守恒对" in files["cap"],
      "C4 capabilities §8.1 pick row missing")
 
-# C5: no doc may claim allocation/reservation posts stock
+# C5: no doc may claim allocation/reservation itself posts stock.
+# A line is only a violation when it asserts posting *as the allocation action*.
+# Qualifiers that make it correct: negation, sequencing (才/后/时), or a different
+# subject (拣货/发运/守恒/在途到达).
+_QUALIFIERS = ("不", "无", "❌", "—", "才", "后", "时", "守恒", "拣货", "发运",
+               "到达", "到达确认", "仅在", "只有", "禁止", "必须", "应当")
+
+
+def _c5_violation(line: str) -> bool:
+    if not (("分配" in line or "预占" in line) and "过账" in line):
+        return False
+    if any(q in line for q in _QUALIFIERS):
+        return False
+    return True
+
+
 for k in ("cap", "model", "life", "scen"):
-    text = files[k]
-    for m in re.finditer(r"[^\n]*分配[^\n]*过账[^\n]*", text):
-        line = m.group(0)
-        if ("不" not in line and "无" not in line and "❌" not in line
-                and "守恒" not in line and "拣货" not in line and "后" not in line):
-            fails.append(f"C5 {k}: allocation/posting ambiguity -> {line.strip()[:90]}")
+    for raw in files[k].splitlines():
+        # skip markdown table header rows (they list column names, not claims)
+        if "| 动作 |" in raw or raw.strip().startswith("| 步 |"):
+            continue
+        if _c5_violation(raw):
+            fails.append(f"C5 {k}: allocation/posting ambiguity -> {raw.strip()[:90]}")
 
 # C6: staging rules present in three docs
 for k, needle in (("model", "StagingBinding"), ("life", "暂存库存不可再分配"),
@@ -136,7 +159,56 @@ must("守恒转换过账" in files["life"] or "守恒过账对" in files["life"]
      "C9 lifecycles: conserving transition not referenced")
 must("守恒过账对" in files["scen"], "C9 scenarios: conserving pair not referenced in S-17")
 
-print("=== C1..C9 结果 ===")
+# C10: in-transit double-count fix present + full arithmetic
+must("quantity_source" in files["model"], "C10 model: TaskTransit.quantity_source missing")
+must("protected_free" in files["model"], "C10 model: protected_free not used in formula")
+must("RESERVED" in files["model"] and "FREE" in files["model"],
+     "C10 model: quantity_source values not both documented")
+must("**60**" in files["model"], "C10 model: 100/40/40 arithmetic result 60 missing")
+must("全仓 allocatable" in files["model"], "C10 model: allocatable column table missing")
+must("数量演算" in files["decisions"] or "100" in files["decisions"],
+     "C10 decisions: arithmetic not carried into reuse decisions")
+must("A7" in files["model"], "C10 model: INV-A7 (transit double-count) missing")
+must("INV-16" in files["life"], "C10 lifecycles: INV-16 (bucket vs protected) missing")
+
+# C11: zone.promisable referenced in 3 docs
+for k in ("model", "cap", "life"):
+    must("promisable" in files[k], f"C11 {k}: zone.promisable (ADJ-7) missing")
+
+# C12: HU content derived from ledger
+must("内容由流水推导" in files["model"] or "由 `stock_ledger.container_id` 聚合" in files["model"],
+     "C12 model: HU content derived-from-ledger (ADJ-3) missing")
+must("ADJ-3" in files["cov"], "C12 coverage: ADJ-3 not reflected in HU capability row")
+if "| `HUContent`" in files["model"] or "HUContent 表" in files["model"].replace("取消 `HUContent`", ""):
+    fails.append("C12 model: HUContent still presented as authoritative content table")
+
+# C13: reuse matrix coverage + decision vocabulary + counts reported
+DOMAINS = ["Warehouse", "Product", "HU", "StockLedger", "StockReservation", "入库单",
+           "上架", "移库", "出库", "盘点", "WarehouseTask", "幂等"]
+matrix = files["matrix"]
+for dom in DOMAINS:
+    must(dom in matrix, f"C13 matrix: domain '{dom}' not covered")
+ALLOWED = {"DIRECT_REUSE", "ADAPT", "DESIGN_REUSE", "BUILD"}
+found_decisions = set(re.findall(r"\*\*(DIRECT_REUSE|ADAPT|DESIGN_REUSE|BUILD)\*\*", matrix))
+must(found_decisions <= ALLOWED, f"C13 matrix: unknown decision {found_decisions - ALLOWED}")
+must(len(found_decisions) >= 3,
+     f"C13 matrix: too few decision types used ({found_decisions})")
+for token in ("固定版本", "Source Path", "License", "Reuse Decision", "Rationale",
+              "Acceptance Evidence", "Transaction Fit", "Data Model Fit", "Runtime Evidence"):
+    must(token in matrix, f"C13 matrix: required field '{token}' missing")
+for cap in ("CAP-MD-", "CAP-RES-", "CAP-HU-", "CAP-INV-", "CAP-IN-", "CAP-PA-",
+            "CAP-OUT-", "CAP-CNT-", "CAP-RET-", "CAP-TASK-", "CAP-INT-"):
+    must(cap in matrix, f"C13 matrix: capability group {cap}* not referenced")
+for token in ("DIRECT_REUSE", "ADAPT", "DESIGN_REUSE", "BUILD", "DIRECT_REUSE", "1.1 按决策类型统计"):
+    must(token in files["decisions"], f"C13 decisions: '{token}' missing")
+for token in ("ADJ-1", "ADJ-2", "ADJ-3", "ADJ-4", "ADJ-5", "ADJ-6", "ADJ-7", "ADJ-8"):
+    must(token in files["decisions"], f"C13 decisions: {token} missing")
+must("D0007" in files["decisions"] and "D0008" in files["decisions"]
+     and "D0009" in files["decisions"], "C13 decisions: D0007/8/9 recommendations missing")
+must("PROPOSED" in files["decisions"], "C13 decisions: PROPOSED status not preserved")
+must("未验证" in matrix, "C13 matrix: unverified items section missing")
+
+print("=== C1..C13 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

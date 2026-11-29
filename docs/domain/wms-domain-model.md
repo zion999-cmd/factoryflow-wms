@@ -37,7 +37,8 @@
   **Lot** (batch 的业务实体化)          **Serial**
 
 [Resource & Container]
-  **HandlingUnit** ─── HUContent ─── (InventoryIdentity 引用)
+  **HandlingUnit** ─── (内容由 stock_ledger.container_id 聚合，ADJ-3)
+        │                 **hu_relation**（拆分/合并/换装/装卸 历史，只追加）
         │
         └── parent_hu_id (容器嵌套：箱⊂托)
   **Carrier** (物理器具，可跨 HU 复用)
@@ -88,7 +89,7 @@
 | TrackingPolicy | 值对象 | — | 是否批次/序列号管控 |
 | Lot | 实体 | ✅ | 批次（含有效期、质量属性） |
 | Serial | 实体 | ✅ | 序列号（唯一，可追溯） |
-| HandlingUnit | 实体 | ✅ | 物流单元（容器，可嵌套） |
+| HandlingUnit | 实体 | ✅ | 物流单元（容器，可嵌套）；**内容由流水推导，无独立内容表**（ADJ-3） |
 | Carrier | 实体 | ✅ | 物理器具（可复用，可跨 HU） |
 | StorageStack / StackPosition | 实体 | ✅ | **物理堆叠**（托叠托），含 Accessibility |
 | StagingBinding | 实体 | ✅ | 暂存库存 ↔ 出库行的强制归属 |
@@ -135,7 +136,7 @@
 | `uom` | 否 | 基本单位（换算在业务入口完成） |
 | `lot_id` | 是 | 批次；空 = 非批次管控 |
 | `serial_id` | 是 | 序列号；空 = 非序列号管控 |
-| `quality_status` | 否 | `AVAILABLE` / `QUARANTINE` / `BLOCKED` / `SCRAPPED` |
+| `quality_status` | 否 | 4 个**可用性门槛**值：`AVAILABLE` / `QUARANTINE` / `BLOCKED` / `SCRAPPED`；细分语义（damaged / rejected / returned / lost）由 `reason_code` 承载（ADJ-2） |
 | `hu_id` | 是 | 所属 HU；空 = 散货（无容器） |
 
 **唯一约束**：
@@ -325,9 +326,15 @@ Accessibility（中性枚举，描述"能否直接取货"）
 
 ```text
 allocatable(location, identity) =
-    0                                        if identity.quality_status != 'AVAILABLE'
-    max(0, on_hand - reserved - held - protected_in_transit)   otherwise
+    0                                   if identity.quality_status != 'AVAILABLE'
+    0                                   if zone.promisable == false      ← ADJ-7（Q7 语义）
+    max(0, on_hand - reserved - held - protected_free)   otherwise      ← ADJ-4
 ```
+
+| 项 | 来源 | 说明 |
+|----|------|------|
+| `zone.promisable` | ADJ-7（采纳 Q7 `promisable()`） | `kind ∈ {packing, staging, in_transit, line_side, returns}` ⇒ **非** promisable。`LocationType.allocatable` 作为单点覆盖，用于个别格子例外。 |
+| `protected_free` | ADJ-4 修正 2 | **仅**计入 `TaskTransit.quantity_source = FREE` 的在途量。`RESERVED` 来源的搬运只转移预占位置，**不再叠加到 protected**（否则同一数量被扣两次）。 |
 
 **质量状态是硬门槛，先于数量**：
 
@@ -357,6 +364,17 @@ allocatable(location, identity) =
 | INV-A4 | `reserved == sum(open reservation.qty)`；`held == sum(open hold.qty)` |
 | INV-A5 | `quality_status != AVAILABLE` 的行：`reserved == 0` 且不出现在任何分配候选中 |
 | INV-A6 | 同一身份不得在`同一库位`出现两行余额 |
+| INV-A7 | `protected_free` 与"在途桶余额"不得同时存在（在途双计） | 过账/任务服务 + 对账 |
+
+### 5.3.1 异常检查语义（ADJ-5 统一）
+
+| 检查 | 触发 | 异常 | 处理 |
+|------|------|------|------|
+| 余额为负 | `on_hand < 0` | `InsufficientStock`（已实现） | 拒绝过账 |
+| 预占/冻结超额 | `reserved+held+protected_free > on_hand` | `DataIntegrityError` | 拒绝 + 对账差异 + 告警 |
+| 可用量为负 | 计算式结果 < 0 | `DataIntegrityError` | 拒绝，**不静默取 0** |
+| 预占孤儿 | `reserved` ≠ 开放预占之和 | 对账检出 `ReservationMismatch` | 禁止自动清零，人工确认后 `rebuild_reserved()` |
+| 在途双计 | 同一数量同时在桶余额与 `protected_free` | `DataIntegrityError` | 拒绝 + 对账 |
 
 ### 5.4 预占类型（两种作用域）
 
@@ -466,22 +484,43 @@ BIN `75 / reserved 0`，STAGE `0`，全仓 75（取消**不改变**全仓总量�
 | **实际已确认位置**（confirmed position） | 最后一次由**证据**（扫描/称重/设备回馈）确认的位置 |
 | **在途**（in transit） | 已承诺给某个任务、但**尚未获得到达确认**的位移 |
 
-**选定策略：Confirmed-step posting（确认一步，过账一步）**
+**选定策略：按业务域二选一（ADJ-4 修正 1，采纳 Q7 已验证的调拨实现）**
 
-> 只有**物理确认的步骤**才过账。未确认的位移不会凭空产生余额，
-> 因此不会出现"账在虚拟在途库位、实物已到"的长期错账。
+| 场景 | 策略 | 余额位置 | 依据 |
+|------|------|----------|------|
+| **仓库内位移**（同一 warehouse，短距离、无保管权变更） | Confirmed-step posting：`TaskTransit` 保护，**不建位置桶** | 仍在源库位 | P0004 原设计 |
+| **跨仓库 / 跨站点调拨**（保管权变更、需可见可盘） | **真实 `in_transit` 位置桶**（`Zone.kind=in_transit`，`promisable=false`） | 过账**进入桶**，收货腿再出桶 | **Q7 `transfers.py` 已验证实现** |
+
+> **硬性规则：一次位移只能属于其中一种。**
+> 已过账进入在途桶 ⇒ 源库位余额为 0，**不得**再施加 `protected_free`；
+> 使用保护 ⇒ 不得同时建桶余额。违反即为"在途双计"（ADJ-5 检查项）。
+
+**为什么不做单一策略**：仓库内短移用桶会污染余额、产生大量空桶与滞留；
+跨仓调拨若不用桶，则在途库存无法被盘点、无法回答"货在哪"。Q7 用桶解决前者不可能的跨仓场景，
+P0004 用保护解决后者的高频短移场景，二者互补但**不可混用**。
 
 在途用独立记录表达，不改余额：
 
 ```text
 TaskTransit
   task_line_id, identity_id, qty
+  quantity_source: RESERVED | FREE        ← ADJ-4 修正 2（必填，防重复占用）
   from_location_id, to_location_id
-  from_hu_id, to_hu_id            （整托移动时非空）
+  from_hu_id, to_hu_id                    （整托移动时非空）
   state: PENDING → CONFIRMED_ARRIVAL | RETURNED | LOST | CANCELLED
   started_at, confirmed_at, evidence_ref
   唯一约束: UNIQUE(task_line_id, identity_id)
 ```
+
+`quantity_source` 的语义与后果：
+
+| 取值 | 含义 | 对 `protected_free` | 对 `reserved` |
+|------|------|---------------------|----------------|
+| `RESERVED` | 本次搬运的正是已预占给某需求的库存（履约搬运，如移到拣货面） | **+0** | 位置转移：源 −q、目标 +q（到达时） |
+| `FREE` | 本次搬运的是自由库存（整理/补货） | **+q** | 不变 |
+
+**若不做来源区分**：`allocatable = 100 − 40(reserved) − 40(protected)` = 20，而真实可用是 60 ——
+同一批货被扣了两次。详见 `docs/research/wms-reuse-decisions.md` ADJ-4 的数量演算。
 
 - 在途期间：`on_hand` **仍在源库位**，`protected_in_transit = qty`，
   因此 `allocatable` 已在源库位被扣减（不会被二次分配）。

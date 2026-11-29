@@ -102,6 +102,19 @@
 
 ## 3. P0004.2 详细规划（标准业务实施）
 
+### 3.0 复用优先原则（P0004-R00）
+
+每项业务能力实施前，**必须先查阅** `docs/research/wms-reuse-gap-matrix.md` 对应行：
+
+| 决策 | 实施要求 |
+|------|----------|
+| `DIRECT_REUSE` | 直接沿用（已落地的保持），校验无偏差 |
+| `ADAPT` | **先读 Q7/InvenTree 对应源码**，按其业务内核实现；差异处（如显式 `Allocation`、`StagingBinding`）单独说明 |
+| `DESIGN_REUSE` | 复用语义与验收场景，实现自研，不得直接复制其代码结构 |
+| `BUILD` | 无参考实现（堆叠/可达性、UOM 换算、Carrier、`hu_relation`、`TaskEvidence`/`ManualOverride`、`StockHold`），需完整设计与评审 |
+
+> 禁止"未查复用矩阵即安排从零开发"（P0004-R00 §一）。
+
 ### 3.1 实施顺序（依赖驱动）
 
 ```text
