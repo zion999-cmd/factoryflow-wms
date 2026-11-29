@@ -109,52 +109,60 @@
 
 ---
 
-## S-05 出库：需求 → 分配 → 预占 → 拣货 → 发运
+## S-05 出库：分配 → 预占 → 拣货 → 发运（R01 固定模型）
 
-**能力**：CAP-OUT-001..005
+**能力**：CAP-OUT-001..005、CAP-OUT-009
 
-**初始数据**：`BIN-01` 有 `P-1 / L-A` 100 EA（`AVAILABLE`）；出库单 `OUT-001` 需求 40。
+**初始数据**
+- 库位 `BIN-01`、`STAGE-01`（`LocationType=shipping_staging`, `allocatable=false`）
+- 身份 `I1` = (`DEFAULT`, `P-1`, `EA`, lot `L-1`, `AVAILABLE`, 无 HU)，`BIN-01` `on_hand = 100`
+- 出库单 `OUT-001` 需求 40
 
-**步骤与期望**
+**步骤与数量变化（唯一口径，其他文档与此一致）**
 
-| 步骤 | 单据 | 余额 | 预占 | 流水 |
-|------|------|------|------|------|
-| 下发 `OUT-001` | `open` | 100 | 0 | 无 |
-| 分配 + 预占 40 | `allocated` | 100 | **40** | 无 |
-| `available` | — | **60** | 40 | 无 |
-| 拣货确认 40 | `picked` | 60 | 40 | `pick -40` |
-| 发运确认 | `shipped` | 60 | **0**（`fulfilled`） | `ship -40`?? |
+| 步骤 | 单据状态 | 操作 | 过账 | BIN on_hand/reserved | STAGE on_hand/reserved | 全仓 on_hand | 全仓 allocatable |
+|------|----------|------|------|----------------------|------------------------|--------------|------------------|
+| 初始 | `open` | — | — | 100 / 0 | 0 / 0 | 100 | 100 |
+| ① 分配 40 | `allocated` | `Allocation(A-1)` | **无** | 100 / 0 | 0 / 0 | 100 | 100 |
+| ② 预占 40 | `allocated` | `StockReservation(R-1)` | **无** | 100 / **40** | 0 / 0 | 100 | **60** |
+| ③ 拣货确认 40 | `picking → picked` | `PickTask.posted` | ✅ `CMD-PICK-1`：`−40@BIN`, `+40@STAGE`（守恒） | **60 / 0** | **40 / 40** | **100** | **60** |
+| ④ 发运确认 40 | `packed → shipped` | `Shipment` | ✅ `CMD-SHIP-1`：`−40@STAGE` | 60 / 0 | **0 / 0** | **60** | 60 |
+| ⑤ 关闭 | `closed` | — | — | 60 / 0 | 0 / 0 | 60 | 60 |
 
-> 说明：若拣货即从库位移除（`pick` 减少 `BIN-01` 到 60 并在发运区增加 40），
-> 则发运时从发运区减 40。两种落库方式都可，但**必须**在实施前固定，
-> 并在覆盖矩阵中记录所选方式。本设计采用：
-> `pick -40 @BIN-01` / `pick +40 @STAGING`（守恒）→ `ship -40 @STAGING`。
+**期望结果**
 
-**最终期望**
-- 单据 `OUT-001` = `shipped` → `closed`
-- 余额：`BIN-01` 60、`STAGING` 0
-- 预占 0（`fulfilled`）
-- 流水 3 条，`command_ref` 分别对应 pick（守恒 2 行）与 ship（1 行）
-- 审计：`allocation.create`、`pick.post`、`ship.post`，含 `actor` 与 `evidence`
+| 维度 | 期望 |
+|------|------|
+| 单据 | `OUT-001` = `closed`（经 `allocated→picking→picked→packed→shipped`） |
+| 任务 | `PickTask` = `posted`，含扫描证据 |
+| 暂存绑定 | `StagingBinding(OUT-001/line-1, I1, 40)` 于发运时关闭（`fulfilled`） |
+| 流水 | **3 条 / 2 个命令**：`pick_out −40`、`pick_in +40`（同 `CMD-PICK-1`）、`ship −40`（`CMD-SHIP-1`） |
+| 预占 | 终态 `reserved=0`（来源预占已转移到暂存并履约） |
+| 审计 | `allocation.create`、`reservation.create`、`pick.post`、`ship.post`，含 `actor`/`correlation_id` |
+| 不变量 | INV-9（拣货守恒）、INV-10（只从 STAGE 发运）、INV-11（暂存必有绑定）、INV-12（reserved ≤ on_hand） |
 
----
+**关键判据**：分配/预占**不产生流水**；拣货**不改变全仓总量**；只有发运减少全仓总量；
+`STAGE` 库位 `allocatable=false`，暂存库存不可能被再次分配。
+
+**异常路径**
+- 若误将 `ship` 直接作用于 `BIN-01` → 拒绝（INV-10）
+- 若拣货后未建 `StagingBinding` → 过账事务拒绝（INV-11）
 
 ## S-06 库存不足、重复分配、重复扫描、并发
 
-**能力**：CAP-INV-005、CAP-OUT-006、CAP-OUT-007
+**能力**：CAP-ENG-011（并发扣减原语，BASELINE）、CAP-OUT-006、CAP-OUT-007、CAP-OUT-010
 
-| 子场景 | 期望 |
-|--------|------|
-| S-06a 库存不足 | 需求 150 / 可用 100 → 分配 100，单据 `partially_allocated`；剩余 50 待补；**不得**负库存 |
-| S-06b 重复分配 | 同 `OUT-001` 重复分配同量 → 幂等（同 `command_ref`），预占不叠加 |
-| S-06c 重复扫描 | 同一拣货行重复确认 → 幂等，`pick` 只过账一次 |
-| S-06d 并发扣减（余量 10，两单各 6） | 恰好一单成功，另一单 `InsufficientStock`；终值 4；不超卖（**已实现的过账原语可支撑**） |
-| S-06e 并发首建余额 | 两并发各 +100 → 余额 200 单行（**已实现修复 RB-001**） |
-| S-06f 死锁 | 对向移库 → `PostingConflict`（可重试），最终一致；确定性锁序已实现 |
+| 子场景 | 初始 | 操作 | 期望（数量 + 状态 + 流水） |
+|--------|------|------|---------------------------|
+| S-06a 库存不足 | `BIN-01` available 100；需求 150 | 分配 | 分配 100；单据 `partially_allocated`；预占 100；**无流水**；剩余 50 待补；**不得**负库存 |
+| S-06b 重复分配 | 已分配 40（`A-1`） | 同 `command_ref` 重复分配 | 幂等；预占仍 40；**无第二条预占** |
+| S-06c 重复扫描 | 拣货行已 `posted` | 再次确认同行 | 幂等；`pick` 只过账一次；流水仍 2 条 |
+| S-06d 并发扣减 | 余量 10 | 两单各发 6（同一 `BIN`） | 恰一单成功，另一单 `InsufficientStock`；终值 4；不超卖（**过账原语已实现**） |
+| S-06e 并发首建余额 | 无该键余额 | 两并发各 +100 | 单行余额 200（**已实现，RB-001 修复**） |
+| S-06f 对向移库并发 | A/B 各有 100 | A→B 与 B→A 同时 | 确定性锁序避免死锁；均成功；净零（**已实现**） |
+| S-06g 暂存再分配尝试 | 暂存 40 且已绑定 OUT-001 | 用该暂存分配给 OUT-002 | **拒绝**（`STAGE.allocatable=false` + `StagingBinding` 占用）；审计 `reason_code=staging_not_allocatable` |
 
-**判据**：并发场景必须有真实多线程证据（沿用 P0003.1 的并发测试范式）。
-
----
+**判据**：并发必须有真实多线程证据；`allocatable` 全程 `>= 0`（INV-12/INV-13）。
 
 ## S-07 冻结库存不可分配，解冻后恢复可用
 
@@ -239,8 +247,8 @@
 | 中转仓→包材仓 | 标准移库（守恒），无客户专用字段 |
 | 包材仓→线边缓存 | 标准移库；**按班次节拍补料**由 Plugin 编排调用的标准补货任务 |
 | 随机成品仓 | 标准：库位无固定对应，靠 HU + 分配策略 |
-| 两层堆叠 | 标准：HU 嵌套（托⊂托）+ `layer_no` |
-| 非标准载具（IBC/桶） | 标准：HUType 非立方体 + 承重/体积容量维度 |
+| 两层堆叠 | 标准：**`StorageStack` + `StackPosition`**（托叠托，物理堆叠）——**不是** HU 嵌套。取下层需先判断 `Accessibility=BLOCKED_BY_ABOVE` 并执行重排 |
+| 非标准载具（IBC/桶） | 标准：HUType 非立方体 + 承重/体积容量维度 + `StackPosition.weight_limit` |
 | 线边缓存区 | 标准：LocationType=line_side + 容量上限 |
 
 **禁止项**：Core 中不得出现 `sineng`/`qishi`/`hikrobot` 命名或 `if customer == ...` 分支。
@@ -262,6 +270,156 @@
 | 质检不通过 | 转 `BLOCKED` 或 `scrap`（审批） |
 | 供应商退货 | 拒收记录引用原收货行；负向过账 `return_to_supplier` |
 | 退货错料 | 拒收 + 证据 + 差异记录；不入可用库存 |
+
+---
+
+## S-14 HU 换装（repack）：箱换托 + 追溯
+
+**能力**：CAP-HU-004、CAP-INV-010
+
+**初始数据**
+- `BIN-03`；`HU-A`（箱，`SEALED`）含身份 `I_a = (DEFAULT, P-1, EA, L-9, AVAILABLE, hu=HU-A)` qty 30
+- 空托盘 `HU-B`（`pallet`，`EMPTY`），位于 `BIN-03`
+
+**步骤**
+1. 创建换装任务 `RP-001`（`HU-A → HU-B`）
+2. 扫描确认 `HU-A`、`HU-B`
+3. 执行换装过账（守恒身份转换）
+4. 更新 `HU-B` 内容与状态；`HU-A` 转 `EMPTY`
+
+**数量与状态**
+
+| 项 | 换装前 | 换装后 |
+|----|--------|--------|
+| `BIN-03` 总 on_hand | 30 | 30（不变） |
+| 身份 `I_a`(hu=HU-A) | 30 | **0** |
+| 身份 `I_b`(hu=HU-B) | 0 | **30** |
+| `HU-A` 状态 | `SEALED` | `EMPTY`（可复用） |
+| `HU-B` 状态 | `EMPTY` | `SEALED`/`STORED` |
+| `reserved` / `held` | 0 / 0 | 0 / 0 |
+
+**流水与审计**：`CMD-REPACK-1` = `−30 @(…,hu=HU-A)`、`+30 @(…,hu=HU-B)`（同一库位，守恒）；
+`hu_relation(repack, HU-A→HU-B, qty=30)`；审计 `hu.repack`（含 actor + evidence）。
+
+**最终不变量**：INV-3（全仓 30 == ledger 和）、INV-A1..A4、HU 内容位置一致（都在 `BIN-03`）。
+
+**异常**：`HU-B` 已装其他 SKU 且 `mixing_policy=SINGLE` → 拒绝（§domain-model 3.3 合并规则）。
+
+---
+
+## S-15 预占移位（re-slotting 期间的预占与库存同步移动）
+
+**能力**：CAP-INV-008、CAP-MV-001、CAP-OUT-003
+
+**初始数据**
+- `BIN-01` 身份 `I1` on_hand 100、`reserved 40`（`OUT-001` 已分配未拣）
+- 需要把 `I1` 全部从 `BIN-01` 移到 `BIN-02`（库位整理）
+
+**步骤与期望**
+
+| 步骤 | 操作 | 过账 | BIN-01 on_hand/reserved | BIN-02 on_hand/reserved | 全仓 allocatable |
+|------|------|------|--------------------------|--------------------------|------------------|
+| 初始 | — | — | 100 / 40 | 0 / 0 | 60 |
+| 移库 100 | `TransferTask.posted`（守恒） | `−100@BIN-01`, `+100@BIN-02`（同 `CMD-MOVE-1`） | 0 / **0** | 100 / **40** | 60 |
+
+**关键规则**：预占必须**随库存一起移动**（同一事务内更新 `StockReservation.location_id`），
+否则会出现"In 库位 A 有预占、库存已到 B"的错配，并导致 `allocatable` 计算错误
+（A 上出现负可用量）。移动前后**全仓 allocatable 必须都是 60**。
+
+**流水与审计**：2 条守恒流水；审计 `transfer.post` + `reservation.relocate`（引用原预占 id）。
+
+**不变量**：INV-A2（每行 `reserved <= on_hand`）、INV-A4、全仓 `allocatable` 不变。
+
+---
+
+## S-16 在途中断（账面位置 ≠ 已确认位置）
+
+**能力**：CAP-INV-011、CAP-TASK-004
+
+**初始数据**：`BIN-01` 身份 `I1` on_hand 50，`allocatable` 50；移库任务 `MV-007`（`BIN-01 → BIN-09`）已开始，qty 50。
+
+| 步骤 | 任务 | TaskTransit | BIN-01 on_hand / protected | BIN-09 on_hand | 过账 |
+|------|------|-------------|----------------------------|----------------|------|
+| 开始位移 | `in_progress` | `PENDING(50)` | 50 / **50** | 0 | 无 |
+| 此窗期 `allocatable` | — | — | **0**（50−50） | 0 | — |
+| 设备中断（RCS `TASK_INTERRUPT`） | `exception` | `PENDING`（保持） | 50 / **50** | 0 | 无 |
+| 人工核实：实到 `BIN-09` | `confirmed → posted` | `CONFIRMED_ARRIVAL` | **0 / 0** | **50** | ✅ `CMD-MV-007` 守恒对 |
+| 或者：人工核实仍在原点 | `exception → cancelled` | `RETURNED`/`CANCELLED` | 50 / **0** | 0 | 无过账（释放保护） |
+| 或者：核实丢失 | `abandoned`（审批） | `LOST` | 50 / 0 + `StockHold(50)` | 0 | 差异过账 |
+
+**关键判据**：
+- 中断期间余额**仍在源库位**（不使用虚拟在途库位），但 `allocatable = 0`（INV-14）。
+- **超时不得**产生任何"到达"或"丢失"判定；只能 `paused` + 对账。
+- 对账检出 `confirmed position ≠ book location` → 生成 `PositionMismatch` + 冻结 HU。
+
+---
+
+## S-17 质量状态转换（可用 → 待检 → 不良）
+
+**能力**：CAP-INV-009、CAP-INV-013
+
+**初始数据**：`BIN-04` 身份 `I_av = (DEFAULT, P-5, EA, L-7, AVAILABLE, 无 HU)` on_hand 60。
+
+| 步骤 | 操作 | 过账 | AVAILABLE 身份 | QUARANTINE 身份 | allocatable |
+|------|------|------|----------------|-----------------|-------------|
+| 初始 | — | — | 60 | 0 | 60 |
+| 转待检 60（质检抽样） | 状态转换 | ✅ `CMD-Q1`：`−60@I_av`, `+60@I_qa`（同库位） | **0** | **60** | **0** |
+| 期间尝试分配 | 分配候选 | 无 | — | — | **拒绝**：`quality_status != AVAILABLE`（INV-13） |
+| 质检合格 60 | 状态转换 | ✅ `CMD-Q2`：`−60@I_qa`, `+60@I_av` | **60** | 0 | 60 |
+| 或质检不合格 60 | 状态转换 | ✅ `−60@I_qa`, `+60@I_bl`(BLOCKED) | 0 | BLOCKED 60 | 0 |
+
+**关键规则**：
+- 质量状态是**身份键**，转换 = 守恒过账对，**不得** `UPDATE quality_status`。
+- `QUARANTINE`/`BLOCKED` 天然不可分配，无需额外减法（不重复扣减）。
+- 全仓 on_hand 全程 60 不变（质量转换不改变数量）。
+- 每次转换需 `reason_code` + 审批人；审计 `quality.transition`。
+
+**不变量**：INV-3、INV-5（非 AVAILABLE 行 `reserved=0`）、INV-13。
+
+---
+
+## S-18 部分发运（暂存余量的三种收口）
+
+**能力**：CAP-OUT-005、CAP-OUT-011
+
+**初始数据**：§S-05 执行到拣货完成：`BIN-01` 60/0，`STAGE-01` 身份 `I1` on_hand **40** / reserved **40**（绑定 `OUT-001/line-1`）。
+
+| 子场景 | 操作 | STAGE on_hand/reserved | 全仓 on_hand | 状态 |
+|--------|------|------------------------|--------------|------|
+| S-18a 全额发运 40 | `ship −40@STAGE` | 0 / 0 | 60 | `shipped → closed` |
+| S-18b 部分发运 25 | `ship −25@STAGE` | **15 / 15** | **75** | 单据 `shipped`；余 15 需收口 |
+| S-18b-1 余量二次发运 15 | `ship −15@STAGE` | 0 / 0 | 60 | `closed` |
+| S-18b-2 余量取消回源 15 | 释放预占 15 + `STAGE→BIN` 守恒补偿 | 0 / 0；BIN 75 | 75 | `cancelled`(余量) |
+| S-18b-3 余量报废（破损） | `ship −15@STAGE` + `scrap` 流程 | 0 / 0 | 60 | 报废出库 |
+
+**关键判据**：
+- 部分发运后暂存余量**仍绑定原出库行**（`StagingBinding` 未关闭），不可被其他单据分配。
+- 三种收口方式都必须留下：流水 + 审计 + 绑定状态（`fulfilled`/`cancelled`/`scrapped`）。
+- 任何收口后 `STAGE` 余额必须为 0，不留无归属库存（INV-11）。
+- 全仓 on_hand 在"发运"路径减少，在"回源"路径不变，在"报废"路径减少（与业务事实一致）。
+
+---
+
+## S-19 并发盘点（同一库位被两个盘点计划命中）
+
+**能力**：CAP-CNT-006、CAP-CNT-007
+
+**初始数据**：`BIN-11` 身份 `I1` on_hand 50；`CP-A`（循环盘点，已冻结该库位）正在进行。
+
+| 步骤 | 期望 |
+|------|------|
+| `CP-A` 冻结 `BIN-11` | `StockHold(scope=location)` 生效；该库位 `allocatable = 0` |
+| `CP-B` 试图创建对同一库位的盘点任务 | **拒绝**（库位已存在 open 盘点任务/冻结）；审计 `reason_code=count_conflict` |
+| `CP-A` 实盘录入 47 | `CountTask.counted`；**余额仍 50**（实盘不过账） |
+| `CP-A` 审批 → 过账 | `count_adjustment −3`；余额 47；冻结释放 |
+| `CP-B` 此时可创建 | 允许（前一计划已 `closed`） |
+| 并发同时提交两个计划 | 数据库唯一约束（`scoped_active_count` 部分唯一索引）保证只有一个成功 |
+
+**关键判据**：
+- 同一库位同一时刻最多一个 open 盘点；由**数据库约束**保证（非仅应用层）。
+- 实盘与账面差异绝不直接覆盖余额（CAP-CNT-002）。
+- 冻结释放与调整过账同事务（避免"已解冻但未过账"窗口）。
+- 不变量：INV-3、INV-A2、INV-12。
 
 ---
 
@@ -291,7 +449,7 @@
 | S-03 | CAP-HU-002, CAP-HU-004, CAP-INV-003 | NOT_IMPLEMENTED |
 | S-04 | CAP-MV-001, CAP-MV-002, CAP-TASK-003 | NOT_IMPLEMENTED |
 | S-05 | CAP-OUT-001..005 | NOT_IMPLEMENTED |
-| S-06 | CAP-INV-005, CAP-OUT-006, CAP-OUT-007 | PARTIAL（仅过账原语的并发已实现） |
+| S-06 | CAP-ENG-011, CAP-OUT-006, CAP-OUT-007, CAP-OUT-010 | PARTIAL（仅 BASELINE 并发原语已实现） |
 | S-07 | CAP-INV-006, CAP-INV-007 | NOT_IMPLEMENTED |
 | S-08 | CAP-CNT-001..005 | NOT_IMPLEMENTED |
 | S-09 | CAP-INV-004, CAP-TASK-005 | PARTIAL（补偿过账原语可用，业务未实现） |
@@ -299,3 +457,9 @@
 | S-11 | CAP-PLG-001, CAP-HU-005 | NOT_IMPLEMENTED（设计层已验证可表达） |
 | S-12 | CAP-RET-001..003 | NOT_IMPLEMENTED |
 | S-13 | CAP-INV-001/002, CAP-ENG-* | IMPLEMENTED |
+| S-14 | CAP-HU-004, CAP-INV-010 | NOT_IMPLEMENTED |
+| S-15 | CAP-INV-008, CAP-MV-001, CAP-OUT-003 | NOT_IMPLEMENTED |
+| S-16 | CAP-INV-011, CAP-TASK-004 | NOT_IMPLEMENTED |
+| S-17 | CAP-INV-009, CAP-INV-013 | NOT_IMPLEMENTED |
+| S-18 | CAP-OUT-005, CAP-OUT-011 | NOT_IMPLEMENTED |
+| S-19 | CAP-CNT-006, CAP-CNT-007 | NOT_IMPLEMENTED |

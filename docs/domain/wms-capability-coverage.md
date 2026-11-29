@@ -1,192 +1,265 @@
 # 业务能力覆盖与验收矩阵（Business Capability Coverage Matrix）
 
-> 状态：**P0004 交付物**。所有状态反映**当前真实实现**，不因设计完成而提升。
+> 状态：P0004 交付物，**R06 重置口径**。所有状态反映当前真实实现，不因设计完成而提升。
 >
-> **强制规则**（P0004 §6.2）：
-> - 不得用 pytest 通过数量推导业务完成百分比。
-> - 不得用函数覆盖率代替业务场景覆盖率。
-> - 状态为 `NOT_IMPLEMENTED` / `DESIGNED` 的能力，即使有测试文件覆盖其"原语"，也不能标记 PASS。
+> **三条强制规则**（P0004 §6.2）：
+> 1. 不得用 pytest 通过数量推导业务完成百分比。
+> 2. 不得用函数覆盖率代替业务场景覆盖率。
+> 3. 状态为 `DESIGNED` / `NOT_IMPLEMENTED` 的能力，即使其"原语"有测试，也不得标记 PASS。
 
-## 0. 统计总览（截至 2026-11-29，P0004 设计阶段）
+## 0. 口径定义（消除历史 74/43/68 矛盾）
 
-| 状态 | 能力数 | 占比 |
-|------|--------|------|
-| IMPLEMENTED | **12** | 16.2% |
-| PARTIAL | **6** | 8.1% |
-| DESIGNED | **56** | 75.7% |
-| NOT_IMPLEMENTED | 0（设计阶段无「未设计」项） | 0% |
-| **合计** | **74** | 100% |
+此前文档出现过 74 / 43 / 68 三个数字，原因是**统计边界不同且未声明**。现固定如下：
 
-> 统计口径：按本文件全部 `CAP-*` 行逐行核对（脚本统计，非手工累加）。
-> `IMPLEMENTED` 全部属于**工程基座**（过账/幂等/并发/重建/追加只读/审计/可观测/配置/健康/RCS 协议 Mock），
-> **没有一项属于标准仓储业务**。
+### 0.1 能力范围（Scope）——每一行必须且只能属于一个
 
-> 说明：`DESIGNED` 表示 P0004 已给出可实施设计（模型 + 生命周期 + 场景 + 验收判据），
-> 代码尚未落地。`PARTIAL` 表示部分原语已实现但业务语义缺失。
+| Scope | 含义 | 是否计入「标准 WMS 业务完成度」 |
+|-------|------|--------------------------------|
+| `BASELINE` | 工程基座（过账/幂等/并发/审计/可观测/健康/配置/协议 Mock） | ❌ 不计入 |
+| `STANDARD` | 标准仓储业务（主数据、资源、HU、库存语义、出入库、盘点、逆向、任务、审计业务面） | ✅ **计入** |
+| `PLUGIN` | Business Plugin 契约与行业编排 | ❌ 不计入（非 Core） |
+| `ADAPTER` | Integration Adapter 契约与协议 | ❌ 不计入（非 Core） |
 
-## 1. 工程基座能力（ENG）
+### 0.2 实现状态（Status）——四态，互斥
 
-| 能力 ID | 域 | 场景 | 前置 | 操作 | 预期结果 | 库存影响 | 异常/补偿 | 领域实体 | 实现状态 | 验收状态 | 证据 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| CAP-ENG-001 | 工程 | S-13 | — | 调用 `posting.post()` | 追加流水 + 更新余额，同事务 | 立即过账 | 越界 `InsufficientStock`；死锁 `PostingConflict` 可重试 | StockLedger, StockBalance, PostingCommand | **IMPLEMENTED** | **PASS** | `domain/posting.py`；`test_posting.py` 19 项 |
-| CAP-ENG-002 | 工程 | S-13 | 同 ref 同内容重复提交 | 重放过账 | 返回既有结果，不重复过账 | 不重复 | 同 ref 异内容 → `IdempotencyConflict` | PostingCommand | **IMPLEMENTED** | **PASS** | 迁移 `0002`；`test_idempotent_*` |
-| CAP-ENG-003 | 工程 | S-06 | 余额被污染 | `rebuild_balances()` | 余额由流水精确重建 | 修复 | 幂等可重复执行 | StockBalance, StockLedger | **IMPLEMENTED** | **PASS** | `test_balances_rebuild_exactly_from_ledger` |
-| CAP-ENG-004 | 工程 | S-09 | 需要对历史纠错 | 流水/审计 UPDATE/DELETE | 被数据库拒绝 | 不可变更 | 必须补偿过账 | StockLedger, AuditEvent | **IMPLEMENTED** | **PASS** | DB 触发器；`test_ledger_rows_cannot_be_*` |
-| CAP-ENG-005 | 工程 | S-13 | 库存过账 | `record_audit()` 同事务 | 审计与过账同成功/同失败 | 一致 | 审计失败 → 过账回滚 | AuditEvent | **IMPLEMENTED** | **PASS** | `test_audit_failure_rolls_back_the_posting` |
-| CAP-ENG-006 | 工程 | S-10 | 请求进入 | 中间件生成/校验 trace/correlation | 日志与响应头可关联 | 无 | 伪造 ID → 本地 mint + 记录 | — | **IMPLEMENTED** | **PASS** | `test_correlation.py` 37 项 |
-| CAP-ENG-007 | 工程 | S-13 | 故障发生 | 结构化日志 + 错误分类 + 健康检查 | 可诊断、无泄露 | 无 | — | — | **IMPLEMENTED** | **PASS** | `test_{logging,errors,health,config}.py` |
+`IMPLEMENTED` / `PARTIAL` / `DESIGNED` / `NOT_IMPLEMENTED`
 
-## 2. 主数据（MD）
+### 0.3 三个覆盖度必须分开报
 
-| 能力 ID | 域 | 场景 | 前置 | 操作 | 预期结果 | 库存影响 | 异常/补偿 | 领域实体 | 实现状态 | 验收状态 | 证据 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| CAP-MD-001 | 主数据 | — | 无 | 建仓库/库位/物料 | 主数据可维护 | 无 | 编码重复拒绝 | Warehouse, Location, Product | **PARTIAL** | NOT_TESTED | 三张表存在；无维护 API/领域服务；`location` 无库区/层级/容量 |
-| CAP-MD-002 | 主数据 | — | 无 | 建库区/巷道/货架层级 | 层级存储结构 | 无 | 循环引用拒绝 | Zone | **DESIGNED** | NOT_TESTED | `wms-domain-model.md` §2 |
-| CAP-MD-003 | 主数据 | S-01 | 无 | 建货主 | 多货主隔离 | 无 | — | Owner | **DESIGNED** | NOT_TESTED | 同上 §3.2 |
-| CAP-MD-004 | 主数据 | — | 无 | 维护 UOM 与换算 | 换算链可用且可逆 | 无 | 不可逆换算拒绝 | Uom, UomConversion | **DESIGNED** | NOT_TESTED | 同上 §2；当前仅 `product.uom` 字符串 |
-| CAP-MD-005 | 主数据 | S-03 | 无 | 维护批次（Lot）实体 | 批次带有效期/质量属性 | 无 | — | Lot | **DESIGNED** | NOT_TESTED | 当前仅 `batch` 字符串 |
-| CAP-MD-006 | 主数据 | — | 无 | 序列号管控配置 | 序列号单品可追溯 | 无 | 重复序列号拒绝 | Serial, TrackingPolicy | **DESIGNED** | NOT_TESTED | 同上 |
-| CAP-MD-007 | 主数据 | S-01 | 无 | 维护包装规格 | 1 物流单元 = N 基本单位 | 无 | — | PackagingSpec | **DESIGNED** | NOT_TESTED | 同上 §4 |
+| 指标 | 公式 | 含义 |
+|------|------|------|
+| **设计覆盖率** | `(IMPLEMENTED+PARTIAL+DESIGNED) / 总数` | 是否"想清楚了" |
+| **实现覆盖率** | `IMPLEMENTED / 总数` | 代码是否已落地 |
+| **场景验收率** | `已通过场景 / 总场景` | 端到端业务是否可重放 |
 
-## 3. 仓储资源（RES）
+### 0.4 权威统计（脚本逐行统计，非手工累加）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 实现状态 | 验收状态 |
-|---|---|---|---|---|---|
-| CAP-RES-001 | 资源 | S-01 | 库位有类型（收货/存储/拣选/发货/线边/不良/冻结） | **DESIGNED** | NOT_TESTED |
-| CAP-RES-002 | 资源 | S-01, S-04d | 容量校验在过账前完成 | **DESIGNED** | NOT_TESTED |
-| CAP-RES-003 | 资源 | S-11 | 站点/工作站与库位解耦 | **DESIGNED** | NOT_TESTED |
-| CAP-RES-004 | 资源 | S-11 | 载具（Carrier）与 HU 分离 | **DESIGNED** | NOT_TESTED |
+统计脚本：按本文件全部 `| CAP-` 行解析 `Scope` 列与行内首个状态词，逐行累加。
+**同一能力只登记一次**（避免早期版本 `rebuild_balances`、`并发扣减`、`审计追加只读` 被重复计数）。
 
-> 现状：`location.kind` 为自由字符串，无类型枚举校验、无容量列 → 全部 `PARTIAL` 起点。
+| Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
+|-------|--------|-------------|---------|----------|----------|----------|
+| `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
+| `STANDARD` | 75 | 0 | 4 | 71 | 100% | **0.0%** |
+| `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
+| `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
+| **合计** | **94** | **13** | **6** | **75** | 100% | 13.8% |
 
-## 4. HU 管理（HU）
+**场景验收**：已通过 **0 / 19**（S-01~S-19）。其中 S-13 是"已实现基座的展示"，不计入业务场景。
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 | 验收状态 |
-|---|---|---|---|---|---|---|
-| CAP-HU-001 | HU | S-01 | 建 HU、装载、封箱、上架 | 数量不变，归属改变 | **DESIGNED** | NOT_TESTED |
-| CAP-HU-002 | HU | S-03 | 混装（多 SKU/多批次）受 HUType 策略约束 | 无 | **DESIGNED** | NOT_TESTED |
-| CAP-HU-003 | HU | S-03 | 嵌套（箱⊂托），深度受限 | 无 | **DESIGNED** | NOT_TESTED |
-| CAP-HU-004 | HU | S-03, S-09 | 拆分/合并双向追溯 | 无 | **DESIGNED** | NOT_TESTED |
-| CAP-HU-005 | HU | S-11 | 非标准载具（IBC/桶）、两层堆叠 | 无 | **DESIGNED** | NOT_TESTED |
+> **关键结论**：`STANDARD` 实现覆盖率 = **0.0%**。13 项 IMPLEMENTED 中
+> 12 项属 `BASELINE`、1 项属 `ADAPTER`（RCS 协议 Mock）。
+> 因此"标准 WMS 业务能力完成度"当前为 **0 / 75**。
+> 这与 backend 237 + contract 83 的测试通过数**没有任何推导关系**。
 
-## 5. 库存（INV）
+### 0.5 为什么数字从 74 变成 94（口径变更记录）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 | 验收状态 | 证据 |
-|---|---|---|---|---|---|---|---|
-| CAP-INV-001 | 库存 | S-01, S-13 | 现存/流水记录 | 过账即写入 | **PARTIAL** | PARTIAL | 过账原语已实现；无业务单据来源 |
-| CAP-INV-002 | 库存 | S-13 | 余额可重建 | 修复 | **IMPLEMENTED** | **PASS** | `rebuild_balances()` |
-| CAP-INV-003 | 库存 | S-03 | 库存身份含 owner/status/lot/serial/HU | 键定义 | **DESIGNED** | NOT_TESTED | 当前键仅 `(location, product, batch)` |
-| CAP-INV-004 | 库存 | S-09 | 补偿过账（不删流水） | 负向过账 | **PARTIAL** | PARTIAL | 过账原语支持负向；无补偿业务流程 |
-| CAP-INV-005 | 库存 | S-06d | 并发扣减不超卖 | 行锁 | **IMPLEMENTED** | **PASS** | `test_concurrent_deduction_no_oversell` |
-| CAP-INV-006 | 库存 | S-07 | 冻结（held）独立事实，可查询原因 | `held` 增加 | **DESIGNED** | NOT_TESTED | 仅 `reserved` 列，无 StockHold |
-| CAP-INV-007 | 库存 | S-07 | 可用量 = on_hand - reserved - held | 计算值 | **DESIGNED** | NOT_TESTED | — |
-| CAP-INV-008 | 库存 | S-07 | 预占来源可重建 `rebuild_reserved()` | 修复 | **DESIGNED** | NOT_TESTED | 当前 `NotImplementedError`（**故意**） |
-| CAP-INV-009 | 库存 | S-12 | 质量状态转换（可用↔待检↔不良↔报废） | 状态转换过账 | **DESIGNED** | NOT_TESTED | — |
+| 版本 | 数字 | 原因 |
+|------|------|------|
+| P0004 初版 | 74 | R01~R07 前的能力集合 |
+| 整改期中间值 | 43 / 68 | 曾出现"仅统计业务域"与"含工程基座"两种口径混用而**未声明**，属口径错误 |
+| **本版（R06 重置）** | **94 = 12 BASELINE + 75 STANDARD + 3 PLUGIN + 4 ADAPTER** | 单一口径：每行一个 Scope，脚本统计 |
 
-## 6. 入库（IN）
+R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`CAP-HU-006`（HU 位置对账）、
+`CAP-INV-010/011/012/013`（身份转换/在途/位置对账/质量隔离）、`CAP-IE-004/005`（重排/在途位移）、
+`CAP-OUT-009/010/011`（暂存绑定/不可分配/部分发运收口）、`CAP-CNT-006/007`（并发盘点互斥/冻结过账同事务）、
+`CAP-TASK-006/007`（在途保护/超时不判完成）、`CAP-PLG-003`、`CAP-INT-004`。
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-IN-001 | 入库 | S-01 | 入库通知 → 收货 → 待上架 | 收货过账 | **DESIGNED** |
-| CAP-IN-002 | 入库 | S-02 | 部分收货 | 按实收过账 | **DESIGNED** |
-| CAP-IN-003 | 入库 | S-02 | 差异记录与裁决（超收/短收/错料/破损） | 按裁决过账 | **DESIGNED** |
-| CAP-IN-004 | 入库 | S-02 | 收货后进入待检或可用（按物料策略） | 状态转换过账 | **DESIGNED** |
+---
 
-## 7. 上架（PA）
+## 1. BASELINE — 工程基座（12 项，全部 IMPLEMENTED）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-PA-001 | 上架 | S-01 | 上架任务 + 库位建议 + 确认 + 过账 | 守恒移库 | **DESIGNED** |
-| CAP-PA-002 | 上架 | S-01 | 建议与实际可不同，记录实际库位 | 无 | **DESIGNED** |
-| CAP-PA-003 | 上架 | S-01 | 容量/混放校验在确认前 | 无 | **DESIGNED** |
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 | 证据 |
+|--------|-------|----|------|------|----------|------|------|------|
+| CAP-ENG-001 | BASELINE | 工程 | 统一过账（追加流水+余额，同事务） | S-13 | 立即过账 | IMPLEMENTED | PASS | `domain/posting.py` |
+| CAP-ENG-002 | BASELINE | 工程 | 幂等命令（command_ref + payload_hash） | S-13 | 不重复 | IMPLEMENTED | PASS | 迁移 `0002` |
+| CAP-ENG-003 | BASELINE | 工程 | 余额重建 `rebuild_balances()` | S-13 | 修复 | IMPLEMENTED | PASS | `test_balances_rebuild_*` |
+| CAP-ENG-004 | BASELINE | 工程 | 追加只读（流水/审计触发器） | S-13 | 不可变更 | IMPLEMENTED | PASS | DB 触发器 |
+| CAP-ENG-005 | BASELINE | 工程 | 审计与过账同事务 | S-13 | 一致 | IMPLEMENTED | PASS | `test_audit_failure_rolls_back_*` |
+| CAP-ENG-006 | BASELINE | 工程 | 关联 ID（trace/request/correlation 分离+信任边界） | S-13 | 无 | IMPLEMENTED | PASS | `test_correlation.py` 37 项 |
+| CAP-ENG-007 | BASELINE | 工程 | 结构化日志 + 脱敏（含 SQL 字面量） | S-13 | 无 | IMPLEMENTED | PASS | `test_logging.py` 33 项 |
+| CAP-ENG-008 | BASELINE | 工程 | 错误分类 + 对外/内部双通道 | S-13 | 无 | IMPLEMENTED | PASS | `test_errors.py` 46 项 |
+| CAP-ENG-009 | BASELINE | 工程 | 配置校验 + 生产环境防回退 | S-13 | 无 | IMPLEMENTED | PASS | `test_config.py` 63 项 |
+| CAP-ENG-010 | BASELINE | 工程 | 健康检查（live/ready/兼容） | S-13 | 无 | IMPLEMENTED | PASS | `test_health.py` 9 项 |
+| CAP-ENG-011 | BASELINE | 工程 | 守恒移库 `posting.move()` + 确定性锁序 | S-04a | 守恒 | IMPLEMENTED | PASS | `test_multi_line_move_conserves` |
+| CAP-ENG-012 | BASELINE | 工程 | 测试库安全守卫（前缀+标识符校验） | S-13 | 无 | IMPLEMENTED | PASS | `test_testing_guard.py` 16 项 |
 
-## 8. 库内作业（IE）
+## 2. STANDARD — 主数据（7 项，0 实现）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-MV-001 | 库内 | S-04 | 移库守恒（源- = 目标+，同 command） | 守恒过账 | **PARTIAL**（`posting.move()` 已实现，无单据/任务） |
-| CAP-MV-002 | 库内 | S-04b | 执行中取消不产生流水 | 无 | **DESIGNED** |
-| CAP-IE-001 | 库内 | S-11 | 补货（水位上下限为产品策略） | 移库过账 | **DESIGNED** |
-| CAP-IE-002 | 库内 | S-07 | 冻结/解冻 | `held` 变化 | **DESIGNED** |
-| CAP-IE-003 | 库内 | S-12 | 库存状态转换 | 状态过账 | **DESIGNED** |
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | PARTIAL | NOT_TESTED |
+| CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-005 | STANDARD | 主数据 | 批次 Lot（有效期/质量属性） | S-03 | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-006 | STANDARD | 主数据 | 序列号管控（唯一、单件） | — | 无 | DESIGNED | NOT_TESTED |
+| CAP-MD-007 | STANDARD | 主数据 | 包装规格（1 单元 = N 基本单位） | S-01 | 无 | DESIGNED | NOT_TESTED |
 
-## 9. 出库（OUT）
+## 3. STANDARD — 仓储资源与堆叠（7 项）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-OUT-001 | 出库 | S-05 | 出库需求单 | 无 | **DESIGNED** |
-| CAP-OUT-002 | 出库 | S-05 | 分配（Allocation） | 无（不改数量） | **DESIGNED** |
-| CAP-OUT-003 | 出库 | S-05 | 预占（Reservation） | `available` 减 | **DESIGNED** |
-| CAP-OUT-004 | 出库 | S-05 | 拣货过账 | 库位减 | **DESIGNED** |
-| CAP-OUT-005 | 出库 | S-05 | 发运过账 + 预占履约 | 出库减 | **DESIGNED** |
-| CAP-OUT-006 | 出库 | S-06 | 短拣显式记录 | `short` 过账 | **DESIGNED** |
-| CAP-OUT-007 | 出库 | S-06 | 重复分配/重复扫描幂等 | 不重复 | **DESIGNED** |
-| CAP-OUT-008 | 出库 | S-05 | 取消释放预占 | `available` 恢复 | **DESIGNED** |
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | DESIGNED | NOT_TESTED |
+| CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | DESIGNED | NOT_TESTED |
+| CAP-RES-003 | STANDARD | 资源 | 站点/工作站与库位解耦 | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | DESIGNED | NOT_TESTED |
 
-## 10. 盘点（CNT）
+## 4. STANDARD — HU 管理（6 项）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-CNT-001 | 盘点 | S-08 | 盘点计划 + 冻结策略显式 | 冻结生效 | **DESIGNED** |
-| CAP-CNT-002 | 盘点 | S-08 | 实盘录入**不过账** | 无 | **DESIGNED** |
-| CAP-CNT-003 | 盘点 | S-08 | 差异复核 + 审批 | 无 | **DESIGNED** |
-| CAP-CNT-004 | 盘点 | S-08 | 调整过账（仅审批后） | 差异过账 | **DESIGNED** |
-| CAP-CNT-005 | 盘点 | S-08 | 审批 ≠ 过账（两状态） | — | **DESIGNED** |
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架 | S-01 | 数量不变，归属改变 | DESIGNED | NOT_TESTED |
+| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | DESIGNED | NOT_TESTED |
+| CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | DESIGNED | NOT_TESTED |
+| CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | DESIGNED | NOT_TESTED |
+| CAP-HU-005 | STANDARD | HU | 非标准载具（IBC/桶） | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-HU-006 | STANDARD | HU | HU 位置与内容位置一致性对账 | S-16 | 冻结 | DESIGNED | NOT_TESTED |
 
-## 11. 退货与逆向（RET）
+## 5. STANDARD — 库存语义（13 项）
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-RET-001 | 逆向 | S-12 | 客户退货入待检 | 入库过账 | **DESIGNED** |
-| CAP-RET-002 | 逆向 | S-12 | 供应商退货/拒收（引用原收货） | 负向过账 | **DESIGNED** |
-| CAP-RET-003 | 逆向 | S-12 | 报废（审批 + 原因码） | 报废过账 | **DESIGNED** |
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-INV-001 | STANDARD | 库存 | 现存与流水（**业务单据来源**） | S-01 | 过账写入 | PARTIAL | PARTIAL |
+| CAP-INV-003 | STANDARD | 库存 | **InventoryIdentity**（7 属性身份键） | S-03 | 键定义 | DESIGNED | NOT_TESTED |
+| CAP-INV-004 | STANDARD | 库存 | 补偿过账（不删流水） | S-09 | 负向过账 | PARTIAL | PARTIAL |
+| CAP-INV-006 | STANDARD | 库存 | 冻结 StockHold（独立事实） | S-07 | held+ | DESIGNED | NOT_TESTED |
+| CAP-INV-007 | STANDARD | 库存 | **allocatable 计算式**（质量前置门槛） | S-07 | 派生 | DESIGNED | NOT_TESTED |
+| CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | DESIGNED | NOT_TESTED |
+| CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
+| CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | DESIGNED | NOT_TESTED |
+| CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + 保护量 | S-16 | 派生 protected | DESIGNED | NOT_TESTED |
+| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch） | S-16 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | DESIGNED | NOT_TESTED |
 
-## 12. 仓储任务（TASK）
+> **去重说明**：`rebuild_balances()`（余额重建）与"并发扣减不超卖"的**原语**已在
+> BASELINE 中作为 `CAP-ENG-003` / `CAP-ENG-011` 登记，**不在本域重复计数**。
+> 本域只统计"业务语义层"能力（身份、预占、冻结、质量状态、在途），实现数 = 0。
 
-| 能力 ID | 域 | 场景 | 预期结果 | 库存影响 | 实现状态 |
-|---|---|---|---|---|---|
-| CAP-TASK-001 | 任务 | S-01, S-05 | 执行中立的任务模型（人/叉车/AGV） | 无 | **DESIGNED** |
-| CAP-TASK-002 | 任务 | S-04, S-05 | 任务状态与单据状态分离 | 无 | **DESIGNED** |
-| CAP-TASK-003 | 任务 | S-04 | `confirmed`（现场）≠ `posted`（库存） | 分两状态 | **DESIGNED** |
-| CAP-TASK-004 | 任务 | S-10 | 暂停/异常/人工接管/恢复 | 无 | **DESIGNED** |
-| CAP-TASK-005 | 任务 | S-09, S-10 | 执行证据 + 接管留痕 | 无 | **DESIGNED** |
+## 6. STANDARD — 入库（4 项）
 
-## 13. 集成与插件（INT / PLG）
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-IN-001 | STANDARD | 入库 | 入库通知 → 收货 → 待上架 | S-01 | 收货过账 | DESIGNED | NOT_TESTED |
+| CAP-IN-002 | STANDARD | 入库 | 部分收货 | S-02 | 按实收 | DESIGNED | NOT_TESTED |
+| CAP-IN-003 | STANDARD | 入库 | 差异记录与裁决 | S-02 | 按裁决 | DESIGNED | NOT_TESTED |
+| CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 状态转换过账 | DESIGNED | NOT_TESTED |
 
-| 能力 ID | 域 | 场景 | 预期结果 | 实现状态 | 验收状态 | 证据 |
-|---|---|---|---|---|---|---|
-| CAP-INT-001 | 集成 | — | Adapter 契约（协议隔离，不写核心库） | **PARTIAL** | NOT_TESTED | `adapters/base.py` 仅 ABC，无实现 |
-| CAP-INT-002 | 集成 | — | RCS 协议 Mock 与合同测试 | **IMPLEMENTED** | **PASS**（仅协议层） | `tools/rcs-mock` + 83 项 contract |
-| CAP-INT-003 | 集成 | — | 正式 RCS/SAP/MES Adapter | **DESIGNED** | NOT_TESTED | — |
-| CAP-PLG-001 | 插件 | S-11 | Plugin 契约（不得绕过过账） | **PARTIAL** | NOT_TESTED | `plugins/base.py` 仅 Protocol |
-| CAP-PLG-002 | 插件 | S-11 | 生产线节拍补料编排 | **DESIGNED** | NOT_TESTED | 属 Plugin，不入 Core |
+## 7. STANDARD — 上架（3 项）
 
-## 14. 审计（AUD）
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-PA-001 | STANDARD | 上架 | 上架任务 + 建议 + 确认 + 过账 | S-01 | 守恒移库 | DESIGNED | NOT_TESTED |
+| CAP-PA-002 | STANDARD | 上架 | 建议与实际分离 | S-01 | 无 | DESIGNED | NOT_TESTED |
+| CAP-PA-003 | STANDARD | 上架 | 容量/混放/**堆叠可达性**校验 | S-01, S-11 | 过账前校验 | DESIGNED | NOT_TESTED |
 
-| 能力 ID | 域 | 场景 | 预期结果 | 实现状态 | 验收状态 |
-|---|---|---|---|---|---|
-| CAP-AUD-001 | 审计 | S-13 | 审计追加只读 | **IMPLEMENTED** | **PASS** |
-| CAP-AUD-002 | 审计 | S-13 | 与过账同事务 | **IMPLEMENTED** | **PASS** |
-| CAP-AUD-003 | 审计 | S-04, S-09, S-10 | 业务状态转换留痕（含接管链） | **DESIGNED** | NOT_TESTED |
-| CAP-AUD-004 | 审计 | S-09 | 补偿过账引用原 `command_ref` | **DESIGNED** | NOT_TESTED |
+## 8. STANDARD — 库内作业与在途（7 项）
 
-## 15. 验收维度分离（P0004 §6.2）
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-MV-001 | STANDARD | 库内 | 移库守恒（同 command） | S-04, S-15 | 守恒过账 | PARTIAL | PARTIAL |
+| CAP-MV-002 | STANDARD | 库内 | 执行中取消不产生流水 | S-04b | 无 | DESIGNED | NOT_TESTED |
+| CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | DESIGNED | NOT_TESTED |
+| CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-004 | STANDARD | 库内 | **重排任务**（堆叠取货前置） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-005 | STANDARD | 库内 | 在途位移与回源 | S-16 | 确认才过账 | DESIGNED | NOT_TESTED |
 
-| 维度 | 当前证据 | 结论 |
-|------|----------|------|
-| 领域完整性 | 本矩阵 43 项能力 + 12 份生命周期/场景设计 | **DECLARED**（待 ChatGPT 审核） |
-| 功能完整性 | 12 项 IMPLEMENTED（全为工程基座）、6 项 PARTIAL、56 项 DESIGNED | 标准业务功能**尚未交付** |
-| 业务闭环 | 0 个场景可端到端重放（S-13 仅为过账原语） | **NOT_ACHIEVED** |
-| 数据一致性 | 过账层一致（流水↔余额）；业务层无单据可核 | 部分 |
-| 工程可靠性 | 237 backend + 83 contract 通过 | **PASS**（工程层） |
+## 9. STANDARD — 出库（11 项，R01 固定模型）
 
-> **必须明确**：237 项自动化测试与 83 项合同测试证明的是**工程基座可靠**，
-> **不证明任何 WMS 业务能力已完成**。业务完成度以 §0 的 **12/74 IMPLEMENTED**（且全部为工程基座）
-> 计，而非测试数。
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-OUT-001 | STANDARD | 出库 | 出库需求单 | S-05 | 无 | DESIGNED | NOT_TESTED |
+| CAP-OUT-002 | STANDARD | 出库 | 分配 Allocation（**不改变现存**） | S-05 | 无过账 | DESIGNED | NOT_TESTED |
+| CAP-OUT-003 | STANDARD | 出库 | 预占 Reserve（来源作用域） | S-05, S-15 | 无过账，allocatable− | DESIGNED | NOT_TESTED |
+| CAP-OUT-004 | STANDARD | 出库 | 拣货确认（**守恒** BIN→STAGE） | S-05, S-18 | 守恒过账 | DESIGNED | NOT_TESTED |
+| CAP-OUT-005 | STANDARD | 出库 | 发运确认（**仅从 STAGE** 扣减） | S-05, S-18 | −q 全仓 | DESIGNED | NOT_TESTED |
+| CAP-OUT-006 | STANDARD | 出库 | 短拣显式记录 | S-06, S-18 | 按实拣 | DESIGNED | NOT_TESTED |
+| CAP-OUT-007 | STANDARD | 出库 | 重复分配/扫描幂等 | S-06b, S-06c | 不重复 | DESIGNED | NOT_TESTED |
+| CAP-OUT-008 | STANDARD | 出库 | 取消释放预占 | S-05, S-18 | 回源补偿 | DESIGNED | NOT_TESTED |
+| CAP-OUT-009 | STANDARD | 出库 | **StagingBinding**（暂存归属 + 不可再分配） | S-05, S-06g | 绑定 | DESIGNED | NOT_TESTED |
+| CAP-OUT-010 | STANDARD | 出库 | 暂存区不可分配（`allocatable=false`） | S-06g | 分配过滤 | DESIGNED | NOT_TESTED |
+| CAP-OUT-011 | STANDARD | 出库 | 部分发运收口（再发/回源/报废） | S-18 | 按路径 | DESIGNED | NOT_TESTED |
 
-## 16. 与其他文档的关系
+## 10. STANDARD — 盘点（7 项）
 
-- 能力归属与原则 → `wms-business-capabilities.md`
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-CNT-001 | STANDARD | 盘点 | 盘点计划 + 显式冻结策略 | S-08 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-CNT-002 | STANDARD | 盘点 | 实盘录入**不过账** | S-08 | 无 | DESIGNED | NOT_TESTED |
+| CAP-CNT-003 | STANDARD | 盘点 | 差异复核 + 审批 | S-08 | 无 | DESIGNED | NOT_TESTED |
+| CAP-CNT-004 | STANDARD | 盘点 | 调整过账（仅审批后） | S-08 | 差异过账 | DESIGNED | NOT_TESTED |
+| CAP-CNT-005 | STANDARD | 盘点 | 审批 ≠ 过账 | S-08 | — | DESIGNED | NOT_TESTED |
+| CAP-CNT-006 | STANDARD | 盘点 | 同一库位并发盘点互斥（DB 约束） | S-19 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-CNT-007 | STANDARD | 盘点 | 冻结释放与过账同事务 | S-19 | — | DESIGNED | NOT_TESTED |
+
+## 11. STANDARD — 逆向（3 项）
+
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-RET-001 | STANDARD | 逆向 | 客户退货入待检 | S-12 | 入库过账 | DESIGNED | NOT_TESTED |
+| CAP-RET-002 | STANDARD | 逆向 | 供应商退货/拒收 | S-12 | 负向过账 | DESIGNED | NOT_TESTED |
+| CAP-RET-003 | STANDARD | 逆向 | 报废（审批 + 原因码） | S-12 | 报废过账 | DESIGNED | NOT_TESTED |
+
+## 12. STANDARD — 仓储任务（7 项）
+
+| CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
+|--------|-------|----|------|------|----------|------|------|
+| CAP-TASK-001 | STANDARD | 任务 | 执行中立的任务模型 | S-01, S-05 | 无 | DESIGNED | NOT_TESTED |
+| CAP-TASK-002 | STANDARD | 任务 | 任务状态与单据状态分离 | S-04, S-05 | 无 | DESIGNED | NOT_TESTED |
+| CAP-TASK-003 | STANDARD | 任务 | `confirmed` ≠ `posted` | S-04 | 两状态 | DESIGNED | NOT_TESTED |
+| CAP-TASK-004 | STANDARD | 任务 | 暂停/异常/人工接管/恢复 | S-10, S-16 | 无 | DESIGNED | NOT_TESTED |
+| CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | DESIGNED | NOT_TESTED |
+| CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_in_transit`） | S-16 | 派生 | DESIGNED | NOT_TESTED |
+| CAP-TASK-007 | STANDARD | 任务 | 超时不判完成/丢失 | S-16 | 无 | DESIGNED | NOT_TESTED |
+
+## 13. STANDARD — 业务审计（4 项）
+
+| CAP ID | Scope | 域 | 能力 | 场景 | 实现 | 验收 |
+|--------|-------|----|------|------|------|------|
+| CAP-AUD-003 | STANDARD | 审计 | 业务状态转换留痕（含接管链） | S-04, S-10 | DESIGNED | NOT_TESTED |
+| CAP-AUD-004 | STANDARD | 审计 | 补偿过账引用原 `command_ref` | S-09 | DESIGNED | NOT_TESTED |
+
+> **去重说明**：审计的"追加只读"与"与过账同事务"机制属 BASELINE
+> （已登记为 `CAP-ENG-004` / `CAP-ENG-005`），**不在本域重复计数**。
+> 本域只统计"业务审计面"能力（状态转换留痕、补偿引用），实现数 = 0。
+
+## 14. PLUGIN（3 项）
+
+| CAP ID | Scope | 域 | 能力 | 场景 | 实现 | 验收 |
+|--------|-------|----|------|------|------|------|
+| CAP-PLG-001 | PLUGIN | 插件 | Plugin 契约（不得绕过过账） | S-11 | PARTIAL | NOT_TESTED |
+| CAP-PLG-002 | PLUGIN | 插件 | 生产线节拍补料编排 | S-11 | DESIGNED | NOT_TESTED |
+| CAP-PLG-003 | PLUGIN | 插件 | 行业专有校验（如石化批号） | — | DESIGNED | NOT_TESTED |
+
+## 15. ADAPTER（4 项）
+
+| CAP ID | Scope | 域 | 能力 | 场景 | 实现 | 验收 |
+|--------|-------|----|------|------|------|------|
+| CAP-INT-001 | ADAPTER | 集成 | Adapter 契约（不写核心库） | — | PARTIAL | NOT_TESTED |
+| CAP-INT-002 | ADAPTER | 集成 | RCS 协议 Mock + 合同测试 | — | IMPLEMENTED（协议层） | PASS（仅协议） |
+| CAP-INT-003 | ADAPTER | 集成 | 正式 RCS/SAP/MES Adapter | — | DESIGNED | NOT_TESTED |
+| CAP-INT-004 | ADAPTER | 集成 | 运输执行 ≠ 库存过账（契约约束） | — | DESIGNED | NOT_TESTED |
+
+## 16. 验收维度分离（P0004 §6.2）
+
+| 维度 | 证据 | 结论 |
+|------|------|------|
+| 领域完整性 | 94 项能力 + 11 份生命周期/19 个场景设计 | DESIGN 覆盖 100%（待审核） |
+| 功能完整性 | STANDARD 实现覆盖 **0.0%**（0/75） | 标准业务功能**未交付** |
+| 业务闭环 | 0 / 19 场景可重放 | NOT_ACHIEVED |
+| 数据一致性 | 过账层（流水↔余额）已一致；业务层无单据可核 | 部分 |
+| 工程可靠性 | 237 backend + 83 contract | PASS（仅工程层） |
+
+> **再次强调**：237 + 83 证明工程基座与协议 Mock 可靠，**不证明任何标准 WMS 业务能力**。
+> 业务完成度以 §0.4 的 `STANDARD 0.0%` 为准。
+
+## 17. 与其他文档的关系
+
+- 能力归属 → `wms-business-capabilities.md`
 - 实体与约束 → `wms-domain-model.md`
 - 生命周期 → `wms-lifecycles.md`
 - 场景细节 → `wms-business-scenarios.md`

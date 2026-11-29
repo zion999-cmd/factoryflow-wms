@@ -39,14 +39,19 @@
 [Resource & Container]
   **HandlingUnit** ─── HUContent ─── (InventoryIdentity 引用)
         │
-        └── parent_hu_id (嵌套)
-  **Carrier** (物理载具，可与 HU 关联)
+        └── parent_hu_id (容器嵌套：箱⊂托)
+  **Carrier** (物理器具，可跨 HU 复用)
+  **StorageStack** ── StackPosition ── (occupied_by_hu_id)
+        └─ Accessibility: DIRECT/BLOCKED_BY_ABOVE/BLOCKED_BY_FRONT/SHUTTLE_REQUIRED
+           （物理堆叠：托叠托，与 HU 嵌套完全不同）
 
 [Inventory]  ← Core，唯一事实源
-  **InventoryIdentity** ─── StockBalance
+  **InventoryIdentity** ─── StockBalance (一对多：同一身份可在多个库位)
   **StockLedger**  (append-only)
   **PostingCommand** (幂等)
-  **StockHold**   **StockReservation**
+  **StockHold**   **StockReservation**(来源预占 / 暂存预占)
+  **StagingBinding** (暂存库存 ↔ 出库行，强制归属)
+  **TaskTransit** (在途记录，不改余额)
 
 [Documents]
   **InboundOrder** ── InboundLine
@@ -83,8 +88,11 @@
 | TrackingPolicy | 值对象 | — | 是否批次/序列号管控 |
 | Lot | 实体 | ✅ | 批次（含有效期、质量属性） |
 | Serial | 实体 | ✅ | 序列号（唯一，可追溯） |
-| HandlingUnit | 实体 | ✅ | 物流单元（托盘/箱/笼车/料箱） |
-| Carrier | 实体 | ✅ | 物理载具（可复用器具） |
+| HandlingUnit | 实体 | ✅ | 物流单元（容器，可嵌套） |
+| Carrier | 实体 | ✅ | 物理器具（可复用，可跨 HU） |
+| StorageStack / StackPosition | 实体 | ✅ | **物理堆叠**（托叠托），含 Accessibility |
+| StagingBinding | 实体 | ✅ | 暂存库存 ↔ 出库行的强制归属 |
+| TaskTransit | 实体 | ✅ | 在途记录（不改余额，派生 `protected_in_transit`） |
 | InventoryIdentity | 值对象（作为键）/实体（作为记录） | ✅ | 库存身份（见 §A） |
 | StockBalance | 实体 | 从属 Inventory | 物化余额 |
 | StockLedger | 实体（只追加） | ✅ | 流水，唯一库存事实源 |
@@ -102,148 +110,400 @@
 | AuditEvent | 实体（只追加） | ✅ | 审计 |
 | BusinessEvent | 实体（只追加） | ✅ | 领域事件（供 Plugin/Adapter 订阅） |
 
-## 3. A. 库存身份（关键论证）
+## 3. A. 库存身份（R02 收口）
 
 ### 3.1 现有 `(location_id, product_id, batch)` 为什么不足
 
-`stock_balance` 当前唯一键为 `(location_id, product_id, batch)`。它隐含了四条**未经验证的假设**：
+`stock_balance` 当前唯一键为 `(location_id, product_id, batch)`。它隐含四条**未经验证的假设**：
 
 1. **假设只有一种货主** → 第三方仓储无法表达同一库位同一 SKU 的两个货主库存。
-2. **假设质量状态不需要区分** → 待检/冻结/不良库存会被合并进同一个余额，
-   导致「可用量」无法安全计算（待检品被误发出库）。
-3. **假设 HU 归属无关紧要** → 无法回答「这个托盘上有哪些库存」「这 10 件属于哪个托盘」，
-   整托出库、混装校验、HU 级追溯都无法实现。
-4. **假设序列号库存可被聚合** → 序列号管控物料若按数量聚合，将失去单件追溯能力
-   （出库时无法确认发出的是哪一台）。
+2. **假设质量状态不需要区分** → 待检/冻结/不良会被合并进同一余额，`allocatable` 无法安全计算。
+3. **假设 HU 归属无关紧要** → 无法回答「这个托盘上有哪些库存」，整托出库/混装校验/HU 级追溯失效。
+4. **假设序列号库存可被聚合** → 序列号管控物料按数量聚合后，出库无法确认发出的是哪一台。
 
-### 3.2 标准库存身份（InventoryIdentity）
+### 3.2 身份键的定义
 
-库存身份 = **区分"这是哪一堆不可互换的库存"的最小属性集合**：
+> **库位不是身份。** 库位是「这条库存在哪」的位置属性；移库是同一身份换位置，
+> 而不是销毁旧身份、创建新身份。
 
-| 属性 | 必需性 | 说明 |
+`InventoryIdentity` 的身份键（**创建后不可变**，见 §3.3）：
+
+| 属性 | 可为空 | 角色 |
 |------|--------|------|
-| `owner_id` | **必需** | 货主；默认 `DEFAULT` |
-| `product_id` | **必需** | SKU |
-| `uom` | **必需** | 与产品基本单位一致；换算在入口完成 |
-| `lot_id` | 条件必需 | 批次管控物料必需 |
-| `serial_id` | 条件必需 | 序列号管控物料必需（此时数量恒为 1） |
-| `stock_status` | **必需** | `AVAILABLE` / `QUARANTINE` / `BLOCKED` / `SCRAPPED` |
-| `hu_id` | 可选 | 若库存归属某个 HU |
+| `owner_id` | 否 | 货主（默认 `DEFAULT`） |
+| `product_id` | 否 | SKU |
+| `uom` | 否 | 基本单位（换算在业务入口完成） |
+| `lot_id` | 是 | 批次；空 = 非批次管控 |
+| `serial_id` | 是 | 序列号；空 = 非序列号管控 |
+| `quality_status` | 否 | `AVAILABLE` / `QUARANTINE` / `BLOCKED` / `SCRAPPED` |
+| `hu_id` | 是 | 所属 HU；空 = 散货（无容器） |
 
-**结论**：
-- 库存身份**不含库位**。库位是「这条库存在哪」，是可变的**位置属性**，不是身份。
-  移库 = 同一身份换位置，不是"销毁旧身份、创建新身份"。
-- 库存身份**必须含货主、状态、HU、序列号**，否则无法表达标准 WMS 业务。
+**唯一约束**：
 
-### 3.3 三个键必须分开（避免巨型复合主键）
+```sql
+UNIQUE (owner_id, product_id, uom, lot_id, serial_id, quality_status, hu_id)
+    -- NULLS NOT DISTINCT：NULL 是具体键值，不是一个通配符
+```
+
+**序列号强制约束**（数据库 CHECK + 服务校验）：
+
+```sql
+-- serial_id IS NOT NULL 时，余额恒为 1，过账量恒为 ±1
+CHECK (serial_id IS NULL OR (qty = 1 AND qty_change IN (-1, 1)))
+```
+
+### 3.3 身份属性为什么"不可变"、如何变化
+
+**身份键属性全部不可变**。任何变化（质量状态、HU 归属、散货合并）都不是
+`UPDATE identity SET ...`，而是**身份转换过账**：
+
+> **统一机制（唯一规则）**：身份转换 = 同一库位内一对守恒流水
+> `-q @I_old` / `+q @I_new`（同一 `PostingCommand`），并写出溯源关系记录。
+> 因此 `sum(ledger) == sum(balance)` 恒成立，且每次转换都有流水与审计可查。
+
+| 转换 | 过账 | 关联记录 | 数量守恒 |
+|------|------|----------|----------|
+| 质量状态变更 `AVAILABLE → QUARANTINE` | `-q @(…,AVAILABLE,…)` / `+q @(…,QUARANTINE,…)`，同库位 | `quality_transition(reason, actor)` | ✅ |
+| HU 换装 `huA → huB`（重打包） | `-q @(…,hu=huA)` / `+q @(…,hu=huB)`，同库位 | `hu_repack(from_hu, to_hu, task_ref)` | ✅ |
+| 上托（散货 → HU） | `-q @(…,hu=NULL)` / `+q @(…,hu=huX)` | `hu_load(hu, items)` | ✅ |
+| 下托（HU → 散货） | `-q @(…,hu=huX)` / `+q @(…,hu=NULL)` | `hu_unload(hu, reason)` | ✅ |
+| 散货合并 `I1,I2 → I_t` | `-q1 @I1`, `-q2 @I2`, `+(q1+q2) @I_t` | `bulk_merge(sources, target)` | ✅ |
+| 整托合并 `huA,huB → huC` | 同上，仅 `hu` 不同 | `hu_merge(sources, target)` | ✅ |
+| 拆分（上者之逆） | 反向流水对/组 | `*_split` | ✅ |
+
+**禁止的合并**（不同属性的库存在任何情况下都不得合并成同一身份）：
+
+- 不同 `owner_id`（货主隔离，审计与结算要求）
+- 不同 `product_id` / `uom`
+- 不同 `lot_id`（批次追溯断裂）
+- 不同 `quality_status`（待检品不得与可用品同账）
+- 一个带 `serial_id` 一个不带（单件与散货语义不同）
+
+**散货（bulk）与混装（mixed）的合并规则**：
+
+| 目标容器 | 允许合并的条件 |
+|----------|----------------|
+| 散货库位（`LocationType=bulk`，且 `allow_bulk_merge=true`） | 六个身份属性（除 `hu_id` 同为 NULL）全部相同 |
+| 混装 HU（`HUType.mixing_policy=MIXED`） | `owner/product/uom/lot/quality` 相同，`hu_id` 可不同（合并到目标 HU） |
+| 单品 HU（`mixing_policy=SINGLE`） | 只允许同 `product/lot/quality` 且目标 HU 尚未装载其他 SKU |
+
+### 3.4 身份与余额位置：一对多
+
+**`InventoryIdentity` 是一个逻辑记录，可被多个库位的余额引用**：
+
+```text
+InventoryIdentity(I1)  = (DEFAULT, P-1, EA, L-1, NULL, AVAILABLE, NULL)
+    ├── stock_balance(BIN-01, I1)  on_hand = 60     ← 在库
+    └── stock_balance(STAGE-01, I1) on_hand = 40    ← 已拣至发运暂存区
+
+唯一约束：UNIQUE (location_id, identity_id)
+```
+
+推论（必须由服务与对账共同保证）：
+
+- 同一身份在不同库位的数量之和 = 该身份的**全仓账面量**。
+- 同一身份不得在同一库位出现两行（否则重复计数）。
+- 身份不因为"某库位清零"而删除；清零只让余额行变为 0（可清理，但需保留流水引用）。
+
+### 3.5 三个键必须分开（避免巨型复合主键）
 
 | 概念 | 定义 | 用途 | 示例 |
 |------|------|------|------|
-| **库存身份键** `identity_key` | `(owner, product, uom, lot, serial, status, hu)` | 语义唯一性、追溯 | 「货主A 的 P-1 批次 L-20260101 在待检状态的库存」 |
-| **余额汇总键** `balance_key` | `(location, identity_key)` | 物化余额、行锁 | 「上述库存在 BIN-01 还有多少」 |
-| **查询维度** | 任意组合的过滤（仓库/库区/物料族/有效期…） | 只读检索，**不进唯一约束** | 「本月到期的所有待检库存」 |
+| **身份键** `identity_key` | 上表 7 个属性 | 语义唯一性、追溯、合并判定 | 「货主A 的 P-1 / 批次 L-1 / 待检 / 无 HU」 |
+| **余额键** `balance_key` | `(location_id, identity_id)` | 物化余额、行锁粒度 | 「上述身份在 BIN-01 还有 60」 |
+| **查询维度** | 任意组合过滤（仓库/库区/物料族/有效期/状态…） | 只读检索，**不进唯一约束** | 「本月到期的全部待检库存」 |
 
-禁止：把所有查询维度塞进一个复合主键。那会导致约束爆炸、索引膨胀、语义混乱
-（例如把「有效期」放进唯一键，则同一批次不同有效期会分裂成多条余额，违背批次语义）。
+**禁止**把查询维度塞进复合主键：那会造成约束爆炸与语义混乱
+（例如把「有效期」放进唯一键，同一批次会被有效期切碎，违背批次语义）。
 
-### 3.4 与现状的迁移关系
-
-`(location_id, product_id, batch)` → `(location_id, identity_key)` 的映射：
+### 3.6 与现状的迁移映射
 
 ```text
-owner_id     := 'DEFAULT'（新增，回填默认货主）
-stock_status := 'AVAILABLE'（新增，回填可用）
-hu_id        := NULL（新增，历史库存无 HU）
-lot_id       := 由 batch 字符串迁移为 Lot 实体引用（迁移时创建 Lot 记录）
-serial_id    := NULL（历史库存无序列号）
-uom          := 沿用现有列
+owner_id       := 'DEFAULT'          （新增；回填默认货主）
+quality_status := 'AVAILABLE'        （新增；回填可用）
+hu_id          := NULL               （新增；历史库存无 HU）
+lot_id         := 由 batch 字符串创建/关联 Lot   （迁移步骤，非原地改列）
+serial_id      := NULL               （新增；历史库存无序列号）
+uom            := 沿用现有列
+location_id    := 保留（成为余额键的一部分）
 ```
 
-**向后兼容评估**：迁移必须 (1) 先加列并回填，(2) 再建新唯一约束，(3) 最后删除旧约束；
-每一步可独立回滚。**不得**一次性重建表并宣称"数据已迁移"。
+迁移执行要求（分步、可验证、可前滚）见
+`docs/architecture/wms-implementation-roadmap.md` §2.2；**不得**一次性重建表并宣称"已迁移"。
 
-## 4. B. HU 与载具
+## 4. B. HU、载具与物理堆叠（R05：三者分离）
+
+### 4.1 三个概念必须分开
+
+| 概念 | 含义 | 关系 |
+|------|------|------|
+| **HandlingUnit (HU)** | **物流单元**：有标签/SSCC、承载库存、参与追溯 | 库存的**容器归属**（在 `InventoryIdentity.hu_id` 中） |
+| **Carrier** | **物理器具**：托盘本体、笼车、IBC、桶架，可跨 HU 生命周期复用 | HU 可（可选）绑定一个 Carrier |
+| **StorageStack / StackPosition** | **物理堆叠**：托盘叠托盘、两层堆放 | 描述 HU 在库位中的**空间摆放**，与容器归属无关 |
+
+> **修正（原设计错误）**：上一版把 S-11 的「两层堆叠」错误地表述成 **HU 嵌套**
+> （即用「托盘装托盘」的容器关系表达堆叠）。这是错的，且会破坏追溯语义。
+> - **HU 嵌套** = 容器包含关系（箱 ⊂ 托盘）。子 HU 在父 HU **内部**，随父 HU 一起移动。
+> - **物理堆叠** = 垂直摆放关系（托盘 A 在下、托盘 B 在上）。两个 HU **互不包含**，
+>   各自独立承载库存，只是空间上叠放，B 压着 A。
+>
+> 两者语义、过账、追溯完全不同，不得混用同一个模型。
+
+### 4.2 HU 自身规则
 
 | 问题 | 设计决定 |
 |------|----------|
-| HU 是否可嵌套 | **可以**。`parent_hu_id` 自引用；最大深度由产品配置（默认 2：箱⊂托盘）。深度超限拒绝。 |
-| 一个 HU 是否允许多 SKU/多批次 | **允许**，但受 `HUType.mixing_policy` 与目标 `LocationType` 约束（如「单品托」不允许混装）。 |
-| HU 与物理载具的区别 | **HU = 物流单元**（承载库存、有条码/SSCC、参与追溯）；**Carrier = 物理器具**（托盘本体、笼车、IBC，可复用于不同 HU 生命周期）。一个 Carrier 同一时刻最多承载一个顶层 HU。 |
-| HU 位置与内容位置一致性 | **强制约束**：`HU.location_id` 必须等于其所有内容库存的 `location_id`。不一致即为数据错误，由对账作业检出并冻结 HU。 |
-| 状态 | `EMPTY`（空）/ `LOADING`（装载中）/ `SEALED`（满载待发）/ `STORED`（在库）/ `IN_TRANSIT`（搬运中）/ `RETIRED`（停用）。**不得**用"内容数量>0"推断状态。 |
-| 拆分/合并追溯 | `hu_split(parent_hu_id, child_hu_id, at, actor)`、`hu_merge(source_hu_ids, target_hu_id, at, actor)`；子 HU 保留 `origin_hu_id`。**只追加，不覆盖**。 |
-| HU 与库存数量变更的关系 | HU 操作**不改变库存数量**；数量变化仍须统一过账。扣减库存后的空 HU 变为 `EMPTY`，但 HU 记录保留（可复用/可追溯）。 |
+| 是否可嵌套 | **可以**（`parent_hu_id` 自引用）。默认最大深度 2（箱⊂托），由产品配置。超限拒绝。 |
+| 是否允许多 SKU / 多批次 | 允许，受 `HUType.mixing_policy`（`SINGLE` / `MIXED`）与目标 `LocationType` 约束。 |
+| HU 位置与内容位置一致性 | **强制**：`HU.location_id` 必须等于其内容所有余额的 `location_id`；不一致即数据错误 → 对账作业检出 → 冻结 HU（`StockHold`）。 |
+| 状态 | `EMPTY` / `LOADING` / `SEALED` / `STORED` / `IN_TRANSIT` / `RETIRED`。**不得**用"内容数量>0"推断。 |
+| 与库存数量的关系 | HU 装载/拆分/换装**不改变数量**，只改变身份的 `hu_id`（§3.3 转换过账）。 |
+| HU 位置变更 | 整托移动 = 该 HU 全部身份的守恒移库（`-q @src / +q @dst`，同 `command_ref`），并更新 `HU.location_id`。 |
 
-## 5. C. 预占与冻结
-
-### 5.1 四个量的定义与约束
-
-| 量 | 定义 | 可减为负 | 来源 |
-|----|------|----------|------|
-| `on_hand` | 该余额键下的物理数量合计 | 否（DB 约束 + 过账校验） | `sum(stock_ledger.qty_change)` |
-| `reserved` | 被**特定需求**锁定的数量 | 否 | `sum(open StockReservation.qty)` |
-| `held` | 被**冻结**的数量（与需求无关） | 否 | `sum(open StockHold.qty)` |
-| `available` | `on_hand - reserved - held` | 否 | **计算值，不落库**（避免第四个可漂移状态） |
-
-**互斥约束**：
-- `reserved + held <= on_hand` 必须恒成立；违反即为数据错误。
-- 同一库存身份的不同状态（AVAILABLE / QUARANTINE / BLOCKED）是**不同余额键**，
-  因此「待检库存」不参与可用量计算，天然不可分配。
-- `available` 不落库：落库会引入第四个可漂移字段；查询时按上式即时计算，
-  并在读取时用 `FOR UPDATE` 或同一快照保证一致。
-
-### 5.2 预占生命周期（设计）
+### 4.3 物理堆叠模型（新增，标准能力）
 
 ```text
-创建（分配产生） → 有效 → { 履约（拣货过账时按量消耗） | 释放（取消/超时） | 部分履约 }
+StorageStack
+  stack_id            主键
+  location_id         所属库位（一个库位可有多个 stack，如双深位两列）
+  max_layers          允许层数（默认 2；IBC/桶由 LocationType 决定）
+  max_total_weight    堆叠总承重
+  accessibility_policy 枚举，见下
+
+StackPosition
+  stack_id + layer_no + position_no   唯一键（如 L1-P1）
+  weight_limit        该层承重上限
+  occupied_by_hu_id   当前占用的 HU（可空）
+
+Accessibility（中性枚举，描述"能否直接取货"）
+  DIRECT              最上层/最前位，可直接取
+  BLOCKED_BY_ABOVE    被上层 HU 压住 → 需先移走上层（重排）
+  BLOCKED_BY_FRONT    被前排 HU 挡住（深位/双深）→ 需先移前排
+  SHUTTLE_REQUIRED    需穿梭车/堆垛机介入（CTU/立库）
 ```
 
-- 预占**必须**绑定 `source_type + source_id`（哪张出库单的哪一行）。
-- 预占不改变 `on_hand`；只影响 `available`。
-- 预占释放必须留痕（原因码：`cancelled` / `expired` / `reallocated`）。
-- **重建来源**：`rebuild_reserved()` 由「未关闭的 StockReservation」重算，
-  **不是**由余额反推。当前 `rebuild_reserved()` 抛 `NotImplementedError` 是**正确的**：
-  在预占来源（Allocation/OutboundOrder）未建立前，任何"清零 reserved"的行为都是数据损坏。
+**规则**：
 
-### 5.3 冻结生命周期（设计）
+1. 取货前必须计算 `Accessibility`；非 `DIRECT` 需先生成 `RearrangeTask`（重排）。
+2. 放置时校验：`layer_no ≤ max_layers`，且"自身重量 + 其上已占用层的重量 ≤ max_total_weight"，
+   逐层 `weight_limit` 亦须满足。
+3. 重排是独立任务（有前置/后置移动），必须记录 `rearrange(reason, moved_hus)` 溯源。
+4. 异常：重排失败（目标位亦被占）→ 任务 `exception`，**不得**强行取货（会造成上层货物跌落/计数错误）；
+   人工接管可选择取消或换库位。
+5. **堆叠不是身份属性**：HU 在 stack 中的层位变化不改变 `InventoryIdentity`，
+   只更新 `StackPosition.occupied_by_hu_id`；若伴随库位变化则走守恒移库过账。
+
+### 4.4 拆分 / 合并 / 换装的追溯
+
+| 操作 | 语义 | 记录 |
+|------|------|------|
+| `hu_split` | 一个 HU 拆成多个（如整托拆零） | `hu_relation(parent=src, child=dst, qty, at, actor)` |
+| `hu_merge` | 多个 HU 合并为一个 | 同上，方向相反 |
+| `hu_repack` | 换装（箱换托、托换箱），容器层级变化 | `hu_relation(old, new, qty)` + `reason` |
+| `hu_load` / `hu_unload` | 散货 ↔ HU | `hu_relation(hu, identity, qty, direction)` |
+
+全部**只追加**，不覆盖；任何一次换装都能回答「这批货曾经在哪个 HU 上」。
+
+## 5. C. 可用量、预占与冻结（R03 收口）
+
+### 5.1 六个量的严格定义
+
+| 量 | 定义 | 落库 | 可为负 | 来源 |
+|----|------|------|--------|------|
+| `on_hand` | 该余额行（库位 × 身份）的账面物理量 | ✅ 物化 | 否（DB 约束 + 过账校验） | `sum(stock_ledger.qty_change)` 按余额键 |
+| `reserved` | 被**已承诺需求**锁定的量（出库分配、发运暂存绑定） | ✅ 可重建缓存 | 否 | `sum(open StockReservation.qty)` |
+| `held` | 被**冻结**的量（质量/审计/调查，与需求无关） | ✅ 可重建缓存 | 否 | `sum(open StockHold.qty)` |
+| `protected_in_transit` | 已承诺给**在途任务**、尚未完成位移确认的量 | ❌ 由任务记录派生 | 否 | `sum(open TaskTransit.qty)` |
+| `allocatable` | 可被新需求分配的量 | ❌ **不落库** | 否 | 见 §5.2 计算式 |
+| `quality_status` | 身份属性（AVAILABLE/QUARANTINE/BLOCKED/SCRAPPED） | ✅ 身份键 | — | §3.2 |
+
+**为什么 `allocatable` 不落库**：任何落库的派生量都是第四个可漂移字段。
+落库会迫使预占、冻结、在途、移库、盘点五条路径同时维护它，任一路径遗漏即长期错账。
+改为按需计算 + 同一快照/行锁读取，代价小得多。
+
+### 5.2 计算式与质量状态门槛
 
 ```text
-申请（原因/责任人/期限） → 生效（held 增加） → { 释放（held 减少） | 转报废（过账） }
+allocatable(location, identity) =
+    0                                        if identity.quality_status != 'AVAILABLE'
+    max(0, on_hand - reserved - held - protected_in_transit)   otherwise
 ```
 
-- 冻结是**独立业务事实**，必须有原因码与责任人；不得用 `status` 字段隐式表达。
-- 冻结期间：不可分配、不可拣货、不可移库到非冻结库位（可配置）。
-- 解冻后 `available` 自动恢复，无需额外过账。
+**质量状态是硬门槛，先于数量**：
 
-## 6. D. 单据与任务的关系
+| quality_status | 可否被分配 | 可否出库 | 说明 |
+|----------------|-----------|----------|------|
+| `AVAILABLE` | ✅ | ✅ | 正常可用 |
+| `QUARANTINE` | ⛔ | ⛔ | 待检；必须先转为 AVAILABLE |
+| `BLOCKED` | ⛔ | ⛔ | 质量/审计冻结；转出须审批 |
+| `SCRAPPED` | ⛔ | ⛔ | 已判废；只能报废出库 |
+
+**冻结与质量状态不得重复扣减**：
+
+- `BLOCKED` 状态**已经**通过质量门槛使 `allocatable = 0`；
+  在此身份上再建 `StockHold` 只作**记录与责任追踪**，不再参与减法（否则会二次扣减，甚至算成负数）。
+- 计算式用 `max(0, …)` 兜底，但**出现负值即为数据错误**，必须抛错并进入对账，
+  不允许静默取 0 掩盖问题。
+- `QUARANTINE` 与 `AVAILABLE` 是不同身份（§3.2），因此「待检库存」天然不参与可用量，
+  不依赖任何减法。
+
+### 5.3 不变量（必须由服务 + 对账双重保证）
+
+| 编号 | 不变量 |
+|------|--------|
+| INV-A1 | 每个余额行：`0 <= reserved`、`0 <= held`、`0 <= on_hand` |
+| INV-A2 | `reserved + held + protected_in_transit <= on_hand`（按余额行） |
+| INV-A3 | 全仓同一身份：`sum(balance.on_hand) == sum(ledger.qty_change)` |
+| INV-A4 | `reserved == sum(open reservation.qty)`；`held == sum(open hold.qty)` |
+| INV-A5 | `quality_status != AVAILABLE` 的行：`reserved == 0` 且不出现在任何分配候选中 |
+| INV-A6 | 同一身份不得在`同一库位`出现两行余额 |
+
+### 5.4 预占类型（两种作用域）
+
+| 类型 | 作用域 | 何时产生 | 何时消失 |
+|------|--------|----------|----------|
+| **来源预占**（source reservation） | 源库位（如 `BIN-01`） | 出库分配时 | 拣货确认时按量**转移**到暂存区预占；取消时释放 |
+| **暂存预占**（staging reservation） | 发运暂存区（`STAGE-01`） | 拣货确认时（与来源预占等量转移） | 发运确认时履约；取消时释放并回源 |
+
+**转移必须原子**：拣货确认的同一个 `PostingCommand` 事务内完成
+「源库位 on_hand −q、暂存 on_hand +q、源预占 −q、暂存预占 +q」四件事。
+禁止先过账再补预占（会产生短暂的可超发窗口）。
+
+### 5.5 预占生命周期
+
+```text
+open ──┬─► partially_fulfilled ──► fulfilled
+       ├─► released（取消/改配）
+       └─► expired（超时，配置）
+```
+
+- 必须绑定 `source_type + source_id`（哪张出库单哪一行）。
+- 释放必须留痕（`cancelled` / `expired` / `reallocated` / `short_closed`）。
+- **重建来源**：`rebuild_reserved()` 由「未关闭的 StockReservation」重算；
+  当前抛 `NotImplementedError` 是**正确的**——预占来源（Allocation/OutboundOrder）未建立前，
+  任何"清零 reserved"都会造成数据损坏。
+
+### 5.6 冻结生命周期
+
+```text
+申请（原因/责任人/期限/作用域） → 生效（held 增加） → { 释放 | 转报废(过账) }
+```
+
+- 冻结是**独立业务事实**，必须有原因码与责任人；不得用 `quality_status` 隐式代替。
+- 冻结作用域可以是：库位、身份、HU、单据批次。
+- 冻结期间：不可分配、不可拣货、不可移出冻结库位（可配置例外）。
+- 解冻后 `allocatable` 自动恢复，无需额外过账（`held` 归零即可）。
+
+## 6. D. 单据、任务、在途与过账时点（R01 / R04 收口）
 
 ### 6.1 三层分离
 
 ```text
-业务单据（需求/意图）        仓储任务（作业执行）           库存事实（不可辩驳）
-InboundOrder/OutboundOrder →  WarehouseTask(putaway/pick…) →  StockLedger
-        │                            │                             │
-        └── 状态：需求已创建/已分配    └── 状态：待指派/执行中/确认    └── 过账后不可改
+业务单据（需求/意图）          仓储任务（作业执行）              库存事实（不可辩驳）
+InboundOrder/OutboundOrder →  WarehouseTask(putaway/pick/move) → StockLedger
 ```
 
-**四类状态必须分开记录**（P0004 §四.D）：
-1. `需求已创建`（单据存在）
-2. `已分配`（Allocation 已确定用哪些库存）
-3. `已执行`（任务执行完成，含现场证据）
-4. `已现场确认`（handover confirmed / 扫描确认）
-5. `已库存过账`（StockLedger 已写入）
-6. `已关闭`（单据终态，可能包含短拣等不完美结果）
+**六类事实必须分开记录**（不得用单一 `completed` 覆盖）：
 
-**禁止**用单一 `completed` 覆盖以上任意两个。例如「任务已完成」不等于「库存已过账」：
-过账可能因余额不足失败，此时任务需回到可恢复状态。
+1. 需求已创建（单据存在）
+2. 已分配（`Allocation` 已确定用哪些身份、多少量）
+3. 已执行（任务执行完成，含证据）
+4. 已现场确认（`handover confirmed` / 扫描确认）
+5. 已库存过账（`StockLedger` 已写入）
+6. 已关闭（单据终态，可含短拣等不完美结果）
 
-### 6.2 运输执行 ≠ 仓储任务
+> 「任务已完成」**不等于**「库存已过账」：过账可能因约束失败，此时任务必须停留在
+> `confirmed` 可重试，而不是标记完成。
 
-- `WarehouseTask` 是**仓储作业**（上架、拣货……），执行者可以是人、叉车或 AGV。
+### 6.2 出库过账模型（R01 固定，所有文档以此为准）
+
+定义三个区域：**源库位**（`BIN`）、**发运暂存区**（`STAGE`，`LocationType=shipping_staging`）、
+**发运**（离开仓库）。
+
+| 阶段 | 单据状态 | 库存动作 | on_hand | reserved | allocatable |
+|------|----------|----------|---------|----------|-------------|
+| ① 分配 Allocation | `open → allocated` | **无过账** | 不变 | 不变 | 不变 |
+| ② 预占 Reserve | 同上 | **无过账**（预占是记录） | 不变 | **+q @BIN** | **−q** |
+| ③ 拣货确认 Pick | `allocated → picking → picked` | **守恒过账对**：`−q @BIN`、`+q @STAGE`（同一 `command_ref`） | BIN −q / STAGE +q，**全仓总量不变** | BIN **−q** / STAGE **+q**（等量转移） | BIN 恢复 q（因为预占转走）；STAGE 为 0 |
+| ④ 发运确认 Ship | `picked → packed → shipped` | **单行过账**：`−q @STAGE` | STAGE −q，**全仓总量 −q** | STAGE **−q**（履约） | 不变 |
+
+**核心约束（必须同时成立）**：
+
+1. **分配与预占都不改变现存量**。
+2. **拣货确认守恒**：源库位减少量 = 暂存区增加量；全仓 `on_hand` 不变。
+3. **发运确认才减少全仓总量**，且**只能从 `STAGE` 扣减**，不得直接从 `BIN` 扣减。
+4. **暂存库存必须绑定需求**：`StagingBinding(outbound_line_id, identity_id, qty)`；
+   暂存库位 `LocationType.allocatable = false`，因此暂存库存**不可能**被再次自由分配。
+5. 不得出现**重复扣减**（同一 `command_ref` 幂等；ship 前校验 `staged_qty`）、
+   **负数可用量**（INV-A2 + 计算式前置门槛）、
+   **失去归属的暂存库存**（`StagingBinding` 为强制关联，取消时回源）。
+
+### 6.3 数量规则示例（全文统一口径）
+
+初始：`BIN-01 / I1`（P-1, L-1, AVAILABLE, 无 HU）`on_hand = 100`，`reserved = 0`。
+
+| 事件 | BIN on_hand | BIN reserved | STAGE on_hand | STAGE reserved | 全仓 on_hand | 全仓 allocatable |
+|------|------------|--------------|---------------|----------------|--------------|------------------|
+| 初始 | 100 | 0 | 0 | 0 | 100 | 100 |
+| 分配 40（无过账） | 100 | 0 | 0 | 0 | 100 | 100 |
+| 预占 40（无过账） | 100 | **40** | 0 | 0 | 100 | **60** |
+| 拣货确认 40（守恒） | **60** | **0** | **40** | **40** | **100** | **60** |
+| 发运确认 40 | 60 | 0 | **0** | **0** | **60** | **60** |
+
+流水：拣货 = 2 行（`pick_out −40 @BIN`, `pick_in +40 @STAGE`），发运 = 1 行（`ship −40 @STAGE`）。
+命令：`CMD-PICK-1`（守恒）、`CMD-SHIP-1`。
+
+**部分拣货 30/40**：BIN `70 / reserved 10`，STAGE `30 / reserved 30`，全仓 100。
+**再部分发运 25/30**：STAGE `5 / reserved 5`，全仓 75。
+**取消（暂存余 5）**：释放暂存预占 5，**补偿移库** `STAGE→BIN 5`（`CMD-RETURN-1`，守恒），
+BIN `75 / reserved 0`，STAGE `0`，全仓 75（取消**不改变**全仓总量）。
+
+### 6.4 在途语义（R04 收口）
+
+| 概念 | 定义 |
+|------|------|
+| **账面库位**（book location） | 系统当前记账的库位；`stock_balance.location_id` |
+| **实际已确认位置**（confirmed position） | 最后一次由**证据**（扫描/称重/设备回馈）确认的位置 |
+| **在途**（in transit） | 已承诺给某个任务、但**尚未获得到达确认**的位移 |
+
+**选定策略：Confirmed-step posting（确认一步，过账一步）**
+
+> 只有**物理确认的步骤**才过账。未确认的位移不会凭空产生余额，
+> 因此不会出现"账在虚拟在途库位、实物已到"的长期错账。
+
+在途用独立记录表达，不改余额：
+
+```text
+TaskTransit
+  task_line_id, identity_id, qty
+  from_location_id, to_location_id
+  from_hu_id, to_hu_id            （整托移动时非空）
+  state: PENDING → CONFIRMED_ARRIVAL | RETURNED | LOST | CANCELLED
+  started_at, confirmed_at, evidence_ref
+  唯一约束: UNIQUE(task_line_id, identity_id)
+```
+
+- 在途期间：`on_hand` **仍在源库位**，`protected_in_transit = qty`，
+  因此 `allocatable` 已在源库位被扣减（不会被二次分配）。
+- **到达确认** → 过账守恒移库（`−q @src / +q @dst`，`command_ref` 固定）→ `TaskTransit.CONFIRMED_ARRIVAL`。
+- **执行中断** → 任务 `paused`/`exception`；`TaskTransit` 保持 `PENDING`；
+  余额不变、保护不释放（防止重复分配）。
+- **重复任务/重复确认** → 同 `command_ref` 幂等；`TaskTransit` 唯一约束阻止重复记录。
+- **取消（未确认）** → `TaskTransit.CANCELLED`，释放保护，**无过账**。
+- **回源**（已确认到达后反悔）→ 走**补偿**守恒移库 `dst→src`，不得删除原流水。
+- **超时** → 任务 `paused` + 进入对账；**只能**产生"待核实"，**绝不**判定到达或丢失。
+  判定 `LOST` 必须由人工核实 + `StockHold` + 差异流程。
+- **账面 vs 实际不一致**（对账检出：`confirmed position ≠ book location`）→
+  生成 `PositionMismatch` 差异记录 + 冻结相关 HU；人工核实后选择
+  「确认到达（过账）」或「回源（释放保护）」。
+
+### 6.5 运输执行 ≠ 仓储任务
+
+- `WarehouseTask` 是仓储作业，执行者中立（人/叉车/AGV）。
 - 运输执行（RCS `robotTaskCode`）是任务的**一种执行通道**，由 Adapter 翻译。
-- 契约见 `docs/contracts/transport-execution.md`：`execution_completed` **不等于**库存过账，
-  必须另经 `handover_confirmed` + 过账。
-- 因此：`transport_request_id` 只能出现在任务侧，**不得**进入 `StockLedger` 的身份或键。
+- `execution_completed` / `TASK_COMPLETE` **不等于**库存过账（见
+  `docs/contracts/transport-execution.md` §5.1）。
+- `transport_request_id` / `vendor_task_code` **不得**进入 `InventoryIdentity` 或 `StockLedger` 键。
 
 ## 7. E. 事务与幂等
 
@@ -269,46 +529,60 @@ COMMIT
 - 不得假设「调用了 RCS 且返回 SUCCESS」= 业务完成。
 - 不得用 HTTP 超时判定物流任务终态（已在 `boundaries.md` 固定）。
 
-## 8. 实体关系要点（约束清单）
+## 8. 约束清单（数据库级 + 服务级）
 
-| 约束 | 说明 | 强制方式 |
-|------|------|----------|
-| 库位编码仓库内唯一 | 已实现 | `uq_location_warehouse_code` |
-| 库位必属库区 | 设计 | `location.zone_id NOT NULL` |
-| 余额键唯一 | 设计（取代 `(location,product,batch)`） | `UNIQUE(location_id, identity_key)`，NULLS NOT DISTINCT |
-| 流水只追加 | 已实现 | DB 触发器 |
-| 审计只追加 | 已实现 | DB 触发器 |
-| `reserved+held <= on_hand` | 设计 | 过账/预占服务校验 + 定期对账 |
-| 序列号全局唯一 | 设计 | `UNIQUE(product_id, serial_no)` |
-| HU 内容位置一致 | 设计 | 对账作业 + HU 冻结 |
-| 已过账单据不可删 | 设计 | 状态机 + 审计 + 无 DELETE 权限 |
-| 事务过账必须带 `command_ref` | 已实现 | `posting.post()` 必填 |
+| 约束 | 说明 | 强制方式 | 实现状态 |
+|------|------|----------|----------|
+| 库位编码仓库内唯一 | `(warehouse_id, code)` | UNIQUE | ✅ 已实现 |
+| 库位必属库区 | `location.zone_id NOT NULL` | NOT NULL + FK | 设计 |
+| 身份键唯一 | `(owner, product, uom, lot, serial, quality_status, hu)` NULLS NOT DISTINCT | UNIQUE | 设计 |
+| 余额键唯一 | `(location_id, identity_id)` | UNIQUE | 设计 |
+| 序列号恒为 1 | `serial_id IS NOT NULL ⇒ qty = 1 ∧ qty_change ∈ {−1,+1}` | CHECK | 设计 |
+| 流水只追加 | UPDATE/DELETE 拒绝 | DB 触发器 | ✅ 已实现 |
+| 审计只追加 | 同上 | DB 触发器 | ✅ 已实现 |
+| 余额非负 | `on_hand >= 0` | CHECK + 服务校验 | 设计（当前服务级） |
+| 预占/冻结非负且不超额 | `reserved >= 0`，`held >= 0`，`reserved+held+protected <= on_hand` | CHECK + 服务校验 + 对账 | 设计 |
+| 暂存库存必须绑定需求 | `staging` 余额行必有 `StagingBinding` | 服务校验 + 对账 | 设计 |
+| 在途唯一 | `UNIQUE(task_line_id, identity_id)` | UNIQUE | 设计 |
+| 堆叠位置唯一 | `UNIQUE(stack_id, layer_no, position_no)` | UNIQUE | 设计 |
+| 堆叠承重 | `Σ重量(占用层) <= max_total_weight` 且逐层 `weight_limit` | 服务校验 | 设计 |
+| HU 内容位置一致 | `HU.location_id == 其内容余额的 location_id` | 对账作业 → 冻结 | 设计 |
+| 已过账单据不可删 | 状态机 + 无 DELETE 权限 + 审计 | 服务 + 权限 | 设计 |
+| 事务过账必须带 `command_ref` | 幂等 | 服务必填 | ✅ 已实现 |
 
-## 9. 候选 Decision（**未获批，状态 PROPOSED**）
+## 9. 候选 Decision（**PROPOSED，未获批**）
 
-> 依据 P0004 §十：「未经项目负责人批准，不得自行宣称为 ACTIVE 决策」。
+> 依 P0004 §十：「未经项目负责人批准，不得自行宣称为 ACTIVE 决策」。
+> 以下为 **P0004 审核整改后修订版**建议。
 
-### D0007（候选）— 库存身份从 `(location, product, batch)` 演进为显式 InventoryIdentity
+### D0007（候选，修订）— 库存身份显式化为 `InventoryIdentity`
 
 - 决策事项：库存唯一性维度。
-- 备选：(a) 维持现键；(b) 引入显式 `inventory_identity`，余额键 = `(location, identity)`。
-- 建议：(b)。理由见 §3.1/§3.2。
-- 影响：`stock_balance` 主键、`stock_ledger` 增加 `identity` 相关列、迁移需回填。
+- 备选：(a) 维持 `(location, product, batch)`；(b) 显式身份 + 余额键分离。
+- 建议：(b)。身份键 7 属性（owner/product/uom/lot/serial/quality_status/hu）**不可变**；
+  任何变化走「守恒转换过账 + 溯源记录」，不做 `UPDATE identity`。
+- 关键取舍：把 `quality_status` 与 `hu_id` 放进身份键，从而使**待检隔离**与**整托追溯**
+  无需额外的分配过滤逻辑；代价是转换时产生额外流水（可接受：转换本就是业务事实）。
+- 影响：`stock_balance` 键、`stock_ledger` 列、迁移（分步、可前滚）。
 - 状态：**PROPOSED（待批）**。
 
-### D0008（候选）— HU 作为标准能力内置 Core，Carrier 与 HU 分离
+### D0008（候选，修订）— HU 原生建模；Carrier 与 HU 分离；物理堆叠独立建模
 
-- 决策事项：HU 是否原生建模。
-- 备选：(a) 用 `batch`/自由字段模拟；(b) 原生 HU + 嵌套 + 追溯表。
-- 建议：(b)。理由：整托作业、混装校验、HU 级追溯是标准 WMS 能力，模拟会导致数据不可靠。
+- 决策事项：容器与摆放如何建模。
+- 备选：(a) 用自由字段模拟；(b) 原生 HU + 嵌套 + 追溯，物理堆叠用独立 `StorageStack`。
+- 建议：(b)。并**明确否决**"用 HU 嵌套表达两层堆叠"（见 §4.1 修正）。
+- 影响：新增 `handling_unit` / `hu_relation` / `carrier` / `storage_stack` / `stack_position`。
 - 状态：**PROPOSED（待批）**。
 
-### D0009（候选）— `reserved` 不落库，`available` 为计算值
+### D0009（候选，修订）— 派生量落库边界
 
-- 决策事项：余额表存哪些派生量。
-- 备选：(a) `on_hand/reserved/held/available` 全部落库；(b) 只落 `on_hand`，其余由记录派生。
-- 建议：(b) 的折中：`on_hand` 落库（物化），`reserved/held` 落库为**缓存但可由记录重建**，
-  `available` **不落库**。避免第四个可漂移字段。
+- 决策事项：余额表存哪些量。
+- 建议：
+  - `on_hand` **落库**（物化，可由流水重建）
+  - `reserved` / `held` **落库但可重建**（来源为预占/冻结记录）
+  - `protected_in_transit` **不落库**（由 `TaskTransit` 派生）
+  - `allocatable` **不落库**（按 §5.2 计算，质量状态为前置门槛）
+- 理由：避免第四/第五个可漂移字段；每增加一个落库派生量，就多一条必须同时维护的路径。
 - 状态：**PROPOSED（待批）**。
 
 ## 10. 与其他文档的关系

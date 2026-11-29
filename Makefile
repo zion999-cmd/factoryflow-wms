@@ -10,7 +10,7 @@ PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate test contract check lint ci clean
+.PHONY: help venv install migrate test contract docs-check check lint ci clean
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
@@ -18,6 +18,7 @@ help:
 	@echo "make migrate   迁移开发数据库（需 FFWMS_DATABASE_URL）"
 	@echo "make test      运行测试（需 FFWMS_TEST_DATABASE_URL）"
 	@echo "make contract  RCS mock 合同测试（RC-01~RC-12，无需数据库）"
+	@echo "make docs-check 领域设计文档跨文档一致性检查（无需依赖）"
 	@echo "make check     迁移校验 + 测试（CI 使用同一套命令）"
 	@echo "make ci        lint + contract + check"
 	@echo "make clean     清理 Python 生成物与本地虚拟环境"
@@ -40,6 +41,9 @@ test:
 
 contract:
 	PYTHONPATH=tools/rcs-mock tools/rcs-mock/.venv/bin/pytest tests/contract
+
+docs-check:
+	$(PYTHON) tools/docs-check/xdoc_consistency.py
 
 lint:
 	$(PYTHON) -m compileall -q backend/src backend/tests

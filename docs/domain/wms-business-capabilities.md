@@ -48,10 +48,11 @@ Lot/Batch 规则、Serial 规则、PackagingSpec（包装规格）、StorageCons
 
 ## 2. 仓储资源（Warehouse Resources）
 
-**标准业务对象**：LocationType（存储位/拣选位/收货位/发货位/暂存位/线边位/不良品位/冻结位）、
-LocationCapacity（容量：体积/重量/托盘数/层数）、StorageHierarchy（库区→巷道→货架→层→位）、
-WorkArea（作业区域）、Station（工作站/接驳点）、Carrier（物理载具：托盘/笼车/IBC/桶架）、
-StorageConstraint（混放规则、承重、叠层限制）。
+**标准业务对象**：LocationType（存储位/拣选位/收货位/发货位/**发运暂存位**/线边位/不良品位/冻结位）、
+LocationCapacity（体积/重量/托盘数/层数）、StorageHierarchy（库区→巷道→货架→层→位）、
+WorkArea（作业区域）、Station（工作站/接驳点）、Carrier（物理器具：托盘/笼车/IBC/桶架）、
+StorageConstraint（混放规则、承重、叠层限制）、
+**StorageStack / StackPosition / Accessibility**（物理堆叠：托叠托，含取货可达性）。
 
 **输入**：资源建模与容量维护。
 **输出**：可用于上架建议、容量校验、任务路由的资源画像。
@@ -60,6 +61,9 @@ StorageConstraint（混放规则、承重、叠层限制）。
 - 容量校验必须**在过账前**完成（过账后才发现超容 = 事实错误）。
 - 站点的作用域是「任务端点」，与库位是不同概念（一个站点可对应多个库位）。
 - 载具（Carrier）是**物理器具**，与 HU（物流单元）是不同概念（见 §4 / domain-model §B）。
+- **物理堆叠 ≠ HU 嵌套**：堆叠是「托叠托」的空间关系（`StorageStack`），
+  嵌套是「箱⊂托」的容器关系（`parent_hu_id`）。两者必须分开建模（R05）。
+- 取货可达性（`Accessibility`）非 `DIRECT` 时必须先重排，不得强行取货。
 
 **库存影响时点**：无直接库存影响；容量/类型是过账的前置校验。
 
@@ -166,8 +170,9 @@ Receipt（收货单）、ReceiptLine、ReceiptVariance（差异）、QualityInsp
 
 ## 7. 库内作业（Internal Operations）
 
-**标准业务对象**：TransferOrder（移库单）、TransferTask、ReplenishmentTask（补货）、
-HousekeepingTask（整理）、StockFreeze/Hold、StockStatusChange。
+**标准业务对象**：TransferOrder（移库单）、TransferTask、**TaskTransit（在途记录）**、
+ReplenishmentTask（补货）、HousekeepingTask（整理）、**RearrangeTask（重排，堆叠取货）**、
+StockFreeze/Hold、StockStatusChange（质量状态转换）。
 
 **输入**：库位整理需求、补货需求（拣选位低于下限）、冻结要求。
 **输出**：库位间数量转移、状态变更、可用量变化。
@@ -175,7 +180,11 @@ HousekeepingTask（整理）、StockFreeze/Hold、StockStatusChange。
 - 移库必须守恒（源减 = 目标增），同一事务内完成。
 - 补货是**标准能力**：拣选位最低/最高水位是产品内策略，不是客户插件。
 - 冻结是独立的业务事实，必须可查询「为什么冻结、谁冻结、何时释放」。
-- 状态转换（可用→不良）必须过账并记录原因码。
+- 状态转换（可用→待检→不良→报废）是**身份转换过账**（`−q@old / +q@new`，同库位），
+  必须记录原因码与审批人；不得 `UPDATE quality_status`。
+- **在途**：位移确认前余额留在源库位，用 `TaskTransit` + `protected_in_transit` 防止重复分配；
+  到达确认才过账；超时只进入对账，不判定到达/丢失（domain-model §6.4）。
+- **堆叠取货**：`Accessibility != DIRECT` 时先生成 `RearrangeTask`，不得强行取货。
 
 **库存影响时点**：执行确认时过账（`move` / `replenish` / `freeze` / `status_change`）。
 
@@ -186,30 +195,61 @@ HousekeepingTask（整理）、StockFreeze/Hold、StockStatusChange。
 
 **归属**：Standard Business（补货水位、整理规则均为产品策略）。
 
-## 8. 出库管理（Outbound）
+## 8. 出库管理（Outbound，R01 固定模型）
 
-**标准业务对象**：OutboundOrder（出库单）、OutboundLine、Allocation（分配）、
-StockReservation（预占）、PickTask、PickConfirmation、PackingUnit、Shipment（发运）。
+**标准业务对象**：OutboundOrder、OutboundLine、Allocation、StockReservation（来源/暂存两种作用域）、
+**StagingBinding**（暂存库存 ↔ 出库行）、PickTask、PickConfirmation、PackingUnit、Shipment。
 
-**输入**：销售/调拨/生产领料的出库需求。
-**输出**：发运记录、库存减少、预占释放。
-**核心规则**：
-- 分配（allocation）与预占（reservation）是**两个动作**：分配决定「用哪些库存」，
-  预占锁定「这些库存不可他用」。
-- 分配不得消耗库存（数量不变），只有拣货/发运过账才减少库存。
-- 短拣必须显式记录（`short_pick`），不得静默少发。
-- 取消出库必须释放预占；已发运不可取消，只能退货/逆向。
-- 并发分配同一库存必须被行锁/唯一约束阻止。
+**输入**：销售 / 调拨 / 生产领料的出库需求。
+**输出**：发运记录、仓库总库存减少、预占释放。
 
-**库存影响时点**：拣货确认（`pick`，库位减）→ 发运确认（`ship`，出库）；预占不改变数量。
+### 8.1 五步模型（唯一口径）
 
-**异常与恢复**：库存不足 → 部分分配或拒绝；重复扫描 → 幂等拒绝；拣错 → 补偿回库过账；
-发运后发现错发 → 退货入库（逆向流程）。
+| 步 | 动作 | 单据状态 | 过账 | 全仓 on_hand | 预占 |
+|----|------|----------|------|--------------|------|
+| ① | 分配 Allocation | `open → allocated` | ❌ 无 | 不变 | 不变 |
+| ② | 预占 Reserve | 同上 | ❌ 无 | 不变 | 源 `+q` |
+| ③ | 拣货确认 Pick | `allocated → picking → picked` | ✅ 守恒对 `−q@BIN / +q@STAGE` | **不变** | 源 `−q` → 暂存 `+q` |
+| ④ | 发运确认 Ship | `picked → packed → shipped` | ✅ 单行 `−q@STAGE` | **−q** | 暂存 `−q`（履约） |
+| ⑤ | 关闭 | `shipped → closed` | ❌ 无 | 不变 | — |
 
-**依赖**：库存、HU、任务、运输（可选）。
+### 8.2 核心规则
 
-**归属**：Standard Business。**可配置边界**：分配策略（FIFO/FEFO/整托优先/指定批次）、
-拣货策略（摘果/播种/分区）→ 产品策略；与 SAP 销售单的映射 → Adapter。
+- **分配与预占都不改变现存量**；只有拣货（守恒）与发运（减少总量）过账。
+- **发运只能从发运暂存区扣减**，禁止直接从存储库位扣减（避免"未拣货就发货"）。
+- **暂存库存必须绑定出库需求**（`StagingBinding`），暂存库位 `allocatable=false`，
+  因此不可能被再次自由分配。
+- **不得重复扣减**：同一 `command_ref` 幂等；发货前校验 `ship_qty <= staged_qty`。
+- **不得出现负数可用量**：`allocatable` 以质量状态为前置门槛后计算（domain-model §5.2）。
+- **不得出现失去归属的暂存库存**：取消时先解绑再回源（守恒补偿），解绑与回源同事务。
+- 短拣必须显式（`short` + 原因码），不得静默少发。
+- 取消出库必须释放预占；**已发运不可取消**，只能走退货/逆向。
+
+### 8.3 部分拣货 / 部分发运 / 取消的数量规则
+
+| 场景 | 数量处理 | 状态 |
+|------|----------|------|
+| 需求 40，实拣 30 | 过账 30（守恒）；源预占 40→30；暂存预占 +30 | 任务 `short`；单据 `picked` |
+| 需求 40，实拣 0 | 不过账；释放预占 40 | 任务 `short`/`cancelled` |
+| 暂存 30，实发 25 | `ship −25`；暂存预占 30→5 | 单据 `shipped`（余 5 待处理） |
+| 取消（暂存余 5） | 释放暂存预占 5；`STAGE→BIN` 守恒补偿 5 | `cancelled`；全仓总量不变 |
+| 拣过量 | 拒绝（超过该行预占量），须先追加分配 | `exception` |
+
+### 8.4 库存影响时点
+
+拣货确认（守恒，BIN→STAGE）与发运确认（`−q@STAGE`）。预占**不改变数量**。
+
+### 8.5 异常与恢复
+
+库存不足 → 部分分配或拒绝；重复扫描 → 幂等；拣错 → 补偿回库；
+发运后发现错发 → 退货入库（逆向流程）；
+暂存区满 → 拣货任务 `exception`，不产生无归属库存。
+
+### 8.6 归属
+
+Standard Business。**可配置边界**：分配策略（FIFO/FEFO/整托优先/指定批次）、
+拣货策略（摘果/播种/分区）、暂存区放置策略 → 产品策略；
+SAP 销售单映射 → Adapter。
 
 ## 9. 盘点管理（Counting）
 
