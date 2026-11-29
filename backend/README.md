@@ -50,3 +50,33 @@ make test          # 或 cd backend && .venv/bin/pytest
 - 过账校验计量单位与产品一致，数量精度 ≤ 4 位小数。
 - Plugin / Adapter 不得绕过过账服务直接改余额（见 `plugins/base.py`、`adapters/base.py`）。
 - 复用来源：Q7 Simple WMS（MIT，commit d0b1cbe），见 `docs/research/q7-reuse-manifest.md`。
+
+## 工程基础能力（P0003.2）
+
+后续业务模块直接复用，不必自行设计：
+
+| 能力 | 入口 | 说明 |
+|------|------|------|
+| 结构化日志 | `factoryflow.observability.get_logger(component)` | JSON Lines → stdout，UTC ISO-8601，字段稳定 |
+| 请求关联 | `factoryflow.observability.current_context()` / `bind_business(...)` | contextvars 隔离；trace / request / correlation / command_ref 互不混用 |
+| 统一异常 | `factoryflow.errors.AppError` 及子类 | 稳定 code + HTTP 映射 + retryable |
+| 配置与脱敏 | `factoryflow.config.Settings` / `factoryflow.observability.redaction` | 启动校验；凭证自动 `[REDACTED]` |
+| 健康检查 | `/health/live`、`/health/ready`、`/health`（兼容） | ready 检库，失败返回 503 且不宣称任务结论 |
+| 业务审计 | `factoryflow.audit.record_audit(...)` | 追加只读；与过账同事务，失败整体回滚 |
+
+文档：`docs/architecture/observability.md`、`docs/architecture/error-handling.md`。
+
+运行：
+
+```bash
+export FFWMS_ENVIRONMENT=development
+export FFWMS_LOG_FORMAT=json
+export FFWMS_DATABASE_URL="postgresql+psycopg://USER:PASSWORD@localhost:5433/factoryflow_dev"
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn factoryflow.main:app --port 8000
+curl -s localhost:8000/health/live
+curl -s localhost:8000/health/ready
+```
+
+> 生产环境（`FFWMS_ENVIRONMENT=production`）会拒绝使用开发库默认值，并要求
+> `FFWMS_LOG_FORMAT=json`。

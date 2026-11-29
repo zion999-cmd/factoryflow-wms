@@ -11,12 +11,15 @@ from sqlalchemy import engine_from_config, pool
 
 from factoryflow.config import settings
 from factoryflow.db import Base
+from factoryflow.audit import models as audit_models  # noqa: F401  (register models)
 from factoryflow.domain import models  # noqa: F401  (register all models)
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False keeps application loggers alive, so running
+    # a migration never silences FactoryFlow's structured logging.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", settings.database_url)
 

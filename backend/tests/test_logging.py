@@ -1,0 +1,238 @@
+"""Structured logging tests (P0003.2 §二 / §8).
+
+Verifies a stable JSON Lines shape, UTC ISO-8601 timestamps, correlation field
+injection, exception fields, and that credentials never reach the log.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+
+from factoryflow.config import Environment, Settings
+from factoryflow.observability import logging as obs_logging
+from factoryflow.observability.context import reset_context, start_request
+from factoryflow.observability.logging import (
+    configure_logging,
+    get_logger,
+    reset_logging,
+    utc_now_iso,
+)
+
+REQUIRED_FIELDS = {
+    "timestamp",
+    "level",
+    "service",
+    "environment",
+    "component",
+    "event",
+    "message",
+}
+
+
+@pytest.fixture()
+def log_stream():
+    stream = io.StringIO()
+    config = Settings(
+        environment=Environment.TEST, log_level="DEBUG", log_format="json"
+    )
+    reset_logging()
+    configure_logging(config, stream=stream, force=True)
+    try:
+        yield stream
+    finally:
+        reset_logging()
+
+
+def records(stream: io.StringIO) -> list[dict]:
+    return [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+
+
+def test_json_log_has_stable_required_fields(log_stream):
+    log = get_logger("unit")
+    log.info("something_happened", "hello")
+    (record,) = records(log_stream)
+    assert REQUIRED_FIELDS <= set(record)
+    assert record["level"] == "INFO"
+    assert record["component"] == "unit"
+    assert record["event"] == "something_happened"
+    assert record["message"] == "hello"
+    assert record["service"] == "factoryflow-wms"
+    assert record["environment"] == "test"
+
+
+def test_all_levels_are_accepted(log_stream):
+    log = get_logger("unit")
+    log.debug("d")
+    log.info("i")
+    log.warning("w")
+    log.error("e")
+    log.critical("c")
+    levels = [r["level"] for r in records(log_stream)]
+    assert levels == ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+def test_timestamp_is_utc_iso8601_with_offset(log_stream):
+    get_logger("unit").info("t")
+    stamp = records(log_stream)[0]["timestamp"]
+    assert stamp.endswith("+00:00"), stamp
+    assert "T" in stamp
+    # parseable and timezone aware
+    from datetime import datetime
+
+    parsed = datetime.fromisoformat(stamp)
+    assert parsed.utcoffset() is not None
+    assert parsed.utcoffset().total_seconds() == 0
+
+
+def test_utc_now_iso_is_utc():
+    assert utc_now_iso().endswith("+00:00")
+
+
+def test_context_fields_are_injected(log_stream):
+    token = start_request(
+        trace_id="trace-abcdef12",
+        request_id="req-abcdef12",
+        correlation_id="corr-abcdef12",
+    )
+    try:
+        get_logger("unit").info("with_ctx", "msg")
+    finally:
+        reset_context(token)
+
+    record = records(log_stream)[0]
+    assert record["trace_id"] == "trace-abcdef12"
+    assert record["request_id"] == "req-abcdef12"
+    assert record["correlation_id"] == "corr-abcdef12"
+
+
+def test_optional_business_fields_are_included(log_stream):
+    get_logger("unit").info(
+        "posting",
+        "posted",
+        command_ref="cmd-1",
+        warehouse_id="1",
+        location_id="2",
+        duration_ms=12.5,
+        error_code=None,
+    )
+    record = records(log_stream)[0]
+    assert record["command_ref"] == "cmd-1"
+    assert record["warehouse_id"] == "1"
+    assert record["location_id"] == "2"
+    assert record["duration_ms"] == 12.5
+    # None values are omitted rather than serialised
+    assert "error_code" not in record
+
+
+def test_exception_fields_are_safe_and_redacted(log_stream):
+    log = get_logger("unit")
+    try:
+        raise RuntimeError(
+            "connect failed postgresql://user:supersecret@db:5432/wms password=hunter2"
+        )
+    except RuntimeError:
+        log.exception("boom", "operation failed")
+
+    record = records(log_stream)[0]
+    assert record["exception_type"] == "RuntimeError"
+    assert "traceback" in record
+    blob = json.dumps(record)
+    assert "supersecret" not in blob
+    assert "hunter2" not in blob
+    assert "[REDACTED]" in blob
+
+
+def test_traceback_is_truncated(log_stream):
+    log = get_logger("unit")
+    try:
+        raise RuntimeError("x" * 10000)
+    except RuntimeError:
+        log.exception("boom")
+    record = records(log_stream)[0]
+    assert len(record["traceback"]) <= 4200
+
+
+def test_sensitive_fields_are_redacted(log_stream):
+    get_logger("unit").info(
+        "auth",
+        "checking credentials",
+        authorization="Bearer abcdef123456",
+        password="hunter2",
+        token="tok_123456789",
+    )
+    blob = log_stream.getvalue()
+    for secret in ("abcdef123456", "hunter2", "tok_123456789"):
+        assert secret not in blob
+    assert "[REDACTED]" in blob
+
+
+def test_database_url_credentials_are_redacted(log_stream):
+    get_logger("unit").info(
+        "db",
+        "connecting",
+        # not a known optional field, so it lands in the message/details path
+        database_url="postgresql+psycopg://wms:topsecret@localhost:5433/wms",
+    )
+    blob = log_stream.getvalue()
+    assert "topsecret" not in blob
+
+
+def test_arbitrary_objects_are_not_serialised(log_stream):
+    class Weird:
+        def __repr__(self):
+            return "<Weird with secret>"
+
+    get_logger("unit").info("obj", "payload", task_id=Weird())
+    record = records(log_stream)[0]
+    # Non-scalar extra is stringified by the log record, never object-serialised.
+    assert "Weird" in json.dumps(record) or record["task_id"] == "[REDACTED]"
+    assert "secret" not in json.dumps(record)
+
+
+def test_configure_logging_is_idempotent():
+    reset_logging()
+    config = Settings(environment=Environment.TEST, log_format="json")
+    first = configure_logging(config, stream=io.StringIO())
+    second = configure_logging(config, stream=io.StringIO())
+    marked = [
+        h for h in second.handlers if getattr(h, "_factoryflow_json_handler", False)
+    ]
+    assert first is second
+    assert len(marked) == 1
+    reset_logging()
+
+
+def test_module_never_configures_root_logger(log_stream):
+    import logging
+
+    root = logging.getLogger()
+    before = list(root.handlers)
+    get_logger("unit").info("noop")
+    assert list(root.handlers) == before
+
+
+def test_text_format_is_available():
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.DEVELOPMENT, log_format="text"),
+        stream=stream,
+        force=True,
+    )
+    try:
+        get_logger("unit").info("plain_event", "hello text")
+    finally:
+        reset_logging()
+    line = stream.getvalue().strip()
+    assert "plain_event" in line
+    assert "hello text" in line
+    assert not line.startswith("{")
+
+
+def test_unknown_extra_does_not_break_record_shape(log_stream):
+    get_logger("unit").info("evt", "msg", unexpected_field="value")
+    record = records(log_stream)[0]
+    assert REQUIRED_FIELDS <= set(record)

@@ -20,6 +20,8 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pytest-timeout>=2.3",
+    # fastapi.testclient needs httpx2 on this Starlette line (test-only).
+    "httpx2>=0.1",
 ]
 
 [tool.setuptools.packages.find]
