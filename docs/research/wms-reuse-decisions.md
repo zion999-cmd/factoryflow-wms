@@ -78,15 +78,19 @@ Q7 之所以"看起来没问题"，是因为它的 `release_line()` 用的是**�
 
 **三条硬性要求**：
 
-1. **预占必须绑定唯一来源**：`UNIQUE(source_type, source_id, source_line)` ——
-   一张出库单的一行在同一时刻至多一条有效预占，不存在"两条预占抢同一需求"。
-2. **每次预占状态变更必须有独立操作标识**：`ReservationCommand(command_ref, reservation_id, action,
-   payload_hash)`，`command_ref` 全局唯一（与 D0006 的 `PostingCommand` 同构）。
-   重放同一 `command_ref` ⇒ **返回既有结果**，不再递减。
-3. **递减量来自预占记录本身，不来自请求参数**：
-   `decrement = reservation.qty − reservation.fulfilled_qty`（剩余量），并受
-   **状态守卫**：仅 `open` / `partially_fulfilled` 可释放；`released`/`expired`/`fulfilled` 为终态，
-   重放直接 no-op。
+1. **预占必须绑定唯一来源（F05 修正：两层模型）**：需求行 → `ReservationGroup`
+   （一条需求行的"这次分配尝试"，按 `generation` 保留历史）；组内 → `ReservationAllocation`
+   （1..N 条，每条一个余额键）。活跃期唯一性用**部分唯一索引**
+   `(source_type, source_id, source_line) WHERE state IN ('open','partially_fulfilled')`，
+   因此**同一条需求行可以从多个库位/批次/HU 分配**，且取消后重新分配不会被历史终态行卡住。
+2. **每次预占状态变更必须有独立操作标识**：`ReservationCommand(command_ref UNIQUE, group_id,
+   allocation_id, action, payload_hash)`（与 D0006 的 `PostingCommand` 同构）。
+   重放同 `command_ref` + 同 `payload_hash` ⇒ 返回既有结果；
+   同 `command_ref` + **不同** `payload_hash` ⇒ **`IdempotencyConflict`**。
+3. **递减量来自分配行本身，不来自请求参数**：`remaining = allocation.qty − allocation.fulfilled_qty`，
+   并受**状态守卫**：仅 `open` / `partially_fulfilled` 可释放；终态重放直接 no-op。
+4. **三者同事务**：`ReservationCommand` 写入 + group/allocation 状态变更 + `stock_balance.reserved`
+   更新必须在**同一事务**内，任一失败整体回滚。
 
 ```text
 release(reservation_id, command_ref):
@@ -133,8 +137,9 @@ FactoryFlow 契约（六条）：
 | **R2 事务隔离** | 整个重建在**一个事务**内完成：取锁 → 读快照 → 比对 → 应用 → 审计 → 提交。失败则整体回滚，不留部分状态。 |
 | **R3 并发写入保护** | 采用 **advisory lock 双模式**：预占写入路径（reserve/release）持 `pg_advisory_xact_lock_shared(ns, warehouse_id)`；重建持 `pg_advisory_xact_lock(ns, warehouse_id)`（排他）。⇒ 多个写入可并发，重建期间写入被阻塞且**不会观察到中间态**。 |
 | **R4 应用方式** | 以"逐键绝对赋值"应用（`reserved := expected`），并对受影响的 `stock_balance` 行按 `balance_key` 确定性排序 `SELECT … FOR UPDATE`（沿用 P0003.1 确定性锁序，避免死锁）。**不做全局清零**。 |
-| **R5 差异门禁** | 应用前先产出 `ReservationMismatch` 列表（键、当前值、期望值、涉及预占 id）。若差异率超过阈值（默认 0 = 只允许精确修复）或存在"期望 > on_hand"的键，则**中止重建**、只写报告与审计，交人工确认。 |
-| **R6 失败恢复** | 重建**幂等**（同一快照重算得同一结果），失败可直接重试；重试前必须重新取快照。若因数据错误（`reserved < 0`、预占孤儿、`expected > on_hand`）中止，则按 ADJ-5 的 `DataIntegrityError` 流程处理，**不得**用重建掩盖数据错误。 |
+| **R5 差异门禁与模式** | 默认 **`dry_run`**（只读 + 写运行记录）；`apply` 需显式授权（`authorized_by` + `reason` + `approved_mismatch_count`）。阈值默认 0：差异为 0 时 `apply` 为无操作；差异 >0 时**禁止自动 apply**，须 dry-run 出报告 → 人工审批 → 授权 apply。存在 `expected > on_hand` 时无条件中止。 |
+| **R6 失败恢复** | 重建**幂等**（同一快照重算得同一结果），失败可直接重试；重试前必须重新取快照。数据错误中止时按 ADJ-5 处理，**不得**用重建掩盖。 |
+| **R7 中止证据持久化** | `apply` 中止时应用事务整体回滚，故 `ReservationRebuildRun` + 失败审计必须用**独立事务**在回滚后写入（唯一允许的跨事务审计场景，需代码注释说明）。成功路径仍与 apply 同事务。 |
 
 **写审计**：每次重建写一条 `AuditEvent(action="stock.reservation_rebuild", outcome, reason_code,
 metadata={keys_checked, keys_changed, mismatch_count, aborted})`，与重建**同事务**。
@@ -201,16 +206,19 @@ TaskTransit.quantity_source ∈ { RESERVED, FREE }
              ⇒ protected_free += q，reserved 不变
 ```
 
-**修正 3（`allocatable` 计算式，含来源约束）**：
+**修正 3（`allocatable` 计算式，F08 最终版）**：
 
 ```text
-allocatable(location, identity) =
-    0                                          if quality_status != AVAILABLE
-    0                                          if location.zone.kind ∈ 非 promisable 集合（Q7 语义）
-    max(0, on_hand - reserved - held - protected_free)   其中 protected_free 仅含 FREE 来源
+allocatable(location, identity):
+    if quality_status != AVAILABLE   → 0      # 门槛先行，不参与减法
+    if zone.promisable == false      → 0      # 门槛先行，不参与减法
+    raw_available = on_hand - reserved - held - protected_free   # protected_free 仅含 FREE 来源
+    if raw_available < 0: raise DataIntegrityError(...)          # 暴露，不 clamp
+    allocatable = raw_available
 ```
 
-> 负值仍视为数据错误（抛 `DataIntegrityError` 并进入对账），不静默取 0。
+> **F08 更正**：上一版写 `max(0, …)`，与"负值必须抛 `DataIntegrityError`"自相矛盾
+> （clamp 会让异常永远不触发）。现已去掉 `max(0, …)`，改为先算 `raw_available` 再判定。
 
 **必须给出的完整数量演算（R00 §五.B：100 件、预占 40、其中 40 开始搬运）**
 
@@ -335,10 +343,12 @@ P0004 的 `TaskEvidence` / `ManualOverride` 确属新开发；但可沿用 Q7 �
 | `protected_free` | ❌ | `TaskTransit(state=PENDING, quantity_source=FREE)` |
 | `allocatable` | ❌ | 计算式（质量门槛 + `promisable` 门槛 + 减法） |
 
-- **计算式（唯一版本）**：
-  `allocatable = 0` 若 `quality_status != AVAILABLE` 或 `zone.promisable == false`；
-  否则 `max(0, on_hand − reserved − held − protected_free)`。
-  结果 < 0 视为 `DataIntegrityError`，不静默取 0。
+- **计算式（唯一版本，F08）**：
+  ① `quality_status != AVAILABLE` ⇒ `allocatable = 0`（门槛先行）；
+  ② `zone.promisable == false` ⇒ `allocatable = 0`（门槛先行）；
+  ③ 否则 `raw_available = on_hand − reserved − held − protected_free`；
+  ④ `raw_available < 0` ⇒ **`DataIntegrityError`**；否则 `allocatable = raw_available`。
+  **禁止 `max(0, …)`**——clamp 会使第 ④ 步的异常永不触发（`docs-check` C18）。
 - **复用依据**：InvenTree 的 `unallocated_quantity` 是**计算属性而非列**
   （`stock/models.py:1921`），佐证"可用量不落库"；Q7 的 `reserved` 落库但可从开放行重建
   （`reservations.py:rebuild_reservations`），佐证"可重建缓存"。
@@ -362,7 +372,7 @@ P0004 的 `TaskEvidence` / `ManualOverride` 确属新开发；但可沿用 Q7 �
 | **M7 HU 与嵌套** | Q7 `services/containers.py`（`nest/unnest/move/descendants/contents/CAN_HOLD/make_sscc`） | ADAPT | `container_id` 字符串 → `hu_id` 外键；新增 `hu_relation`；新增 `Carrier` | S-03、S-14、整托移动守恒 |
 | **M8 物理堆叠** | **无参考（GAP）** | BUILD | `StorageStack`/`StackPosition`/`Accessibility` + 重排任务 | S-11 两层堆叠 + IBC |
 | **M9 统一过账扩展** | 已落地 `domain/posting.py`（ADAPTED_CODE，源自 Q7 `services/ledger.py`） | DIRECT_REUSE | 增加 `identity_id` + `hu_id`；`conserving` 用于转换 | 现有 19 项 + 转换用例 |
-| **M10 预占与释放** | Q7 `services/reservations.py`（`allocate/release/rebuild_reservations`） | ADAPT（**否决 clamp 与全量清零**） | `ReservationCommand` 幂等；状态守卫；advisory lock 重建（F01） | S-07、S-15、释放重放不吃新预占 |
+| **M10 预占与释放** | Q7 `services/reservations.py`（`allocate/release/rebuild_reservations`） | ADAPT（**否决 clamp 与全量清零**） | 两层 `ReservationGroup` + `ReservationAllocation`（F05，支持跨余额键分配与取消后重新分配）；`ReservationCommand` 幂等 + payload_hash 冲突；状态守卫；advisory lock 双模式 + dry-run/apply（F06） | S-07、S-15；释放重放不吃新预占；同需求行跨两库位分配 |
 | **M11 冻结 StockHold** | **无参考（GAP）** | BUILD | 原因/责任/期限/作用域 + 释放留痕 | S-07 |
 | **M12 入库与收货** | Q7 `documents.py:Receipt/ReceiptLine` + `tasks.py:_confirm_receive` | ADAPT | 独立 `ReceiptVariance`（类型/裁决/审批） | S-02 |
 | **M13 上架** | Q7 `services/putaway.py:suggest()`（4 规则链） | ADAPT | 增加容量/混放/堆叠可达性校验 | S-01、S-11 |

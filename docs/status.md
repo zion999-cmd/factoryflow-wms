@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004-R00.1 收口完成（F01 预占幂等与重建契约、F02 HU 内容权威来源、F03 术语与策略统一、F04 决策与实施衔接），等待复审
+- 当前阶段：P0004-R00.2 最终一致性修正完成（F05 预占两层模型、F06 重建双模式、F07 HU 引用一致性、F08 可用量公式、F09 全文档清扫），等待复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -29,7 +29,8 @@
 | P0003.2.3 | 日志脱敏收口与统计口径修正 | REVIEWED | PASS | 见 `docs/handoffs/P0003.2.3.md`；审核通过（日志脱敏统一 + 统计口径修正） |
 | P0004 | **Standard WMS Business Lifecycle**（设计阶段） | DONE（整改完成，待复审） | NOT_APPLICABLE | 见 `docs/handoffs/P0004.md`（含 REWORK R01–R07 章节）；能力 94 项 = BASELINE 12/12 已实现 + STANDARD 0/75 + PLUGIN 0/3 + ADAPTER 1/4 |
 | P0004-R00 | Mature WMS Reuse & Gap Review | REVIEWED | PASS | 见 `docs/handoffs/P0004-R00.md`；审查通过，复用路线认可 |
-| P0004-R00.1 | R00 最后收口（F01–F04） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.1 章节；`make docs-check` C1–C17 通过；`make test` 237 + `make contract` 83 |
+| P0004-R00.1 | R00 收口（F01–F04） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.1 章节 |
+| P0004-R00.2 | 最终一致性修正（F05–F09） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.2 章节；`make docs-check` **C1–C22** 通过；`make test` 237 + `make contract` 83 |
 | P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 | PROPOSED | NOT_APPLICABLE | 未授权（待 P0004 / R00 审核通过） |
 | P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
@@ -44,8 +45,10 @@
 
 > **不得**用测试通过数量推导业务完成百分比；业务完成度以
 > `docs/domain/wms-capability-coverage.md` §0.4 为准（P0004 §6.2）。
-> 领域设计一致性由 `make docs-check` 校验（**C1–C17**）：过账/状态/预占规则跨文档比对、在途双计修正、
-> `zone.promisable` 策略、HU 内容推导、复用矩阵完整性、**废弃术语与旧公式禁止复现**、复用来源与许可证记录。
+> 领域设计一致性由 `make docs-check` 校验（**C1–C22**）：过账/状态/预占规则跨文档比对、在途双计修正、
+> `zone.promisable` 策略、HU 内容推导、复用矩阵完整性、废弃术语与旧公式禁止复现、复用来源与许可证、
+> **禁止 clamp 可用量公式（C18）**、**预占两层模型与活跃期唯一性（C19）**、**幂等冲突与同事务（C20）**、
+> **重建 dry-run/apply 与中止持久化（C21）**、**禁止 HU 内容权威表（C22）**。
 
 ## 状态与验证术语
 

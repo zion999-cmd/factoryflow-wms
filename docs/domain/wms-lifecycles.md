@@ -195,7 +195,7 @@
 
 | 从 | 到 | 触发 | 操作者 | 库存动作 | 可逆 |
 |----|----|------|--------|----------|------|
-| — | `open` | 分配创建 | 系统 | 无过账（`allocatable` −q） | ♻ 可释放 |
+| — | `open` | 分配创建（生成 group + N 条 allocation） | 系统 | 无过账（`allocatable` −q） | ♻ 可释放 |
 | `open` | （转移）`open@STAGE` | 拣货确认 | 系统 | 守恒过账 + 预占等量转移（同一事务） | 否（可回源补偿） |
 | `open`@STAGE | `partially_fulfilled` | 部分发运 | 系统 | `ship −q @STAGE` | 否 |
 | `open`/`partial` | `fulfilled` | 全部发运 | 系统 | `ship −q @STAGE` | 否 |
@@ -203,7 +203,7 @@
 | `open` | `expired` | 超时（配置） | 系统 | 同 `released` | 否 |
 | `fulfilled` | — | ⛔ 不可释放（货已发出） | — | — | — |
 
-**重复释放**：同 ref 幂等，不重复增减。
+**重复释放**：同 `command_ref` + 同 `payload_hash` 幂等；同 ref 不同 hash ⇒ `IdempotencyConflict`（F05）。
 **不变量**：`reserved == sum(open/partial reservation.qty)`（可按来源重建）。
 
 ---
@@ -400,7 +400,10 @@
 | INV-14 | 在途（`TaskTransit.PENDING`）期间余额仍在源库位 | 过账时点规则 |
 | INV-15 | `TaskTransit.quantity_source=RESERVED` 时 `protected_free` 不增加 | 任务服务校验 |
 | INV-16 | 在途桶余额与 `protected_free` 不得对同一数量同时存在 | 对账（INV-A7） |
-| INV-17 | `zone.kind ∈ {packing, staging, in_transit, line_side, returns}` 的行不进入分配候选 | 分配前过滤（ADJ-7） |
+| INV-17 | `zone.promisable == false` 的行不进入分配候选（由 `kind` 推导 + 受控覆盖） | 分配前过滤（ADJ-7 / F03） |
+| INV-18 | `group.total_qty = Σ allocation.qty` | 预占服务校验（F05） |
+| INV-19 | 需求行活跃期至多一个 group（部分唯一索引） | DB 约束（F05） |
+| INV-20 | `allocatable` 不使用 clamp；`raw_available < 0` 必须抛 `DataIntegrityError` | 服务 + docs-check C18（F08） |
 
 ## 11. 与其他文档的关系
 

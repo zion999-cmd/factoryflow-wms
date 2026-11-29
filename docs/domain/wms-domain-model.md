@@ -270,22 +270,50 @@ StockLedger  ──(hu_id)──────────►  HandlingUnit       
 | `StockLedger.identity_id → InventoryIdentity` | 流水指向身份 | 每行 1 | 必填 |
 | `StockLedger.location_id → Location` | 位置 | 每行 1 | 必填 |
 
-**一致性强制**：对任何余额行，`balance.identity.hu_id = HU` 且该 HU 的
-`location_id = balance.location_id`。二者任一不符即 `DataIntegrityError` + 对账冻结 HU。
+**一致性强制（F07 第 1 条，可执行 SQL）**：
+
+```sql
+-- ① 流水署名 HU 与身份归属 HU 必须一致（否则内容会算到错误的 HU 上）
+SELECT l.id, l.hu_id AS ledger_hu, i.hu_id AS identity_hu
+  FROM stock_ledger l
+  JOIN inventory_identity i ON i.id = l.identity_id
+ WHERE l.hu_id IS DISTINCT FROM i.hu_id;
+
+-- ② HU 位置必须等于其内容的库位（否则整托位置与账不一致）
+SELECT h.id, h.location_id AS hu_loc, b.location_id AS balance_loc
+  FROM handling_unit h
+  JOIN stock_balance b ON b.identity_id IN (
+        SELECT id FROM inventory_identity WHERE hu_id = h.id)
+ WHERE b.on_hand <> 0
+   AND h.location_id IS DISTINCT FROM b.location_id;
+```
+
+任一查询返回行 ⇒ `DataIntegrityError` + 对账冻结相关 HU（`StockHold(scope=hu)`）。
+两条检查都必须在**每次 HU 相关过账后**可重跑（幂等只读）。
 
 #### 当前内容的唯一重建规则
 
-```text
-contents(hu, include_nested=False) =
-  SELECT identity_id, uom,
-         SUM(qty_change)  AS qty,
-         MIN(received_at) AS received_at
-    FROM stock_ledger
-   WHERE hu_id IN ({hu} ∪ descendants(hu) if include_nested else {hu})
-   GROUP BY identity_id, uom
-  HAVING SUM(qty_change) <> 0          -- 已搬空的条目不出现在内容里
-   ORDER BY identity_id
+```sql
+-- 当前内容（F07 第 2 条：owner 隔离必须显式，不能只靠 hu_id 隐式推断）
+SELECT l.identity_id,
+       l.uom,
+       SUM(l.qty_change)  AS qty,
+       MIN(l.received_at) AS received_at
+  FROM stock_ledger l
+  JOIN inventory_identity i ON i.id = l.identity_id
+ WHERE l.hu_id IN (:codes)            -- :codes = {hu} ∪ descendants(hu) 由应用层 BFS 展开
+   AND l.owner_id  = :hu_owner        -- 显式 owner 隔离（与 HU 的 owner 一致）
+   AND i.owner_id  = :hu_owner        -- 身份侧同 owner 双保险
+   AND i.hu_id     = l.hu_id          -- 一致性约束（见上），防串号
+ GROUP BY l.identity_id, l.uom
+HAVING SUM(l.qty_change) <> 0         -- 已搬空/清零的条目不出现在内容里
+ ORDER BY l.identity_id;
 ```
+
+> **为什么 owner 隔离要写两遍**：`stock_ledger.owner_id` 是移动时的记账 owner，
+> `inventory_identity.owner_id` 是身份归属 owner。二者在正确数据下相等，
+> 但若历史数据或迁移出错导致不一致，只过滤一侧会把别家的货算进这个 HU。
+> 双侧过滤 + 一致性检查（上面的 ①）把这种错误暴露出来，而不是悄悄算错。
 
 要点（对照 Q7 `services/containers.py:contents()`）：
 
@@ -299,8 +327,10 @@ contents(hu, include_nested=False) =
 | **无独立内容表** | 内容永远由流水推导，不存在第二份真相 | ✅ 同 |
 
 **性能**：`stock_ledger` 上建 `(hu_id)` 索引（Q7 已有 `ix_stock_ledger_container`）。
-当某 HU 流水行数过多时，可加**物化视图** `mv_hu_content` 作为缓存，但：
-① 只能是缓存（可随时 `REFRESH` 重建）；② 不得被业务写入；③ 与流水不一致时以流水为准。
+当某 HU 流水行数过多时，可加**物化视图** `mv_hu_content`，但（F07 第 5 条）：
+① **只能**是缓存，可随时 `REFRESH` 重建；② **不得**被业务写入（无 INSERT/UPDATE 权限）；
+③ 与流水不一致时**以流水为准**，缓存不参与任何一致性判定；
+④ 不存在 `hu_content` 表——**任何**权威内容表都是被禁止的（docs-check C22）。
 
 #### 五类操作的内容与追溯语义
 
@@ -312,6 +342,20 @@ contents(hu, include_nested=False) =
 | **合并**（2 托 → 1 托） | 守恒转换反向 | 同上 | `hu_relation(merge)` |
 | **换装 repack**（箱↔托） | 守恒转换：`−q@hu_old` / `+q@hu_new`（同库位） | 2 行 | `hu_relation(repack)` |
 | **历史追溯** | 查"这批货曾经在哪些 HU 上" = 查流水的 `hu_id` 序列 + `hu_relation` 链 | — | 二者**只追加**，不可改写 |
+
+#### 五类操作的"从流水重建"正确性（F07 第 4 条）
+
+每个操作后，`contents(hu)` 必须能仅凭流水得出正确结果：
+
+| 操作 | 重建后应得 | 验证方法（对账断言） |
+|------|-----------|---------------------|
+| 整托搬运 A→B | 内容数量**不变**；`SUM(qty_change)` 按 `identity_id` 分组与搬运前一致（只是 location 变） | 搬运前后 `contents(hu)` 结果集完全相同 |
+| 嵌套（箱入托） | 父 HU `contents(parent, include_nested=True)` 包含子内容；`include_nested=False` **不含** | 两个调用分别校验 |
+| 拆分（1→2） | 两个新 HU 的 `contents` 之和 = 原 HU 拆分前内容 | `Σ children == parent_before` |
+| 合并（2→1） | 目标 HU `contents` = 两个源 HU 之和 | `target == Σ sources` |
+| 换装（箱↔托） | 新 HU `contents` = 旧 HU `contents`（数量不变，仅 `hu_id` 变） | 恒等断言 |
+
+> 这些断言必须在 P0004.1 做成**对账作业**（`reconcile` 的一部分），而不只是文档约定。
 
 > **关键点**：拆分/合并/换装之所以必须走**守恒转换过账**而非"改内容表"，
 > 是因为内容的权威来源是流水 —— 只改关系表会让流水与内容不一致。
@@ -407,11 +451,24 @@ Accessibility（中性枚举，描述"能否直接取货"）
 ### 5.2 计算式与质量状态门槛
 
 ```text
-allocatable(location, identity) =
-    0                                   if identity.quality_status != 'AVAILABLE'
-    0                                   if zone.promisable == false      ← ADJ-7（Q7 语义）
-    max(0, on_hand - reserved - held - protected_free)   otherwise      ← ADJ-4
+allocatable(location, identity):
+    # ① 门槛先行（不参与减法，直接归零）
+    if identity.quality_status != 'AVAILABLE'   → 0     (reason=quality_gate)
+    if zone.promisable == false                 → 0     (reason=zone_gate)
+
+    # ② 正常路径：先算 raw，负值必须暴露
+    raw_available = on_hand - reserved - held - protected_free
+    if raw_available < 0:
+        raise DataIntegrityError(raw_available, components={on_hand, reserved, held, protected_free})
+    allocatable = raw_available
 ```
+
+> **F08 修正说明**：此前写作 `max(0, on_hand − reserved − held − protected_free)`，
+> 与 §5.3.1「可用量为负 ⇒ `DataIntegrityError`」**逻辑矛盾**——`max(0, …)` 会把负值静默吞成 0，
+> 使异常判定永远不触发，数据错误被长期掩盖。
+> 现改为「算 `raw_available` → 负则抛错 → 否则 `allocatable = raw_available`」。
+> **`max(0, …)` 在本公式中已禁止**（`docs-check` C18 静态检查）。
+> 质量状态与区域门槛是**前置归零**，不参与减法，因此不会与负值判定耦合。
 
 | 项 | 来源 | 说明 |
 |----|------|------|
@@ -513,25 +570,81 @@ open ──┬─► partially_fulfilled ──► fulfilled
 
 ### 5.5.1 预占的标识与释放幂等（F01 修正）
 
-**三条硬性约束**：
+**F05 修正：需求行与分配行必须分两层**
+
+上一轮用 `UNIQUE(source_type, source_id, source_line)` 直接约束预占记录，**是错的**：
+一条出库需求行经常需要**跨多个余额键**（不同库位、不同批次、不同 HU）分配，
+单一唯一键会强制"一行只能从一个库位拿货"；且取消后重新分配时，历史终态行仍占着该键。
+
+**两层模型**：
+
+```text
+ReservationGroup               —— 一条需求行的"这次分配尝试"
+  source_type, source_id, source_line
+  generation        1..n   （取消后重新分配递增，保留历史）
+  total_qty, uom
+  state: open | partially_fulfilled | fulfilled | released | expired
+  UNIQUE (source_type, source_id, source_line, generation)
+  ── 部分唯一索引（只约束活跃期）：
+     UNIQUE (source_type, source_id, source_line)
+       WHERE state IN ('open','partially_fulfilled')
+
+ReservationAllocation          —— 组内的一次具体分配（1..N 条）
+  group_id, location_id, identity_id     （= 一个余额键）
+  qty, fulfilled_qty
+  state: open | fulfilled | released
+  UNIQUE (group_id, location_id, identity_id)   ← 同组同余额键只一条
+```
+
+**由此得到的语义**：
+
+| 问题 | 答案 |
+|------|------|
+| 一条需求行能否从多个库存余额/批次/库位分配？ | **能**。一个 group 下挂 N 条 allocation，覆盖多个余额键 |
+| 取消后重新分配是否被唯一键卡住？ | **不会**。旧 group 转终态，新 group `generation+1`；**部分唯一索引只看活跃组** |
+| `reserved` 如何汇总？ | 每个余额键 `reserved = Σ(open allocation.qty − fulfilled_qty)` |
+| 组与分配的数量关系 | `group.total_qty = Σ allocation.qty`（不变量 INV-R1） |
+
+**三条硬性约束（F05 修正版）**：
 
 | 约束 | 形式 |
 |------|------|
-| 预占绑定唯一来源 | `UNIQUE(source_type, source_id, source_line)` —— 一张单的一行至多一条有效预占 |
-| 释放有独立操作标识 | `ReservationCommand(command_ref UNIQUE, reservation_id, action, payload_hash)`（与 D0006 同构） |
-| 递减量来自预占行 | `remaining = reservation.qty − reservation.fulfilled_qty`，**不取请求参数** |
+| 需求行活跃期唯一 | 部分唯一索引 `(source_type, source_id, source_line) WHERE state IN (open, partially_fulfilled)` |
+| 每次分配尝试可追溯 | `UNIQUE(source_type, source_id, source_line, generation)`，终态组**保留不删** |
+| 释放有独立操作标识 | `ReservationCommand(command_ref UNIQUE, group_id, allocation_id, action, payload_hash)`（与 D0006 同构） |
+| 递减量来自分配行 | `remaining = allocation.qty − allocation.fulfilled_qty`，**不取请求参数** |
+
+**幂等与冲突（F05 第 6 条）**：
+
+| 情况 | 行为 |
+|------|------|
+| 同 `command_ref` + 同 `payload_hash` | **重放**：返回既有结果，不动余额 |
+| 同 `command_ref` + **不同** `payload_hash` | **`IdempotencyConflict`**（复用 `domain/errors.py` 已有异常），不执行 |
+| 不同 `command_ref` + 同 `payload_hash`（重复业务请求） | 按业务规则：若已存在活跃组 ⇒ 返回该组（业务级幂等） |
+
+**事务边界（F05 第 7 条）**：`ReservationCommand` 写入、group/allocation 状态变更、
+`stock_balance.reserved` 更新**必须在同一事务**内完成；任一失败整体回滚。
 
 **释放算法（状态守卫 + 幂等记录，无 clamp）**：
 
 ```text
-release(reservation_id, command_ref):
-    if idempotency_record(command_ref) exists:       → 返回既有结果（不递减）
-    r = SELECT … FOR UPDATE                          → 锁预占行
-    if r.state not in {open, partially_fulfilled}:   → 记 already_terminal，no-op（终态守卫）
-    remaining = r.qty − r.fulfilled_qty
-    bal = SELECT … FOR UPDATE (r.balance_key)
-    if bal.reserved < remaining:                     → raise DataIntegrityError（**不 clamp**）
-    bal.reserved −= remaining;  r.state = released
+release(group_id, command_ref, payload_hash):
+    cmd = idempotency_get(command_ref)
+    if cmd:
+        if cmd.payload_hash != payload_hash:  → raise IdempotencyConflict(command_ref)
+        return cmd.result                                # 重放
+
+    g = SELECT … FOR UPDATE (ReservationGroup, group_id)
+    if g.state not in {open, partially_fulfilled}:        → 记 already_terminal，no-op
+    for a in SELECT … FOR UPDATE (ReservationAllocation WHERE group_id=g.id ORDER BY balance_key):
+        remaining = a.qty − a.fulfilled_qty               # 递减量来自分配行
+        if remaining <= 0: continue
+        bal = SELECT … FOR UPDATE (a.balance_key)
+        if bal.reserved < remaining:  → raise DataIntegrityError（**不 clamp**）
+        bal.reserved −= remaining
+        a.state = released
+    g.state = released;  g.closed_at = now()
+    INSERT ReservationCommand(command_ref, payload_hash, group_id, result="released")
 ```
 
 > **明确否决** Q7 的 `max(0, reserved − qty)` 作为释放语义。
@@ -543,12 +656,50 @@ release(reservation_id, command_ref):
 
 | 条款 | 要求 |
 |------|------|
-| **R1 一致性快照** | 期望值由**单条聚合查询**一次算出（按 `balance_key` 对开放预占求和），或 `REPEATABLE READ`；禁止边读边写 |
+| **R1 一致性快照** | 期望值由**单条聚合查询**一次算出（按 `balance_key` 对 open allocation 求和），或 `REPEATABLE READ`；禁止边读边写 |
 | **R2 事务隔离** | 取锁 → 读快照 → 比对 → 应用 → 审计 → 提交，**全在一个事务**；失败整体回滚 |
 | **R3 并发保护** | 预占写入持 `pg_advisory_xact_lock_shared(ns, warehouse_id)`；重建持**排他**同键锁 ⇒ 重建期间写入阻塞且看不到中间态 |
 | **R4 应用方式** | **逐键绝对赋值** `reserved := expected`，受影响行按 `balance_key` 确定性排序加锁；**不做全局清零** |
-| **R5 差异门禁** | 先产出 `ReservationMismatch`；差异率超阈值或出现 `expected > on_hand` ⇒ **中止 + 只写报告/审计**，人工确认 |
-| **R6 失败恢复** | 重建幂等（同快照同结果）⇒ 可重试；数据错误（`reserved<0`、预占孤儿、`expected>on_hand`）按 ADJ-5 处理，**不得用重建掩盖** |
+| **R5 差异门禁** | 先产出 `ReservationMismatch`；见 §5.5.3 的模式与阈值 |
+| **R6 失败恢复** | 重建幂等（同快照同结果）⇒ 可重试；数据错误按 ADJ-5 处理，**不得用重建掩盖** |
+
+#### 5.5.3 重建的两种模式与差异处理（F06）
+
+**默认 dry-run，apply 需显式授权**：
+
+| 模式 | 写余额 | 写运行记录 | 授权要求 |
+|------|--------|-----------|----------|
+| `dry_run`（**默认**） | ❌ | ✅ `ReservationRebuildRun(mode=dry_run)` | 无 |
+| `apply` | ✅ | ✅ `ReservationRebuildRun(mode=apply)` | **必须**提供 `authorized_by`（actor）+ `reason`，且 `approved_mismatch_count` 必须等于本次快照的 `mismatch_count` |
+
+**阈值语义（`threshold` 默认 0）**：
+
+| 阈值 | 差异数 | 行为 |
+|------|--------|------|
+| `0` | 0 | `apply` 为**无操作**（写一条 changed=0 的运行记录，幂等返回） |
+| `0` | >0 | **禁止自动 apply**。必须先 `dry_run` 出报告 → 人工审批 → 带 `approved_mismatch_count` 的 `apply` |
+| `N>0` | ≤N | 允许直接 `apply`（仅在明确配置放宽时使用，且仍写审计） |
+| 任意 | 存在 `expected > on_hand` | **无条件中止**（这不是"差异"，是数据损坏），不因阈值放宽 |
+
+**中止时的持久化（关键）**：
+
+- `apply` 因差异门禁或数据错误中止 ⇒ 应用事务**整体回滚**，因此
+  **运行记录与审计必须在回滚之后用独立事务写入**（否则会被一并回滚，留下"什么都没发生"的假象）。
+- 使用 `ReservationRebuildRun`（`run_id, mode, warehouse_id, started_at, finished_at,
+  keys_checked, keys_changed, mismatch_count, threshold, outcome, aborted_reason, authorized_by`）
+  + `AuditEvent(action="stock.reservation_rebuild", outcome=failure, ...)`。
+- **例外**：成功路径的审计与 apply **同事务**（满足"库存与审计强一致"）；
+  仅**中止路径**用独立事务持久化失败证据。这是**唯一**允许的跨事务审计场景，必须在代码注释中写明理由。
+
+**并发写入与重建互斥的验收场景（F06 第 5 条）**：
+
+| 场景 | 期望 |
+|------|------|
+| A. 重建持有排他锁期间，另一事务 reserve | 写入**阻塞**直到重建提交；之后读到的是 apply 后的值，**看不到中间态** |
+| B. 重建期间另一事务读取 allocatable | 只能读到重建前或重建后的完整状态（单事务原子可见） |
+| C. 两个重建并发 | 第二个阻塞在 advisory lock；先后执行，结果一致（幂等） |
+| D. 重建中止 | 余额保持重建前值（回滚）；`ReservationRebuildRun(outcome=aborted)` 与失败审计**存在** |
+| E. 写入方持 shared 锁期间发起重建 | 重建等待所有写入结束；不出现"重建读到半更新（dirty read）" |
 
 审计：`AuditEvent(action="stock.reservation_rebuild", metadata={keys_checked, keys_changed,
 mismatch_count, aborted})`，与重建**同事务**。

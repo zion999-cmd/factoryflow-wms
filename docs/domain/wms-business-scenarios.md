@@ -173,7 +173,7 @@
 | 步骤 | 期望 |
 |------|------|
 | `BIN-01` `P-1` 100，冻结 30（`StockHold`，原因 `quality_check`） | `held=30`，`available=70` |
-| 分配 80 | 拒绝/仅分配 70（`available` 约束）；审计 `reason_code=insufficient_available` |
+| 分配 80 | 拒绝/仅分配 70（`allocatable` = raw_available = 100−0−30−0 = 70）；审计 `reason_code=insufficient_available` |
 | 解冻 30 | `held=0`，`available=100`；审计 `hold.release` |
 | 再分配 80 | 成功，预占 80，`available=20` |
 
@@ -311,6 +311,9 @@
 
 **能力**：CAP-INV-008、CAP-MV-001、CAP-OUT-003
 
+> F05 说明：本例一条需求行只涉及一个余额键；若跨两个库位，则同一 `ReservationGroup` 下
+> 有两条 `ReservationAllocation`，移动时各自独立改位置，组不变。
+
 **初始数据**
 - `BIN-01` 身份 `I1` on_hand 100、`reserved 40`（`OUT-001` 已分配未拣）
 - 需要把 `I1` 全部从 `BIN-01` 移到 `BIN-02`（库位整理）
@@ -322,7 +325,8 @@
 | 初始 | — | — | 100 / 40 | 0 / 0 | 60 |
 | 移库 100 | `TransferTask.posted`（守恒） | `−100@BIN-01`, `+100@BIN-02`（同 `CMD-MOVE-1`） | 0 / **0** | 100 / **40** | 60 |
 
-**关键规则**：预占必须**随库存一起移动**（同一事务内更新 `StockReservation.location_id`），
+**关键规则**：预占必须**随库存一起移动**（同一事务内把 `ReservationAllocation` 的 `location_id`
+从源库位改到目标库位；组 `group_id` 不变），
 否则会出现"In 库位 A 有预占、库存已到 B"的错配，并导致 `allocatable` 计算错误
 （A 上出现负可用量）。移动前后**全仓 allocatable 必须都是 60**。
 

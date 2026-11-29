@@ -37,7 +37,7 @@
 | 设计对象 | 参考来源 | 借鉴的具体内容 | 未借鉴的部分 |
 |---------|----------|---------------|-------------|
 | `InventoryIdentity`（7 属性） | Q7 `stock.py`（4 属性键）、InvenTree `stock/models.py`（状态在 item 上） | "键即身份" + "状态参与身份区分" | Q7 把状态放在 Batch；InvenTree 一物一行 |
-| `StockReservation` + `ReservationCommand` | Q7 `reservations.py` | 预占可从开放记录重建；FEFO→FIFO→路径排序；`with_for_update` | `max(0, …)` clamp 释放语义（**否决**，见 F01）；全量清零重建（**否决**） |
+| `ReservationGroup` + `ReservationAllocation` + `ReservationCommand` | Q7 `reservations.py` | 预占可从开放记录重建；FEFO→FIFO→路径排序；`with_for_update` | `max(0, …)` clamp 释放语义（**否决**，F01）；全量清零重建（**否决**，F06）；Q7 的"一行一预占"粒度（**否决**，F05 改两层以支持跨余额键分配） |
 | `TaskTransit`（`quantity_source`） | Q7 `transfers.py`（在途桶） | "跨仓调拨需要真实在途位置" | 仓库内位移用保护而非桶（P0004 自定） |
 | `StagingBinding` | Q7 `outbound.py`（`staging_location_id` + `stranded_at_staging` + 取消回架） | 暂存库存必须能追溯到出库单；取消时回架 | 显式行级绑定（Q7 靠 delivery 关联推导） |
 | HU 内容由流水推导 | Q7 `containers.py:contents()` | `SUM(qty_change) HAVING <> 0`、`MIN(received_at)`、BFS descendants | `container_id` 字符串关联（改用 `hu_id` 外键） |

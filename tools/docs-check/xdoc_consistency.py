@@ -28,6 +28,17 @@ Checks beyond CAP-ID existence:
       controlled-override rule, and in_transit must never be promisable
   C17 reuse provenance doc exists with COPIED / EQUIVALENT_DESIGN / NOT_USED and a
       licence table; F01-F04 corrections are recorded in the decisions doc
+  C18 allocatable must not be clamped: no max(0, on_hand ...) anywhere; the
+      raw_available + DataIntegrityError pattern must be present, and the clamp
+      must not coexist with a negative-value exception rule
+  C19 reservations are two-level (group + allocation) with a partial unique index
+      for the active generation, so one demand line can allocate across balances
+  C20 ReservationCommand idempotency: same command_ref + different payload_hash
+      must conflict; command + state + balance in one transaction
+  C21 rebuild_reserved offers dry_run (default) and authorised apply, with
+      threshold semantics and post-rollback persistence of abort evidence
+  C22 no authoritative HU content table in ANY current design doc (derived from
+      ledger only; materialised view may be a cache)
 """
 import pathlib, re, sys, collections
 
@@ -261,10 +272,75 @@ for tag in ("F01", "F02", "F03", "F04"):
     must(tag in files["decisions"], f"C17 decisions: {tag} correction not recorded")
 for token in ("ReservationCommand", "rebuild_reserved", "advisory"):
     must(token in files["model"], f"C17 model: F01 element '{token}' missing")
-for token in ("HAVING SUM(qty_change) <> 0", "hu_relation", "descendants"):
+for token in ("HAVING SUM(l.qty_change) <> 0", "hu_relation", "descendants"):
     must(token in files["model"], f"C17 model: F02 element '{token}' missing")
 
-print("=== C1..C17 结果 ===")
+# C18: no clamping of allocatable; raw_available + raise pattern required
+for k in _DESIGN_DOCS:
+    for lineno, raw in enumerate(files[k].splitlines(), 1):
+        if "max(0, on_hand" in raw:
+            # allowed only inside the explicit correction note
+            if not ("F08" in raw or "此前写作" in raw):
+                fails.append(f"C18 {k}:{lineno}: clamped allocatable formula -> {raw.strip()[:80]}")
+must("raw_available" in files["model"], "C18 model: raw_available step missing")
+must("DataIntegrityError" in files["model"], "C18 model: negative-value exception missing")
+must("质量状态与区域门槛是**前置归零**" in files["model"] or "门槛先行" in files["model"],
+     "C18 model: gate-before-subtraction rule missing")
+# A clamp must never be *asserted* as the rule. Correction notes are exempt:
+# a blockquote block that starts with "此前写作" / "F08 修正说明" is documentation
+# OF the old formula, not a claim of it.
+for k in _DESIGN_DOCS:
+    in_correction_note = False
+    for lineno, raw in enumerate(files[k].splitlines(), 1):
+        stripped = raw.lstrip()
+        if "此前写作" in raw or "F08 修正说明" in raw:
+            in_correction_note = True
+        elif not stripped.startswith(">"):
+            in_correction_note = False
+        if in_correction_note:
+            continue
+        if "max(0," in raw and ("不静默取 0" in raw or "DataIntegrityError" in raw):
+            fails.append(
+                f"C18 {k}:{lineno}: clamp asserted together with negative-value rule")
+
+# C19: two-level reservation model + partial unique index
+must("ReservationGroup" in files["model"], "C19 model: ReservationGroup missing")
+must("ReservationAllocation" in files["model"], "C19 model: ReservationAllocation missing")
+must("generation" in files["model"], "C19 model: generation rule missing")
+must("部分唯一索引" in files["model"], "C19 model: partial unique index rule missing")
+must("多个余额" in files["model"] or "跨多个余额键" in files["model"],
+     "C19 model: multi-balance allocation capability not stated")
+for token in ("ReservationGroup", "ReservationAllocation"):
+    must(token in files["life"] or token in files["cap"],
+         f"C19 lifecycle/capabilities: {token} not referenced")
+
+# C20: idempotency conflict + single transaction
+must("IdempotencyConflict" in files["model"], "C20 model: payload_hash conflict not stated")
+must("payload_hash" in files["model"], "C20 model: payload_hash not recorded")
+must("同一事务" in files["model"], "C20 model: same-transaction requirement missing")
+
+# C21: rebuild modes and abort persistence
+for token in ("dry_run", "authorized_by", "approved_mismatch_count",
+              "ReservationRebuildRun", "独立事务"):
+    must(token in files["model"], f"C21 model: rebuild contract element '{token}' missing")
+must("阈值" in files["model"] and "无条件中止" in files["model"],
+     "C21 model: threshold / unconditional-abort semantics missing")
+
+# C22: no authoritative HU content table in current design docs
+for k in _DESIGN_DOCS:
+    for lineno, raw in enumerate(files[k].splitlines(), 1):
+        low = raw.lower()
+        if "hucontent" not in low and "hu_content" not in low:
+            continue
+        allowed = ("派生" in raw or "不建" in raw or "不新增" in raw or "禁止" in raw
+                   or "取消" in raw or "无 " in raw or "不是独立" in raw or "mv_hu_content" in raw)
+        if not allowed:
+            fails.append(f"C22 {k}:{lineno}: authoritative HU content table残留 -> {raw.strip()[:80]}")
+must("不建 `hu_content` 权威表" in files["road"] or "不建 `hu_content`" in files["road"],
+     "C22 roadmap: hu_content authoritative table not explicitly rejected")
+must("mv_hu_content" in files["model"], "C22 model: materialised-view-as-cache note missing")
+
+print("=== C1..C22 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

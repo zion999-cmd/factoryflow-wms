@@ -26,7 +26,7 @@
 | 结构化日志 / 关联 ID / 错误分类 / 配置校验 / 健康检查 / 审计同事务 | **IMPLEMENTED**（见 `observability.md`、`error-handling.md`） |
 | InventoryIdentity（owner/status/HU/serial 维度） | **PLANNED**（P0004.1） |
 | Zone / LocationType / Capacity / Uom / Lot / Serial / PackagingSpec | **PLANNED**（P0004.1） |
-| HandlingUnit / HUContent / Carrier | **PLANNED**（P0004.1） |
+| HandlingUnit / `hu_relation` / Carrier（**无 `HUContent` 权威表**，内容由流水推导） | **PLANNED**（P0004.1） |
 | StockReservation / StockHold / `rebuild_reserved()` | **PLANNED**（P0004.1） |
 | 业务单据与仓储任务 | **PLANNED**（P0004.2） |
 

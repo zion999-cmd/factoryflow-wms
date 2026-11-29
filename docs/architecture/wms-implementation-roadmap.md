@@ -34,8 +34,11 @@
    `packaging_spec`、`lot`、`serial`、`tracking_policy`。
 2. **库存身份**：`inventory_identity`（或 `stock_identity`）落地；`stock_balance` 键改为
    `(location_id, identity_key)`；`stock_ledger` 增加 `identity` 相关列。
-3. **HU**：`handling_unit`、`hu_content`、`hu_relation`（拆分/合并追溯）、`carrier`。
-4. **预占/冻结**：`stock_reservation`、`stock_hold`；实现 `rebuild_reserved()`。
+3. **HU**：`handling_unit`、`hu_relation`（拆分/合并/换装/装卸追溯）、`carrier`。
+   **不建 `hu_content` 权威表**（内容由 `stock_ledger.hu_id` 聚合推导；物化视图仅可作缓存，见
+   `docs/domain/wms-domain-model.md` §4.1b）。
+4. **预占/冻结**：`reservation_group` + `reservation_allocation`（两层，F05）、`reservation_command`（幂等）、`stock_hold`；
+   实现 `rebuild_reserved()` 的 dry-run/apply 双模式 + `reservation_rebuild_run` 运行记录（F06）。
 5. **主数据与库存服务**：`masterdata`、`inventory` 应用服务（只读查询 + 受控变更）。
 
 ### 2.2 迁移策略（R07 修订：可校验、可切换、可恢复、可前滚）
@@ -118,7 +121,7 @@ P0004.1 立项时**必须按下表逐模块指明复用来源**（完整表见
 | M7 HU 与嵌套 | ADAPT | Q7 `services/containers.py` |
 | M8 物理堆叠 | **BUILD（GAP）** | 无 |
 | M9 过账扩展 | DIRECT_REUSE | 已落地（源自 Q7 ledger） |
-| M10 预占与释放 | ADAPT（**否决 clamp/全量清零**） | Q7 `services/reservations.py` |
+| M10 预占与释放 | ADAPT（**否决 clamp/全量清零**；改双层 group+allocation） | Q7 `services/reservations.py` |
 | M11 StockHold | **BUILD（GAP）** | 无 |
 | M12 入库收货 | ADAPT | Q7 `tasks.py:_confirm_receive` |
 | M13 上架 | ADAPT | Q7 `services/putaway.py` |

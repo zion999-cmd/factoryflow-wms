@@ -60,7 +60,8 @@ adapters ───┘（只做协议转换/事件，不得直接写核心库）
 
 ```text
 主数据:    Warehouse → Zone → Location(类型/容量)   Owner  Product  Uom  Lot  Serial
-资源/HU:   HandlingUnit(可嵌套) ─ HUContent ─ Carrier
+资源/HU:   HandlingUnit(可嵌套，内容由流水推导) ─ hu_relation ─ Carrier
+           StorageStack / StackPosition / Accessibility（物理堆叠，独立于嵌套）
 库存核心:  InventoryIdentity → StockBalance；StockLedger(追加只读)；StockReservation / StockHold
 单据:      InboundOrder→Receipt→Variance | PutawayOrder | TransferOrder
            OutboundOrder→Allocation→PickTask→Shipment | CountPlan→Adjustment | ReturnOrder

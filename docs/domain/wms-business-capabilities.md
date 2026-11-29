@@ -79,8 +79,10 @@ StorageConstraint（混放规则、承重、叠层限制）、
 
 ## 3. HU 管理（Handling Unit）
 
-**标准业务对象**：HandlingUnit（HU：托盘/箱/笼车/料箱）、HUType、HUContent（HU 与库存身份的关系）、
-HUHierarchy（父子嵌套，如箱在托盘上）、HUMovement（HU 位置变更）、HUStatus。
+**标准业务对象**：HandlingUnit（HU：托盘/箱/笼车/料箱）、HUType、
+**HU 内容（`HUContent`）为派生视图**——由 `stock_ledger.hu_id` 聚合得出，**不是独立实体/表**；
+HUHierarchy（父子嵌套，如箱在托盘上）、`hu_relation`（拆分/合并/换装/装卸历史）、
+HUMovement（HU 位置变更）、HUStatus、Carrier（物理器具）。
 
 **输入**：建 HU（收货建托/装箱）、装载、拆分、合并、重包装、搬移、停用。
 **输出**：可唯一识别的物流单元及其内容清单；HU 追溯链。
@@ -203,7 +205,9 @@ StockFreeze/Hold、StockStatusChange（质量状态转换）。
 
 ## 8. 出库管理（Outbound，R01 固定模型）
 
-**标准业务对象**：OutboundOrder、OutboundLine、Allocation、StockReservation（来源/暂存两种作用域）、
+**标准业务对象**：OutboundOrder、OutboundLine、Allocation、
+`ReservationGroup`（需求行的一次分配尝试）+ `ReservationAllocation`（组内按余额键的 N 条分配）、
+StockReservation（来源/暂存两种作用域）、
 **StagingBinding**（暂存库存 ↔ 出库行）、PickTask、PickConfirmation、PackingUnit、Shipment。
 
 **输入**：销售 / 调拨 / 生产领料的出库需求。
