@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0002 已完成（RCS V4.4 协议 Mock 与合同测试），等待 ChatGPT 审核；P0003.1 已交付待审
+- 当前阶段：P0002.1 审核整改已完成（R01–R04 + 终态冲突修复），等待 ChatGPT 复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -21,7 +21,8 @@
 | P0001.1 | WMS 核心复用验证与架构决策落地 | DONE | PASS | 见 `docs/handoffs/P0001.1.md` |
 | P0003 | 技术路线决策与工程基线 | DONE | PASS | 见 `docs/handoffs/P0003.md` |
 | P0003.1 | 库存核心基线修正 | DONE | PASS | 见 `docs/handoffs/P0003.1.md`；`make test` 35 passed |
-| P0002 | Hikrobot RCS Protocol & Mock | DONE | PASS | 见 `docs/handoffs/P0002.md`；`make contract` 56 passed（部分项为 ASSUMPTION/UNVERIFIED，见映射文档） |
+| P0002 | Hikrobot RCS Protocol & Mock | DONE | PASS（RC-12b 例外） | 见 `docs/handoffs/P0002.md`；`make contract` 83 passed。RC-12 拆分：12a trace/request-id **PASS**、12b Authorization 格式 **PASS**、12c HMAC 验签 **NOT_IMPLEMENTED / UNVERIFIED** |
+| P0002.1 | P0002 小范围审核整改 | DONE | PASS（RC-12c 仍 NOT_IMPLEMENTED） | 见 `docs/handoffs/P0002.1.md`；`make contract` 83 passed |
 | P0004 | Warehouse Minimal Vertical Slice | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 状态与验证术语

@@ -13,13 +13,17 @@ class Settings(BaseSettings):
         env_prefix="RCSMOCK_", env_file=".env", extra="ignore"
     )
 
+    # Loopback by default: the /_mock control plane is unauthenticated and
+    # test-only, so exposing it on a network requires explicit opt-in.
     host: str = "127.0.0.1"
+    allow_remote: bool = False
     port: int = 8180
 
     # Service prefix from the vendor document: full path = prefix + path.
     service_prefix: str = "/rcs/rtas"
 
-    # WMS-side receiver paths (configurable in the vendor protocol).
+    # WMS-side receiver paths. The vendor protocol marks these as
+    # configurable, so they are honoured at app-build time (P0002.1 R01).
     reporter_task_path: str = "/api/robot/reporter/task"
     reporter_resource_path: str = "/api/robot/reporter/resource"
 

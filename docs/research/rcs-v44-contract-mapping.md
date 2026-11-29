@@ -150,9 +150,19 @@ Mock 将 `TASK_START`→`EXECUTING`、`TASK_COMPLETE`→`FINISHED`、`TASK_CANCE
 | 签名算法名 | DOC | HMAC-SHA256 |
 | 参与签名的首部及顺序 | DOC | `AUTHORIZATION, HOST, X-LR-APPKEY, X-LR-REQUEST-ID, X-LR-SOURCE, X-LR-TRACE-ID, X-LR-VERSION` |
 | 规范化拼接细节（分隔符、是否含已签名值） | **AUTH-1 / UNVERIFIED** | 从可得文档中无法确认 |
-| HMAC 验签实现 | **未实现（刻意）** | 按 P0002 §3.4 不猜测算法；`rcs_mock.auth.verify_signature()` 显式抛 `NotImplementedError` |
+| HMAC 验签实现 | **NOT_IMPLEMENTED / UNVERIFIED** | 按 P0002 §3.4 不猜测算法；`rcs_mock.auth.verify_signature()` 显式抛 `NotImplementedError`，并有测试断言该行为。**RC-12 不得因此整体记为 PASS**（见 §8.1） |
 | 鉴权开关默认 | 关闭 | Mock 默认不校验签名；`/_mock/health` 暴露 `authEnabled` 以便不被误解为安全 |
-| 首部形状校验 | TEST | 开启鉴权后校验形状与 `method` 值，不校验密码学正确性 |
+| 首部形状校验 | **TEST / PASS** | 开启鉴权后校验形状与 `method` 值，不校验密码学正确性 |
+
+### 8.1 RC-12 验收拆分（P0002.1 R02）
+
+| 子项 | 内容 | 状态 |
+|------|------|------|
+| RC-12a | `X-lr-request-id` / `X-lr-trace-id` 的必填、长度约束与响应回显 | **PASS** |
+| RC-12b | `Authorization` 头的文档化**格式**校验（`nonce/method/timestamp`，method 固定 `HMAC-SHA256`） | **PASS** |
+| RC-12c | HMAC-SHA256 **密码学验签** | **NOT_IMPLEMENTED / UNVERIFIED**（`AUTH-1` 待确认） |
+
+结论：RC-12 整体**不是**完整 PASS；可追踪性与头格式已验证，验签能力明确未实现。
 
 ## 9. 待确认项清单（交付给联调阶段）
 
