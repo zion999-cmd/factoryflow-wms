@@ -111,6 +111,8 @@ class CapabilityClient:
         # No verifier configured → high-risk capabilities are not callable.
         self.approval_verifier = approval_verifier or RejectingVerifier()
         self.audit_trail: list[dict[str, Any]] = []
+        #: Approval granted for the last high-risk call, consumed on commit.
+        self._pending_approval = None
 
     # -- discovery ---------------------------------------------------------
     def discover(self, *, side_effect: SideEffect | None = None) -> list[dict[str, Any]]:
@@ -174,14 +176,12 @@ class CapabilityClient:
             raise
 
         failed_business_outcome = str(result.get("outcome", "ok")) != "ok"
-        if grant is not None:
-            if failed_business_outcome:
-                # The business operation refused to proceed (aborted). Keep the
-                # token usable: nothing was applied and the caller may fix the
-                # cause and retry with the same approval.
-                pass
-            elif hasattr(self.approval_verifier, "consume"):
-                self.approval_verifier.consume(grant)
+        # The approval is NOT consumed here: consumption must follow the actual
+        # database COMMIT (§4). The caller calls `finalise_approval()` after a
+        # successful commit; a rollback or a failed commit leaves the grant
+        # usable and, crucially, leaves no "consumed but not applied" state.
+        if grant is not None and not failed_business_outcome:
+            self._pending_approval = grant
 
         self.audit_trail.append(
             {
@@ -223,6 +223,25 @@ class CapabilityClient:
         # Consumption happens *after* the handler commits (see invoke), so a
         # failed execution does not burn the approval without a trace.
         return grant
+
+    def finalise_approval(self) -> str | None:
+        """Consume the pending high-risk approval — call this AFTER `commit()`.
+
+        Returns the consumed grant id, or None when there was nothing pending.
+        If the transaction was rolled back or the commit raised, call this
+        without committing and the approval stays usable.
+        """
+        grant = self._pending_approval
+        if grant is None:
+            return None
+        if hasattr(self.approval_verifier, "consume"):
+            self.approval_verifier.consume(grant)
+        self._pending_approval = None
+        return grant.grant_id
+
+    def abandon_approval(self) -> None:
+        """Drop the pending approval without consuming it (rollback path)."""
+        self._pending_approval = None
 
     def invoke_read_only(self, capability_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Refuse anything above READ — the default surface for an AI caller."""

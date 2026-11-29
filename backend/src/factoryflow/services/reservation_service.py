@@ -32,10 +32,11 @@ from factoryflow.domain.reservation import (
 )
 from factoryflow.domain.errors import IdempotencyConflict
 from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
-from factoryflow.services import inventory_service
+from factoryflow.services import inventory_service, locks
 
-#: Advisory-lock namespace for reservation writes / rebuilds.
-RESERVATION_LOCK_NS = 0x5253  # 'RS' — stable across deploys, never change
+#: Re-exported so existing callers keep working; the implementation lives in
+#: `services/locks.py` so hu_service can use the same protocol without a cycle.
+RESERVATION_LOCK_NS = locks.RESERVATION_LOCK_NS
 
 DEFAULT_THRESHOLD = 0
 
@@ -51,19 +52,13 @@ def _payload_hash(**fields) -> str:
 
 
 def acquire_write_lock(session: Session, warehouse_id: int) -> None:
-    """Shared-mode advisory lock: many writers may proceed concurrently."""
-    session.execute(
-        text("SELECT pg_advisory_xact_lock_shared(:ns, :wh)"),
-        {"ns": RESERVATION_LOCK_NS, "wh": warehouse_id},
-    )
+    """Shared-mode advisory lock (see `services/locks.py`)."""
+    locks.acquire_write_lock(session, warehouse_id)
 
 
 def acquire_rebuild_lock(session: Session, warehouse_id: int) -> None:
-    """Exclusive-mode advisory lock: blocks writers and other rebuilds."""
-    session.execute(
-        text("SELECT pg_advisory_xact_lock(:ns, :wh)"),
-        {"ns": RESERVATION_LOCK_NS, "wh": warehouse_id},
-    )
+    """Exclusive-mode advisory lock (see `services/locks.py`)."""
+    locks.acquire_rebuild_lock(session, warehouse_id)
 
 
 # ------------------------------------------------------------------ create
@@ -84,15 +79,34 @@ def resolve_warehouse_for_product(
         .join(StockBalance, StockBalance.location_id == Location.id)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .where(StockBalance.product_id == product_id, StockBalance.on_hand > 0)
-        .limit(1)
+        .distinct()
     )
     if owner_id is not None:
         stmt = stmt.where(InventoryIdentity.owner_id == owner_id)
-    warehouse_id = session.execute(stmt).scalar_one_or_none()
-    if warehouse_id is None:
+    warehouses = session.execute(stmt).scalars().all()
+
+    if not warehouses:
         raise ValidationError(
             "cannot resolve a warehouse for this reservation: no stock on hand",
             details={"product_id": product_id},
+        )
+    if len(warehouses) > 1:
+        # Never pick one silently: cross-warehouse allocation is a business
+        # decision, so the caller must state the warehouse explicitly.
+        raise ValidationError(
+            "this product has stock in several warehouses; warehouse_id is required",
+            details={"product_id": product_id, "warehouse_ids": sorted(warehouses)},
+        )
+    return warehouses[0]
+
+
+def validate_warehouse(session: Session, *, warehouse_id: int) -> int:
+    """An explicitly supplied warehouse must exist."""
+    from factoryflow.domain.models import Warehouse
+
+    if session.get(Warehouse, warehouse_id) is None:
+        raise ValidationError(
+            f"unknown warehouse {warehouse_id}", details={"warehouse_id": warehouse_id}
         )
     return warehouse_id
 
@@ -173,6 +187,8 @@ def create_reservation(
         warehouse_id = resolve_warehouse_for_product(
             session, product_id=product_id, owner_id=owner_id
         )
+    else:
+        validate_warehouse(session, warehouse_id=warehouse_id)
     acquire_write_lock(session, warehouse_id)
 
     # A live attempt for this line already exists → business-level idempotency.
@@ -432,13 +448,10 @@ def create_hold(
     if not reason_code or not responsible:
         raise ValidationError("hold requires reason_code and responsible")
     ref = scope_ref or str(location_id or identity_id)
-    hold = StockHold(
-        scope=scope, scope_ref=ref, location_id=location_id, identity_id=identity_id,
-        qty=amount, uom=uom, reason_code=reason_code, responsible=responsible,
-        expires_at=expires_at, state="open",
-    )
-    session.add(hold)
-    session.flush()
+
+    # Validate BEFORE inserting: a rejected hold must not leave a row behind,
+    # even if the caller forgets to roll back.
+    balance = None
     if location_id is not None and identity_id is not None:
         balance = session.execute(
             select(StockBalance)
@@ -450,14 +463,32 @@ def create_hold(
         ).scalar_one_or_none()
         if balance is None:
             raise DataIntegrityError("hold target has no balance row")
+        on_hand = balance.on_hand or Decimal(0)
+        reserved = balance.reserved or Decimal(0)
         new_held = (balance.held or Decimal(0)) + amount
-        if new_held > (balance.on_hand or Decimal(0)):
+        # §2: the claim is reserved + held, not held alone. Freezing stock that
+        # is already promised to an order would double-book it.
+        if reserved + new_held > on_hand:
             raise DataIntegrityError(
-                "hold exceeds on-hand",
-                details={"on_hand": str(balance.on_hand), "held": str(new_held)},
+                "hold would exceed on-hand once reserved stock is counted",
+                details={
+                    "on_hand": str(on_hand),
+                    "reserved": str(reserved),
+                    "held": str(balance.held or Decimal(0)),
+                    "requested": str(amount),
+                    "required": str(reserved + new_held),
+                },
             )
-        balance.held = new_held
-        session.flush()
+
+    hold = StockHold(
+        scope=scope, scope_ref=ref, location_id=location_id, identity_id=identity_id,
+        qty=amount, uom=uom, reason_code=reason_code, responsible=responsible,
+        expires_at=expires_at, state="open",
+    )
+    session.add(hold)
+    if balance is not None:
+        balance.held = (balance.held or Decimal(0)) + amount
+    session.flush()
     return hold
 
 

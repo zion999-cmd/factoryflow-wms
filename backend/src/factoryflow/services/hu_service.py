@@ -27,6 +27,7 @@ from factoryflow.domain.reservation import (
     ReservationGroup,
     StockHold,
 )
+from factoryflow.services import locks
 from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
 
 
@@ -303,21 +304,6 @@ def _move_reserved_with_stock(
         allocation.location_id = to_location_id
 
 
-def relocate_reservations(
-    session: Session, *, hu: HandlingUnit, to_location_id: int
-) -> int:
-    """Move every open allocation of this HU family to the new location."""
-    family = [hu, *descendants(session, hu)]
-    rows = _balance_rows_for_hus(session, [m.id for m in family])
-    allocations = _open_allocations_for(session, rows)
-    moved = 0
-    for allocation in allocations:
-        if allocation.location_id != to_location_id:
-            allocation.location_id = to_location_id
-            moved += 1
-    return moved
-
-
 def _target_location_for(allocation: ReservationAllocation, rows: list[StockBalance]) -> int:
     for balance in rows:
         if balance.identity_id == allocation.identity_id:
@@ -546,6 +532,10 @@ def move(
         raise ValidationError("use a transfer for another warehouse")
     if hu.location_id == to_location_id:
         raise ValidationError(f"{hu.code} is already at {to_location.code}")
+
+    # §1: same warehouse lock protocol as reservation writes; a rebuild holds the
+    # exclusive variant, so a HU move can never interleave with one.
+    locks.acquire_write_lock(session, hu.warehouse_id)
 
     family = [hu, *descendants(session, hu)]
     occupancy_rows = _balance_rows_for_hus(session, [m.id for m in family])

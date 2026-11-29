@@ -942,6 +942,7 @@ def test_approval_is_not_consumed_when_the_business_run_aborts(db, structure):
     aborted = client.invoke("CAP-INV-016", payload, approval=token)
     assert aborted["outcome"] == "aborted"
     db.rollback()
+    client.abandon_approval()
 
     # The approval must still be usable: nothing was applied.
     first = registry.verify(token)
@@ -960,3 +961,387 @@ def test_apply_requires_a_persisted_run_record(db, structure):
     db.rollback()
     assert report.outcome == "aborted"
     assert "unknown dry run" in report.aborted_reason
+
+
+# ==================================== R01.1 §1 HU move x rebuild concurrency
+def test_hu_move_blocks_while_rebuild_holds_the_exclusive_lock(engine, structure):
+    """A real HU move must wait for a rebuild — proving the shared lock is taken."""
+    setup = Session(engine)
+    hu, _ = _hu_with_stock(setup, structure, "HU-LOCK", "30")
+    setup.commit()
+    hu_id = hu.id
+    setup.close()
+
+    state: dict[str, object] = {}
+    rebuild_ready = threading.Event()
+    release_rebuild = threading.Event()
+
+    def rebuild() -> None:
+        s = Session(engine)
+        try:
+            reservation_service.acquire_rebuild_lock(s, structure.warehouse.id)
+            rebuild_ready.set()
+            release_rebuild.wait(10)
+            s.commit()
+            state["rebuild"] = "ok"
+        finally:
+            s.close()
+
+    def move() -> None:
+        s = Session(engine)
+        try:
+            from factoryflow.domain.hu import HandlingUnit
+
+            target = s.get(HandlingUnit, hu_id)
+            rebuild_ready.wait(10)
+            started = time.monotonic()
+            hu_service.move(
+                s, hu=target, to_location_id=structure.loc_b.id,
+                command_ref=ref("humvlock"),
+            )
+            state["waited"] = time.monotonic() - started
+            s.commit()
+            state["move"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            state["move"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            s.close()
+
+    t1 = threading.Thread(target=rebuild)
+    t2 = threading.Thread(target=move)
+    t1.start()
+    t2.start()
+    time.sleep(0.4)
+    assert "move" not in state, "HU move must be blocked by the rebuild"
+    release_rebuild.set()
+    t1.join(15)
+    t2.join(15)
+
+    assert state.get("rebuild") == "ok"
+    assert state.get("move") == "ok", state.get("move")
+    assert state["waited"] > 0.1, f"HU move did not wait: {state.get('waited')}"
+
+
+# ==================================== R01.1 §2 hold quantity invariant
+def test_hold_cannot_exceed_on_hand_minus_reserved(db, structure):
+    receipt(db, structure, 100)
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+    balance = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_a.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+
+    # reserved 80, on_hand 100 → holding 30 must be refused (would claim 110).
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-HOLD", source_line="1",
+        product_id=structure.product.id, qty="80", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    assert balance.reserved == Decimal("80")
+
+    with pytest.raises(DataIntegrityError, match="reserved"):
+        reservation_service.create_hold(
+            db, scope="identity", qty="30", uom="EA", reason_code="qc",
+            responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
+        )
+    db.rollback()
+
+    # No StockHold row may survive the rejection.
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    # Scoped to this test's balance key: no hold row may survive the rejection.
+    leftovers = db.execute(
+        select(_Hold).where(
+            _Hold.location_id == structure.loc_a.id,
+            _Hold.identity_id == identity.id,
+        )
+    ).scalars().all()
+    assert leftovers == []
+    db.refresh(balance)
+    assert balance.held == Decimal("0")
+
+
+def test_hold_within_free_quantity_is_accepted(db, structure):
+    receipt(db, structure, 100)
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-HOLD2", source_line="1",
+        product_id=structure.product.id, qty="80", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    hold = reservation_service.create_hold(
+        db, scope="identity", qty="20", uom="EA", reason_code="qc",
+        responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
+    )
+    db.commit()
+    assert hold.state == "open"
+
+
+# ==================================== R01.1 §3 scope holds block allocation
+def test_batch_scope_hold_blocks_allocation(db, structure):
+    """A whole-lot freeze must stop that lot being allocated (§3)."""
+    receipt(db, structure, 40, batch="L-FREEZE")
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+
+    # Free the whole lot first, then verify it cannot be allocated.
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    assert availability.allocatable == Decimal("40")
+
+    reservation_service.create_hold(
+        db, scope="batch", qty="40", uom="EA", reason_code="recall",
+        responsible="qa", scope_ref="L-FREEZE",
+    )
+    db.commit()
+
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    assert availability.allocatable == Decimal("0"), "range hold must zero availability"
+
+    candidates = inventory_service.candidates(
+        db, warehouse_id=structure.warehouse.id,
+        product_id=structure.product.id, qty=Decimal("10"),
+    )
+    assert candidates == [], "candidates must exclude frozen lots"
+
+    group = reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-FRZ", source_line="1",
+        product_id=structure.product.id, qty="10", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    assert group.allocated_qty == Decimal("0"), "allocation must be refused"
+    assert group.shortfall_qty == Decimal("10")
+
+
+def test_location_scope_hold_blocks_allocation(db, structure):
+    receipt(db, structure, 25)
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+    reservation_service.create_hold(
+        db, scope="location", qty="25", uom="EA", reason_code="count",
+        responsible="qa", scope_ref=str(structure.loc_a.id),
+    )
+    db.commit()
+
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    assert availability.allocatable == Decimal("0")
+
+    group = reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-LOC", source_line="1",
+        product_id=structure.product.id, qty="5", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    assert group.allocated_qty == Decimal("0")
+
+
+def test_hu_scope_hold_blocks_allocation(db, structure):
+    hu, _ = _hu_with_stock(db, structure, "HU-FRZ", "30")
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id)
+    ).scalar_one()
+    reservation_service.create_hold(
+        db, scope="hu", qty="30", uom="EA", reason_code="audit",
+        responsible="qa", scope_ref=str(hu.id),
+    )
+    db.commit()
+
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    assert availability.allocatable == Decimal("0")
+
+    group = reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-HU", source_line="1",
+        product_id=structure.product.id, qty="10", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    assert group.allocated_qty == Decimal("0")
+
+
+def test_identity_scope_hold_is_counted_once_not_twice(db, structure):
+    """A pinned hold lives in `held`; range resolution must not add it again."""
+    receipt(db, structure, 50)
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+    reservation_service.create_hold(
+        db, scope="identity", qty="20", uom="EA", reason_code="qc",
+        responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
+    )
+    db.commit()
+
+    balance = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_a.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+    assert balance.held == Decimal("20")
+
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    # 50 - 0 reserved - 20 held - 0 range(no double count) = 30
+    assert availability.allocatable == Decimal("30")
+    assert inventory_service.scope_held(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    ) == Decimal("0")
+
+
+# ==================================== R01.1 §4 approval vs commit
+def test_approval_consumed_only_after_commit(db, structure):
+    registry = InMemoryApprovalRegistry(secret=b"q" * 32)
+    client = CapabilityClient(
+        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
+        approval_verifier=registry,
+    )
+    receipt(db, structure, 100)
+    db.commit()
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-CMT", source_line="1",
+        product_id=structure.product.id, qty="30", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    balance = db.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    balance.reserved = Decimal("77")
+    db.commit()
+
+    dry = client.invoke("CAP-INV-015", {"warehouse_id": structure.warehouse.id})
+    db.commit()
+    token = registry.issue(
+        capability_id="CAP-INV-016", approver="qa-lead",
+        scope={"run_id": dry["run_id"], "digest": dry["snapshot_digest"],
+               "mismatch_count": dry["mismatch_count"]},
+    )
+    payload = {
+        "warehouse_id": structure.warehouse.id, "reason": "reviewed",
+        "approved_run_id": dry["run_id"],
+        "approved_digest": dry["snapshot_digest"],
+        "approved_mismatch_count": dry["mismatch_count"],
+    }
+
+    ok = client.invoke("CAP-INV-016", payload, approval=token)
+    assert ok["outcome"] == "ok"
+    # Not consumed yet: the caller has not committed.
+    assert registry.verify(token).grant_id
+    db.commit()
+    consumed = client.finalise_approval()
+    assert consumed
+    with pytest.raises(ApprovalError, match="already been used"):
+        registry.verify(token)
+
+
+def test_approval_survives_a_rolled_back_transaction(db, structure):
+    registry = InMemoryApprovalRegistry(secret=b"w" * 32)
+    client = CapabilityClient(
+        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
+        approval_verifier=registry,
+    )
+    receipt(db, structure, 60)
+    db.commit()
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-RB", source_line="1",
+        product_id=structure.product.id, qty="20", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    balance = db.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    balance.reserved = Decimal("44")
+    db.commit()
+
+    dry = client.invoke("CAP-INV-015", {"warehouse_id": structure.warehouse.id})
+    db.commit()
+    token = registry.issue(
+        capability_id="CAP-INV-016", approver="qa",
+        scope={"run_id": dry["run_id"], "digest": dry["snapshot_digest"],
+               "mismatch_count": dry["mismatch_count"]},
+    )
+    payload = {
+        "warehouse_id": structure.warehouse.id, "reason": "reviewed",
+        "approved_run_id": dry["run_id"],
+        "approved_digest": dry["snapshot_digest"],
+        "approved_mismatch_count": dry["mismatch_count"],
+    }
+    client.invoke("CAP-INV-016", payload, approval=token)
+    # Commit fails / the caller rolls back mid-way.
+    db.rollback()
+    client.abandon_approval()
+    # The approval is still usable because nothing was persisted.
+    assert registry.verify(token).grant_id
+
+
+# ==================================== R01.1 §5 warehouse resolution
+def test_single_warehouse_is_resolved_automatically(db, structure):
+    receipt(db, structure, 10)
+    db.commit()
+    resolved = reservation_service.resolve_warehouse_for_product(
+        db, product_id=structure.product.id
+    )
+    assert resolved == structure.warehouse.id
+
+
+def test_multiple_warehouses_require_an_explicit_choice(db, structure):
+    from factoryflow.domain.models import Location, Warehouse
+
+    receipt(db, structure, 10)
+    db.commit()
+    other = Warehouse(code=f"WH2-{uuid4().hex[:6]}", name="Second", site_id=None)
+    db.add(other)
+    db.flush()
+    loc = Location(warehouse_id=other.id, code=f"X-{uuid4().hex[:6]}", name="x")
+    db.add(loc)
+    db.flush()
+    lines = [
+        PostingLine(location_id=loc.id, product_id=structure.product.id,
+                    qty_change=Decimal("10"), uom="EA", movement_type="receipt",
+                    owner_id=structure.owner.id)
+    ]
+    post(db, command_ref=ref("rcv2"), payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+
+    with pytest.raises(ValidationError, match="several warehouses"):
+        reservation_service.resolve_warehouse_for_product(
+            db, product_id=structure.product.id
+        )
+    db.rollback()
+
+
+def test_explicit_unknown_warehouse_is_rejected(db, structure):
+    receipt(db, structure, 10)
+    db.commit()
+    with pytest.raises(ValidationError, match="unknown warehouse"):
+        reservation_service.create_reservation(
+            db, source_type="outbound", source_id="OUT-BADWH", source_line="1",
+            product_id=structure.product.id, qty="5", uom="EA", command_ref=ref("r"),
+            owner_id=structure.owner.id, warehouse_id=999_999,
+        )
+    db.rollback()

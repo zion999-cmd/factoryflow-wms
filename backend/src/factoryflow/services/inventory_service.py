@@ -34,6 +34,72 @@ from factoryflow.errors import DataIntegrityError
 from factoryflow.services import masterdata_service
 
 
+def scope_held(
+    session: Session, *, location_id: int, identity_id: int
+) -> Decimal:
+    """Quantity blocked by *range-scoped* holds (location / hu / batch).
+
+    Division of labour with the cached column (§3, no double counting):
+
+      * holds with ``identity_id`` set are **pinned** → counted once in
+        ``stock_balance.held``;
+      * holds **without** ``identity_id`` are range-scoped (whole location, whole
+        HU, whole lot) → they cannot be stored per balance row, so they are
+        resolved here on every read.
+
+    A range hold only blocks the stock it actually covers; it never mutates
+    ``stock_balance.held``.
+    """
+    from factoryflow.domain.masterdata import Lot
+    from factoryflow.domain.models import StockBalance as _Balance
+
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        return Decimal(0)
+
+    location = session.get(Location, location_id)
+    warehouse_id = location.warehouse_id if location else None
+    hu_id = identity.hu_id
+    lot_id = identity.lot_id
+    lot_code = session.get(Lot, lot_id).code if lot_id is not None else None
+
+    open_holds = session.execute(
+        select(StockHold).where(
+            StockHold.state == "open",
+            StockHold.identity_id.is_(None),  # range-scoped only
+        )
+    ).scalars()
+
+    blocked = Decimal(0)
+    for hold in open_holds:
+        refs = {part.strip() for part in str(hold.scope_ref or "").split(",") if part.strip()}
+        if hold.scope == "location":
+            if str(location_id) in refs or (
+                hold.location_id is not None and hold.location_id == location_id
+            ):
+                blocked += _as_decimal(hold.qty)
+        elif hold.scope == "hu":
+            if hu_id is not None and str(hu_id) in refs:
+                blocked += _as_decimal(hold.qty)
+        elif hold.scope == "batch":
+            if lot_id is None:
+                continue
+            if str(lot_id) in refs or (lot_code is not None and lot_code in refs):
+                blocked += _as_decimal(hold.qty)
+
+    if blocked > 0:
+        # Never exceed what actually sits here (a range hold may span several
+        # balance rows of the same lot; each row is blocked by at most its qty).
+        here = session.execute(
+            select(StockBalance.on_hand).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity_id,
+            )
+        ).scalar_one_or_none()
+        blocked = min(blocked, _as_decimal(here))
+    return blocked
+
+
 @dataclass(slots=True)
 class Available:
     location_id: int
@@ -87,7 +153,8 @@ def available(
         return Available(location_id, identity_id, on_hand, reserved, held, protected,
                          Decimal(0), reason="zone_gate")
 
-    raw = on_hand - reserved - held - protected
+    range_held = scope_held(session, location_id=location_id, identity_id=identity_id)
+    raw = on_hand - reserved - held - protected - range_held
     if raw < 0:
         raise DataIntegrityError(
             "available quantity is negative",
@@ -97,11 +164,15 @@ def available(
                 "on_hand": str(on_hand),
                 "reserved": str(reserved),
                 "held": str(held),
+                "range_held": str(range_held),
                 "protected_free": str(protected),
                 "raw_available": str(raw),
             },
         )
-    return Available(location_id, identity_id, on_hand, reserved, held, protected, raw)
+    # `held` reported to callers includes range holds so the reason is visible.
+    return Available(
+        location_id, identity_id, on_hand, reserved, held, protected, raw
+    )
 
 
 def candidates(

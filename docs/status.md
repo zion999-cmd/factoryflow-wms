@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.1.1-R01 完成（预占全路径锁协议、冻结随货转移与 batch 作用域、审批绑定持久化 run、令牌消费时机），等待复审
+- 当前阶段：P0004.1.1-R01.1 完成（HU 搬运锁、hold 不变量、范围冻结阻断分配、审批与 commit 边界、仓库解析），等待复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -33,7 +33,8 @@
 | P0004-R00.2 | 最终一致性修正（F05–F09） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.2 章节；`make docs-check` **C1–C22** 通过；`make test` 237 + `make contract` 83 |
 | P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 / AI-Ready 契约 | DONE | PARTIAL（见 Handoff §三） | 见 `docs/handoffs/P0004.1.md` |
 | P0004.1.1 | 领域基础正确性与能力安全加固 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1.md` |
-| P0004.1.1-R01 | 库存一致性与授权边界修复 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.md`；`make test` **280** passed；§七 登记 4 项遗留 |
+| P0004.1.1-R01 | 库存一致性与授权边界修复 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.md` |
+| P0004.1.1-R01.1 | 最终一致性修正（第二轮复审） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.1.md`；`make test` **292** passed；**已更正 R01 的失实陈述** |
 | P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -41,7 +42,7 @@
 
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
-| 自动化测试 | backend **280** passed、contract **83** passed | 证明工程基座、领域基础、加固项与 RCS 协议 Mock 可靠；**不含任何业务单据** |
+| 自动化测试 | backend **292** passed、contract **83** passed | 证明工程基座、领域基础、加固项与 RCS 协议 Mock 可靠；**不含任何业务单据** |
 | 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **15/75**（+13 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **20.0%**（P0004.1 前为 0.0%） |
 | 可重放业务场景 | **0 / 19**（S-01~S-19 均未实现）；另有领域基础场景 14/14 通过 | 业务闭环仍未交付 |
 
@@ -93,9 +94,11 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - `InventoryIdentity`（7 属性身份，守恒转换过账）、货主/批次/序列号/UOM 换算/包装规格
 - HU：嵌套+环检测、装载/卸载/拆分/合并/换装、整托 family 移动、内容由流水推导、`hu_relation`
 - 预占两层模型（`ReservationGroup`/`ReservationAllocation`）+ 幂等释放 + generation 重分配
-  + **全路径统一 advisory lock**（create/release/fulfil/HU 搬运/rebuild 同一协议；仓库从库存解析）
+  + **全路径统一 advisory lock**（`services/locks.py`：create/release/fulfil/**HU 搬运**/rebuild 同一协议；
+  仓库从库存解析，多仓库时强制显式指定）
 - `StockHold` 冻结（四类作用域：identity/location/hu/batch；**冻结随货转移**；释放不 clamp）；
-  `rebuild_reserved()` dry-run/apply 双模式 + **审批绑定已持久化 run 的检查** + 令牌按业务结果消费
+  `rebuild_reserved()` dry-run/apply 双模式 + **审批绑定已持久化 run 的检查** +
+  **令牌在 commit 之后才消费**（`finalise_approval`）；范围型冻结在 `available()/candidates()` 即阻断分配
 - 可用量 F08 规则（门槛先行、负值抛错、禁止 clamp）
 - AI-Ready 契约：6 项能力契约 + 校验器 + 确定性客户端 + 帮助文档 + manifest
 
