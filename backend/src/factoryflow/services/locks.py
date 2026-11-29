@@ -5,10 +5,16 @@ and `rebuild_reserved` must all use the **same** lock key so that a rebuild is
 mutually exclusive with business writes. Keeping the helpers here avoids a
 service-import cycle between `hu_service` and `reservation_service`.
 
-Protocol:
-    writers  -> pg_advisory_xact_lock_shared(namespace, warehouse_id)
-    rebuild  -> pg_advisory_xact_lock(namespace, warehouse_id)   (exclusive)
-Both are transaction-scoped, so they are released on commit/rollback.
+Two levels, both transaction-scoped:
+
+  * ``acquire_write_lock``  — SHARED. Row-level mutations that re-validate what
+    they touch under a row lock: reservation create/release/fulfil.
+  * ``acquire_scope_lock``  — EXCLUSIVE. Operations whose effect spans many
+    balance rows and therefore cannot be made safe by per-row validation alone:
+    hold create/release, HU family moves and `rebuild_reserved`.
+
+Sharing one key namespace keeps the two levels mutually exclusive: an exclusive
+scope lock waits for all shared writers, and no shared writer starts meanwhile.
 """
 
 from __future__ import annotations
@@ -34,6 +40,11 @@ def acquire_rebuild_lock(session: Session, warehouse_id: int) -> None:
         text("SELECT pg_advisory_xact_lock(:ns, :wh)"),
         {"ns": RESERVATION_LOCK_NS, "wh": warehouse_id},
     )
+
+
+#: Scope-level mutations use the same key, so they exclude both writers and each
+#: other. A named alias keeps the call sites self-documenting.
+acquire_scope_lock = acquire_rebuild_lock
 
 
 def assert_lock_held_for_warehouse(warehouse_id: int | None) -> int:

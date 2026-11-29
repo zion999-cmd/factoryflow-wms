@@ -160,7 +160,12 @@ class StockHold(Base):
     identity_id: Mapped[int | None] = mapped_column(
         ForeignKey("inventory_identity.id"), index=True
     )
+    #: Business intent: how much this hold asks to freeze.
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    #: Materialised truth: sum of the allocation rows (kept in step, verified).
+    allocated_qty: Mapped[Decimal] = mapped_column(
+        Numeric(20, 4), default=Decimal(0)
+    )
     uom: Mapped[str] = mapped_column(String(16))
     reason_code: Mapped[str] = mapped_column(String(64))
     responsible: Mapped[str] = mapped_column(String(64))
@@ -170,6 +175,35 @@ class StockHold(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StockHoldAllocation(Base):
+    """The exact slice of a hold taken from one (location, identity) balance.
+
+    Domain rule (P0004.1.1-R01.2 §1):
+      * a hold's freeze is *materialised* here, never re-derived per read;
+      * ``qty > 0`` and one row per balance key per hold;
+      * quantities are never summed across different UOMs.
+    """
+
+    __tablename__ = "stock_hold_allocation"
+    __table_args__ = (
+        UniqueConstraint(
+            "hold_id", "location_id", "identity_id", name="uq_hold_allocation_key"
+        ),
+        CheckConstraint("qty > 0", name="ck_hold_allocation_qty"),
+        Index("ix_hold_allocation_balance", "location_id", "identity_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hold_id: Mapped[int] = mapped_column(ForeignKey("stock_hold.id"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"))
+    identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 class ReservationRebuildRun(Base):

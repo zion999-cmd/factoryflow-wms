@@ -34,70 +34,77 @@ from factoryflow.errors import DataIntegrityError
 from factoryflow.services import masterdata_service
 
 
-def scope_held(
-    session: Session, *, location_id: int, identity_id: int
-) -> Decimal:
-    """Quantity blocked by *range-scoped* holds (location / hu / batch).
+@dataclass(slots=True)
+class ScopeGate:
+    """Whether an open *range* hold covers this balance row.
 
-    Division of labour with the cached column (§3, no double counting):
+    R01.2 decision: a range hold (``scope`` in location/hu/batch) is a **gate**,
+    not a per-row quantity. Its quantity lives in ``stock_hold_allocation`` and is
+    already reflected in ``stock_balance.held``; re-adding ``hold.qty`` per row is
+    exactly the double counting R01.2 §2 forbids.
 
-      * holds with ``identity_id`` set are **pinned** → counted once in
-        ``stock_balance.held``;
-      * holds **without** ``identity_id`` are range-scoped (whole location, whole
-        HU, whole lot) → they cannot be stored per balance row, so they are
-        resolved here on every read.
-
-    A range hold only blocks the stock it actually covers; it never mutates
-    ``stock_balance.held``.
+    The gate exists so that *new* stock arriving inside a frozen scope cannot
+    bypass the freeze (R01.2 §2, last paragraph).
     """
+
+    blocked: bool = False
+    holds: tuple[int, ...] = ()
+    reason: str | None = None
+
+
+def scope_gate(session: Session, *, location_id: int, identity_id: int) -> ScopeGate:
+    """Does any open range-scoped hold cover this balance row?"""
     from factoryflow.domain.masterdata import Lot
-    from factoryflow.domain.models import StockBalance as _Balance
 
     identity = session.get(InventoryIdentity, identity_id)
     if identity is None:
-        return Decimal(0)
+        return ScopeGate()
 
-    location = session.get(Location, location_id)
-    warehouse_id = location.warehouse_id if location else None
-    hu_id = identity.hu_id
-    lot_id = identity.lot_id
-    lot_code = session.get(Lot, lot_id).code if lot_id is not None else None
+    lot_code = None
+    if identity.lot_id is not None:
+        lot = session.get(Lot, identity.lot_id)
+        lot_code = lot.code if lot is not None else None
 
-    open_holds = session.execute(
-        select(StockHold).where(
-            StockHold.state == "open",
-            StockHold.identity_id.is_(None),  # range-scoped only
-        )
+    holds = session.execute(
+        select(StockHold).where(StockHold.state == "open", StockHold.identity_id.is_(None))
     ).scalars()
 
-    blocked = Decimal(0)
-    for hold in open_holds:
-        refs = {part.strip() for part in str(hold.scope_ref or "").split(",") if part.strip()}
+    matched: list[int] = []
+    for hold in holds:
+        refs = {
+            part.strip() for part in str(hold.scope_ref or "").split(",") if part.strip()
+        }
         if hold.scope == "location":
             if str(location_id) in refs or (
                 hold.location_id is not None and hold.location_id == location_id
             ):
-                blocked += _as_decimal(hold.qty)
+                matched.append(hold.id)
         elif hold.scope == "hu":
-            if hu_id is not None and str(hu_id) in refs:
-                blocked += _as_decimal(hold.qty)
+            if identity.hu_id is not None and str(identity.hu_id) in refs:
+                matched.append(hold.id)
         elif hold.scope == "batch":
-            if lot_id is None:
+            if identity.lot_id is None:
                 continue
-            if str(lot_id) in refs or (lot_code is not None and lot_code in refs):
-                blocked += _as_decimal(hold.qty)
+            if str(identity.lot_id) in refs or (lot_code and lot_code in refs):
+                matched.append(hold.id)
 
-    if blocked > 0:
-        # Never exceed what actually sits here (a range hold may span several
-        # balance rows of the same lot; each row is blocked by at most its qty).
-        here = session.execute(
-            select(StockBalance.on_hand).where(
-                StockBalance.location_id == location_id,
-                StockBalance.identity_id == identity_id,
+    if matched:
+        return ScopeGate(blocked=True, holds=tuple(matched), reason="scope_hold")
+    return ScopeGate()
+
+
+def allocated_held(session: Session, *, location_id: int, identity_id: int) -> Decimal:
+    """Σ hold allocations pinned to this balance key (the materialised freeze)."""
+    from factoryflow.domain.reservation import StockHoldAllocation
+
+    return _as_decimal(
+        session.execute(
+            select(func.coalesce(func.sum(StockHoldAllocation.qty), 0)).where(
+                StockHoldAllocation.location_id == location_id,
+                StockHoldAllocation.identity_id == identity_id,
             )
-        ).scalar_one_or_none()
-        blocked = min(blocked, _as_decimal(here))
-    return blocked
+        ).scalar()
+    )
 
 
 @dataclass(slots=True)
@@ -110,6 +117,11 @@ class Available:
     protected_free: Decimal
     allocatable: Decimal
     reason: str | None = None
+    #: Σ hold allocations on this key (must equal `held`; diagnostics only).
+    allocated_held: Decimal = Decimal(0)
+    #: True when an open range hold covers this row (blocks new allocation).
+    scope_blocked: bool = False
+    scope_hold_ids: tuple[int, ...] = ()
 
 
 def _as_decimal(value) -> Decimal:
@@ -153,8 +165,19 @@ def available(
         return Available(location_id, identity_id, on_hand, reserved, held, protected,
                          Decimal(0), reason="zone_gate")
 
-    range_held = scope_held(session, location_id=location_id, identity_id=identity_id)
-    raw = on_hand - reserved - held - protected - range_held
+    gate = scope_gate(session, location_id=location_id, identity_id=identity_id)
+    if gate.blocked:
+        # A frozen scope blocks new allocation outright; the quantity side is
+        # already in `held`, so nothing is added to the subtraction (§2/§5).
+        return Available(
+            location_id, identity_id, on_hand, reserved, held, protected, Decimal(0),
+            reason=gate.reason, allocated_held=allocated_held(
+                session, location_id=location_id, identity_id=identity_id
+            ),
+            scope_blocked=True, scope_hold_ids=gate.holds,
+        )
+
+    raw = on_hand - reserved - held - protected
     if raw < 0:
         raise DataIntegrityError(
             "available quantity is negative",
@@ -164,14 +187,15 @@ def available(
                 "on_hand": str(on_hand),
                 "reserved": str(reserved),
                 "held": str(held),
-                "range_held": str(range_held),
                 "protected_free": str(protected),
                 "raw_available": str(raw),
             },
         )
-    # `held` reported to callers includes range holds so the reason is visible.
     return Available(
-        location_id, identity_id, on_hand, reserved, held, protected, raw
+        location_id, identity_id, on_hand, reserved, held, protected, raw,
+        allocated_held=allocated_held(
+            session, location_id=location_id, identity_id=identity_id
+        ),
     )
 
 
@@ -267,6 +291,24 @@ def invariant_violations(
                 }
             )
 
+    # I2: held must equal the materialised hold allocations.
+    from factoryflow.domain.reservation import StockHoldAllocation
+
+    alloc_stmt = (
+        select(
+            StockHoldAllocation.location_id,
+            StockHoldAllocation.identity_id,
+            func.sum(StockHoldAllocation.qty),
+        )
+        .join(Location, Location.id == StockHoldAllocation.location_id)
+        .group_by(StockHoldAllocation.location_id, StockHoldAllocation.identity_id)
+    )
+    if warehouse_id is not None:
+        alloc_stmt = alloc_stmt.where(Location.warehouse_id == warehouse_id)
+    alloc_held: dict[tuple[int, int], Decimal] = {}
+    for loc_id, id_id, qty in session.execute(alloc_stmt).all():
+        alloc_held[(loc_id, id_id)] = _as_decimal(qty)
+
     # reserved / held must match their open records.
     reserved_actual: dict[tuple[int, int], Decimal] = {}
     for alloc, group in session.execute(
@@ -280,14 +322,24 @@ def invariant_violations(
         key = (alloc.location_id, alloc.identity_id)
         reserved_actual[key] = reserved_actual.get(key, Decimal(0)) + alloc.remaining
 
-    held_actual: dict[tuple[int, int], Decimal] = {}
-    for hold in session.execute(
-        select(StockHold).where(StockHold.state == "open")
-    ).scalars():
-        if hold.location_id is None or hold.identity_id is None:
-            continue
-        key = (hold.location_id, hold.identity_id)
-        held_actual[key] = held_actual.get(key, Decimal(0)) + _as_decimal(hold.qty)
+    # The authoritative freeze quantity is the allocation table (R01.2 §1):
+    # `stock_balance.held` is a cache of Σ allocations, and every allocation must
+    # point at a live balance row.
+    live_keys = {
+        (b.location_id, b.identity_id)
+        for b in _balances()
+        if b.identity_id is not None
+    }
+    for (loc_id, id_id), qty in alloc_held.items():
+        if (loc_id, id_id) not in live_keys:
+            problems.append(
+                {
+                    "invariant": "I2-orphan-allocation",
+                    "location_id": loc_id,
+                    "identity_id": id_id,
+                    "allocations": str(qty),
+                }
+            )
 
     for balance in _balances():
         key = (balance.location_id, balance.identity_id)
@@ -301,14 +353,14 @@ def invariant_violations(
                     "expected": str(reserved_actual.get(key, Decimal(0))),
                 }
             )
-        if _as_decimal(balance.held) != held_actual.get(key, Decimal(0)):
+        if _as_decimal(balance.held) != alloc_held.get(key, Decimal(0)):
             problems.append(
                 {
-                    "invariant": "INV-A4-held",
+                    "invariant": "I2-held-vs-allocations",
                     "location_id": balance.location_id,
                     "identity_id": balance.identity_id,
                     "held": str(balance.held),
-                    "expected": str(held_actual.get(key, Decimal(0))),
+                    "allocations": str(alloc_held.get(key, Decimal(0))),
                 }
             )
         if _as_decimal(balance.on_hand) < 0:

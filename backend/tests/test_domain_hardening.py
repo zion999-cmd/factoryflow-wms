@@ -1046,7 +1046,8 @@ def test_hold_cannot_exceed_on_hand_minus_reserved(db, structure):
     db.commit()
     assert balance.reserved == Decimal("80")
 
-    with pytest.raises(DataIntegrityError, match="reserved"):
+    # freezable = on_hand - reserved - held = 100 - 80 - 0 = 20 < 30
+    with pytest.raises(DataIntegrityError, match="freezable"):
         reservation_service.create_hold(
             db, scope="identity", qty="30", uom="EA", reason_code="qc",
             responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
@@ -1113,6 +1114,7 @@ def test_batch_scope_hold_blocks_allocation(db, structure):
         db, location_id=structure.loc_a.id, identity_id=identity.id
     )
     assert availability.allocatable == Decimal("0"), "range hold must zero availability"
+    assert availability.reason == "scope_hold"
 
     candidates = inventory_service.candidates(
         db, warehouse_id=structure.warehouse.id,
@@ -1207,9 +1209,13 @@ def test_identity_scope_hold_is_counted_once_not_twice(db, structure):
     )
     # 50 - 0 reserved - 20 held - 0 range(no double count) = 30
     assert availability.allocatable == Decimal("30")
-    assert inventory_service.scope_held(
+    # The freeze is materialised exactly once (R01.2 §2): allocations == held,
+    # and no scope gate is involved for an identity-pinned hold.
+    assert availability.allocated_held == Decimal("20")
+    assert availability.scope_blocked is False
+    assert inventory_service.scope_gate(
         db, location_id=structure.loc_a.id, identity_id=identity.id
-    ) == Decimal("0")
+    ).blocked is False
 
 
 # ==================================== R01.1 §4 approval vs commit
@@ -1345,3 +1351,473 @@ def test_explicit_unknown_warehouse_is_rejected(db, structure):
             owner_id=structure.owner.id, warehouse_id=999_999,
         )
     db.rollback()
+
+
+# =================================== R01.2 §2 exact allocation (scenarios A/B)
+def _batch_stock(db, structure, splits: dict[str, str], lot: str | None = None):
+    """Put `splits` (location_key -> qty) of the same lot into two locations."""
+    lot = lot or f"L-{uuid4().hex[:8]}"  # unique per test: no cross-test lot reuse
+    receipt(db, structure, sum(Decimal(v) for v in splits.values()), batch=lot)
+    db.commit()
+    # Move the B portion to the second location.
+    if "B" in splits:
+        # The movement must name the lot, otherwise posting resolves a different
+        # identity (batch=None) and the source would not have the stock.
+        move = [
+            PostingLine(location_id=structure.loc_a.id, product_id=structure.product.id,
+                        qty_change=-Decimal(splits["B"]), uom="EA", movement_type="move",
+                        owner_id=structure.owner.id, batch=lot),
+            PostingLine(location_id=structure.loc_b.id, product_id=structure.product.id,
+                        qty_change=Decimal(splits["B"]), uom="EA", movement_type="move",
+                        owner_id=structure.owner.id, batch=lot),
+        ]
+        post(db, command_ref=ref("mv"), payload_hash=compute_payload_hash(move),
+             lines=move, conserving=True)
+        db.commit()
+    return lot
+
+
+def _hold_allocations(db, hold_id: int):
+    from factoryflow.domain.reservation import StockHoldAllocation
+
+    return db.execute(
+        select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold_id)
+    ).scalars().all()
+
+
+def test_scenario_a_batch_hold_splits_exactly_across_two_locations(db, structure):
+    """A=30 / B=20, freeze 40 → allocations sum to 40 (not 50)."""
+    lot = _batch_stock(db, structure, {"A": "30", "B": "20"})
+    hold = reservation_service.create_hold(
+        db, scope="batch", qty="40", uom="EA", reason_code="recall",
+        responsible="qa", scope_ref=lot,
+    )
+    db.commit()
+
+    allocations = _hold_allocations(db, hold.id)
+    assert sum((a.qty for a in allocations), Decimal(0)) == Decimal("40")
+    assert hold.allocated_qty == Decimal("40")
+    assert len(allocations) == 2
+    assert {a.location_id for a in allocations} == {
+        structure.loc_a.id, structure.loc_b.id
+    }
+
+    # The cached held must equal the allocations, per balance key (I2).
+    for allocation in allocations:
+        balance = db.execute(
+            select(StockBalance).where(
+                StockBalance.location_id == allocation.location_id,
+                StockBalance.identity_id == allocation.identity_id,
+            )
+        ).scalar_one()
+        assert balance.held == allocation.qty
+    assert inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    ) == []
+
+
+def test_scenario_b_batch_hold_does_not_freeze_the_whole_scope(db, structure):
+    """A=20 / B=20, freeze 10 → allocations sum to 10 (not 20)."""
+    lot = _batch_stock(db, structure, {"A": "20", "B": "20"})
+    hold = reservation_service.create_hold(
+        db, scope="batch", qty="10", uom="EA", reason_code="sample",
+        responsible="qa", scope_ref=lot,
+    )
+    db.commit()
+
+    allocations = _hold_allocations(db, hold.id)
+    assert sum((a.qty for a in allocations), Decimal(0)) == Decimal("10")
+    assert len(allocations) == 1, "a single 10-unit slice, not 10 on each row"
+    assert allocations[0].qty == Decimal("10")
+    held_total = sum(
+        (db.execute(
+            select(StockBalance.held).where(
+                StockBalance.location_id == a.location_id,
+                StockBalance.identity_id == a.identity_id,
+            )
+        ).scalar_one() for a in allocations),
+        Decimal(0),
+    )
+    assert held_total == Decimal("10"), "must not freeze 20"
+
+
+def test_hold_allocation_uom_is_never_mixed(db, structure):
+    """A hold in EA must not allocate stock measured in KG (§1)."""
+    receipt(db, structure, 10, batch="L-UOM")
+    db.commit()
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == structure.product.id)
+    ).scalar_one()
+
+    with pytest.raises(DataIntegrityError, match="freezable"):
+        reservation_service.create_hold(
+            db, scope="batch", qty="10", uom="KG", reason_code="x",
+            responsible="qa", scope_ref="L-UOM",
+        )
+    db.rollback()
+    # Nothing persisted.
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    assert db.execute(
+        select(_Hold).where(_Hold.identity_id == identity.id)
+    ).scalars().all() == []
+
+
+def test_hold_beyond_freezable_stock_is_rejected(db, structure):
+    receipt(db, structure, 15, batch="L-SHORT")
+    db.commit()
+    with pytest.raises(DataIntegrityError, match="freezable"):
+        reservation_service.create_hold(
+            db, scope="batch", qty="16", uom="EA", reason_code="x",
+            responsible="qa", scope_ref="L-SHORT",
+        )
+    db.rollback()
+    from factoryflow.domain.reservation import StockHold as _Hold, StockHoldAllocation as _Alloc
+
+    assert db.execute(
+        select(_Hold).where(_Hold.scope_ref == "L-SHORT")
+    ).scalars().all() == []
+    assert db.execute(
+        select(_Alloc)
+        .join(_Hold, _Hold.id == _Alloc.hold_id)
+        .where(_Hold.scope_ref == "L-SHORT")
+    ).scalars().all() == []
+
+
+def test_new_stock_inside_a_frozen_scope_cannot_bypass_the_freeze(db, structure):
+    """A frozen scope blocks *newly arrived* stock too (§2, last requirement)."""
+    lot = _batch_stock(db, structure, {"A": "10"})
+    reservation_service.create_hold(
+        db, scope="batch", qty="10", uom="EA", reason_code="recall",
+        responsible="qa", scope_ref=lot,
+    )
+    db.commit()
+
+    # More of the same lot arrives.
+    receipt(db, structure, 10, batch=lot)
+    db.commit()
+
+    # The new row is inside the scope gate, so it cannot be allocated.
+    identity = db.execute(
+        select(InventoryIdentity).where(
+            InventoryIdentity.product_id == structure.product.id,
+            InventoryIdentity.lot_id.is_not(None),
+        )
+    ).scalars().first()
+    availability = inventory_service.available(
+        db, location_id=structure.loc_a.id, identity_id=identity.id
+    )
+    assert availability.scope_blocked is True
+    assert availability.allocatable == Decimal("0")
+
+    group = reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-NEW", source_line="1",
+        product_id=structure.product.id, qty="5", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    assert group.allocated_qty == Decimal("0")
+
+
+def test_hold_release_removes_allocations_and_held(db, structure):
+    lot = _batch_stock(db, structure, {"A": "30", "B": "20"})
+    hold = reservation_service.create_hold(
+        db, scope="batch", qty="40", uom="EA", reason_code="recall",
+        responsible="qa", scope_ref=lot,
+    )
+    db.commit()
+
+    reservation_service.release_hold(db, hold_id=hold.id)
+    db.commit()
+
+    assert _hold_allocations(db, hold.id) == []
+    assert hold.state == "released"
+    assert hold.allocated_qty == Decimal("0")
+    held = db.execute(
+        select(StockBalance.held).where(
+            StockBalance.product_id == structure.product.id
+        )
+    ).scalars().all()
+    assert sum(held, Decimal(0)) == Decimal("0")
+    assert inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    ) == []
+
+
+# ======================================= R01.2 §4 HU move relocates allocations
+def test_hu_move_relocates_hold_allocations_and_both_sides_match(db, structure):
+    hu, _ = _hu_with_stock(db, structure, "HU-ALLOC", "40")
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id)
+    ).scalar_one()
+    hold = reservation_service.create_hold(
+        db, scope="hu", qty="25", uom="EA", reason_code="audit",
+        responsible="qa", scope_ref=str(hu.id),
+    )
+    db.commit()
+    assert hold.allocated_qty == Decimal("25")
+
+    hu_service.move(
+        db, hu=hu, to_location_id=structure.loc_b.id, command_ref=ref("humv"),
+        allow_held=True, reason="approved",
+    )
+    db.commit()
+
+    allocations = _hold_allocations(db, hold.id)
+    assert [a.location_id for a in allocations] == [structure.loc_b.id]
+    source = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_a.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+    target = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_b.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+    assert (source.on_hand, source.reserved, source.held) == (
+        Decimal("0"), Decimal("0"), Decimal("0")
+    )
+    assert (target.on_hand, target.reserved, target.held) == (
+        Decimal("40"), Decimal("0"), Decimal("25")
+    )
+    assert inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    ) == []
+
+
+# ============================================ R01.2 §6 concurrency acceptance
+def _run_pair(engine, first, second) -> tuple[object, object]:
+    results: list = [None, None]
+
+    def wrap(index, fn):
+        def runner():
+            session = Session(engine)
+            try:
+                results[index] = fn(session)
+                session.commit()
+            except Exception as exc:  # noqa: BLE001
+                session.rollback()
+                results[index] = f"{type(exc).__name__}: {exc}"
+            finally:
+                session.close()
+        return runner
+
+    threads = [
+        threading.Thread(target=wrap(0, first)),
+        threading.Thread(target=wrap(1, second)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    return results[0], results[1]
+
+
+def test_concurrent_hold_and_reservation_never_double_claim(engine, structure):
+    setup = Session(engine)
+    receipt(setup, structure, 100, batch="L-CONC")
+    setup.commit()
+    setup.close()
+    identity_holder = {}
+
+    def do_hold(s):
+        identity = s.execute(
+            select(InventoryIdentity).where(
+                InventoryIdentity.product_id == structure.product.id
+            )
+        ).scalar_one()
+        identity_holder["id"] = identity.id
+        return reservation_service.create_hold(
+            s, scope="identity", qty="70", uom="EA", reason_code="qc",
+            responsible="qa", location_id=structure.loc_a.id,
+            identity_id=identity.id,
+        ).id
+
+    def do_reserve(s):
+        return reservation_service.create_reservation(
+            s, source_type="outbound", source_id="OUT-CONC", source_line="1",
+            product_id=structure.product.id, qty="70", uom="EA",
+            command_ref=ref("c"), owner_id=structure.owner.id,
+            warehouse_id=structure.warehouse.id,
+        ).allocated_qty
+
+    hold_result, reserve_result = _run_pair(engine, do_hold, do_reserve)
+    s = Session(engine)
+    balance = s.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    total = (balance.on_hand, balance.reserved, balance.held)
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+
+    # Whatever the interleaving, claimed (reserved + held) must never exceed on-hand.
+    assert total[1] + total[2] <= total[0], (hold_result, reserve_result, total)
+    assert violations == []
+
+
+def test_concurrent_batch_hold_and_reservation(engine, structure):
+    setup = Session(engine)
+    receipt(setup, structure, 60, batch="L-CB")
+    setup.commit()
+    setup.close()
+
+    def do_hold(s):
+        return reservation_service.create_hold(
+            s, scope="batch", qty="50", uom="EA", reason_code="qc",
+            responsible="qa", scope_ref="L-CB",
+        ).id
+
+    def do_reserve(s):
+        return reservation_service.create_reservation(
+            s, source_type="outbound", source_id="OUT-CB", source_line="1",
+            product_id=structure.product.id, qty="50", uom="EA",
+            command_ref=ref("cb"), owner_id=structure.owner.id,
+            warehouse_id=structure.warehouse.id,
+        ).allocated_qty
+
+    hold_result, reserve_result = _run_pair(engine, do_hold, do_reserve)
+    s = Session(engine)
+    balance = s.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    assert balance.reserved + balance.held <= balance.on_hand
+    assert violations == []
+
+
+def test_concurrent_location_hold_and_reservation(engine, structure):
+    setup = Session(engine)
+    receipt(setup, structure, 40, batch="L-CL")
+    setup.commit()
+    setup.close()
+
+    def do_hold(s):
+        return reservation_service.create_hold(
+            s, scope="location", qty="30", uom="EA", reason_code="count",
+            responsible="qa", scope_ref=str(structure.loc_a.id),
+        ).id
+
+    def do_reserve(s):
+        return reservation_service.create_reservation(
+            s, source_type="outbound", source_id="OUT-CL", source_line="1",
+            product_id=structure.product.id, qty="30", uom="EA",
+            command_ref=ref("cl"), owner_id=structure.owner.id,
+            warehouse_id=structure.warehouse.id,
+        ).allocated_qty
+
+    _run_pair(engine, do_hold, do_reserve)
+    s = Session(engine)
+    balance = s.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    assert balance.reserved + balance.held <= balance.on_hand
+    assert violations == []
+
+
+def test_concurrent_hu_move_and_hold_creation(engine, structure):
+    setup = Session(engine)
+    hu, _ = _hu_with_stock(setup, structure, "HU-CONC", "50")
+    hu_id = hu.id
+    setup.commit()
+    setup.close()
+
+    def do_move(s):
+        from factoryflow.domain.hu import HandlingUnit
+
+        target = s.get(HandlingUnit, hu_id)
+        hu_service.move(s, hu=target, to_location_id=structure.loc_b.id,
+                        command_ref=ref("mv"))
+        return "moved"
+
+    def do_hold(s):
+        return reservation_service.create_hold(
+            s, scope="ident-less", qty="0", uom="EA", reason_code="x",
+            responsible="qa",
+        ) if False else reservation_service.create_hold(
+            s, scope="location", qty="10", uom="EA", reason_code="qc",
+            responsible="qa", scope_ref=str(structure.loc_a.id),
+        ).id
+
+    move_result, hold_result = _run_pair(engine, do_move, do_hold)
+    s = Session(engine)
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    # Either the hold was allocated on the source, or it failed closed after the
+    # move — but no orphan allocation and no invariant may be broken.
+    assert violations == []
+    assert move_result in ("moved",) or "Error" in str(move_result)
+
+
+def test_concurrent_hu_move_and_hold_release(engine, structure):
+    setup = Session(engine)
+    hu, _ = _hu_with_stock(setup, structure, "HU-REL", "40")
+    hu_id = hu.id
+    setup.commit()
+    hold = reservation_service.create_hold(
+        setup, scope="location", qty="20", uom="EA", reason_code="qc",
+        responsible="qa", scope_ref=str(structure.loc_a.id),
+    )
+    hold_id = hold.id
+    setup.commit()
+    setup.close()
+
+    def do_move(s):
+        from factoryflow.domain.hu import HandlingUnit
+
+        target = s.get(HandlingUnit, hu_id)
+        hu_service.move(s, hu=target, to_location_id=structure.loc_b.id,
+                        command_ref=ref("mv"), allow_held=True, reason="approved")
+        return "moved"
+
+    def do_release(s):
+        reservation_service.release_hold(s, hold_id=hold_id)
+        return "released"
+
+    _run_pair(engine, do_move, do_release)
+    s = Session(engine)
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    assert violations == []
+
+
+def test_concurrent_hold_and_rebuild(engine, structure):
+    setup = Session(engine)
+    receipt(setup, structure, 50, batch="L-RB")
+    setup.commit()
+    setup.close()
+
+    def do_hold(s):
+        return reservation_service.create_hold(
+            s, scope="batch", qty="20", uom="EA", reason_code="qc",
+            responsible="qa", scope_ref="L-RB",
+        ).id
+
+    def do_rebuild(s):
+        return reservation_service.rebuild_reserved(
+            s, mode="dry_run", warehouse_id=structure.warehouse.id
+        ).outcome
+
+    hold_result, rebuild_result = _run_pair(engine, do_hold, do_rebuild)
+    s = Session(engine)
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    assert rebuild_result in ("ok",) or "Error" in str(rebuild_result)
+    assert violations == []

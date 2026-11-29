@@ -26,6 +26,7 @@ from factoryflow.domain.reservation import (
     ReservationAllocation,
     ReservationGroup,
     StockHold,
+    StockHoldAllocation,
 )
 from factoryflow.services import locks
 from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
@@ -200,9 +201,24 @@ def move_held_with_stock(
     """
     moved = 0
     for row in rows:
-        held = row.held or Decimal(0)
-        if held <= 0 or row.location_id == to_location_id:
+        if row.location_id == to_location_id:
             continue
+        # Re-read under the row lock: the caller's `rows` were captured before
+        # the warehouse lock, so their `held` may already be stale.
+        source = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == row.location_id,
+                StockBalance.identity_id == row.identity_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if source is None:
+            continue
+        held = source.held or Decimal(0)
+        if held <= 0:
+            continue
+
         target = session.execute(
             select(StockBalance)
             .where(
@@ -216,24 +232,19 @@ def move_held_with_stock(
                 "cannot relocate a hold without a destination balance row",
                 details={"location_id": to_location_id, "identity_id": row.identity_id},
             )
-        source = session.execute(
-            select(StockBalance)
-            .where(
-                StockBalance.location_id == row.location_id,
-                StockBalance.identity_id == row.identity_id,
-            )
-            .with_for_update()
-        ).scalar_one()
-        if (source.held or Decimal(0)) < held:
-            raise DataIntegrityError(
-                "cached held is lower than the quantity being relocated",
-                details={"identity_id": row.identity_id, "held": str(held)},
-            )
-        source.held = (source.held or Decimal(0)) - held
+
+        source.held = Decimal(0)
         target.held = (target.held or Decimal(0)) + held
 
-        # The authoritative hold records must move with the balance, otherwise
-        # INV-A4-held reports a mismatch (hold says loc A, held now at loc B).
+        # The materialised allocations move with the balance, and the hold master
+        # record follows when it was pinned to the old key.
+        for allocation in session.execute(
+            select(StockHoldAllocation).where(
+                StockHoldAllocation.location_id == row.location_id,
+                StockHoldAllocation.identity_id == row.identity_id,
+            )
+        ).scalars():
+            allocation.location_id = to_location_id
         for hold in session.execute(
             select(StockHold).where(
                 StockHold.state == "open",
@@ -533,9 +544,10 @@ def move(
     if hu.location_id == to_location_id:
         raise ValidationError(f"{hu.code} is already at {to_location.code}")
 
-    # §1: same warehouse lock protocol as reservation writes; a rebuild holds the
-    # exclusive variant, so a HU move can never interleave with one.
-    locks.acquire_write_lock(session, hu.warehouse_id)
+    # A HU move relocates a whole family (reserved, held, allocations), which is
+    # a scope-level mutation: take the exclusive level so it can never interleave
+    # with hold create/release, a rebuild, or another family move.
+    locks.acquire_scope_lock(session, hu.warehouse_id)
 
     family = [hu, *descendants(session, hu)]
     occupancy_rows = _balance_rows_for_hus(session, [m.id for m in family])

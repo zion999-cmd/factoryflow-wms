@@ -18,10 +18,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import false, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.models import InventoryIdentity, StockBalance
+from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
 from factoryflow.domain.reservation import (
     ACTIVE_GROUP_STATES,
     ReservationAllocation,
@@ -29,6 +29,7 @@ from factoryflow.domain.reservation import (
     ReservationGroup,
     ReservationRebuildRun,
     StockHold,
+    StockHoldAllocation,
 )
 from factoryflow.domain.errors import IdempotencyConflict
 from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
@@ -43,6 +44,10 @@ DEFAULT_THRESHOLD = 0
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _dec(value) -> Decimal:
+    return Decimal(0) if value is None else Decimal(value)
 
 
 def _payload_hash(**fields) -> str:
@@ -437,62 +442,257 @@ def fulfil(
 
 
 # ------------------------------------------------------------------- holds
+def _hold_scope_warehouses(
+    session: Session, *, scope: str, scope_ref: str | None,
+    location_id: int | None, identity_id: int | None,
+) -> list[int]:
+    """Resolve every warehouse a range hold can touch (for fixed-order locking)."""
+    from factoryflow.domain.masterdata import Lot
+    from factoryflow.domain.models import Location as _Loc
+
+    if location_id is not None:
+        loc = session.get(_Loc, location_id)
+        if loc is None:
+            raise ValidationError(f"unknown location {location_id}")
+        return [loc.warehouse_id]
+
+    if identity_id is not None:
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ValidationError(f"unknown identity {identity_id}")
+        wh_ids = session.execute(
+            select(_Loc.warehouse_id).distinct()
+            .join(StockBalance, StockBalance.location_id == _Loc.id)
+            .where(StockBalance.identity_id == identity_id)
+        ).scalars().all()
+        if not wh_ids:
+            # No balance yet: fall back to the identity's own warehouse-less scope.
+            raise ValidationError(
+                "cannot determine the warehouse for this identity: no balance row",
+                details={"identity_id": identity_id},
+            )
+        return sorted(wh_ids)
+
+    refs = {p.strip() for p in str(scope_ref or "").split(",") if p.strip()}
+    if scope == "location":
+        if not refs:
+            raise ValidationError("location-scoped hold requires scope_ref")
+        wh_ids = session.execute(
+            select(_Loc.warehouse_id).distinct().where(_Loc.id.in_([int(r) for r in refs]))
+        ).scalars().all()
+    elif scope == "hu":
+        from factoryflow.domain.hu import HandlingUnit
+
+        if not refs:
+            raise ValidationError("hu-scoped hold requires scope_ref")
+        wh_ids = session.execute(
+            select(HandlingUnit.warehouse_id).distinct().where(
+                HandlingUnit.id.in_([int(r) for r in refs])
+            )
+        ).scalars().all()
+    elif scope == "batch":
+        if not refs:
+            raise ValidationError("batch-scoped hold requires scope_ref")
+        lot_ids = [int(r) for r in refs if r.isdigit()]
+        lot_codes = [r for r in refs if not r.isdigit()]
+        lot_filter = []
+        if lot_ids:
+            lot_filter.append(Lot.id.in_(lot_ids))
+        if lot_codes:
+            lot_filter.append(Lot.code.in_(lot_codes))
+        wh_ids = session.execute(
+            select(_Loc.warehouse_id)
+            .distinct()
+            .join(StockBalance, StockBalance.location_id == _Loc.id)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .join(Lot, Lot.id == InventoryIdentity.lot_id)
+            .where(or_(*lot_filter) if lot_filter else false())
+        ).scalars().all()
+    else:
+        raise ValidationError(f"unknown hold scope {scope!r}")
+
+    if not wh_ids:
+        # Fail closed: an unscoped freeze could otherwise bypass the lock.
+        raise ValidationError(
+            f"cannot determine which warehouse(s) the {scope}-scoped hold affects",
+            details={"scope": scope, "scope_ref": scope_ref},
+        )
+    return sorted(wh_ids)
+
+
+def _hold_candidates(
+    session: Session, *, scope: str, scope_ref: str | None, uom: str,
+    location_id: int | None, identity_id: int | None, warehouse_ids: list[int],
+) -> list[tuple[int, int, Decimal, str]]:
+    """Freezable slices for a hold, in a deterministic order.
+
+    Only rows with the *same* UOM qualify (never sum across UOMs, §1), and only
+    with positive freezable quantity ``on_hand - reserved - held``.
+    """
+    from factoryflow.domain.masterdata import Lot
+    from factoryflow.domain.models import Location as _Loc
+
+    stmt = (
+        select(
+            StockBalance.location_id,
+            StockBalance.identity_id,
+            StockBalance.on_hand,
+            StockBalance.reserved,
+            StockBalance.held,
+            StockBalance.uom,
+        )
+        .join(_Loc, _Loc.id == StockBalance.location_id)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(
+            StockBalance.warehouse_id.in_(warehouse_ids),
+            StockBalance.uom == uom,
+            StockBalance.on_hand > 0,
+        )
+        .order_by(StockBalance.location_id, StockBalance.identity_id)
+        .with_for_update(of=StockBalance)
+    )
+
+    if location_id is not None and identity_id is not None:
+        stmt = stmt.where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id,
+        )
+    elif identity_id is not None:
+        stmt = stmt.where(StockBalance.identity_id == identity_id)
+    else:
+        refs = {p.strip() for p in str(scope_ref or "").split(",") if p.strip()}
+        if scope == "location":
+            stmt = stmt.where(StockBalance.location_id.in_([int(r) for r in refs]))
+        elif scope == "hu":
+            stmt = stmt.where(InventoryIdentity.hu_id.in_([int(r) for r in refs]))
+        elif scope == "batch":
+            lot_ids = [int(r) for r in refs if r.isdigit()]
+            lot_codes = [r for r in refs if not r.isdigit()]
+            conditions = []
+            if lot_ids:
+                conditions.append(InventoryIdentity.lot_id.in_(lot_ids))
+            if lot_codes:
+                conditions.append(
+                    InventoryIdentity.lot_id.in_(
+                        select(Lot.id).where(Lot.code.in_(lot_codes))
+                    )
+                )
+            stmt = stmt.where(or_(*conditions) if conditions else false())
+        else:
+            raise ValidationError(f"unknown hold scope {scope!r}")
+
+    out: list[tuple[int, int, Decimal, str]] = []
+    for loc_id, id_id, on_hand, reserved, held, row_uom in session.execute(stmt).all():
+        free = _dec(on_hand) - _dec(reserved) - _dec(held)
+        if free > 0:
+            out.append((loc_id, id_id, free, row_uom))
+    return out
+
+
 def create_hold(
     session: Session, *, scope: str, qty: Decimal | str, uom: str, reason_code: str,
     responsible: str, location_id: int | None = None, identity_id: int | None = None,
     scope_ref: str | None = None, expires_at: datetime | None = None,
 ) -> StockHold:
+    """Freeze stock: allocate exactly, under the unified warehouse lock.
+
+    Fail-closed rules (R01.2 §1/§2/§3):
+      * the warehouse(s) must be resolvable, else the call is refused;
+      * every involved warehouse lock is taken in **sorted order** before any
+        occupancy row is read or written;
+      * the allocation must cover ``qty`` exactly — an over-large freeze is
+        rejected rather than silently truncated;
+      * rows are re-read under the lock, so a concurrent reservation cannot be
+        frozen behind our back.
+    """
     amount = Decimal(str(qty))
     if amount <= 0:
         raise ValidationError("hold qty must be positive")
     if not reason_code or not responsible:
         raise ValidationError("hold requires reason_code and responsible")
-    ref = scope_ref or str(location_id or identity_id)
+    if scope not in ("location", "identity", "hu", "batch"):
+        raise ValidationError(f"unknown hold scope {scope!r}")
 
-    # Validate BEFORE inserting: a rejected hold must not leave a row behind,
-    # even if the caller forgets to roll back.
-    balance = None
-    if location_id is not None and identity_id is not None:
-        balance = session.execute(
-            select(StockBalance)
-            .where(
-                StockBalance.location_id == location_id,
-                StockBalance.identity_id == identity_id,
-            )
-            .with_for_update()
-        ).scalar_one_or_none()
-        if balance is None:
-            raise DataIntegrityError("hold target has no balance row")
-        on_hand = balance.on_hand or Decimal(0)
-        reserved = balance.reserved or Decimal(0)
-        new_held = (balance.held or Decimal(0)) + amount
-        # §2: the claim is reserved + held, not held alone. Freezing stock that
-        # is already promised to an order would double-book it.
-        if reserved + new_held > on_hand:
-            raise DataIntegrityError(
-                "hold would exceed on-hand once reserved stock is counted",
-                details={
-                    "on_hand": str(on_hand),
-                    "reserved": str(reserved),
-                    "held": str(balance.held or Decimal(0)),
-                    "requested": str(amount),
-                    "required": str(reserved + new_held),
-                },
-            )
+    warehouse_ids = _hold_scope_warehouses(
+        session, scope=scope, scope_ref=scope_ref,
+        location_id=location_id, identity_id=identity_id,
+    )
+    # Deterministic lock order across warehouses: deadlock-free multi-warehouse
+    # freezes (§3). A freeze spans many balance rows, so it takes the *scope*
+    # (exclusive) level — per-row validation alone cannot make it safe against a
+    # concurrent HU move or rebuild.
+    for warehouse_id in sorted(warehouse_ids):
+        locks.acquire_scope_lock(session, warehouse_id)
+
+    candidates = _hold_candidates(
+        session, scope=scope, scope_ref=scope_ref, uom=uom,
+        location_id=location_id, identity_id=identity_id,
+        warehouse_ids=warehouse_ids,
+    )
+    total_free = sum((c[2] for c in candidates), Decimal(0))
+    if total_free < amount:
+        raise DataIntegrityError(
+            "hold exceeds the freezable quantity in scope",
+            details={
+                "scope": scope, "requested": str(amount),
+                "freezable": str(total_free), "uom": uom,
+            },
+        )
 
     hold = StockHold(
-        scope=scope, scope_ref=ref, location_id=location_id, identity_id=identity_id,
-        qty=amount, uom=uom, reason_code=reason_code, responsible=responsible,
+        scope=scope, scope_ref=scope_ref or str(location_id or identity_id),
+        location_id=location_id, identity_id=identity_id,
+        qty=amount, allocated_qty=Decimal(0), uom=uom,
+        reason_code=reason_code, responsible=responsible,
         expires_at=expires_at, state="open",
     )
     session.add(hold)
-    if balance is not None:
-        balance.held = (balance.held or Decimal(0)) + amount
+    session.flush()
+
+    remaining = amount
+    for loc_id, id_id, free, row_uom in candidates:
+        if remaining <= 0:
+            break
+        take = min(free, remaining)
+        balance = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == loc_id,
+                StockBalance.identity_id == id_id,
+            )
+            .with_for_update()
+        ).scalar_one()
+        # Re-validate under the row lock: another transaction may have reserved
+        # or frozen this row between the candidate read and now.
+        free_now = (
+            _dec(balance.on_hand) - _dec(balance.reserved) - _dec(balance.held)
+        )
+        take = min(take, free_now)
+        if take <= 0:
+            continue
+        session.add(
+            StockHoldAllocation(
+                hold_id=hold.id, location_id=loc_id, identity_id=id_id,
+                qty=take, uom=row_uom,
+            )
+        )
+        balance.held = _dec(balance.held) + take
+        hold.allocated_qty = _dec(hold.allocated_qty) + take
+        remaining -= take
+
+    if remaining > 0:
+        # Fail closed: no partial freeze is ever persisted.
+        raise DataIntegrityError(
+            "hold could not be fully allocated under lock",
+            details={"requested": str(amount), "unallocated": str(remaining)},
+        )
+
     session.flush()
     return hold
 
 
 def release_hold(session: Session, *, hold_id: int) -> StockHold:
+    """Release a hold exactly, under the same warehouse lock protocol (§3)."""
     hold = session.execute(
         select(StockHold).where(StockHold.id == hold_id).with_for_update()
     ).scalar_one_or_none()
@@ -500,30 +700,56 @@ def release_hold(session: Session, *, hold_id: int) -> StockHold:
         raise ValidationError(f"unknown hold {hold_id}")
     if hold.state != "open":
         return hold
-    if hold.location_id is not None and hold.identity_id is not None:
+
+    # The warehouses are derived from the hold's own scope (not from the
+    # allocation rows we are about to read), so the lock precedes every read of
+    # occupancy data. Allocations are re-read *under* the lock.
+    warehouse_ids = _hold_scope_warehouses(
+        session, scope=hold.scope, scope_ref=hold.scope_ref,
+        location_id=hold.location_id, identity_id=hold.identity_id,
+    )
+    for warehouse_id in sorted(warehouse_ids):
+        locks.acquire_scope_lock(session, warehouse_id)
+
+    allocations = list(
+        session.execute(
+            select(StockHoldAllocation)
+            .where(StockHoldAllocation.hold_id == hold.id)
+            .with_for_update()
+        ).scalars()
+    )
+
+    released = Decimal(0)
+    for allocation in allocations:
         balance = session.execute(
             select(StockBalance)
             .where(
-                StockBalance.location_id == hold.location_id,
-                StockBalance.identity_id == hold.identity_id,
+                StockBalance.location_id == allocation.location_id,
+                StockBalance.identity_id == allocation.identity_id,
             )
             .with_for_update()
         ).scalar_one_or_none()
         if balance is None:
             raise DataIntegrityError(
-                "hold references a balance row that no longer exists",
-                details={"hold_id": hold.id, "location_id": hold.location_id,
-                         "identity_id": hold.identity_id},
+                "hold allocation references a balance row that no longer exists",
+                details={"allocation_id": allocation.id},
             )
-        # Never clamp: a hold larger than the cached `held` is a data defect.
-        cached = balance.held or Decimal(0)
-        if cached < hold.qty:
+        cached = _dec(balance.held)
+        if cached < allocation.qty:
+            # Never clamp: this is drift, not a rounding problem.
             raise DataIntegrityError(
-                "cached held is lower than the hold being released",
-                details={"hold_id": hold.id, "cached_held": str(cached),
-                         "hold_qty": str(hold.qty)},
+                "cached held is lower than the hold allocation being released",
+                details={
+                    "allocation_id": allocation.id,
+                    "cached_held": str(cached),
+                    "allocation_qty": str(allocation.qty),
+                },
             )
-        balance.held = cached - hold.qty
+        balance.held = cached - allocation.qty
+        released += allocation.qty
+        session.delete(allocation)
+
+    hold.allocated_qty = Decimal(0)
     hold.state = "released"
     hold.released_at = _now()
     session.flush()
