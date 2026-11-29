@@ -279,7 +279,7 @@
 
 ### 7.3 在途与在途中断（R04）
 
-| 事件 | 任务状态 | TaskTransit | 余额 | `protected_in_transit` | 过账 |
+| 事件 | 任务状态 | TaskTransit | 余额 | `protected_free` | 过账 |
 |------|----------|-------------|------|------------------------|------|
 | 开始位移（`quantity_source=FREE`） | `in_progress` | `PENDING` | 不变（仍在源库位） | +q @源 | 无 |
 | 开始位移（`quantity_source=RESERVED`，履约搬运） | `in_progress` | `PENDING` | 不变 | **+0**（只转移预占） | 无 |
@@ -374,7 +374,7 @@
 **不得**判定任务失败或完成（见 `docs/contracts/transport-execution.md` §4 规则 3/4）。
 
 **在途库存处理**（R04，与 §7.3 一致）：中断时 `TaskTransit` 保持 `PENDING`，
-余额仍在源库位、`protected_in_transit` 保持，人工接管后四选一：
+余额仍在源库位、`protected_free` 保持（仅 FREE 来源），人工接管后四选一：
 继续执行（保持）／到达确认（过账）／回源（释放保护，无过账）／判定丢失（差异流程 + `StockHold`）。
 **任何情况下不得**因超时把任务置为 `posted` 或 `abandoned`。
 
@@ -395,7 +395,7 @@
 | INV-9 | 拣货过账守恒：`BIN −q == STAGE +q`（同一 `command_ref`） | 过账服务（守恒校验已实现） |
 | INV-10 | 发运只从 `STAGE` 扣减，且 `ship_qty <= staged_qty` | 发运前校验 |
 | INV-11 | 暂存余额必有 `StagingBinding`；`STAGE` 库位 `allocatable=false` | 服务校验 + 对账 |
-| INV-12 | 每个余额行 `reserved + held + protected_in_transit <= on_hand` | 服务校验 + 对账 |
+| INV-12 | 每个余额行 `reserved + held + protected_free <= on_hand` | 服务校验 + 对账 |
 | INV-13 | `quality_status != AVAILABLE` 的行：`reserved = 0` 且不在分配候选集 | 分配前过滤 + 对账 |
 | INV-14 | 在途（`TaskTransit.PENDING`）期间余额仍在源库位 | 过账时点规则 |
 | INV-15 | `TaskTransit.quantity_source=RESERVED` 时 `protected_free` 不增加 | 任务服务校验 |

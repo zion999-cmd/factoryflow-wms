@@ -49,18 +49,105 @@
 
 ## 2. P0004 设计修正（按 R00 §七）
 
-### ADJ-1 — 预占模型：保留显式实体，但采用 Q7 的重建语义
+### ADJ-1（F01 修订）— 预占：保留显式实体；**不采用** Q7 的 clamp 释放语义；重建契约重新定义
 
-**问题**：P0004 原设计 `StockReservation` 为独立实体，而 `rebuild_reserved()` 未实现（抛 `NotImplementedError`）；
-Q7 证明"预占可从权威来源重建"是可行的，但其来源是**拣货任务行**。
+#### ADJ-1.1 先纠正上一轮的错误描述
 
-**修正**：
-- 保留 `StockReservation` 作为独立记录（需要表达"仅分配未开工"与"暂存预占"两种作用域，Q7 的任务行无法表达）。
-- `rebuild_reserved()` 的**重建来源**明确为「未关闭的 `StockReservation`」，
-  与 Q7 `rebuild_reservations()` 同构：**先清零再按权威来源重算**（源码：`UPDATE reserved=0` 后遍历开放行）。
-- 释放语义采用 Q7 的 `max(0, reserved - qty)` —— **重复释放天然安全**，不抛错。
+上一轮写「释放语义采用 Q7 的 `max(0, reserved − qty)` —— 重复释放天然安全」。
+**这句话是错的，必须撤回。** 源码事实（`api/wms/services/reservations.py:release()`）：
 
-**落地影响**：`docs/domain/wms-domain-model.md` §5.5 已写明"来源为未关闭预占记录"，本轮补充引用与幂等语义。
+```python
+balance.reserved = max(Decimal(0), balance.reserved - qty)
+```
+
+`max(0, …)` 只是一个**防御性下限**，防止出现负值；它**不是幂等机制**。反例（真实可构造）：
+
+```text
+① 余额键 K：on_hand=100, reserved=40（OUT-001 的预占 R1）
+② 取消 OUT-001，release(R1, 40) → reserved = 40−40 = 0            ✓
+③ OUT-002 分配 40 → reserved = 40（新的预占 R2）
+④ 网络重试把 ② 的释放命令**再送一次** → max(0, 40−40) = 0        ✗ R2 被静默吃掉
+```
+
+Q7 之所以"看起来没问题"，是因为它的 `release_line()` 用的是**行剩余量**（`expected − actual`）且由
+`release_task()` 只对 `OPEN_STATUSES` 行调用；但 `release()` 本身不改变行状态，
+所以**同一开放行被重复释放仍然会二次递减**。Q7 在单预占/单键场景下不暴露，
+在"同键多预占"场景下即为缺陷。**本设计不得把这个缺陷带进来。**
+
+#### ADJ-1.2 FactoryFlow 的释放语义（修正后）
+
+**三条硬性要求**：
+
+1. **预占必须绑定唯一来源**：`UNIQUE(source_type, source_id, source_line)` ——
+   一张出库单的一行在同一时刻至多一条有效预占，不存在"两条预占抢同一需求"。
+2. **每次预占状态变更必须有独立操作标识**：`ReservationCommand(command_ref, reservation_id, action,
+   payload_hash)`，`command_ref` 全局唯一（与 D0006 的 `PostingCommand` 同构）。
+   重放同一 `command_ref` ⇒ **返回既有结果**，不再递减。
+3. **递减量来自预占记录本身，不来自请求参数**：
+   `decrement = reservation.qty − reservation.fulfilled_qty`（剩余量），并受
+   **状态守卫**：仅 `open` / `partially_fulfilled` 可释放；`released`/`expired`/`fulfilled` 为终态，
+   重放直接 no-op。
+
+```text
+release(reservation_id, command_ref):
+    cmd = idempotency_get(command_ref)
+    if cmd: return cmd.result                       # 重放：直接返回，不动 reserved
+    r = lock_row(StockReservation, reservation_id)  # SELECT ... FOR UPDATE
+    if r.state not in (open, partially_fulfilled):
+        record(cmd, result="already_terminal"); return  # 状态守卫，幂等
+    remaining = r.qty - r.fulfilled_qty
+    bal = lock_row(StockBalance, r.balance_key)
+    if bal.reserved < remaining:
+        raise DataIntegrityError(...)               # 不 clamp！数据错误必须暴露
+    bal.reserved -= remaining
+    r.state = released; r.released_at = now()
+    record(cmd, result="released")
+```
+
+**与 Q7 的差异（必须显式记录）**：
+
+| 项 | Q7 | FactoryFlow（本设计） |
+|----|----|----------------------|
+| 幂等键 | 无（依赖调用方不重放） | `ReservationCommand.command_ref` 唯一 |
+| 递减量 | 调用方传 `qty` | 预占行剩余量 |
+| 状态守卫 | 无（行状态不因释放而变） | 终态守卫 + no-op |
+| 越界处理 | `max(0, …)` 静默 clamp | `DataIntegrityError`（暴露，不掩盖） |
+| 多预占同键 | 可能互相蚕食 | 每预占独立，互不影响 |
+
+**结论**：`max(0, reserved − qty)` **仅可**作为代码中的最后断言（若触发即报警），
+**不得**作为语义实现。这一点已写入 `wms-domain-model.md` §5.5。
+
+#### ADJ-1.3 `rebuild_reserved()` 契约（替代 Q7 的"全量清零"）
+
+Q7 的实现是 `UPDATE stock_balance SET reserved = 0` 然后逐行累加。**不可机械复制**，原因：
+
+- 清零与累加之间存在**可见窗口**，期间 `reserved=0` ⇒ 并发分配可以超发。
+- 若中途异常，`reserved` 停留在部分重建状态（Q7 靠事务回滚兜底，但窗口问题仍在）。
+- 无对账报告，无法判断"该不该自动修"。
+
+FactoryFlow 契约（六条）：
+
+| 条款 | 内容 |
+|------|------|
+| **R1 一致性快照** | 期望值在**单个聚合查询**内一次算出（按 `balance_key` 分组求和开放预占），或使用 `REPEATABLE READ` 事务；不允许"边读边写"。 |
+| **R2 事务隔离** | 整个重建在**一个事务**内完成：取锁 → 读快照 → 比对 → 应用 → 审计 → 提交。失败则整体回滚，不留部分状态。 |
+| **R3 并发写入保护** | 采用 **advisory lock 双模式**：预占写入路径（reserve/release）持 `pg_advisory_xact_lock_shared(ns, warehouse_id)`；重建持 `pg_advisory_xact_lock(ns, warehouse_id)`（排他）。⇒ 多个写入可并发，重建期间写入被阻塞且**不会观察到中间态**。 |
+| **R4 应用方式** | 以"逐键绝对赋值"应用（`reserved := expected`），并对受影响的 `stock_balance` 行按 `balance_key` 确定性排序 `SELECT … FOR UPDATE`（沿用 P0003.1 确定性锁序，避免死锁）。**不做全局清零**。 |
+| **R5 差异门禁** | 应用前先产出 `ReservationMismatch` 列表（键、当前值、期望值、涉及预占 id）。若差异率超过阈值（默认 0 = 只允许精确修复）或存在"期望 > on_hand"的键，则**中止重建**、只写报告与审计，交人工确认。 |
+| **R6 失败恢复** | 重建**幂等**（同一快照重算得同一结果），失败可直接重试；重试前必须重新取快照。若因数据错误（`reserved < 0`、预占孤儿、`expected > on_hand`）中止，则按 ADJ-5 的 `DataIntegrityError` 流程处理，**不得**用重建掩盖数据错误。 |
+
+**写审计**：每次重建写一条 `AuditEvent(action="stock.reservation_rebuild", outcome, reason_code,
+metadata={keys_checked, keys_changed, mismatch_count, aborted})`，与重建**同事务**。
+
+#### ADJ-1.4 与 Q7 的复用关系（明确）
+
+| 复用什么 | 不复用什么 |
+|----------|-----------|
+| ✅ "预占是可重建的派生量"这一核心判断 | ❌ 全量清零 + 逐行累加的实现 |
+| ✅ 重建来源是"开放预占记录"而非余额反推 | ❌ 无锁无门禁的静默修复 |
+| ✅ 分配排序（FEFO→FIFO→路径）与 `with_for_update` | ❌ `max(0, …)` 作为释放语义 |
+
+**落地**：`docs/domain/wms-domain-model.md` §5.5（释放语义）、§5.7（重建契约）。
 
 ### ADJ-2 — 质量状态：身份键 4 值 + `reason_code` 细分（吸收 InvenTree 8 值）
 
@@ -90,8 +177,9 @@ Q7 把隔离放在**批次**上（只有 released/quarantined）。
 1. P0004 原设计"不使用在途库位"，但 Q7 用一个**真实的 `in_transit` 位置桶**实现了跨仓调拨（`transfers.py`：
    「one order, two legs, an in-transit bucket between them」，`close_variance()` 由人关闭滞留桶）。
    两者是**互斥的两种策略**，混用会导致**同一库存被重复计入在途**。
-2. 更严重：P0004 原 `allocatable = on_hand - reserved - held - protected_in_transit`，
-   若"正在搬运的正是已预占的库存"，则同一数量被 `reserved` 与 `protected_in_transit` **各减一次** → 可用量被低估（重复占用）。
+2. 更严重：P0004 原 `allocatable = on_hand - reserved - held - protected_in_transit`
+   （该别名已废弃，统一为 `protected_free`，见 ADJ-3b），
+   若"正在搬运的正是已预占的库存"，则同一数量被 `reserved` 与该在途量**各减一次** → 可用量被低估（重复占用）。
 
 **修正 1（分区策略，二选一，不得混用）**：
 
@@ -101,16 +189,16 @@ Q7 把隔离放在**批次**上（只有 released/quarantined）。
 | **跨仓库 / 跨站点调拨**（保管权变更、需可见可盘） | **真实 `in_transit` 位置桶**（`Zone.kind=in_transit`，`promisable=false`） | 过账进入桶 | **采纳 Q7 已验证实现** |
 
 **硬性规则**：一次位移**只能**属于其中一种。若已过账进入在途桶，则源库位余额已为 0，
-**不得**再施加 `protected_in_transit`（否则重复占用）；反之若用保护，则不得同时建桶余额。
+**不得**再施加 `protected_free`（否则重复占用）；反之若用保护，则不得同时建桶余额。
 
 **修正 2（`TaskTransit` 必须声明数量来源）**：
 
 ```text
 TaskTransit.quantity_source ∈ { RESERVED, FREE }
   RESERVED — 本次搬运动用的正是已预占给某需求的库存（履约搬运）
-             ⇒ 只转移预占的位置（源 reserved−q、目标 reserved+q），**不增加 protected_in_transit**
+             ⇒ 只转移预占的位置（源 reserved−q、目标 reserved+q），**不增加 protected_free**
   FREE     — 本次搬运动用的是自由库存（整理/补货）
-             ⇒ protected_in_transit += q，reserved 不变
+             ⇒ protected_free += q，reserved 不变
 ```
 
 **修正 3（`allocatable` 计算式，含来源约束）**：
@@ -194,42 +282,118 @@ P0004 的 `TaskEvidence` / `ManualOverride` 确属新开发；但可沿用 Q7 �
 | `SCRAPPED` | 否 | DESTROYED |
 | —（无对应） | — | RETURNED → 映射为 `QUARANTINE` + `reason_code=returned` |
 
-## 4. D0007 / D0008 / D0009 最终建议（**保持 PROPOSED**）
+## 4. D0007 / D0008 / D0009 最终候选文本（**PROPOSED，未获批**）
 
-> 依 P0004-R00 §七：「不得未经审批把三项 Decision 改为 ACTIVE」。以下为**基于复用分析的最终建议稿**。
+> 依 P0004-R00 §七：「不得未经审批把三项 Decision 改为 ACTIVE」。
+> 以下为**可直接提交审批的最终候选文本**。
 
-### D0007（候选，最终建议）— `InventoryIdentity` 7 属性；状态与 HU 进键；变化走守恒转换过账
+### D0007（候选，最终）— 库存身份显式化为 `InventoryIdentity`
 
-- **复用依据**：Q7 的 `(location, product, batch, owner)` 复合键验证了"键即身份"路线可行（4 属性子集）；
-  InvenTree 的"状态是 item 字段、一物一行"验证了"状态必须参与身份区分"。
-- **建议**：采用 7 属性键；**明确否决** Q7 的"质量状态放批次"（无法表达同批次拆分待检）。
-- **新增约束**：序列号 `(product_id, serial_no)` 条件唯一 + `qty=1` CHECK（取自 InvenTree 模式）。
-- **迁移**：4→7 属性，分步（M0–M5），见 roadmap §2.2。
-- **状态**：PROPOSED（待项目负责人批准）。
+- **决策事项**：库存唯一性维度。
+- **备选**：(a) 维持 `(location, product, batch)`；(b) 显式 7 属性身份 + 余额键分离。
+- **最终决定（建议）**：(b)。身份键 = `(owner_id, product_id, uom, lot_id, serial_id,
+  quality_status, hu_id)`，**全部不可变**；余额键 = `(location_id, identity_id)`，同一身份可分布多库位。
+- **变化机制**：质量状态 / HU 归属 / 散货合并 / 拆分 / 换装，一律走
+  「**同库位守恒流水对** `−q@old / +q@new` + 溯源记录」，禁止 `UPDATE identity`。
+- **约束**：`UNIQUE(owner_id, product_id, uom, lot_id, serial_id, quality_status, hu_id)`
+  （`NULLS NOT DISTINCT`）；`serial_id IS NOT NULL ⇒ qty=1 ∧ qty_change∈{−1,+1}`；
+  `UNIQUE(location_id, identity_id)`。
+- **复用依据**：Q7 的 4 属性键（`d0b1cbe` `models/stock.py`）验证"键即身份"可行；
+  InvenTree 的 `StockItem` 验证"状态必须参与身份区分"（`stock/models.py`、`status_codes.py`）。
+- **明确否决**：Q7 把质量状态放在 `Batch` 上（无法表达"同批次部分待检"）。
+- **影响范围**：`stock_balance` 主键、`stock_ledger` 增加 `identity_id`、分步迁移（M0–M5）。
+- **复审条件**：P0004.1 迁移完成后，若发现身份维度不足（如需要 `grade`/`supplier_lot` 进键）再议。
+- **当前状态**：**PROPOSED（待项目负责人批准）**
 
-### D0008（候选，最终建议）— HU 原生建模；内容由流水推导；Carrier 独立；堆叠独立建模
+### D0008（候选，最终）— HU 原生建模、内容由流水推导、Carrier 与堆叠独立
 
-- **复用依据**：Q7 `Container` 的嵌套模型 + `CAN_HOLD` + 环检测 + **内容由流水推导** 可直接沿用；
-  但 `Container.type` 混装器具与单元，需拆出 `Carrier`；堆叠在**两个候选中均不存在**（GAP，需 BUILD）。
-- **建议**：
-  1. HU 采用 Q7 的 `parent_id` 嵌套 + 类型矩阵 + 环检测 + 同仓库约束；
-  2. **取消 `HUContent` 权威表**，内容由 `stock_ledger.container_id` 聚合（ADJ-3）；
-  3. 新增 `Carrier`（BUILD，轻量）；
-  4. 新增 `StorageStack/StackPosition/Accessibility`（BUILD，**无成熟参考**）；
-  5. 新增 `hu_relation`（拆分/合并/换装历史，Q7 无）。
-- **状态**：PROPOSED（待批）。
+- **决策事项**：容器、器具与物理摆放如何建模。
+- **最终决定（建议）**：
+  1. HU 采用 **`parent_id` 自引用嵌套** + `HUType` 承接矩阵（`CAN_HOLD`）+ **环检测** + 同仓库约束；
+  2. **不建 `HUContent` 权威表**：内容由 `stock_ledger` 按 `hu_id` 聚合推导（`HAVING SUM<>0`），
+     可选物化视图仅作缓存；
+  3. **新增 `hu_relation`**（split/merge/repack/load/unload，只追加）承载历史；
+  4. **`Carrier` 独立实体**（物理器具，可跨 HU 复用）；
+  5. **`StorageStack` / `StackPosition` / `Accessibility` 独立建模**（三层：物理堆叠 ≠ 容器嵌套）。
+- **明确否决**：用 HU 嵌套表达"托盘叠托盘"（会破坏追溯与承重语义）。
+- **复用依据**：Q7 `services/containers.py`（`nest/unnest/move/descendants/contents/CAN_HOLD`，
+  `d0b1cbe`）已验证嵌套 + 环检测 + 流水推导内容 + family 级守恒搬运；`Carrier` 与堆叠**四候选均无**（GAP）。
+- **影响范围**：新增 5 张表；`stock_ledger.hu_id` 外键。
+- **复审条件**：若 P0004.1 实测发现流水推导内容性能不达标，再评估物化视图策略。
+- **当前状态**：**PROPOSED（待批）**
 
-### D0009（候选，最终建议）— 派生量落库边界（含在途来源区分）
+### D0009（候选，最终）— 派生量落库边界
 
-- **复用依据**：InvenTree 的 `unallocated_quantity` 是**计算属性**（源码：`unallocated_quantity()` 方法而非列），
-  与 P0004 "`allocatable` 不落库"一致；Q7 的 `reserved` 落库但**可从开放行重建**，与"可重建缓存"一致。
-- **建议**：
-  - `on_hand`：落库（物化，可由流水重建）；
-  - `reserved`：落库，**可从未关闭 `StockReservation` 重建**（ADJ-1）；
-  - `held`：落库，可从未关闭 `StockHold` 重建；
-  - `protected_in_transit`：**不落库**，由 `TaskTransit(state=PENDING, quantity_source=FREE)` 派生（ADJ-4 修正 2）；
-  - `allocatable`：**不落库**，计算式含质量门槛 + `promisable` 区域门槛（ADJ-4 修正 3 / ADJ-7）。
-- **状态**：PROPOSED（待批）。
+- **决策事项**：余额表存哪些派生量。
+- **最终决定（建议）**：
+
+| 量 | 是否落库 | 权威来源 |
+|----|----------|----------|
+| `on_hand` | ✅ 物化 | `stock_ledger` |
+| `reserved` | ✅ 可重建缓存 | 开放 `StockReservation` |
+| `held` | ✅ 可重建缓存 | 开放 `StockHold` |
+| `protected_free` | ❌ | `TaskTransit(state=PENDING, quantity_source=FREE)` |
+| `allocatable` | ❌ | 计算式（质量门槛 + `promisable` 门槛 + 减法） |
+
+- **计算式（唯一版本）**：
+  `allocatable = 0` 若 `quality_status != AVAILABLE` 或 `zone.promisable == false`；
+  否则 `max(0, on_hand − reserved − held − protected_free)`。
+  结果 < 0 视为 `DataIntegrityError`，不静默取 0。
+- **复用依据**：InvenTree 的 `unallocated_quantity` 是**计算属性而非列**
+  （`stock/models.py:1921`），佐证"可用量不落库"；Q7 的 `reserved` 落库但可从开放行重建
+  （`reservations.py:rebuild_reservations`），佐证"可重建缓存"。
+- **明确否决**：把 `allocatable` 落库（第四个可漂移字段，五条路径都需维护）。
+- **复审条件**：若查询性能不达标，可加物化视图，但**不得**成为业务写入目标。
+- **当前状态**：**PROPOSED（待批）**
+
+## 4.5 P0004.1 模块级复用映射（F04）
+
+> 供 P0004.1 立项使用：每个模块的**源码位置 / 复用方式 / 必要改造 / 验收场景**。
+> `← Q7` / `← InvenTree` 表示参考来源（除已标注 COPIED/ADAPTED 者外，均为 EQUIVALENT_DESIGN）。
+
+| P0004.1 模块 | 参考源码（固定版本） | 复用方式 | 必要改造 | 验收场景 |
+|--------------|---------------------|----------|----------|----------|
+| **M1 结构主数据**（Site/Warehouse/Zone/Location） | Q7 `models/structure.py`（`d0b1cbe`）；InvenTree `stock/models.py` MPTT `StockLocation`（`4ec5758`） | ADAPT | 库区层级改为 MPTT；`LocationType` 枚举化；`capacity` 拆多维度；`Zone.promisable` + 覆盖 | S-01、S-11 |
+| **M2 物料与批次** | Q7 `models/product.py`（`Product`/`ProductBarcode`/`Batch`） | ADAPT | `Batch` 关联为 `lot_id` 外键；质量状态迁到身份（ADJ-2） | S-03、S-17 |
+| **M3 Owner** | InvenTree `users/models.py:Owner` + `get_location_owner()` | ADAPT | Owner 进身份键（取自 Q7） | 同库位两 owner 分账 |
+| **M4 序列号** | InvenTree `stock/models.py:514-529`（条件唯一）+ `_lock_serial_numbers()`（792-806） | ADAPT | Django 约束 → PostgreSQL 部分唯一索引；`qty=1` CHECK | 并发建号仅一成功 |
+| **M5 UOM 换算** | **无参考（GAP）** | BUILD | 可逆换算链 + 不可逆拒绝 | 换算可逆测试 |
+| **M6 InventoryIdentity** | Q7 4 属性键（ADAPT 思路） | DESIGN_REUSE | 4→7 属性；一对多余额位置；守恒转换过账 | 同 SKU 不同状态分账；S-05 同身份两位置 |
+| **M7 HU 与嵌套** | Q7 `services/containers.py`（`nest/unnest/move/descendants/contents/CAN_HOLD/make_sscc`） | ADAPT | `container_id` 字符串 → `hu_id` 外键；新增 `hu_relation`；新增 `Carrier` | S-03、S-14、整托移动守恒 |
+| **M8 物理堆叠** | **无参考（GAP）** | BUILD | `StorageStack`/`StackPosition`/`Accessibility` + 重排任务 | S-11 两层堆叠 + IBC |
+| **M9 统一过账扩展** | 已落地 `domain/posting.py`（ADAPTED_CODE，源自 Q7 `services/ledger.py`） | DIRECT_REUSE | 增加 `identity_id` + `hu_id`；`conserving` 用于转换 | 现有 19 项 + 转换用例 |
+| **M10 预占与释放** | Q7 `services/reservations.py`（`allocate/release/rebuild_reservations`） | ADAPT（**否决 clamp 与全量清零**） | `ReservationCommand` 幂等；状态守卫；advisory lock 重建（F01） | S-07、S-15、释放重放不吃新预占 |
+| **M11 冻结 StockHold** | **无参考（GAP）** | BUILD | 原因/责任/期限/作用域 + 释放留痕 | S-07 |
+| **M12 入库与收货** | Q7 `documents.py:Receipt/ReceiptLine` + `tasks.py:_confirm_receive` | ADAPT | 独立 `ReceiptVariance`（类型/裁决/审批） | S-02 |
+| **M13 上架** | Q7 `services/putaway.py:suggest()`（4 规则链） | ADAPT | 增加容量/混放/堆叠可达性校验 | S-01、S-11 |
+| **M14 移库/补货** | Q7 `tasks.py:_confirm_move`（守恒）+ `Product.pickface_min/max` | DIRECT_REUSE / ADAPT | 在途 `quantity_source` 区分（F01/ADJ-4） | S-04、S-15 |
+| **M15 出库（分配/拣货/发运/暂存）** | Q7 `services/outbound.py`（`staging_location`/`_pick_finished`/`ship`/`stranded_at_staging`/`putaway_stranded_stock`） | ADAPT | 显式 `Allocation` + 显式 `StagingBinding`（Q7 靠 delivery 推导） | S-05、S-06g、S-18 |
+| **M16 盘点** | Q7 `tasks.py`（count 任务 + 短拣自动建盘点）+ `blind_counts` | ADAPT | 独立 `CountPlan`/`CountVariance`/`CountAdjustment`（审批≠过账） | S-08、S-19 |
+| **M17 逆向** | Q7 `outbound.py:came_back` + `returns` 区 | ADAPT | 退货默认进待检；拒收引用原收货行 | S-12 |
+| **M18 任务引擎** | Q7 `models/task.py` + `services/tasks.py`（单表 13 类、行级部分完成、`NeedsSupervisor`、`COMPLETION_HOOKS`） | ADAPT | 新增 `TaskEvidence`、`ManualOverride`、`TaskTransit`（Q7 无） | S-10、S-04c |
+| **M19 在途** | Q7 `services/transfers.py`（`in_transit_location` + `close_variance`） | ADAPT | 分区策略（仓库内保护 / 跨仓桶）；`quantity_source`；禁双计 | S-16 |
+| **M20 审计扩展** | 已落地 `audit/`（同事务写入）；语义参考 Q7 `AuditLog` + InvenTree `AuditLogEntry` | DESIGN_REUSE | 增加业务状态转换与接管链留痕 | S-04/S-09/S-10 |
+| **M21 事件/插件/Adapter** | Q7 `models/integration.py` + `services/events.py`；InvenTree `plugin/` | DESIGN_REUSE | 契约与语义复用，实现自研 | 插件不得绕过过账 |
+| **M22 迁移工具** | 无参考 | BUILD | `verify_invariants`/`backfill_identity`/`shadow_compare`/`reconcile` | G1.2/G1.2b 关口 |
+
+**统计**：`ADAPT` 13 个模块、`DESIGN_REUSE` 3、`DIRECT_REUSE` 2（含已落地）、**`BUILD` 4**
+（UOM 换算、物理堆叠、StockHold、迁移工具）。
+**确需新开发的模块占比 4/22 ≈ 18%**，其余 18 个模块有成熟实现可参照。
+
+> 说明：`q7-reuse-manifest.md`（P0003 交付）登记的是**已落地的代码级复用**；
+> 本表登记的是**P0004.1 计划级映射**。两者不冲突，前者是后者的子集。
+
+## 4.6 代码复用与等价设计的区分（F04）
+
+| 类别 | 数量 | 明细 |
+|------|------|------|
+| **COPIED**（实际复制源码/DDL） | 1 | `0001_initial.py` 的 `block_change()` 触发器 + `stock_ledger_append_only`（Q7 `0001_skeleton.py:347-366`） |
+| **ADAPTED_CODE**（改写实现） | 2 | `domain/posting.py`（Q7 `services/ledger.py`）；`domain/models.py` 的 Ledger/Balance 结构（Q7 `models/stock.py`） |
+| **EQUIVALENT_DESIGN**（仅语义借鉴） | 13+ | 见 `docs/research/wms-reuse-provenance.md` §2 |
+| **NOT_USED** | 7 组 | 见同文件 §3 |
+
+许可证与来源记录：`docs/research/wms-reuse-provenance.md`。
+**义务待办（P0004.1）**：根目录 `THIRD_PARTY_NOTICES.md`（集中 MIT 文本与来源 commit）。
 
 ## 5. 需写入 P0004 文档的修正清单（本轮已执行）
 
@@ -243,6 +407,10 @@ P0004 的 `TaskEvidence` / `ManualOverride` 确属新开发；但可沿用 Q7 �
 | ADJ-6 | 出库模型确认（不改）+ 补强项 | `wms-domain-model.md` §6.2 |
 | ADJ-7 | `promisable()` 区域名单 | `wms-domain-model.md` §5.2、`wms-business-capabilities.md` §2 |
 | ADJ-8 | 任务证据/接管历史确认 BUILD | `wms-capability-coverage.md` §12 |
+| **F01** | 撤回 Q7 `max(0, reserved−qty)` 描述；预占唯一来源 + `ReservationCommand` 幂等 + 状态守卫 + 不 clamp；`rebuild_reserved()` 六条契约 | `wms-domain-model.md` §5.5.1/§5.5.2、本文件 ADJ-1.1–1.4 |
+| **F02** | HU 内容权威来源：三实体引用关系 + 唯一重建 SQL + 五类操作语义 + 与 Q7 对照 | `wms-domain-model.md` §4.1b |
+| **F03** | 术语统一为 `protected_free`（废弃 `protected_in_transit`）+ 公式/不变量同步 + `Zone.promisable` 默认配置与受控覆盖 | `wms-domain-model.md` §5.2/§5.2.1/§5.3、`wms-lifecycles.md`、`wms-business-capabilities.md` |
+| **F04** | D0007–D0009 最终候选文本 + P0004.1 模块映射（22 模块）+ COPIED/EQUIVALENT 区分 | 本文件 §4、§4.5、§4.6、`wms-reuse-provenance.md` |
 
 ## 6. 未验证 / 无法判定
 
@@ -252,3 +420,5 @@ P0004 的 `TaskEvidence` / `ManualOverride` 确属新开发；但可沿用 Q7 �
 | Q7 在途桶在多仓库真实场景表现 | 无法判定 | 无生产运行记录；ADAPT 需 P0004.1 实测确认 |
 | Q7 `test_worker` 2 项失败 | 已知缺陷 | HTTP 头大小写；不影响复用决策，已在可靠性待办 |
 | 堆叠/可达性在其它开源 WMS 是否存在 | 未审查 | 按 R00 §二"不开展无边界重新选型"，未扩大候选；标记 GAP |
+| Q7 `release()` 在多预占同键下的实际后果 | 源码推断 | 本文 ADJ-1.1 给出可构造反例，但**未在 Q7 上实测复现**；结论基于代码逻辑，不改写为"已验证缺陷" |
+| Q7 `rebuild_reservations()` 在并发写入下的行为 | 源码推断 | 其"清零+累加"存在可见窗口，**未实测**；本设计据此改为 advisory lock + 绝对赋值 |

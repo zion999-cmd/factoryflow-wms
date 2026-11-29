@@ -102,6 +102,45 @@
 
 ## 3. P0004.2 详细规划（标准业务实施）
 
+### 2.4 P0004.1 模块级复用映射（F04）
+
+P0004.1 立项时**必须按下表逐模块指明复用来源**（完整表见
+`docs/research/wms-reuse-decisions.md` §4.5）：
+
+| 模块 | 复用方式 | 参考来源 |
+|------|----------|----------|
+| M1 结构主数据 | ADAPT | Q7 `models/structure.py` + InvenTree MPTT |
+| M2 物料与批次 | ADAPT | Q7 `models/product.py` |
+| M3 Owner | ADAPT | InvenTree `users/models.py` |
+| M4 序列号 | ADAPT | InvenTree `stock/models.py:514-529` |
+| M5 UOM 换算 | **BUILD（GAP）** | 无 |
+| M6 InventoryIdentity | DESIGN_REUSE | Q7 4 属性键思路 |
+| M7 HU 与嵌套 | ADAPT | Q7 `services/containers.py` |
+| M8 物理堆叠 | **BUILD（GAP）** | 无 |
+| M9 过账扩展 | DIRECT_REUSE | 已落地（源自 Q7 ledger） |
+| M10 预占与释放 | ADAPT（**否决 clamp/全量清零**） | Q7 `services/reservations.py` |
+| M11 StockHold | **BUILD（GAP）** | 无 |
+| M12 入库收货 | ADAPT | Q7 `tasks.py:_confirm_receive` |
+| M13 上架 | ADAPT | Q7 `services/putaway.py` |
+| M14 移库/补货 | DIRECT_REUSE / ADAPT | Q7 `tasks.py:_confirm_move` |
+| M15 出库 | ADAPT | Q7 `services/outbound.py` |
+| M16 盘点 | ADAPT | Q7 count 任务 + 盲盘 |
+| M17 逆向 | ADAPT | Q7 `came_back` + returns 区 |
+| M18 任务引擎 | ADAPT | Q7 `models/task.py` + `services/tasks.py` |
+| M19 在途 | ADAPT | Q7 `services/transfers.py` |
+| M20 审计扩展 | DESIGN_REUSE | 已落地 + Q7/InvenTree 语义 |
+| M21 事件/插件/Adapter | DESIGN_REUSE | Q7 `integration.py`、InvenTree `plugin/` |
+| M22 迁移工具 | **BUILD** | 无 |
+
+`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_REUSE` 2 · **`BUILD` 4（18%）**。
+
+**许可证义务（P0004.1 出口项）**：
+
+- [ ] 根目录新增 `THIRD_PARTY_NOTICES.md`（集中 MIT 文本 + 来源 commit）
+- [ ] 每个含第三方改写的文件头标注 `Derived from <项目> (<license>, commit <sha>)`
+- [ ] 更新 `docs/research/wms-reuse-provenance.md`（COPIED / ADAPTED / EQUIVALENT 分类）
+- [ ] FactoryFlow 自身许可证决策（若仍未定，不得添加产品 LICENSE）
+
 ### 3.0 复用优先原则（P0004-R00）
 
 每项业务能力实施前，**必须先查阅** `docs/research/wms-reuse-gap-matrix.md` 对应行：

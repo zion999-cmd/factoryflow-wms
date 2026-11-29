@@ -136,7 +136,7 @@
 | **Transaction Fit** | `move()` 用 `post()` 守恒对，与 P0003.1 统一过账一致；嵌套/装封状态变更不过账（正确）。 |
 | **License** | MIT |
 | **Reuse Decision** | **ADAPT** |
-| **Rationale** | 采用其模型与四条规则；**采纳"内容由流水推导"替代 `HUContent` 表**（见决策修正 ADJ-3）；需补 P0004 特有：`hu_relation`（拆分/合并/换装追溯，Q7 只有 `parent_id` 当前态，无历史）、`Carrier` 独立实体（Q7 无）。 |
+| **Rationale** | 采用其模型与四条规则（详见 `wms-domain-model.md` §4.1b：三实体引用关系、唯一重建 SQL、五类操作语义）；**采纳"内容由流水推导"替代 `HUContent` 表**（见决策修正 ADJ-3 / F02）；需补 P0004 特有：`hu_relation`（拆分/合并/换装追溯，Q7 只有 `parent_id` 当前态，无历史）、`Carrier` 独立实体（Q7 无）。 |
 | **Acceptance Evidence** | S-03 混装/嵌套；S-14 换装守恒；整托移动守恒（Q7 `test_containers` 可移植）；环检测拒绝 |
 
 | 字段 | CAP-RES-004（Carrier 独立实体） |
@@ -182,7 +182,8 @@
 | **Transaction Fit** | 预占在 `allocate()` 内 `flush()`，与拣货过账同一事务链；空余额表则跳过（不报错）。 |
 | **License** | MIT |
 | **Reuse Decision** | **ADAPT** |
-| **Rationale** | 采用：`promisable(zone_kind)` 名单语义、`release` 的 `max(0,…)` 幂等、`rebuild` 从权威来源重算、分配排序与行锁。<br>不直接沿用：`reserved` 挂在"任务行"上，无法表达"仅分配未开工"与"暂存预占"两种作用域 → P0004 需保留显式预占记录，但**重建逻辑与其一致**（从开放预占记录重算，而非从余额反推）。 |
+| **Rationale** | 采用：`promisable(zone_kind)` 名单语义、`rebuild` 从权威来源重算、分配排序与行锁。
+**F01 更正**：`release` 的 `max(0, reserved−qty)` **不采用**——它只是防御性下限，不能阻止旧释放命令重放吃掉新预占（反例见 `wms-reuse-decisions.md` ADJ-1.1）。FactoryFlow 改用「唯一来源 + `ReservationCommand` 幂等 + 状态守卫 + 不 clamp」；`rebuild` 亦不采用其全量清零实现（见 ADJ-1.3 六条契约）。<br>不直接沿用：`reserved` 挂在"任务行"上，无法表达"仅分配未开工"与"暂存预占"两种作用域 → P0004 需保留显式预占记录，但**重建逻辑与其一致**（从开放预占记录重算，而非从余额反推）。 |
 | **Acceptance Evidence** | S-07（冻结/解冻）；S-15（预占随库存移动）；`rebuild_reserved()` 有真实实现与测试；重复释放不产生负值 |
 
 | 字段 | CAP-INV-013（质量状态隔离） |

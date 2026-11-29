@@ -341,14 +341,17 @@
 | 步骤 | 任务 | TaskTransit | BIN-01 on_hand / protected | BIN-09 on_hand | 过账 |
 |------|------|-------------|----------------------------|----------------|------|
 | 开始位移 | `in_progress` | `PENDING(50)` | 50 / **50** | 0 | 无 |
-| 此窗期 `allocatable` | — | — | **0**（50−50） | 0 | — |
+| 此窗期 `allocatable` | — | — | **0**（50 − 0 reserved − 50 protected_free） | 0 | — |
 | 设备中断（RCS `TASK_INTERRUPT`） | `exception` | `PENDING`（保持） | 50 / **50** | 0 | 无 |
 | 人工核实：实到 `BIN-09` | `confirmed → posted` | `CONFIRMED_ARRIVAL` | **0 / 0** | **50** | ✅ `CMD-MV-007` 守恒对 |
 | 或者：人工核实仍在原点 | `exception → cancelled` | `RETURNED`/`CANCELLED` | 50 / **0** | 0 | 无过账（释放保护） |
 | 或者：核实丢失 | `abandoned`（审批） | `LOST` | 50 / 0 + `StockHold(50)` | 0 | 差异过账 |
 
 **关键判据**：
-- 中断期间余额**仍在源库位**（不使用虚拟在途库位），但 `allocatable = 0`（INV-14）。
+- 中断期间余额**仍在源库位**（不使用虚拟在途库位），但 `allocatable = 0`：
+  `protected_free = 50`（`quantity_source=FREE`）使 50−0−50 = 0（INV-14 / INV-12）。
+  若该 50 件本身是已预占库存（`quantity_source=RESERVED`），则 `protected_free` **不增加**，
+  `allocatable` 由 `reserved` 决定（避免重复扣减，见 domain-model §5.2 / ADJ-4）。
 - **超时不得**产生任何"到达"或"丢失"判定；只能 `paused` + 对账。
 - 对账检出 `confirmed position ≠ book location` → 生成 `PositionMismatch` + 冻结 HU。
 

@@ -21,6 +21,13 @@ Checks beyond CAP-ID existence:
   C12 HU content derived from ledger (ADJ-3) and no HUContent as authoritative table
   C13 reuse matrix covers every STANDARD capability domain and every row has a
       Reuse Decision from the allowed set; decisions doc reports counts
+  C14 the deprecated allocatable formula (protected_in_transit) must not reappear
+      in current design docs; only the protected_free version is allowed
+  C15 protected_in_transit may appear only in the explicit deprecation note
+  C16 Zone.promisable must be declared as a product policy with defaults and a
+      controlled-override rule, and in_transit must never be promisable
+  C17 reuse provenance doc exists with COPIED / EQUIVALENT_DESIGN / NOT_USED and a
+      licence table; F01-F04 corrections are recorded in the decisions doc
 """
 import pathlib, re, sys, collections
 
@@ -35,6 +42,7 @@ files = {
     "contract": (ROOT / "contracts/transport-execution.md").read_text(),
     "matrix": (ROOT / "research/wms-reuse-gap-matrix.md").read_text(),
     "decisions": (ROOT / "research/wms-reuse-decisions.md").read_text(),
+    "provenance": (ROOT / "research/wms-reuse-provenance.md").read_text(),
 }
 fails, notes = [], []
 
@@ -208,7 +216,55 @@ must("D0007" in files["decisions"] and "D0008" in files["decisions"]
 must("PROPOSED" in files["decisions"], "C13 decisions: PROPOSED status not preserved")
 must("未验证" in matrix, "C13 matrix: unverified items section missing")
 
-print("=== C1..C13 结果 ===")
+# C14: the deprecated formula must not appear in current design docs
+_DESIGN_DOCS = ("cap", "model", "life", "scen", "cov", "road")
+OLD_FORMULA = "reserved - held - protected_in_transit"
+for k in _DESIGN_DOCS:
+    must(OLD_FORMULA not in files[k],
+         f"C14 {k}: deprecated formula '{OLD_FORMULA}' still present")
+# The canonical term must appear wherever formulas/invariants are defined.
+for k in ("model", "life", "cap"):
+    must("protected_free" in files[k],
+         f"C14 {k}: canonical term protected_free missing")
+must("held - protected_free" in files["model"],
+     "C14 model: canonical allocatable formula with protected_free missing")
+
+# C15: deprecation alias may only appear inside the explicit deprecation note
+for k in _DESIGN_DOCS:
+    for lineno, raw in enumerate(files[k].splitlines(), 1):
+        if "protected_in_transit" not in raw:
+            continue
+        allowed_context = ("已废弃别名" in raw or "不得在新设计" in raw
+                          or "docs-check" in raw or "历史 Handoff" in raw)
+        if not allowed_context:
+            fails.append(f"C15 {k}:{lineno}: deprecated term used outside note -> {raw.strip()[:80]}")
+
+# C16: Zone.promisable as product policy with defaults + controlled override
+must("5.2.1" in files["model"], "C16 model: §5.2.1 (promisable policy) missing")
+for token in ("标准产品内策略", "默认规则", "受控覆盖"):
+    must(token in files["model"], f"C16 model: promisable policy token '{token}' missing")
+must("in_transit" in files["model"] and "不得" in files["model"],
+     "C16 model: in_transit must never become promisable rule missing")
+must("默认规则" in files["cap"] or "受控覆盖" in files["cap"],
+     "C16 cap: promisable described as policy in capabilities doc missing")
+
+# C17: provenance doc completeness + F01-F04 recorded
+prov = files["provenance"]
+for token in ("COPIED", "ADAPTED_CODE", "EQUIVALENT_DESIGN", "NOT_USED"):
+    must(token in prov, f"C17 provenance: category '{token}' missing")
+for token in ("MIT", "Apache-2.0", "AGPL", "许可证"):
+    must(token in prov, f"C17 provenance: licence token '{token}' missing")
+must("THIRD_PARTY_NOTICES" in prov, "C17 provenance: THIRD_PARTY_NOTICES obligation missing")
+must("d0b1cbe" in prov, "C17 provenance: Q7 fixed commit not recorded")
+must("posting.py" in prov, "C17 provenance: actually-adapted module (posting.py) not recorded")
+for tag in ("F01", "F02", "F03", "F04"):
+    must(tag in files["decisions"], f"C17 decisions: {tag} correction not recorded")
+for token in ("ReservationCommand", "rebuild_reserved", "advisory"):
+    must(token in files["model"], f"C17 model: F01 element '{token}' missing")
+for token in ("HAVING SUM(qty_change) <> 0", "hu_relation", "descendants"):
+    must(token in files["model"], f"C17 model: F02 element '{token}' missing")
+
+print("=== C1..C17 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

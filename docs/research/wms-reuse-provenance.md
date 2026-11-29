@@ -1,0 +1,82 @@
+# 复用来源与许可证记录（Reuse Provenance）
+
+> 状态：P0004-R00 / R00.1 交付物。**区分「已实际复制的代码」与「仅实现等价设计」**，
+> 维护许可证与来源可追溯性。业务代码本轮零改动，本文件记录**设计与既有实现**的来源。
+
+## 0. 判定口径
+
+| 类别 | 定义 | 义务 |
+|------|------|------|
+| **COPIED** | 实际把对方源码（或其改写）落到本仓库 | 必须保留版权声明 + 许可证文本 + 逐处标注来源 |
+| **ADAPTED_CODE** | 以对方实现为蓝本改写成本仓库风格（结构/命名/流程可辨认） | 同上，且标注"Derived from" |
+| **EQUIVALENT_DESIGN** | 只借鉴业务语义与规则，代码独立编写 | 文档标注参考来源，代码无需许可证头（但不得宣称是原创思想） |
+| **NOT_USED** | 评估后不采用 | 记录拒绝原因 |
+
+## 1. 已实际落地的代码来源（COPIED / ADAPTED_CODE）
+
+> 这些是 **P0003 之前已完成**的实现，本轮未改动。
+
+| 本仓库模块 | 来源 | 类别 | 许可证 | 标注状态 |
+|-----------|------|------|--------|----------|
+| `backend/src/factoryflow/domain/posting.py` | Q7 `api/wms/services/ledger.py`（`post()` / `rebuild_balances()` / `with_for_update` 模式） | **ADAPTED_CODE** | MIT（Copyright 2026 Q7 Technology） | 文件 docstring 已写 "derived from Q7 Simple WMS (MIT, commit d0b1cbe)" ✅ |
+| `backend/alembic/versions/0001_initial.py`（`block_change()` + `stock_ledger_append_only` 触发器） | Q7 `alembic/versions/0001_skeleton.py:347-366` | **COPIED**（SQL 触发器模式） | MIT | 迁移注释已说明 "append-only: a mistake is corrected by a new row" ✅ |
+| `backend/src/factoryflow/domain/models.py`（`StockLedger` / `StockBalance` 结构） | Q7 `api/wms/models/stock.py` | **ADAPTED_CODE** | MIT | 字段语义一致；FactoryFlow 已简化为 3 属性键（待 P0004.1 扩为 7） |
+| `backend/src/factoryflow/domain/posting.py`（`PostingCommand` 幂等） | Q7 无；源自 D0006（P0003.1 自研） | **EQUIVALENT_DESIGN** | 自有 | — |
+
+**MIT 义务履约清单**：
+
+- [x] 保留版权声明（`Derived from Q7 Simple WMS (MIT, commit d0b1cbe)`，见 `posting.py` docstring）
+- [x] `docs/research/q7-reuse-manifest.md` 记录逐模块分类（P0003 交付）
+- [ ] **待办（P0004.1）**：仓库根增加 `THIRD_PARTY_NOTICES.md`，集中列 MIT 文本与来源 commit
+- [ ] **待办（P0004.1）**：FactoryFlow 自身许可证仍未决定（D 决策待批），在此之前不添加产品 LICENSE
+
+## 2. 仅实现等价设计（EQUIVALENT_DESIGN）
+
+> **没有任何代码被复制**。以下均为 P0004 设计层的语义借鉴，实现须独立编写。
+
+| 设计对象 | 参考来源 | 借鉴的具体内容 | 未借鉴的部分 |
+|---------|----------|---------------|-------------|
+| `InventoryIdentity`（7 属性） | Q7 `stock.py`（4 属性键）、InvenTree `stock/models.py`（状态在 item 上） | "键即身份" + "状态参与身份区分" | Q7 把状态放在 Batch；InvenTree 一物一行 |
+| `StockReservation` + `ReservationCommand` | Q7 `reservations.py` | 预占可从开放记录重建；FEFO→FIFO→路径排序；`with_for_update` | `max(0, …)` clamp 释放语义（**否决**，见 F01）；全量清零重建（**否决**） |
+| `TaskTransit`（`quantity_source`） | Q7 `transfers.py`（在途桶） | "跨仓调拨需要真实在途位置" | 仓库内位移用保护而非桶（P0004 自定） |
+| `StagingBinding` | Q7 `outbound.py`（`staging_location_id` + `stranded_at_staging` + 取消回架） | 暂存库存必须能追溯到出库单；取消时回架 | 显式行级绑定（Q7 靠 delivery 关联推导） |
+| HU 内容由流水推导 | Q7 `containers.py:contents()` | `SUM(qty_change) HAVING <> 0`、`MIN(received_at)`、BFS descendants | `container_id` 字符串关联（改用 `hu_id` 外键） |
+| `hu_relation`（拆分/合并/换装追溯） | 无（Q7 只有 `parent_id` 当前态） | — | 完全自研 |
+| `Zone.promisable` | Q7 `promisable(zone_kind)` + `HELD_ZONE_KINDS` | 区域级不可分配名单 | 增加受控覆盖与 `in_transit` 禁改约束 |
+| `StorageStack` / `Accessibility` | **无参考**（四候选均无） | — | 完全自研 |
+| `UomConversion` | **无参考** | Q7 `decimals_allowed` 仅作输入 | 自研可逆换算链 |
+| `StockHold` | 无（Q7 用区域替代） | — | 自研（轻量） |
+| 质量状态 4 门槛 + `reason_code` | InvenTree `StockStatus` 8 值 | 状态细分词汇 | 不采用 8 值门槛（避免状态机爆炸） |
+| 序列号条件唯一 + 建号锁 | InvenTree `StockConstraints` + `_lock_serial_numbers()` | 条件唯一、NULL 排除、锁后建号 | Django 特定实现（改用 SQLAlchemy `pg_advisory`/`FOR UPDATE`） |
+| Owner 位置继承 | InvenTree `get_location_owner()` | 未指定 owner 时沿位置树向上取 | Owner 同时进身份键（取自 Q7 语义） |
+
+## 3. 明确未使用（NOT_USED）
+
+| 项目/模块 | 原因 |
+|-----------|------|
+| Q7 `apps/`（React/Vite/Scanner PWA 前端） | FactoryFlow 前端另起（非本阶段范围） |
+| Q7 `services/printing.py`、`sso.py`、`totp.py` | 本阶段不涉及 |
+| Q7 `api/wms/api/routes/*` | 路由层与 FactoryFlow 设计不同（仅实现 /health + 只读查询） |
+| GreaterWMS 全部 | 计数器库存、无流水、无并发控制、前端 AGPL-3.0 |
+| ModernWMS 全部 | 计数器库存、无有效测试、无并发版本字段 |
+| InvenTree `plugin/`（Django 插件体系） | 技术栈不同；仅借鉴语义 |
+| InvenTree `machine/`（Machine API） | 仅借鉴"设备集成框架"概念 |
+
+## 4. 许可证兼容性结论
+
+| 来源 | 许可证 | 与 FactoryFlow 的兼容性 | 义务 |
+|------|--------|------------------------|------|
+| Q7 Simple WMS | MIT | ✅ 兼容（含商业闭源使用） | 保留版权与许可声明 |
+| InvenTree | MIT | ✅ 兼容 | 保留版权与许可声明（本轮无代码复制） |
+| GreaterWMS | Apache-2.0（后端）+ **AGPL-3.0（前端）** | 后端兼容；**前端 AGPL 有传染风险** | 未使用，无需履约 |
+| ModernWMS | Apache-2.0 | ✅ 兼容 | 未使用 |
+
+> **注意**：FactoryFlow 自身许可证**仍未决定**。在上述决策作出前，
+> 不得删除 Q7/InvenTree 的版权声明，也不得对外宣称 FactoryFlow 为某许可证。
+
+## 5. 维护规则
+
+1. P0004.1 起，**每次引入或改写第三方源码**必须更新本文件（新增行 + 标注类别 + 许可证）。
+2. `docs-check` 校验本文件至少包含 COPIED / EQUIVALENT_DESIGN / NOT_USED 三类与许可证表（C17）。
+3. 代码文件若含第三方改写，必须在文件头写明 `Derived from <项目> (<license>, commit <sha>)`。
+4. 引入 AGPL 代码需单独决策（当前无）。

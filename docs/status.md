@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004-R00（成熟 WMS 复用审查）已完成，设计按复用证据修正（ADJ-1..8），等待复审
+- 当前阶段：P0004-R00.1 收口完成（F01 预占幂等与重建契约、F02 HU 内容权威来源、F03 术语与策略统一、F04 决策与实施衔接），等待复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -28,7 +28,8 @@
 | P0003.2.2 | 工程基础二次加固 | DONE | PASS | 见 `docs/handoffs/P0003.2.2.md`；`make test` 222 passed，`make contract` 83 passed |
 | P0003.2.3 | 日志脱敏收口与统计口径修正 | REVIEWED | PASS | 见 `docs/handoffs/P0003.2.3.md`；审核通过（日志脱敏统一 + 统计口径修正） |
 | P0004 | **Standard WMS Business Lifecycle**（设计阶段） | DONE（整改完成，待复审） | NOT_APPLICABLE | 见 `docs/handoffs/P0004.md`（含 REWORK R01–R07 章节）；能力 94 项 = BASELINE 12/12 已实现 + STANDARD 0/75 + PLUGIN 0/3 + ADAPTER 1/4 |
-| P0004-R00 | Mature WMS Reuse & Gap Review | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md`；复用矩阵 12 域全覆盖；ADJ-1..8 已落地到设计文档 |
+| P0004-R00 | Mature WMS Reuse & Gap Review | REVIEWED | PASS | 见 `docs/handoffs/P0004-R00.md`；审查通过，复用路线认可 |
+| P0004-R00.1 | R00 最后收口（F01–F04） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004-R00.md` R00.1 章节；`make docs-check` C1–C17 通过；`make test` 237 + `make contract` 83 |
 | P0004.1 | 领域模型 / 迁移 / 主数据与库存身份服务 | PROPOSED | NOT_APPLICABLE | 未授权（待 P0004 / R00 审核通过） |
 | P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
@@ -43,8 +44,8 @@
 
 > **不得**用测试通过数量推导业务完成百分比；业务完成度以
 > `docs/domain/wms-capability-coverage.md` §0.4 为准（P0004 §6.2）。
-> 领域设计一致性由 `make docs-check` 校验（C1–C13，含过账/状态/预占规则跨文档比对、
-> 在途双计修正、`zone.promisable`、HU 内容推导与复用矩阵完整性）。
+> 领域设计一致性由 `make docs-check` 校验（**C1–C17**）：过账/状态/预占规则跨文档比对、在途双计修正、
+> `zone.promisable` 策略、HU 内容推导、复用矩阵完整性、**废弃术语与旧公式禁止复现**、复用来源与许可证记录。
 
 ## 状态与验证术语
 
@@ -75,6 +76,9 @@
 
 `STANDARD` 域 75 项中约 60 项有成熟实现可参照，15 项确需新开发
 （堆叠/可达性、UOM 换算、Carrier、hu_relation、TaskEvidence/ManualOverride、StockHold）。
+
+P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_REUSE` 2 · **`BUILD` 4（18%）**。
+代码来源与许可证：`docs/research/wms-reuse-provenance.md`（COPIED 1 / ADAPTED_CODE 2 / EQUIVALENT_DESIGN 13+）。
 
 依据：Q7 `d0b1cbe`（MIT）、InvenTree `4ec5758`（MIT）。
 详见 `docs/research/wms-reuse-gap-matrix.md`、`docs/research/wms-reuse-decisions.md`。

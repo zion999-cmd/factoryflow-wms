@@ -64,8 +64,10 @@ StorageConstraint（混放规则、承重、叠层限制）、
 - **物理堆叠 ≠ HU 嵌套**：堆叠是「托叠托」的空间关系（`StorageStack`），
   嵌套是「箱⊂托」的容器关系（`parent_hu_id`）。两者必须分开建模（R05）。
 - 取货可达性（`Accessibility`）非 `DIRECT` 时必须先重排，不得强行取货。
-- **区域可分配性**（ADJ-7）：`Zone.promisable` 由 `kind` 决定，非 promisable 区域的行不进入分配候选——
-  这是 Q7 的成熟做法（`promisable(zone_kind)`），比逐库位布尔更不易漏配。
+- **区域可分配性**（ADJ-7 / F03）：`Zone.promisable` 由 `kind` 推导（默认规则见
+  `wms-domain-model.md` §5.2.1），非 promisable 区域的行不进入分配候选。
+  这是**标准产品内策略**（非客户插件），支持库位级与库区级**受控覆盖**（后者需审批 + 审计），
+  且 `in_transit` 永远不得被改为 promisable。Q7 的 `promisable(zone_kind)` 是同一思路的成熟实现。
 
 **库存影响时点**：无直接库存影响；容量/类型是过账的前置校验。
 

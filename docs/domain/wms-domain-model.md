@@ -93,7 +93,7 @@
 | Carrier | 实体 | ✅ | 物理器具（可复用，可跨 HU） |
 | StorageStack / StackPosition | 实体 | ✅ | **物理堆叠**（托叠托），含 Accessibility |
 | StagingBinding | 实体 | ✅ | 暂存库存 ↔ 出库行的强制归属 |
-| TaskTransit | 实体 | ✅ | 在途记录（不改余额，派生 `protected_in_transit`） |
+| TaskTransit | 实体 | ✅ | 在途记录（不改余额，派生 `protected_free`） |
 | InventoryIdentity | 值对象（作为键）/实体（作为记录） | ✅ | 库存身份（见 §A） |
 | StockBalance | 实体 | 从属 Inventory | 物化余额 |
 | StockLedger | 实体（只追加） | ✅ | 流水，唯一库存事实源 |
@@ -250,6 +250,82 @@ location_id    := 保留（成为余额键的一部分）
 >
 > 两者语义、过账、追溯完全不同，不得混用同一个模型。
 
+### 4.1b HU 内容的权威来源与重建规则（F02）
+
+**决定（保持）**：`StockLedger` 是库存事实源，**不新增 `HUContent` 权威表**。
+
+#### 三个实体之间的引用关系
+
+```text
+StockLedger  ──(hu_id)──────────►  HandlingUnit        （这次移动属于哪个 HU）
+     │                                 ▲
+     ├──(identity_id)──► InventoryIdentity ──(hu_id)──┘  （这条库存的归属 HU）
+     └──(location_id)──► Location                        （这条库存当前库位）
+```
+
+| 引用 | 方向 | 基数 | 约束 |
+|------|------|------|------|
+| `StockLedger.hu_id → HandlingUnit` | 流水指向 HU | 每行 0..1 | 必须存在；散货为 NULL |
+| `InventoryIdentity.hu_id → HandlingUnit` | 身份归属 HU | 每个身份 0..1 | 是**身份键的一部分**（§3.2） |
+| `StockLedger.identity_id → InventoryIdentity` | 流水指向身份 | 每行 1 | 必填 |
+| `StockLedger.location_id → Location` | 位置 | 每行 1 | 必填 |
+
+**一致性强制**：对任何余额行，`balance.identity.hu_id = HU` 且该 HU 的
+`location_id = balance.location_id`。二者任一不符即 `DataIntegrityError` + 对账冻结 HU。
+
+#### 当前内容的唯一重建规则
+
+```text
+contents(hu, include_nested=False) =
+  SELECT identity_id, uom,
+         SUM(qty_change)  AS qty,
+         MIN(received_at) AS received_at
+    FROM stock_ledger
+   WHERE hu_id IN ({hu} ∪ descendants(hu) if include_nested else {hu})
+   GROUP BY identity_id, uom
+  HAVING SUM(qty_change) <> 0          -- 已搬空的条目不出现在内容里
+   ORDER BY identity_id
+```
+
+要点（对照 Q7 `services/containers.py:contents()`）：
+
+| 规则 | 说明 | Q7 对应 |
+|------|------|---------|
+| 以 `hu_id` 为过滤键 | 只有**在流水上署名该 HU** 的移动才计入（"the honest answer"） | ✅ 同（Q7 用 `container_id` 字符串） |
+| `HAVING sum <> 0` | 已搬空/已清零的条目不出现，避免"内容 0 但仍在清单" | ✅ 同 |
+| `MIN(received_at)` | FIFO 日期随货走，取最早收货日 | ✅ 同 |
+| 嵌套展开用 BFS | `descendants()` 逐层广度展开，防环 | ✅ 同（Q7 BFS） |
+| 按 owner 隔离 | 内容查询限定同一 owner | ✅ 同 |
+| **无独立内容表** | 内容永远由流水推导，不存在第二份真相 | ✅ 同 |
+
+**性能**：`stock_ledger` 上建 `(hu_id)` 索引（Q7 已有 `ix_stock_ledger_container`）。
+当某 HU 流水行数过多时，可加**物化视图** `mv_hu_content` 作为缓存，但：
+① 只能是缓存（可随时 `REFRESH` 重建）；② 不得被业务写入；③ 与流水不一致时以流水为准。
+
+#### 五类操作的内容与追溯语义
+
+| 操作 | 余额/内容变化 | 流水 | 追溯记录 |
+|------|---------------|------|----------|
+| **整托搬运**（HU 从 A→B） | 该 HU **全部身份**的守恒对 `−q@A / +q@B`；内容数量不变；`HU.location_id = B`（子孙同步） | 每个身份 2 行，`hu_id` 相同 | 无需额外表（`HU.location_id` 即当前态） |
+| **嵌套**（箱⊂托） | 不改变任何数量；`child.location_id := parent.location_id`；子内容仍挂在子 HU 上 | **无流水**（纯关系变更） | `hu_relation(load/nest)` |
+| **拆分**（1 托 → 2 托） | 守恒转换：`−q@hu_old` / `+q@hu_new1` / `+q@hu_new2`（同库位） | 3 行起，`hu_id` 不同 | `hu_relation(split)` |
+| **合并**（2 托 → 1 托） | 守恒转换反向 | 同上 | `hu_relation(merge)` |
+| **换装 repack**（箱↔托） | 守恒转换：`−q@hu_old` / `+q@hu_new`（同库位） | 2 行 | `hu_relation(repack)` |
+| **历史追溯** | 查"这批货曾经在哪些 HU 上" = 查流水的 `hu_id` 序列 + `hu_relation` 链 | — | 二者**只追加**，不可改写 |
+
+> **关键点**：拆分/合并/换装之所以必须走**守恒转换过账**而非"改内容表"，
+> 是因为内容的权威来源是流水 —— 只改关系表会让流水与内容不一致。
+> 这与 §3.3 的"身份转换 = 同库位守恒流水对"是**同一条规则**。
+
+#### 与 Q7 的复用关系（F02 结论）
+
+| 复用 | 不复用 |
+|------|--------|
+| ✅ 内容由流水推导（`SUM(qty_change) HAVING <> 0`） | ❌ Q7 用 `container_id` **字符串**关联（FactoryFlow 用 `hu_id` 外键） |
+| ✅ `MIN(received_at)` 作为 FIFO 期 | ❌ Q7 无 `hu_relation`，只有 `parent_id` 当前态（无历史） |
+| ✅ 嵌套 BFS 展开 + `CAN_HOLD` 类型矩阵 + 环检测 | ❌ Q7 无 HU 内容物化缓存策略 |
+| ✅ 整托搬运 = family 级守恒对 | — |
+
 ### 4.2 HU 自身规则
 
 | 问题 | 设计决定 |
@@ -314,9 +390,15 @@ Accessibility（中性枚举，描述"能否直接取货"）
 | `on_hand` | 该余额行（库位 × 身份）的账面物理量 | ✅ 物化 | 否（DB 约束 + 过账校验） | `sum(stock_ledger.qty_change)` 按余额键 |
 | `reserved` | 被**已承诺需求**锁定的量（出库分配、发运暂存绑定） | ✅ 可重建缓存 | 否 | `sum(open StockReservation.qty)` |
 | `held` | 被**冻结**的量（质量/审计/调查，与需求无关） | ✅ 可重建缓存 | 否 | `sum(open StockHold.qty)` |
-| `protected_in_transit` | 已承诺给**在途任务**、尚未完成位移确认的量 | ❌ 由任务记录派生 | 否 | `sum(open TaskTransit.qty)` |
+| `protected_free` | 已承诺给**在途任务**、尚未完成位移确认的**自由**库存量（`quantity_source=FREE`） | ❌ 由任务记录派生 | 否 | `sum(TaskTransit.qty where state=PENDING and quantity_source=FREE)` |
 | `allocatable` | 可被新需求分配的量 | ❌ **不落库** | 否 | 见 §5.2 计算式 |
 | `quality_status` | 身份属性（AVAILABLE/QUARANTINE/BLOCKED/SCRAPPED） | ✅ 身份键 | — | §3.2 |
+
+> **术语唯一化（F03）**：全文档只用 `protected_free` 一个名字。
+> `protected_in_transit` 是**已废弃别名**，仅出现在历史 Handoff（P0004/P0004-R00）中，
+> 不得在新设计/代码/公式里使用。理由：`quantity_source=RESERVED` 的在途量**不构成**保护
+> （它已被 `reserved` 覆盖），若沿用"在途"字面会诱导把它也算进减法，正是 ADJ-4 修的重复占用。
+> `docs-check` C15 会拒绝新出现的 `protected_in_transit`。
 
 **为什么 `allocatable` 不落库**：任何落库的派生量都是第四个可漂移字段。
 落库会迫使预占、冻结、在途、移库、盘点五条路径同时维护它，任一路径遗漏即长期错账。
@@ -333,7 +415,7 @@ allocatable(location, identity) =
 
 | 项 | 来源 | 说明 |
 |----|------|------|
-| `zone.promisable` | ADJ-7（采纳 Q7 `promisable()`） | `kind ∈ {packing, staging, in_transit, line_side, returns}` ⇒ **非** promisable。`LocationType.allocatable` 作为单点覆盖，用于个别格子例外。 |
+| `zone.promisable` | ADJ-7（采纳 Q7 `promisable()`） | **标准产品内策略**，非插件。默认规则见 §5.2.1；允许受控覆盖。 |
 | `protected_free` | ADJ-4 修正 2 | **仅**计入 `TaskTransit.quantity_source = FREE` 的在途量。`RESERVED` 来源的搬运只转移预占位置，**不再叠加到 protected**（否则同一数量被扣两次）。 |
 
 **质量状态是硬门槛，先于数量**：
@@ -354,12 +436,40 @@ allocatable(location, identity) =
 - `QUARANTINE` 与 `AVAILABLE` 是不同身份（§3.2），因此「待检库存」天然不参与可用量，
   不依赖任何减法。
 
+### 5.2.1 `Zone.promisable`：默认配置与受控覆盖（F03）
+
+**归属**：属于**标准产品能力**（不是 Business Plugin）。理由：任何标准 WMS 都需要
+"哪些区域的货不能承诺给订单"，这是产品语义而非客户流程。
+
+**默认规则**（与 Q7 `HELD_ZONE_KINDS` 一致）：
+
+| `Zone.kind` | `promisable` 默认 | 理由 |
+|-------------|-------------------|------|
+| `bulk` | ✅ | 正常存储 |
+| `pickface` | ✅ | 正常拣选面 |
+| `overflow` | ✅ | 正常溢出存储 |
+| `packing` | ❌ | 已在打包，归属特定订单 |
+| `staging` | ❌ | 已拣待发 |
+| `in_transit` | ❌ | 在途桶 |
+| `line_side` | ❌ | 已发到产线 |
+| `returns` | ❌ | 退货待处理 |
+
+**受控覆盖的三种形式**（优先级从高到低）：
+
+1. `Location.allocatable`（库位级单点覆盖）—— 用于个别格子例外（如该位临时封锁）。
+2. `Zone.promisable_override`（库区级覆盖，**需审批**）—— 用于"某区域临时开放/关闭"，
+   必须记录 `reason` 与审批人，并写审计。
+3. 默认规则（由 `kind` 推导）。
+
+**校验**：任何覆盖都不得把 `in_transit` 区域改为 promisable（会导致在途库存被二次承诺）；
+违反即 `DataIntegrityError`。分配候选集的计算必须**每次都读取**当前生效值，不得缓存为常量。
+
 ### 5.3 不变量（必须由服务 + 对账双重保证）
 
 | 编号 | 不变量 |
 |------|--------|
 | INV-A1 | 每个余额行：`0 <= reserved`、`0 <= held`、`0 <= on_hand` |
-| INV-A2 | `reserved + held + protected_in_transit <= on_hand`（按余额行） |
+| INV-A2 | `reserved + held + protected_free <= on_hand`（按余额行） |
 | INV-A3 | 全仓同一身份：`sum(balance.on_hand) == sum(ledger.qty_change)` |
 | INV-A4 | `reserved == sum(open reservation.qty)`；`held == sum(open hold.qty)` |
 | INV-A5 | `quality_status != AVAILABLE` 的行：`reserved == 0` 且不出现在任何分配候选中 |
@@ -400,6 +510,48 @@ open ──┬─► partially_fulfilled ──► fulfilled
 - **重建来源**：`rebuild_reserved()` 由「未关闭的 StockReservation」重算；
   当前抛 `NotImplementedError` 是**正确的**——预占来源（Allocation/OutboundOrder）未建立前，
   任何"清零 reserved"都会造成数据损坏。
+
+### 5.5.1 预占的标识与释放幂等（F01 修正）
+
+**三条硬性约束**：
+
+| 约束 | 形式 |
+|------|------|
+| 预占绑定唯一来源 | `UNIQUE(source_type, source_id, source_line)` —— 一张单的一行至多一条有效预占 |
+| 释放有独立操作标识 | `ReservationCommand(command_ref UNIQUE, reservation_id, action, payload_hash)`（与 D0006 同构） |
+| 递减量来自预占行 | `remaining = reservation.qty − reservation.fulfilled_qty`，**不取请求参数** |
+
+**释放算法（状态守卫 + 幂等记录，无 clamp）**：
+
+```text
+release(reservation_id, command_ref):
+    if idempotency_record(command_ref) exists:       → 返回既有结果（不递减）
+    r = SELECT … FOR UPDATE                          → 锁预占行
+    if r.state not in {open, partially_fulfilled}:   → 记 already_terminal，no-op（终态守卫）
+    remaining = r.qty − r.fulfilled_qty
+    bal = SELECT … FOR UPDATE (r.balance_key)
+    if bal.reserved < remaining:                     → raise DataIntegrityError（**不 clamp**）
+    bal.reserved −= remaining;  r.state = released
+```
+
+> **明确否决** Q7 的 `max(0, reserved − qty)` 作为释放语义。
+> 它只是防御性下限，无法阻止"旧命令重放吃掉新预占"：
+> `release R1(40)` → 0；`R2` 新增 40；重放 `R1` → `max(0, 40−40)=0` ⇒ **R2 被静默清除**。
+> `max(0,…)` 仅可作为最终断言（触发即报警），不得用于实现。
+
+### 5.5.2 `rebuild_reserved()` 契约（F01）
+
+| 条款 | 要求 |
+|------|------|
+| **R1 一致性快照** | 期望值由**单条聚合查询**一次算出（按 `balance_key` 对开放预占求和），或 `REPEATABLE READ`；禁止边读边写 |
+| **R2 事务隔离** | 取锁 → 读快照 → 比对 → 应用 → 审计 → 提交，**全在一个事务**；失败整体回滚 |
+| **R3 并发保护** | 预占写入持 `pg_advisory_xact_lock_shared(ns, warehouse_id)`；重建持**排他**同键锁 ⇒ 重建期间写入阻塞且看不到中间态 |
+| **R4 应用方式** | **逐键绝对赋值** `reserved := expected`，受影响行按 `balance_key` 确定性排序加锁；**不做全局清零** |
+| **R5 差异门禁** | 先产出 `ReservationMismatch`；差异率超阈值或出现 `expected > on_hand` ⇒ **中止 + 只写报告/审计**，人工确认 |
+| **R6 失败恢复** | 重建幂等（同快照同结果）⇒ 可重试；数据错误（`reserved<0`、预占孤儿、`expected>on_hand`）按 ADJ-5 处理，**不得用重建掩盖** |
+
+审计：`AuditEvent(action="stock.reservation_rebuild", metadata={keys_checked, keys_changed,
+mismatch_count, aborted})`，与重建**同事务**。
 
 ### 5.6 冻结生命周期
 
@@ -522,7 +674,7 @@ TaskTransit
 **若不做来源区分**：`allocatable = 100 − 40(reserved) − 40(protected)` = 20，而真实可用是 60 ——
 同一批货被扣了两次。详见 `docs/research/wms-reuse-decisions.md` ADJ-4 的数量演算。
 
-- 在途期间：`on_hand` **仍在源库位**，`protected_in_transit = qty`，
+- 在途期间：`on_hand` **仍在源库位**，`protected_free = qty`（仅 `quantity_source=FREE`），
   因此 `allocatable` 已在源库位被扣减（不会被二次分配）。
 - **到达确认** → 过账守恒移库（`−q @src / +q @dst`，`command_ref` 固定）→ `TaskTransit.CONFIRMED_ARRIVAL`。
 - **执行中断** → 任务 `paused`/`exception`；`TaskTransit` 保持 `PENDING`；
@@ -619,7 +771,7 @@ COMMIT
 - 建议：
   - `on_hand` **落库**（物化，可由流水重建）
   - `reserved` / `held` **落库但可重建**（来源为预占/冻结记录）
-  - `protected_in_transit` **不落库**（由 `TaskTransit` 派生）
+  - `protected_free` **不落库**（由 `TaskTransit` 派生，且仅计 `quantity_source=FREE`）
   - `allocatable` **不落库**（按 §5.2 计算，质量状态为前置门槛）
 - 理由：避免第四/第五个可漂移字段；每增加一个落库派生量，就多一条必须同时维护的路径。
 - 状态：**PROPOSED（待批）**。

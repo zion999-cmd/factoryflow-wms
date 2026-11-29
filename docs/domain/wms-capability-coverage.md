@@ -227,7 +227,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-TASK-003 | STANDARD | 任务 | `confirmed` ≠ `posted` | S-04 | 两状态 | DESIGNED | NOT_TESTED |
 | CAP-TASK-004 | STANDARD | 任务 | 暂停/异常/人工接管/恢复 | S-10, S-16 | 无 | DESIGNED | NOT_TESTED |
 | CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | DESIGNED | NOT_TESTED |
-| CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_in_transit`） | S-16 | 派生 | DESIGNED | NOT_TESTED |
+| CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_free`，仅 FREE 来源） | S-16 | 派生 | DESIGNED | NOT_TESTED |
 | CAP-TASK-007 | STANDARD | 任务 | 超时不判完成/丢失 | S-16 | 无 | DESIGNED | NOT_TESTED |
 
 ## 13. STANDARD — 业务审计（4 项）
