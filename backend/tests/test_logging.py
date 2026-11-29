@@ -354,3 +354,142 @@ def test_text_details_are_length_capped(text_stream):
     line = text_stream.getvalue()
     assert len(line) < 2000
     assert "…" in line
+
+
+# --- P0003.2.3 item A: one redaction path for every serialisation point ----
+SQL_WITH_SECRET = (
+    "SELECT * FROM stock_ledger WHERE pwd = 'hunter2' AND owner = 'acme' AND id = 42"
+)
+
+
+def test_json_traceback_redacts_sql_literals(log_stream):
+    """A normal (non-AppError) exception traceback must lose SQL literals."""
+    log = get_logger("unit")
+    try:
+        raise RuntimeError(f"query failed: {SQL_WITH_SECRET}")
+    except RuntimeError:
+        log.exception("boom", "operation failed")
+
+    record = records(log_stream)[0]
+    blob = json.dumps(record)
+    assert "hunter2" not in blob
+    assert "acme" not in blob
+    # statement shape is kept so the log stays actionable
+    assert "SELECT * FROM stock_ledger" in blob
+    assert "[REDACTED]" in blob
+
+
+def test_text_traceback_redacts_sql_literals(text_stream):
+    log = get_logger("unit")
+    try:
+        raise RuntimeError(f"query failed: {SQL_WITH_SECRET}")
+    except RuntimeError:
+        log.exception("boom", "operation failed")
+
+    blob = text_stream.getvalue()
+    assert "hunter2" not in blob
+    assert "acme" not in blob
+    assert "SELECT * FROM stock_ledger" in blob
+
+
+def test_json_structured_fields_redact_sql_literals(log_stream):
+    get_logger("unit").info(
+        "db",
+        "statement failed",
+        statement=SQL_WITH_SECRET,
+        note=f"context: {SQL_WITH_SECRET}",
+    )
+    record = records(log_stream)[0]
+    blob = json.dumps(record)
+    assert "hunter2" not in blob
+    assert "acme" not in blob
+    assert "[REDACTED]" in blob
+
+
+def test_text_structured_fields_redact_sql_literals(text_stream):
+    get_logger("unit").info(
+        "db", "statement failed", statement=SQL_WITH_SECRET
+    )
+    blob = text_stream.getvalue()
+    assert "hunter2" not in blob
+    assert "acme" not in blob
+    assert "[REDACTED]" in blob
+
+
+def test_optional_field_with_sql_is_redacted(log_stream):
+    get_logger("unit").info(
+        "db", "failed", command_ref=f"cmd {SQL_WITH_SECRET}"
+    )
+    blob = json_stream_value(log_stream)
+    assert "hunter2" not in blob
+    assert "[REDACTED]" in blob
+
+
+def json_stream_value(stream: io.StringIO) -> str:
+    return stream.getvalue()
+
+
+def test_json_and_text_redact_sql_the_same_way():
+    """Both formatters must hide the same SQL literals."""
+    json_stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG", log_format="json"),
+        stream=json_stream,
+        force=True,
+    )
+    try:
+        try:
+            raise RuntimeError(SQL_WITH_SECRET)
+        except RuntimeError:
+            get_logger("unit").exception("boom", "failed")
+    finally:
+        reset_logging()
+
+    text_stream = io.StringIO()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG", log_format="text"),
+        stream=text_stream,
+        force=True,
+    )
+    try:
+        try:
+            raise RuntimeError(SQL_WITH_SECRET)
+        except RuntimeError:
+            get_logger("unit").exception("boom", "failed")
+    finally:
+        reset_logging()
+
+    for leak in ("hunter2", "acme"):
+        assert leak not in json_stream.getvalue(), f"json leaked {leak}"
+        assert leak not in text_stream.getvalue(), f"text leaked {leak}"
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "posted 10 EA with batch B1",
+        "update the record 3 times",
+        "moved 25 units from A to B",
+        "relation stock_ledger does not exist",
+    ],
+)
+def test_ordinary_prose_is_not_mangled_by_sql_redaction(log_stream, prose):
+    """The SQL detector must not fire on normal log sentences."""
+    get_logger("unit").info("task", prose)
+    assert records(log_stream)[0]["message"] == prose
+
+
+def test_traceback_line_numbers_are_preserved(log_stream):
+    """SQL redaction is line-scoped: frame line numbers must survive."""
+    log = get_logger("unit")
+    try:
+        raise RuntimeError(f"query failed: {SQL_WITH_SECRET}")
+    except RuntimeError:
+        log.exception("boom", "failed")
+
+    record = records(log_stream)[0]
+    tb = record["traceback"]
+    assert "line " in tb
+    assert "line [REDACTED]" not in tb, "traceback frame line numbers must not be redacted"
+    assert "hunter2" not in tb

@@ -95,6 +95,26 @@ SQL **形态**；而客户端不得看到任何数据库内部结构。两者由
 响应  不出现（响应侧根本不经过 log_context()）
 ```
 
+### 3.1 覆盖范围（P0003.2.3 核对结果）
+
+SQL 字面量脱敏位于**唯一文本路径** `redaction.redact_text()` 中，因此以下位置全部覆盖：
+
+| 位置 | 覆盖 |
+|------|------|
+| 普通异常（非 `AppError`）的 traceback | ✅ `safe_traceback()` |
+| 结构化字段（`details` 与可选字段） | ✅ `sanitize()` |
+| `AppError.log_context()` 的 `internal_message` / `internal_details` | ✅ 递归 |
+| JSON 与 text 两种日志格式 | ✅ 同一函数 |
+| 审计 `sanitized_metadata` | ✅ `sanitize()` |
+| API 响应 `message` / `details` | ✅ 且 SQL 整体不出现 |
+
+SQL 探测要求关键字后跟 SQL 结构（如 `select <x>`、`update <t> set`、`with <x> as`），
+普通英文句子不会被误判改写。
+
+> **免责声明**：基于正则的脱敏是**纵深防御**，不是安全保证。它无法枚举所有可能的密钥形态。
+> 约束力来自：(1) 不把原始凭证写入 message/details；(2) 不把内部诊断返回客户端——
+> 后者由 `AppError` 的公开/内部双通道在结构上保证。
+
 ## 4. 重试策略
 
 | 场景 | 是否自动重试 | 说明 |

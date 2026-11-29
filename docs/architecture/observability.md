@@ -31,6 +31,29 @@
 
 异常附加：`exception_type` + `traceback`（脱敏并截断至 `FFWMS_LOG_MAX_TRACEBACK_CHARS`）。
 
+### 1.1.1 统一脱敏路径（P0003.2.3）
+
+所有序列化点共用**同一条文本路径** `redaction.redact_text()`，因此规则不会分叉：
+
+| 序列化点 | 经过的函数 | SQL 字面量脱敏 |
+|----------|-----------|----------------|
+| JSON 记录 `message` / 显式字段 / `details` | `sanitize()` → `redact_text()` | ✅ |
+| JSON 记录 `traceback`（普通异常，非 AppError） | `safe_traceback()` → `redact_text()` | ✅ |
+| text 记录 `message` | `redact_text()` | ✅ |
+| text 记录 `details` / 可选字段 | `sanitize()` → `redact_text()` | ✅ |
+| text 记录 traceback | `safe_traceback()` → `redact_text()` | ✅ |
+| `AppError.log_context()` 的 `internal_*` | `redact_text()` + `redact_sql()`（递归） | ✅ |
+| 审计 `sanitized_metadata` | `sanitize()` → `redact_text()` | ✅ |
+
+含义：SQL **形态**保留（便于定位），SQL **字面量**（字符串/数字）替换为 `[REDACTED]`；
+普通句子（如 `posted 10 EA with batch B1`、`update the record 3 times`）不会被误判为 SQL。
+
+> **重要：正则脱敏不是安全保证。**
+> 上述规则基于模式匹配，属**纵深防御**，只能降低误泄漏概率，不能证明"日志里一定没有密钥"。
+> 真正的约束是两条工程纪律：**(1) 不把原始凭证拼进 message/details；
+> (2) 不把内部诊断返回给客户端。** 代码通过 `AppError` 的双通道（公开/内部）把第 (2) 条变成
+> 结构性保证；第 (1) 条仍需代码评审把关。
+
 ### 1.2 使用方式
 
 ```python

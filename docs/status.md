@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0003.2.2 已完成（工程基础二次加固：AppError 默认安全、SQL 日志规范统一、env 解析修复、信任边界明确），等待 ChatGPT 审核
+- 当前阶段：P0003.2.3 已完成（日志脱敏路径收口 + 测试统计口径修正），等待 ChatGPT 审核
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -26,6 +26,7 @@
 | P0003.2 | FactoryFlow 工程基础建设 | DONE | PASS | 见 `docs/handoffs/P0003.2.md`；`make test` 167 passed，`make contract` 83 passed |
 | P0003.2.1 | 工程基础小范围加固 | DONE | PASS | 见 `docs/handoffs/P0003.2.1.md`；`make test` 194 passed，`make contract` 83 passed |
 | P0003.2.2 | 工程基础二次加固 | DONE | PASS | 见 `docs/handoffs/P0003.2.2.md`；`make test` 222 passed，`make contract` 83 passed |
+| P0003.2.3 | 日志脱敏收口与统计口径修正 | DONE | PASS | 见 `docs/handoffs/P0003.2.3.md`；`make test` 237 passed，`make contract` 83 passed |
 | P0004 | Warehouse Minimal Vertical Slice | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 状态与验证术语
@@ -39,7 +40,8 @@
 - 结构化日志（JSON Lines / UTC ISO-8601 / 稳定字段）
 - 请求关联（trace / request / correlation / command_ref 分离，contextvars 隔离）
 - 统一异常分类与稳定错误码
-- 配置校验与凭证脱敏（SQL 字面量在内部日志中脱敏，响应零容忍）
+- 配置校验与凭证脱敏（统一文本路径：traceback / 结构化字段 / 内部诊断均做 SQL 字面量脱敏；
+  响应零容忍。**正则脱敏属纵深防御，非安全保证**）
 - 健康检查（live / ready / 兼容 /health）
 - 业务审计（追加只读，与过账同事务）
 

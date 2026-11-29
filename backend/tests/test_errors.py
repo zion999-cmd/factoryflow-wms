@@ -504,3 +504,63 @@ def test_sql_is_never_returned_to_a_client():
 def test_non_sql_internal_message_is_untouched():
     exc = InfrastructureError("x", internal="connection refused (timeout=5s)")
     assert exc.log_context()["internal_message"] == "connection refused (timeout=5s)"
+
+
+# --- P0003.2.3 item A: AppError internal diagnostics keep the same SQL rule --
+def test_app_error_internal_message_sql_literals_are_redacted():
+    exc = InfrastructureError(
+        "db down",
+        internal=(
+            "psycopg: SELECT * FROM stock_ledger WHERE pwd = 'hunter2' "
+            "AND owner = 'acme' AND id = 42"
+        ),
+    )
+    rendered = json.dumps(exc.log_context())
+    assert "hunter2" not in rendered
+    assert "acme" not in rendered
+    assert "SELECT * FROM stock_ledger" in rendered
+    assert "[REDACTED]" in rendered
+
+
+def test_app_error_internal_details_sql_literals_are_redacted():
+    exc = InfrastructureError(
+        "db down",
+        details={
+            "sql": "UPDATE stock_balance SET qty = 99 WHERE batch = 'B1'",
+            "nested": {"inner": "SELECT * FROM t WHERE code = 'secret-code'"},
+        },
+    )
+    rendered = json.dumps(exc.log_context())
+    assert "secret-code" not in rendered
+    assert "99" not in rendered
+    assert "[REDACTED]" in rendered
+
+
+def test_app_error_public_payload_has_no_sql_at_all():
+    exc = InfrastructureError(
+        "db down",
+        internal="SELECT * FROM stock_ledger",
+        details={"sql": "SELECT * FROM stock_ledger"},
+    )
+    rendered = json.dumps(exc.to_payload())
+    assert "SELECT" not in rendered
+    assert "stock_ledger" not in rendered
+
+
+def test_app_error_log_record_sql_is_redacted_end_to_end():
+    """The emitted log line (not just log_context) must be clean."""
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG"), stream=stream, force=True
+    )
+    try:
+        with TestClient(build_leaky_app(), raise_server_exceptions=False) as local:
+            local.get("/leaky-infra")
+    finally:
+        reset_logging()
+
+    entries = [json.loads(l) for l in stream.getvalue().splitlines() if l.strip()]
+    rendered = json.dumps(entries)
+    assert "hunter2" not in rendered
+    assert "supersecret" not in rendered
