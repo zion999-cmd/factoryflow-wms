@@ -10,23 +10,27 @@ PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate test check lint ci clean
+.PHONY: help venv install migrate test contract check lint ci clean
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
 	@echo "make install   安装 backend（可编辑 + dev 依赖）"
 	@echo "make migrate   迁移开发数据库（需 FFWMS_DATABASE_URL）"
 	@echo "make test      运行测试（需 FFWMS_TEST_DATABASE_URL）"
+	@echo "make contract  RCS mock 合同测试（RC-01~RC-12，无需数据库）"
 	@echo "make check     迁移校验 + 测试（CI 使用同一套命令）"
-	@echo "make ci        check + 静态编译检查"
+	@echo "make ci        lint + contract + check"
 	@echo "make clean     清理 Python 生成物与本地虚拟环境"
 
 venv:
 	python3.12 -m venv backend/.venv
+	python3.12 -m venv tools/rcs-mock/.venv
 
 install: venv
 	$(PIP) install --upgrade pip
 	$(PIP) install -e "backend[dev]"
+	tools/rcs-mock/.venv/bin/pip install --upgrade pip
+	tools/rcs-mock/.venv/bin/pip install -e "tools/rcs-mock[dev]"
 
 migrate:
 	cd backend && ../$(ALEMBIC) upgrade head
@@ -34,13 +38,19 @@ migrate:
 test:
 	cd backend && ../$(PYTEST)
 
-check: test
+contract:
+	PYTHONPATH=tools/rcs-mock tools/rcs-mock/.venv/bin/pytest tests/contract
 
 lint:
 	$(PYTHON) -m compileall -q backend/src backend/tests
+	tools/rcs-mock/.venv/bin/python -m compileall -q tools/rcs-mock/rcs_mock tests/contract
 
-ci: lint check
+check: test
+
+ci: lint contract check
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +
 	rm -rf backend/.pytest_cache backend/src/factoryflow.egg-info
+	find tools/rcs-mock -name '__pycache__' -type d -prune -exec rm -rf {} +
+	rm -rf tools/rcs-mock/.pytest_cache tools/rcs-mock/rcs_mock.egg-info .pytest_cache tests/contract/__pycache__

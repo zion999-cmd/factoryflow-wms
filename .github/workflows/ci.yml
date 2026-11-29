@@ -34,22 +34,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install backend
         run: |
           python -m venv backend/.venv
           backend/.venv/bin/pip install --upgrade pip
           backend/.venv/bin/pip install -e "backend[dev]"
+
+      - name: Install rcs-mock
+        run: |
+          python -m venv tools/rcs-mock/.venv
+          tools/rcs-mock/.venv/bin/pip install --upgrade pip
+          tools/rcs-mock/.venv/bin/pip install -e "tools/rcs-mock[dev]"
 
       - name: Create dev database (migration check target)
         run: |
           PGPASSWORD=factoryflow psql -h localhost -U factoryflow -d postgres \
             -c "CREATE DATABASE factoryflow_dev;"
 
-      - name: Migration check
-        run: make migrate
-
       - name: Static compile check
         run: make lint
 
-      - name: Tests
+      - name: Migration check
+        run: make migrate
+
+      - name: RCS contract tests (RC-01..RC-12, no database)
+        run: make contract
+
+      - name: Backend tests
         run: make test
