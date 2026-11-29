@@ -21,7 +21,7 @@ from decimal import Decimal
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.models import StockBalance
+from factoryflow.domain.models import InventoryIdentity, StockBalance
 from factoryflow.domain.reservation import (
     ACTIVE_GROUP_STATES,
     ReservationAllocation,
@@ -67,6 +67,71 @@ def acquire_rebuild_lock(session: Session, warehouse_id: int) -> None:
 
 
 # ------------------------------------------------------------------ create
+def resolve_warehouse_for_product(
+    session: Session, *, product_id: int, owner_id: int | None = None
+) -> int:
+    """Resolve the warehouse from inventory (not from the caller).
+
+    A caller must not be able to skip the advisory lock by omitting
+    ``warehouse_id``; when it is not supplied we derive it from the stock rows
+    the reservation would touch. If no stock exists there is nothing to
+    reserve, so we raise instead of silently proceeding lock-free.
+    """
+    from factoryflow.domain.models import Location
+
+    stmt = (
+        select(Location.warehouse_id)
+        .join(StockBalance, StockBalance.location_id == Location.id)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(StockBalance.product_id == product_id, StockBalance.on_hand > 0)
+        .limit(1)
+    )
+    if owner_id is not None:
+        stmt = stmt.where(InventoryIdentity.owner_id == owner_id)
+    warehouse_id = session.execute(stmt).scalar_one_or_none()
+    if warehouse_id is None:
+        raise ValidationError(
+            "cannot resolve a warehouse for this reservation: no stock on hand",
+            details={"product_id": product_id},
+        )
+    return warehouse_id
+
+
+def resolve_warehouse_for_group(session: Session, *, group_id: int) -> int:
+    """Resolve the warehouse from the group's own allocations."""
+    from factoryflow.domain.models import Location
+
+    warehouse_id = session.execute(
+        select(Location.warehouse_id)
+        .join(ReservationAllocation, ReservationAllocation.location_id == Location.id)
+        .where(ReservationAllocation.group_id == group_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if warehouse_id is None:
+        raise ValidationError(
+            f"cannot resolve a warehouse for reservation group {group_id}",
+            details={"group_id": group_id},
+        )
+    return warehouse_id
+
+
+def resolve_warehouse_for_allocation(session: Session, *, allocation_id: int) -> int:
+    from factoryflow.domain.models import Location
+
+    warehouse_id = session.execute(
+        select(Location.warehouse_id)
+        .join(ReservationAllocation, ReservationAllocation.location_id == Location.id)
+        .where(ReservationAllocation.id == allocation_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if warehouse_id is None:
+        raise ValidationError(
+            f"cannot resolve a warehouse for allocation {allocation_id}",
+            details={"allocation_id": allocation_id},
+        )
+    return warehouse_id
+
+
 def create_reservation(
     session: Session,
     *,
@@ -102,8 +167,13 @@ def create_reservation(
             raise IdempotencyConflict(command_ref)
         return session.get(ReservationGroup, existing_cmd.group_id)
 
-    if warehouse_id is not None:
-        acquire_write_lock(session, warehouse_id)
+    # Unified lock protocol (§1): always take the shared warehouse lock, and
+    # never let a caller skip it by omitting warehouse_id.
+    if warehouse_id is None:
+        warehouse_id = resolve_warehouse_for_product(
+            session, product_id=product_id, owner_id=owner_id
+        )
+    acquire_write_lock(session, warehouse_id)
 
     # A live attempt for this line already exists → business-level idempotency.
     active = session.execute(
@@ -146,17 +216,10 @@ def create_reservation(
     session.add(group)
     session.flush()
 
-    resolved_warehouse = warehouse_id
-    candidates = []
-    if resolved_warehouse is None:
-        from factoryflow.domain.models import Warehouse
-
-        resolved_warehouse = session.execute(select(Warehouse.id).limit(1)).scalar_one_or_none()
-    if resolved_warehouse is not None:
-        candidates = inventory_service.candidates(
-            session, warehouse_id=resolved_warehouse, product_id=product_id,
-            qty=wanted, owner_id=owner_id, lot_code=lot_code,
-        )
+    candidates = inventory_service.candidates(
+        session, warehouse_id=warehouse_id, product_id=product_id,
+        qty=wanted, owner_id=owner_id, lot_code=lot_code,
+    )
 
     left = wanted
     for candidate in candidates:
@@ -253,8 +316,9 @@ def release(
         session.flush()
         return group
 
-    if warehouse_id is not None:
-        acquire_write_lock(session, warehouse_id)
+    if warehouse_id is None:
+        warehouse_id = resolve_warehouse_for_group(session, group_id=group.id)
+    acquire_write_lock(session, warehouse_id)
 
     for alloc in session.execute(
         select(ReservationAllocation)
@@ -308,9 +372,18 @@ def release(
 
 def fulfil(
     session: Session, *, allocation_id: int, qty: Decimal | str,
+    warehouse_id: int | None = None,
 ) -> ReservationAllocation:
-    """Consume part of an allocation when the pick is posted."""
+    """Consume part of an allocation when the pick is posted.
+
+    Takes the same shared warehouse lock as create/release/rebuild (§1).
+    """
     amount = Decimal(str(qty))
+    if warehouse_id is None:
+        warehouse_id = resolve_warehouse_for_allocation(
+            session, allocation_id=allocation_id
+        )
+    acquire_write_lock(session, warehouse_id)
     alloc = session.execute(
         select(ReservationAllocation)
         .where(ReservationAllocation.id == allocation_id)
@@ -405,9 +478,21 @@ def release_hold(session: Session, *, hold_id: int) -> StockHold:
             )
             .with_for_update()
         ).scalar_one_or_none()
-        if balance is not None:
-            remaining = min(hold.qty, balance.held or Decimal(0))
-            balance.held = (balance.held or Decimal(0)) - remaining
+        if balance is None:
+            raise DataIntegrityError(
+                "hold references a balance row that no longer exists",
+                details={"hold_id": hold.id, "location_id": hold.location_id,
+                         "identity_id": hold.identity_id},
+            )
+        # Never clamp: a hold larger than the cached `held` is a data defect.
+        cached = balance.held or Decimal(0)
+        if cached < hold.qty:
+            raise DataIntegrityError(
+                "cached held is lower than the hold being released",
+                details={"hold_id": hold.id, "cached_held": str(cached),
+                         "hold_qty": str(hold.qty)},
+            )
+        balance.held = cached - hold.qty
     hold.state = "released"
     hold.released_at = _now()
     session.flush()
@@ -564,13 +649,44 @@ def rebuild_reserved(
     if fatal:
         blocked_reason = "expected > on_hand (data corruption, not a difference)"
     elif mode == "apply":
-        if approved_digest and approved_digest != digest:
+        # §3: the approval must reference a *persisted* dry run for this
+        # warehouse whose snapshot matches. An in-memory or foreign run is not
+        # an approval.
+        approved_run = session.execute(
+            select(ReservationRebuildRun).where(
+                ReservationRebuildRun.run_id == approved_run_id
+            )
+        ).scalar_one_or_none()
+        if approved_run is None:
+            blocked_reason = (
+                f"approval references an unknown dry run {approved_run_id!r}"
+            )
+        elif approved_run.mode != "dry_run":
+            blocked_reason = (
+                f"approval references a {approved_run.mode} run, not a dry run"
+            )
+        elif approved_run.warehouse_id != warehouse_id:
+            blocked_reason = (
+                "approval was issued for a different warehouse "
+                f"({approved_run.warehouse_id} != {warehouse_id})"
+            )
+        elif approved_run.snapshot_digest != approved_digest:
+            blocked_reason = (
+                "approval digest does not match the persisted dry run"
+            )
+        elif approved_digest != digest:
             # The data changed between the reviewed dry run and this apply.
             blocked_reason = (
                 "approval is stale: the mismatch snapshot changed since the dry run"
             )
         elif approved_mismatch_count is None:
             blocked_reason = "apply requires approved_mismatch_count"
+        elif approved_mismatch_count != approved_run.mismatch_count:
+            # The approval must cover exactly what the reviewed run reported.
+            blocked_reason = (
+                f"approval count ({approved_mismatch_count}) does not match the "
+                f"reviewed dry run ({approved_run.mismatch_count})"
+            )
         elif approved_mismatch_count != len(mismatches):
             blocked_reason = (
                 f"approval ({approved_mismatch_count}) does not match observed "

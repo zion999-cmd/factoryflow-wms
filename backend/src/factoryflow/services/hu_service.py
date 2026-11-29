@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.hu import CAN_HOLD, HU_RELATION_KINDS, Carrier, HandlingUnit, HuRelation
+from factoryflow.domain.masterdata import Lot
 from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import (
@@ -60,22 +61,74 @@ def _open_allocations_for(
     return [a for a in rows if (a.location_id, a.identity_id) in keys]
 
 
+def _hold_matches(session: Session, hold: StockHold, *, hu_ids: set[int],
+                  keys: set[tuple[int, int]],
+                  batch_of_identity: dict[int, int | None], location_ids: set[int]) -> bool:
+    """Does this hold block the given HU family? One rule per scope (§2).
+
+    scope     matched when
+    --------  ---------------------------------------------------------------
+    identity  the (location, identity) balance key is in the family
+    location  the hold's location is any location occupied by the family
+    hu        scope_ref contains one of the family's HU ids
+    batch      the held lot is carried by any identity in the family
+    """
+    if hold.location_id is not None and hold.identity_id is not None:
+        if (hold.location_id, hold.identity_id) in keys:
+            return True
+    if hold.scope == "location":
+        # scope_ref may be a single id or a comma separated list.
+        refs = {
+            part.strip() for part in str(hold.scope_ref).split(",") if part.strip()
+        }
+        if refs & {str(i) for i in location_ids}:
+            return True
+        if hold.location_id is not None and hold.location_id in location_ids:
+            return True
+    if hold.scope == "hu":
+        refs = {
+            part.strip() for part in str(hold.scope_ref).split(",") if part.strip()
+        }
+        if refs & {str(i) for i in hu_ids}:
+            return True
+    if hold.scope == "batch":
+        # batch -> Lot -> InventoryIdentity: the hold names a lot code/id.
+        target = str(hold.scope_ref).strip()
+        for identity_id, lot_id in batch_of_identity.items():
+            if lot_id is None:
+                continue
+            if target in {str(lot_id)}:
+                return True
+            lot = session.get(Lot, lot_id)
+            if lot is not None and target == lot.code:
+                return True
+    return False
+
+
 def _open_holds_for(
     session: Session, hu_ids: list[int], balance_rows: list[StockBalance]
 ) -> list[StockHold]:
+    """Every open hold whose scope intersects this HU family."""
     keys = {(b.location_id, b.identity_id) for b in balance_rows}
+    location_ids = {b.location_id for b in balance_rows}
+    batch_of_identity: dict[int, int | None] = {}
+    for identity_id in {b.identity_id for b in balance_rows}:
+        identity = session.get(InventoryIdentity, identity_id)
+        batch_of_identity[identity_id] = identity.lot_id if identity else None
+
     holds = list(session.execute(select(StockHold).where(StockHold.state == "open")).scalars())
-    out = []
-    for hold in holds:
-        if hold.scope == "hu" and str(hold.scope_ref) in {str(i) for i in hu_ids}:
-            out.append(hold)
-        elif (
-            hold.location_id is not None
-            and hold.identity_id is not None
-            and (hold.location_id, hold.identity_id) in keys
-        ):
-            out.append(hold)
-    return out
+    return [
+        hold
+        for hold in holds
+        if _hold_matches(
+            session,
+            hold,
+            hu_ids=set(hu_ids),
+            keys=keys,
+            batch_of_identity=batch_of_identity,
+            location_ids=location_ids,
+        )
+    ]
 
 
 def assert_balance_integrity(balance_rows: list[StockBalance]) -> None:
@@ -129,6 +182,67 @@ def _guard_source_balance(
             f"{action} refused: {balance.reserved} of this stock is reserved",
             details={"location_id": location_id, "identity_id": identity_id},
         )
+
+
+def move_held_with_stock(
+    session: Session, *, rows: list[StockBalance], to_location_id: int
+) -> int:
+    """Relocate frozen quantity together with the stock (§2).
+
+    ``rows`` must be the balance rows captured **before** the posting: after it
+    the source rows are zero and would no longer be found by an ``on_hand != 0``
+    filter, so the frozen quantity would silently stay behind.
+
+    Frozen stock that stays behind becomes an orphan: the destination row shows
+    ``held = 0`` while the hold record still claims quantity. Any inconsistency
+    is raised, never clamped.
+    """
+    moved = 0
+    for row in rows:
+        held = row.held or Decimal(0)
+        if held <= 0 or row.location_id == to_location_id:
+            continue
+        target = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == to_location_id,
+                StockBalance.identity_id == row.identity_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if target is None:
+            raise DataIntegrityError(
+                "cannot relocate a hold without a destination balance row",
+                details={"location_id": to_location_id, "identity_id": row.identity_id},
+            )
+        source = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == row.location_id,
+                StockBalance.identity_id == row.identity_id,
+            )
+            .with_for_update()
+        ).scalar_one()
+        if (source.held or Decimal(0)) < held:
+            raise DataIntegrityError(
+                "cached held is lower than the quantity being relocated",
+                details={"identity_id": row.identity_id, "held": str(held)},
+            )
+        source.held = (source.held or Decimal(0)) - held
+        target.held = (target.held or Decimal(0)) + held
+
+        # The authoritative hold records must move with the balance, otherwise
+        # INV-A4-held reports a mismatch (hold says loc A, held now at loc B).
+        for hold in session.execute(
+            select(StockHold).where(
+                StockHold.state == "open",
+                StockHold.location_id == row.location_id,
+                StockHold.identity_id == row.identity_id,
+            )
+        ).scalars():
+            hold.location_id = to_location_id
+        moved += 1
+    return moved
 
 
 def _move_reserved_with_stock(
@@ -434,6 +548,7 @@ def move(
         raise ValidationError(f"{hu.code} is already at {to_location.code}")
 
     family = [hu, *descendants(session, hu)]
+    occupancy_rows = _balance_rows_for_hus(session, [m.id for m in family])
     pinned_allocations = _guard_occupancy(
         session,
         hu_ids=[m.id for m in family],
@@ -463,6 +578,9 @@ def move(
             member.location_id = to_location_id
         _move_reserved_with_stock(
             session, allocations=pinned_allocations or [], to_location_id=to_location_id
+        )
+        move_held_with_stock(
+            session, rows=occupancy_rows, to_location_id=to_location_id
         )
         session.flush()
         return Decimal(0)
@@ -496,6 +614,8 @@ def move(
     _move_reserved_with_stock(
         session, allocations=pinned_allocations or [], to_location_id=to_location_id
     )
+    # Frozen quantity follows the stock too, or it is left behind as an orphan.
+    move_held_with_stock(session, rows=occupancy_rows, to_location_id=to_location_id)
     session.add(HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=None,
                            actor=actor, reason=reason or "move"))
     session.flush()

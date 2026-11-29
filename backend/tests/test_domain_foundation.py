@@ -402,6 +402,8 @@ def test_s9_rebuild_dry_run_then_authorised_apply(db, structure):
 
     dry = reservation_service.rebuild_reserved(db, mode="dry_run",
                                               warehouse_id=structure.warehouse.id)
+    # §3: an apply may only reference a *persisted* dry run.
+    reservation_service.record_run(db, dry, warehouse_id=structure.warehouse.id)
     db.commit()
     assert dry.mismatch_count == 1
     assert dry.keys_changed == 0
@@ -422,17 +424,32 @@ def test_s9_rebuild_dry_run_then_authorised_apply(db, structure):
         reservation_service.rebuild_reserved(db, mode="dry_run", warehouse_id=None)
     db.rollback()
 
-    # Apply with a stale digest (data changed after review) is refused.
-    stale = reservation_service.rebuild_reserved(
+    # (a) A digest that does not match the persisted run is refused.
+    mismatched = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
         authorized_by="admin", reason="p0004.1 test",
         approved_mismatch_count=dry.mismatch_count,
         approved_run_id=dry.run_id, approved_digest="0" * 64,
     )
     db.commit()
-    assert stale.outcome == "aborted"
-    assert "stale" in (stale.aborted_reason or "")
-    assert _reserved(db, structure) == Decimal("99"), "stale apply must not write"
+    assert mismatched.outcome == "aborted"
+    assert "persisted dry run" in (mismatched.aborted_reason or "")
+    assert _reserved(db, structure) == Decimal("99"), "refused apply must not write"
+
+    # (b) Genuine staleness: data changed after the reviewed dry run.
+    balance.reserved = Decimal("55")
+    db.commit()
+    stale = reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=structure.warehouse.id,
+        authorized_by="admin", reason="p0004.1 test",
+        approved_mismatch_count=dry.mismatch_count,
+        approved_run_id=dry.run_id, approved_digest=dry.snapshot_digest,
+    )
+    db.commit()
+    assert stale.outcome == "aborted" and "stale" in (stale.aborted_reason or "")
+    assert _reserved(db, structure) == Decimal("55")
+    balance.reserved = Decimal("99")
+    db.commit()
 
     applied = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
@@ -468,6 +485,7 @@ def test_s9_rebuild_aborts_when_expected_exceeds_on_hand(db, structure):
     dry = reservation_service.rebuild_reserved(
         db, mode="dry_run", warehouse_id=structure.warehouse.id
     )
+    reservation_service.record_run(db, dry, warehouse_id=structure.warehouse.id)
     db.commit()
     report = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,

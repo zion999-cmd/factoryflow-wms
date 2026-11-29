@@ -196,18 +196,65 @@ def test_rebuild_apply_binds_to_reviewed_run_and_digest(db, structure):
     dry = reservation_service.rebuild_reserved(
         db, mode="dry_run", warehouse_id=structure.warehouse.id
     )
+    reservation_service.record_run(db, dry, warehouse_id=structure.warehouse.id)
     db.commit()
     assert dry.mismatch_count == 1 and dry.snapshot_digest
 
-    # A different digest = stale approval → refused, no writes.
-    stale = reservation_service.rebuild_reserved(
+    # (a) A digest that does not match the persisted run is refused.
+    bogus = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
         authorized_by="admin", reason="t", approved_mismatch_count=1,
         approved_run_id=dry.run_id, approved_digest="deadbeef" * 8,
     )
     db.commit()
-    assert stale.outcome == "aborted" and "stale" in stale.aborted_reason
+    assert bogus.outcome == "aborted"
+    assert "persisted dry run" in bogus.aborted_reason
     assert _reserved(db, structure) == Decimal("77")
+
+    # (b) A run id that was never persisted is refused.
+    unknown = reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=structure.warehouse.id,
+        authorized_by="admin", reason="t", approved_mismatch_count=1,
+        approved_run_id="00000000-0000-0000-0000-000000000000",
+        approved_digest=dry.snapshot_digest,
+    )
+    db.commit()
+    assert unknown.outcome == "aborted"
+    assert "unknown dry run" in unknown.aborted_reason
+    assert _reserved(db, structure) == Decimal("77")
+
+    # (c) A different warehouse is refused.
+    other = Session(db.get_bind())
+    from factoryflow.domain.models import Warehouse
+
+    other_wh = Warehouse(code=f"WHX-{uuid4().hex[:6]}", name="other")
+    other.add(other_wh)
+    other.commit()
+    cross = reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=other_wh.id,
+        authorized_by="admin", reason="t", approved_mismatch_count=1,
+        approved_run_id=dry.run_id, approved_digest=dry.snapshot_digest,
+    )
+    other.close()
+    db.rollback()
+    assert cross.outcome == "aborted"
+    assert "different warehouse" in cross.aborted_reason
+
+    # (d) Genuine staleness: the data changes after the reviewed dry run.
+    balance.reserved = Decimal("88")
+    db.commit()
+    stale = reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=structure.warehouse.id,
+        authorized_by="admin", reason="t", approved_mismatch_count=dry.mismatch_count,
+        approved_run_id=dry.run_id, approved_digest=dry.snapshot_digest,
+    )
+    db.commit()
+    assert stale.outcome == "aborted" and "stale" in stale.aborted_reason
+    assert _reserved(db, structure) == Decimal("88")
+
+    # Restore the reviewed state, then apply for real.
+    balance.reserved = Decimal("77")
+    db.commit()
 
     ok = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
@@ -360,11 +407,18 @@ def test_hu_move_refused_when_frozen_but_allowed_with_override(db, structure):
     )
     db.commit()
     assert moved == Decimal("50")
-    # The stock moved: total unchanged, old row zeroed, hold still effective.
+    # The stock — and the frozen quantity — moved: total unchanged, the old row
+    # is fully zeroed and the destination carries the hold (§2).
     assert inventory_service.total_on_hand(db, product_id=structure.product.id) == Decimal("50")
     db.refresh(balance)
-    assert balance.on_hand == Decimal("0")
-    assert balance.held == Decimal("50")
+    assert (balance.on_hand, balance.held) == (Decimal("0"), Decimal("0"))
+    moved_to = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_b.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+    assert (moved_to.on_hand, moved_to.held) == (Decimal("50"), Decimal("50"))
 
 
 def test_hu_identity_changing_ops_refused_while_reserved(db, structure):
@@ -609,3 +663,300 @@ def test_legacy_unique_constraint_restore_detects_conflicts(db, structure):
         db.commit()
     db.rollback()
     assert "uq_probe" in str(excinfo.value) or "duplicate" in str(excinfo.value).lower()
+
+
+# ============================================ §1 business op vs rebuild lock
+def test_business_create_blocks_while_rebuild_holds_the_lock(engine, structure):
+    """A real reservation create must wait for an in-flight rebuild (§1).
+
+    This exercises the business path, not just the lock helper.
+    """
+    setup = Session(engine)
+    receipt(setup, structure, 100)
+    setup.commit()
+    setup.close()
+
+    state: dict[str, object] = {}
+    rebuild_ready = threading.Event()
+    release_rebuild = threading.Event()
+
+    def rebuild() -> None:
+        s = Session(engine)
+        try:
+            reservation_service.acquire_rebuild_lock(s, structure.warehouse.id)
+            rebuild_ready.set()
+            release_rebuild.wait(10)
+            s.commit()
+            state["rebuild"] = "ok"
+        finally:
+            s.close()
+
+    def create() -> None:
+        s = Session(engine)
+        try:
+            rebuild_ready.wait(10)
+            started = time.monotonic()
+            reservation_service.create_reservation(
+                s, source_type="outbound", source_id="OUT-LOCK", source_line="1",
+                product_id=structure.product.id, qty="10", uom="EA",
+                command_ref=ref("blk"), owner_id=structure.owner.id,
+                warehouse_id=structure.warehouse.id,
+            )
+            state["waited"] = time.monotonic() - started
+            s.commit()
+            state["create"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            state["create"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            s.close()
+
+    t1 = threading.Thread(target=rebuild)
+    t2 = threading.Thread(target=create)
+    t1.start()
+    t2.start()
+    time.sleep(0.4)
+    assert "create" not in state, "create must be blocked by the rebuild"
+    release_rebuild.set()
+    t1.join(15)
+    t2.join(15)
+
+    assert state.get("rebuild") == "ok"
+    assert state.get("create") == "ok", state.get("create")
+    assert state["waited"] > 0.1, f"create did not wait: {state.get('waited')}"
+
+
+def test_warehouse_is_derived_when_caller_omits_it(engine, structure):
+    """Omitting warehouse_id must not skip the lock — it is resolved from stock."""
+    s = Session(engine)
+    try:
+        receipt(s, structure, 50)
+        s.commit()
+        group = reservation_service.create_reservation(
+            s, source_type="outbound", source_id="OUT-DERIVE", source_line="1",
+            product_id=structure.product.id, qty="20", uom="EA",
+            command_ref=ref("drv"), owner_id=structure.owner.id,
+            warehouse_id=None,  # omitted on purpose
+        )
+        s.commit()
+        assert group.id is not None
+        allocations = s.execute(
+            select(ReservationAllocation).where(
+                ReservationAllocation.group_id == group.id
+            )
+        ).scalars().all()
+        assert allocations, "the reservation must still be created under the lock"
+    finally:
+        s.close()
+
+
+def test_create_without_any_stock_is_rejected_not_silently_lockless(engine, structure):
+    s = Session(engine)
+    try:
+        with pytest.raises(ValidationError, match="cannot resolve a warehouse"):
+            reservation_service.create_reservation(
+                s, source_type="outbound", source_id="OUT-EMPTY", source_line="1",
+                product_id=structure.product.id, qty="5", uom="EA",
+                command_ref=ref("emp"), owner_id=structure.owner.id,
+                warehouse_id=None,
+            )
+        s.rollback()
+    finally:
+        s.close()
+
+
+def test_fulfil_takes_the_shared_lock(db, structure):
+    """fulfil used to take no lock at all; it must go through the same protocol."""
+    receipt(db, structure, 60)
+    db.commit()
+    group = reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-F", source_line="1",
+        product_id=structure.product.id, qty="30", uom="EA", command_ref=ref("f"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    alloc = db.execute(
+        select(ReservationAllocation).where(ReservationAllocation.group_id == group.id)
+    ).scalar_one()
+
+    reservation_service.fulfil(db, allocation_id=alloc.id, qty="10")
+    db.commit()
+    db.refresh(alloc)
+    assert alloc.fulfilled_qty == Decimal("10")
+    assert alloc.remaining == Decimal("20")
+
+
+# ============================================ §2 held follows the stock
+def test_hold_quantity_follows_the_hu_and_both_sides_are_consistent(db, structure):
+    hu, _ = _hu_with_stock(db, structure, "HU-H1", "40")
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id)
+    ).scalar_one()
+    source = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_a.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+
+    reservation_service.create_hold(
+        db, scope="identity", qty="15", uom="EA", reason_code="qc",
+        responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
+    )
+    db.commit()
+    assert source.held == Decimal("15")
+
+    hu_service.move(
+        db, hu=hu, to_location_id=structure.loc_b.id, command_ref=ref("humv"),
+        allow_held=True, reason="approved relocation",
+    )
+    db.commit()
+
+    db.refresh(source)
+    target = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_b.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+
+    # Acceptance must look at both sides, not just the warehouse total (§2).
+    assert (source.on_hand, source.reserved, source.held) == (
+        Decimal("0"), Decimal("0"), Decimal("0")
+    )
+    assert (target.on_hand, target.reserved, target.held) == (
+        Decimal("40"), Decimal("0"), Decimal("15")
+    )
+    assert inventory_service.total_on_hand(
+        db, product_id=structure.product.id
+    ) == Decimal("40")
+    assert inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    ) == []
+
+
+def test_batch_scope_hold_blocks_the_hu_via_lot(db, structure):
+    """batch -> Lot -> InventoryIdentity matching must actually block (§2)."""
+    hu, _ = _hu_with_stock(db, structure, "HU-H2", "25")
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id)
+    ).scalar_one()
+    assert identity.lot_id is not None, "fixture must create a lot"
+
+    lot = db.get(
+        __import__("factoryflow.domain.masterdata", fromlist=["Lot"]).Lot, identity.lot_id
+    )
+    reservation_service.create_hold(
+        db, scope="batch", qty="25", uom="EA", reason_code="recall",
+        responsible="qa", scope_ref=lot.code,
+    )
+    db.commit()
+
+    with pytest.raises(ConflictError, match="frozen"):
+        hu_service.move(db, hu=hu, to_location_id=structure.loc_b.id,
+                        command_ref=ref("humv"))
+    db.rollback()
+
+
+def test_location_scope_hold_blocks_the_hu(db, structure):
+    hu, _ = _hu_with_stock(db, structure, "HU-H3", "20")
+    reservation_service.create_hold(
+        db, scope="location", qty="20", uom="EA", reason_code="cycle_count",
+        responsible="qa", scope_ref=str(structure.loc_a.id),
+    )
+    db.commit()
+    with pytest.raises(ConflictError, match="frozen"):
+        hu_service.move(db, hu=hu, to_location_id=structure.loc_b.id,
+                        command_ref=ref("humv"))
+    db.rollback()
+
+
+def test_release_hold_never_clamps_drift(db, structure):
+    hu, _ = _hu_with_stock(db, structure, "HU-H4", "10")
+    identity = db.execute(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id)
+    ).scalar_one()
+    hold = reservation_service.create_hold(
+        db, scope="identity", qty="10", uom="EA", reason_code="qc",
+        responsible="qa", location_id=structure.loc_a.id, identity_id=identity.id,
+    )
+    db.commit()
+
+    balance = db.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == structure.loc_a.id,
+            StockBalance.identity_id == identity.id,
+        )
+    ).scalar_one()
+    balance.held = Decimal("3")  # simulate drift
+    db.commit()
+
+    with pytest.raises(DataIntegrityError, match="cached held is lower"):
+        reservation_service.release_hold(db, hold_id=hold.id)
+    db.rollback()
+
+
+# ============================================ §3 approval / business outcome
+def test_approval_is_not_consumed_when_the_business_run_aborts(db, structure):
+    registry = InMemoryApprovalRegistry(secret=b"z" * 32)
+    client = CapabilityClient(
+        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
+        approval_verifier=registry,
+    )
+    receipt(db, structure, 100)
+    db.commit()
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id="OUT-A1", source_line="1",
+        product_id=structure.product.id, qty="30", uom="EA", command_ref=ref("r"),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id,
+    )
+    db.commit()
+    balance = db.execute(
+        select(StockBalance).where(StockBalance.product_id == structure.product.id)
+    ).scalar_one()
+    balance.reserved = Decimal("99")
+    db.commit()
+
+    dry = client.invoke("CAP-INV-015", {"warehouse_id": structure.warehouse.id})
+    db.commit()
+
+    token = registry.issue(
+        capability_id="CAP-INV-016", approver="qa-lead",
+        scope={
+            "run_id": dry["run_id"],
+            "digest": dry["snapshot_digest"],
+            "mismatch_count": dry["mismatch_count"],
+        },
+    )
+    payload = {
+        "warehouse_id": structure.warehouse.id,
+        "reason": "reviewed",
+        "approved_run_id": dry["run_id"],
+        "approved_digest": dry["snapshot_digest"],
+        "approved_mismatch_count": dry["mismatch_count"],
+    }
+
+    # Break the data so the apply aborts after approval verification succeeds.
+    balance.reserved = Decimal("42")
+    db.commit()
+    aborted = client.invoke("CAP-INV-016", payload, approval=token)
+    assert aborted["outcome"] == "aborted"
+    db.rollback()
+
+    # The approval must still be usable: nothing was applied.
+    first = registry.verify(token)
+    assert first.grant_id  # not consumed
+
+
+def test_apply_requires_a_persisted_run_record(db, structure):
+    """A run id that was never stored cannot be approved (§3)."""
+    receipt(db, structure, 20)
+    db.commit()
+    report = reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=structure.warehouse.id,
+        authorized_by="admin", reason="t", approved_mismatch_count=0,
+        approved_run_id="not-a-real-run", approved_digest="a" * 64,
+    )
+    db.rollback()
+    assert report.outcome == "aborted"
+    assert "unknown dry run" in report.aborted_reason

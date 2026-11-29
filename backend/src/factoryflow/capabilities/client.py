@@ -155,8 +155,33 @@ class CapabilityClient:
             call_payload.setdefault("approved_digest", grant.scope.get("digest"))
             call_payload["approved_mismatch_count"] = grant.scope.get("mismatch_count")
 
-        result = handler(call_payload)
-        validate_output(contract, result)
+        try:
+            result = handler(call_payload)
+            validate_output(contract, result)
+        except Exception:
+            # Record the attempt so an approval is never consumed invisibly.
+            self.audit_trail.append(
+                {
+                    "capability_id": capability_id,
+                    "side_effect_level": str(contract.side_effect_level),
+                    "caller": self.caller.as_dict(),
+                    "approval_grant": grant.grant_id if grant else None,
+                    "approver": grant.approver if grant else None,
+                    "outcome": "error",
+                    "audit_events": list(contract.audit_events),
+                }
+            )
+            raise
+
+        failed_business_outcome = str(result.get("outcome", "ok")) != "ok"
+        if grant is not None:
+            if failed_business_outcome:
+                # The business operation refused to proceed (aborted). Keep the
+                # token usable: nothing was applied and the caller may fix the
+                # cause and retry with the same approval.
+                pass
+            elif hasattr(self.approval_verifier, "consume"):
+                self.approval_verifier.consume(grant)
 
         self.audit_trail.append(
             {
@@ -165,6 +190,7 @@ class CapabilityClient:
                 "caller": self.caller.as_dict(),
                 "approval_grant": grant.grant_id if grant else None,
                 "approver": grant.approver if grant else None,
+                "outcome": "aborted" if failed_business_outcome else "ok",
                 "audit_events": list(contract.audit_events),
             }
         )
@@ -194,8 +220,8 @@ class CapabilityClient:
                     )
         if not grant.covers(contract.capability_id, expected_scope):
             raise ApprovalError("approval grant does not cover this capability")
-        if hasattr(self.approval_verifier, "consume"):
-            self.approval_verifier.consume(grant)
+        # Consumption happens *after* the handler commits (see invoke), so a
+        # failed execution does not burn the approval without a trace.
         return grant
 
     def invoke_read_only(self, capability_id: str, payload: dict[str, Any]) -> dict[str, Any]:

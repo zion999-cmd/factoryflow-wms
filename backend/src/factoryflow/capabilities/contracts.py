@@ -346,6 +346,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             session, mode="dry_run", warehouse_id=warehouse_id,
             threshold=payload.get("threshold", 0),
         )
+        # Persist the run so a later apply can be bound to it (§3).
         reservation_service.record_run(
             session, report, warehouse_id=payload.get("warehouse_id")
         )
