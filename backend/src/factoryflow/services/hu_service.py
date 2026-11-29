@@ -20,7 +20,240 @@ from sqlalchemy.orm import Session
 from factoryflow.domain.hu import CAN_HOLD, HU_RELATION_KINDS, Carrier, HandlingUnit, HuRelation
 from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.reservation import (
+    ACTIVE_GROUP_STATES,
+    ReservationAllocation,
+    ReservationGroup,
+    StockHold,
+)
 from factoryflow.errors import ConflictError, DataIntegrityError, ValidationError
+
+
+# ------------------------------------------------------- occupancy guards
+def _balance_rows_for_hus(session: Session, hu_ids: list[int]) -> list[StockBalance]:
+    if not hu_ids:
+        return []
+    return list(
+        session.execute(
+            select(StockBalance)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(InventoryIdentity.hu_id.in_(hu_ids), StockBalance.on_hand != 0)
+        ).scalars()
+    )
+
+
+def _open_allocations_for(
+    session: Session, balance_rows: list[StockBalance]
+) -> list[ReservationAllocation]:
+    keys = {(b.location_id, b.identity_id) for b in balance_rows}
+    if not keys:
+        return []
+    rows = session.execute(
+        select(ReservationAllocation)
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .where(
+            ReservationAllocation.state == "open",
+            ReservationGroup.state.in_(ACTIVE_GROUP_STATES),
+        )
+        .with_for_update()
+    ).scalars()
+    return [a for a in rows if (a.location_id, a.identity_id) in keys]
+
+
+def _open_holds_for(
+    session: Session, hu_ids: list[int], balance_rows: list[StockBalance]
+) -> list[StockHold]:
+    keys = {(b.location_id, b.identity_id) for b in balance_rows}
+    holds = list(session.execute(select(StockHold).where(StockHold.state == "open")).scalars())
+    out = []
+    for hold in holds:
+        if hold.scope == "hu" and str(hold.scope_ref) in {str(i) for i in hu_ids}:
+            out.append(hold)
+        elif (
+            hold.location_id is not None
+            and hold.identity_id is not None
+            and (hold.location_id, hold.identity_id) in keys
+        ):
+            out.append(hold)
+    return out
+
+
+def assert_balance_integrity(balance_rows: list[StockBalance]) -> None:
+    """Never clamp: a negative derived quantity is a defect to surface."""
+    for balance in balance_rows:
+        on_hand = balance.on_hand or Decimal(0)
+        reserved = balance.reserved or Decimal(0)
+        held = balance.held or Decimal(0)
+        if on_hand < 0:
+            raise DataIntegrityError(
+                "negative on-hand while handling a HU",
+                details={"location_id": balance.location_id,
+                         "identity_id": balance.identity_id,
+                         "on_hand": str(on_hand)},
+            )
+        if reserved + held > on_hand:
+            raise DataIntegrityError(
+                "reserved + held exceeds on-hand while handling a HU",
+                details={
+                    "location_id": balance.location_id,
+                    "identity_id": balance.identity_id,
+                    "on_hand": str(on_hand),
+                    "reserved": str(reserved),
+                    "held": str(held),
+                },
+            )
+
+
+def _guard_source_balance(
+    session: Session, *, location_id: int, identity_id: int, action: str
+) -> None:
+    """Refuse an identity-changing operation on reserved or frozen stock."""
+    balance = session.execute(
+        select(StockBalance)
+        .where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+    if balance is None:
+        return
+    assert_balance_integrity([balance])
+    if (balance.held or Decimal(0)) > 0:
+        raise ConflictError(
+            f"{action} refused: {balance.held} of this stock is frozen",
+            details={"location_id": location_id, "identity_id": identity_id},
+        )
+    if (balance.reserved or Decimal(0)) > 0:
+        raise ConflictError(
+            f"{action} refused: {balance.reserved} of this stock is reserved",
+            details={"location_id": location_id, "identity_id": identity_id},
+        )
+
+
+def _move_reserved_with_stock(
+    session: Session,
+    *,
+    allocations: list[ReservationAllocation],
+    to_location_id: int,
+) -> None:
+    """Move the reserved quantity of each allocation to the destination balance.
+
+    Reserved follows the stock: the source row is decremented by exactly the
+    allocation remainder and the destination row is incremented by the same
+    amount, in the caller's transaction. A source row that cannot cover the
+    remainder is a data defect — it is raised, never clamped.
+    """
+    for allocation in allocations:
+        if allocation.location_id == to_location_id:
+            continue
+        remaining = allocation.remaining
+        if remaining > 0:
+            source = session.execute(
+                select(StockBalance)
+                .where(
+                    StockBalance.location_id == allocation.location_id,
+                    StockBalance.identity_id == allocation.identity_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+            target = session.execute(
+                select(StockBalance)
+                .where(
+                    StockBalance.location_id == to_location_id,
+                    StockBalance.identity_id == allocation.identity_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+            if source is None or target is None:
+                raise DataIntegrityError(
+                    "cannot relocate a reservation without both balance rows",
+                    details={
+                        "allocation_id": allocation.id,
+                        "identity_id": allocation.identity_id,
+                        "to_location_id": to_location_id,
+                    },
+                )
+            have = source.reserved or Decimal(0)
+            if have < remaining:
+                raise DataIntegrityError(
+                    "source balance reserved is lower than the allocation remainder",
+                    details={
+                        "allocation_id": allocation.id,
+                        "reserved": str(have),
+                        "remaining": str(remaining),
+                    },
+                )
+            source.reserved = have - remaining
+            target.reserved = (target.reserved or Decimal(0)) + remaining
+        allocation.location_id = to_location_id
+
+
+def relocate_reservations(
+    session: Session, *, hu: HandlingUnit, to_location_id: int
+) -> int:
+    """Move every open allocation of this HU family to the new location."""
+    family = [hu, *descendants(session, hu)]
+    rows = _balance_rows_for_hus(session, [m.id for m in family])
+    allocations = _open_allocations_for(session, rows)
+    moved = 0
+    for allocation in allocations:
+        if allocation.location_id != to_location_id:
+            allocation.location_id = to_location_id
+            moved += 1
+    return moved
+
+
+def _target_location_for(allocation: ReservationAllocation, rows: list[StockBalance]) -> int:
+    for balance in rows:
+        if balance.identity_id == allocation.identity_id:
+            return balance.location_id
+    return allocation.location_id
+
+
+def _guard_occupancy(
+    session: Session,
+    *,
+    hu_ids: list[int],
+    action: str,
+    relocate_reservations: bool,
+    allow_held: bool,
+    reason: str | None,
+) -> None:
+    """Block or relocate the stock occupancy around a HU operation (§三).
+
+      * a HU holding reserved stock may only move when the reservation can be
+        relocated atomically; identity-changing operations must refuse;
+      * any open hold blocks the operation unless explicitly overridden;
+      * quantities are never silently clamped.
+    """
+    rows = _balance_rows_for_hus(session, hu_ids)
+    assert_balance_integrity(rows)
+
+    holds = _open_holds_for(session, hu_ids, rows)
+    if holds and not allow_held:
+        raise ConflictError(
+            f"HU is frozen ({action} refused): {len(holds)} open hold(s)",
+            details={
+                "action": action,
+                "holds": [h.reason_code for h in holds],
+                "hint": "pass allow_held=True with a reason to override",
+            },
+        )
+    if holds and allow_held and not reason:
+        raise ValidationError("overriding a hold requires an explicit reason")
+
+    allocations = _open_allocations_for(session, rows)
+    if not allocations:
+        return []
+    if not relocate_reservations:
+        raise ConflictError(
+            f"HU carries {len(allocations)} open reservation allocation(s); "
+            f"{action} would keep them pinned to the old balance key",
+            details={"action": action, "allocations": [a.id for a in allocations]},
+        )
+    # Caller relocates exactly these rows after the posting, in the same txn.
+    return allocations
 
 
 # ------------------------------------------------------------------ create
@@ -184,8 +417,14 @@ def move(
     command_ref: str,
     actor: str = "system",
     reason: str | None = None,
+    allow_held: bool = False,
 ) -> Decimal:
-    """Move the HU and its whole family; conserving per identity (Q7 `move`)."""
+    """Move the HU and its whole family; conserving per identity (Q7 `move`).
+
+    Reserved stock moves together with the HU: the allocations are relocated in
+    the same transaction. A frozen HU is refused unless ``allow_held`` is given
+    with a reason (P0004.1.1 §三).
+    """
     to_location = session.get(Location, to_location_id)
     if to_location is None:
         raise ValidationError(f"unknown location {to_location_id}")
@@ -195,6 +434,14 @@ def move(
         raise ValidationError(f"{hu.code} is already at {to_location.code}")
 
     family = [hu, *descendants(session, hu)]
+    pinned_allocations = _guard_occupancy(
+        session,
+        hu_ids=[m.id for m in family],
+        action="move",
+        relocate_reservations=True,
+        allow_held=allow_held,
+        reason=reason,
+    )
     items: list[tuple[HandlingUnit, int, int, Decimal, str]] = []
     for member in family:
         if member.location_id is None:
@@ -214,6 +461,9 @@ def move(
     if not items:
         for member in family:
             member.location_id = to_location_id
+        _move_reserved_with_stock(
+            session, allocations=pinned_allocations or [], to_location_id=to_location_id
+        )
         session.flush()
         return Decimal(0)
 
@@ -240,6 +490,12 @@ def move(
     )
     for member in family:
         member.location_id = to_location_id
+    # Reserved stock follows the HU in the same transaction. Use the allocations
+    # captured by the guard *before* the posting: after it they still point at
+    # the old balance key, so a fresh lookup would find nothing to move.
+    _move_reserved_with_stock(
+        session, allocations=pinned_allocations or [], to_location_id=to_location_id
+    )
     session.add(HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=None,
                            actor=actor, reason=reason or "move"))
     session.flush()
@@ -309,8 +565,19 @@ def _identity_transition(
 def load(
     session: Session, *, hu: HandlingUnit, location_id: int, identity_id: int,
     qty: Decimal, command_ref: str, actor: str = "system",
+    allow_held: bool = False, reason: str | None = None,
 ) -> int:
-    """Put stock into an HU (散货 → HU): conserving identity transition."""
+    """Put stock into an HU (散货 → HU): conserving identity transition.
+
+    Refused while the source balance is reserved or frozen: the transition
+    changes the balance key, which would strand the occupancy (§三).
+    """
+    _guard_occupancy(
+        session, hu_ids=[hu.id], action="load", relocate_reservations=False,
+        allow_held=allow_held, reason=reason,
+    )
+    _guard_source_balance(session, location_id=location_id, identity_id=identity_id,
+                          action="load")
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:load", actor=actor, location_id=location_id,
         from_identity_id=identity_id, to_hu_id=hu.id, qty=qty, kind="load",
@@ -327,10 +594,17 @@ def load(
 def unload(
     session: Session, *, hu: HandlingUnit, identity_id: int, qty: Decimal,
     command_ref: str, actor: str = "system",
+    allow_held: bool = False, reason: str | None = None,
 ) -> int:
-    """Take stock out of an HU (HU → 散货)."""
+    """Take stock out of an HU (HU → 散货). Refused while occupied (§三)."""
     if hu.location_id is None:
         raise ValidationError(f"HU {hu.code} has no location")
+    _guard_occupancy(
+        session, hu_ids=[hu.id], action="unload", relocate_reservations=False,
+        allow_held=allow_held, reason=reason,
+    )
+    _guard_source_balance(session, location_id=hu.location_id, identity_id=identity_id,
+                          action="unload")
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:unload", actor=actor,
         location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=None,
@@ -345,10 +619,18 @@ def unload(
 def repack(
     session: Session, *, from_hu: HandlingUnit, to_hu: HandlingUnit, identity_id: int,
     qty: Decimal, command_ref: str, actor: str = "system", reason: str | None = None,
+    allow_held: bool = False,
 ) -> int:
-    """Change the container of stock (箱→托), conserving quantity."""
+    """Change the container of stock (箱→托), conserving quantity. Refused while occupied."""
     if from_hu.location_id is None:
         raise ValidationError(f"HU {from_hu.code} has no location")
+    _guard_occupancy(
+        session, hu_ids=[from_hu.id], action="repack", relocate_reservations=False,
+        allow_held=allow_held, reason=reason,
+    )
+    _guard_source_balance(
+        session, location_id=from_hu.location_id, identity_id=identity_id, action="repack"
+    )
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:repack", actor=actor,
         location_id=from_hu.location_id, from_identity_id=identity_id,
@@ -364,8 +646,17 @@ def repack(
 def split(
     session: Session, *, hu: HandlingUnit, identity_id: int, qty: Decimal,
     new_hu: HandlingUnit, command_ref: str, actor: str = "system",
+    allow_held: bool = False, reason: str | None = None,
 ) -> int:
-    """Move part of an HU's content into a new HU (same location)."""
+    """Move part of an HU's content into a new HU (same location). Refused while occupied."""
+    _guard_occupancy(
+        session, hu_ids=[hu.id], action="split", relocate_reservations=False,
+        allow_held=allow_held, reason=reason,
+    )
+    if hu.location_id is not None:
+        _guard_source_balance(
+            session, location_id=hu.location_id, identity_id=identity_id, action="split"
+        )
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:split", actor=actor,
         location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=new_hu.id,
@@ -382,10 +673,19 @@ def split(
 def merge_hus(
     session: Session, *, sources: list[HandlingUnit], target: HandlingUnit,
     command_ref: str, actor: str = "system",
+    allow_held: bool = False, reason: str | None = None,
 ) -> list[int]:
-    """Move every identity of the sources into the target HU."""
+    """Move every identity of the sources into the target HU. Refused while occupied."""
     if target.location_id is None:
         raise ValidationError(f"target HU {target.code} has no location")
+    _guard_occupancy(
+        session,
+        hu_ids=[h.id for h in [*sources, target]],
+        action="merge",
+        relocate_reservations=False,
+        allow_held=allow_held,
+        reason=reason,
+    )
     new_ids: list[int] = []
     index = 0
     for source in sources:

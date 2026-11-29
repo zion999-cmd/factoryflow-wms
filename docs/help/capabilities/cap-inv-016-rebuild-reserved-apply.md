@@ -11,8 +11,11 @@
 ## 使用条件
 
 - 已用同一快照执行 dry-run 并核查差异
+- 必须提供 **服务端签发的审批令牌**（`ApprovalToken`）；`authorized_by` 由服务端从
+  审批记录填入，**调用方自报的审批人字符串不被采信**
+- `approved_run_id` + `approved_digest` 必须与 dry-run 返回的值完全一致（防止审批过期）
 - `approved_mismatch_count` 必须等于观察到的差异数
-- 调用方持有 `stock.reconcile.apply`
+- 调用方持有 `stock.reconcile` 与 `stock.reconcile.apply`
 
 ## 操作步骤
 
@@ -26,7 +29,9 @@
 
 ## 常见错误及原因
 
-- `VALIDATION_ERROR`：缺少授权人/原因，或审批数与实际差异不符
+- `ApprovalError`：缺少审批令牌 / 令牌签名无效 / 令牌已使用 / 令牌覆盖范围与请求不符
+- `VALIDATION_ERROR`：缺少 run_id/digest/原因，或审批数与实际差异不符
+- 中止（aborted）：数据已变化导致审批过期，或 `expected > on_hand`
 - `DATA_INTEGRITY_ERROR`：`expected > on_hand`，无条件中止
 
 ## 权限要求

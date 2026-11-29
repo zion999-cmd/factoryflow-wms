@@ -60,6 +60,13 @@ class ReservationGroup(Base):
         ),
         CheckConstraint("generation >= 1", name="ck_reservation_generation"),
         CheckConstraint("total_qty > 0", name="ck_reservation_total_qty"),
+        # INV-18: a group always balances. A partial allocation is a persisted
+        # shortfall, never a transient attribute (P0004.1.1 §一).
+        CheckConstraint(
+            "allocated_qty >= 0 AND shortfall_qty >= 0 "
+            "AND total_qty = allocated_qty + shortfall_qty",
+            name="ck_reservation_quantities",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -68,6 +75,11 @@ class ReservationGroup(Base):
     source_line: Mapped[str] = mapped_column(String(32))
     generation: Mapped[int] = mapped_column(Integer, default=1)
     total_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    #: Sum of the allocations actually held (persisted, not derived on the fly).
+    allocated_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    #: Demand that could not be allocated. Persisted so the caller never has to
+    #: read a transient attribute off the ORM object.
+    shortfall_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     uom: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(24), default="open", index=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -134,6 +146,9 @@ class StockHold(Base):
     __tablename__ = "stock_hold"
     __table_args__ = (
         CheckConstraint("qty > 0", name="ck_hold_qty"),
+        CheckConstraint(
+            "scope IN ('location','identity','hu','batch')", name="ck_hold_scope"
+        ),
         Index("ix_hold_scope", "scope", "scope_ref"),
     )
 
@@ -178,6 +193,10 @@ class ReservationRebuildRun(Base):
     aborted_reason: Mapped[str | None] = mapped_column(String(200))
     authorized_by: Mapped[str | None] = mapped_column(String(64))
     approve_count: Mapped[int | None] = mapped_column(Integer)
+    #: Digest of the mismatch snapshot a human reviewed.
+    snapshot_digest: Mapped[str | None] = mapped_column(String(64), index=True)
+    #: The dry-run this apply was authorised against (§二 approval binding).
+    approved_run_id: Mapped[str | None] = mapped_column(String(36))
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

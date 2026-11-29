@@ -522,6 +522,23 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # P0004.1.1 §五: once identities exist, this downgrade is DESTRUCTIVE — it
+    # would drop `inventory_identity` and every identity link written after M4.
+    # Refuse instead of silently losing data; an operator must explicitly
+    # confirm by emptying the identity tables first (restore from backup or an
+    # approved data migration).
+    bind = op.get_bind()
+    identity_rows = bind.execute(
+        sa.text("SELECT count(*) FROM inventory_identity")
+    ).scalar()
+    if identity_rows:
+        raise RuntimeError(
+            "refusing to downgrade 0005: "
+            f"{identity_rows} inventory_identity rows exist. This downgrade is "
+            "destructive (drops identity data written after M4). Restore from a "
+            "backup or migrate the data away first; do not force it."
+        )
+
     op.execute("DROP TRIGGER IF EXISTS stock_balance_serial_guard ON stock_balance")
     op.execute("DROP FUNCTION IF EXISTS identity_serial_qty_guard()")
     op.drop_constraint("uq_stock_balance_identity", "stock_balance", type_="unique")

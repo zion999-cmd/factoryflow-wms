@@ -24,7 +24,13 @@ if config.config_file_name is not None:
     # a migration never silences FactoryFlow's structured logging.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# Prefer an explicit URL (programmatic override, e.g. migration drill tools and
+# tests); otherwise fall back to the environment-driven setting. This keeps
+# credentials out of the repo while still allowing a caller to target a scratch
+# database without mutating global settings.
+_url = config.get_main_option("sqlalchemy.url")
+if not _url:
+    config.set_main_option("sqlalchemy.url", settings.database_url)
 
 target_metadata = Base.metadata
 

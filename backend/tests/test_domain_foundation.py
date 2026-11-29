@@ -405,21 +405,40 @@ def test_s9_rebuild_dry_run_then_authorised_apply(db, structure):
     db.commit()
     assert dry.mismatch_count == 1
     assert dry.keys_changed == 0
+    assert dry.snapshot_digest, "dry run must return a snapshot digest"
     assert _reserved(db, structure) == Decimal("99"), "dry run must not write"
 
-    # Apply without approval count is refused.
-    blocked = reservation_service.rebuild_reserved(
+    # Apply without the reviewed run/digest is a caller error, not an abort.
+    with pytest.raises(ValidationError, match="approved_run_id"):
+        reservation_service.rebuild_reserved(
+            db, mode="apply", warehouse_id=structure.warehouse.id,
+            authorized_by="admin", reason="p0004.1 test",
+        )
+    db.rollback()
+    assert _reserved(db, structure) == Decimal("99")
+
+    # Omitting warehouse_id must not let a caller skip the advisory lock.
+    with pytest.raises(ValidationError, match="warehouse_id"):
+        reservation_service.rebuild_reserved(db, mode="dry_run", warehouse_id=None)
+    db.rollback()
+
+    # Apply with a stale digest (data changed after review) is refused.
+    stale = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
         authorized_by="admin", reason="p0004.1 test",
+        approved_mismatch_count=dry.mismatch_count,
+        approved_run_id=dry.run_id, approved_digest="0" * 64,
     )
     db.commit()
-    assert blocked.outcome == "aborted"
-    assert "approved_mismatch_count" in (blocked.aborted_reason or "")
+    assert stale.outcome == "aborted"
+    assert "stale" in (stale.aborted_reason or "")
+    assert _reserved(db, structure) == Decimal("99"), "stale apply must not write"
 
     applied = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
         authorized_by="admin", reason="p0004.1 test",
         approved_mismatch_count=dry.mismatch_count,
+        approved_run_id=dry.run_id, approved_digest=dry.snapshot_digest,
     )
     db.commit()
     assert applied.outcome == "ok"
@@ -446,9 +465,14 @@ def test_s9_rebuild_aborts_when_expected_exceeds_on_hand(db, structure):
     balance.on_hand = Decimal("5")
     db.commit()
 
+    dry = reservation_service.rebuild_reserved(
+        db, mode="dry_run", warehouse_id=structure.warehouse.id
+    )
+    db.commit()
     report = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=structure.warehouse.id,
-        authorized_by="admin", reason="drill", approved_mismatch_count=1,
+        authorized_by="admin", reason="drill", approved_mismatch_count=dry.mismatch_count,
+        approved_run_id=dry.run_id, approved_digest=dry.snapshot_digest,
     )
     db.commit()
     assert report.outcome == "aborted"

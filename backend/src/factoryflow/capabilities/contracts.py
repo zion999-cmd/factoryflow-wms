@@ -201,6 +201,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             ),
             input_schema={
                 "type": "object",
+                "required": ["warehouse_id"],
                 "additionalProperties": False,
                 "properties": {"warehouse_id": _LOCATION_ID, "threshold": {"type": "integer"}},
             },
@@ -213,6 +214,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "keys_checked": {"type": "integer"},
                     "mismatch_count": {"type": "integer"},
                     "outcome": {"type": "string"},
+                    "snapshot_digest": {"type": "string"},
                 },
             },
             preconditions=("reservation records are consistent",),
@@ -238,14 +240,24 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             ),
             input_schema={
                 "type": "object",
-                "required": ["authorized_by", "reason", "approved_mismatch_count"],
+                "required": [
+                    "approved_run_id",
+                    "approved_digest",
+                    "approved_mismatch_count",
+                    "reason",
+                ],
                 "additionalProperties": False,
                 "properties": {
                     "warehouse_id": _LOCATION_ID,
                     "threshold": {"type": "integer"},
-                    "authorized_by": {"type": "string"},
                     "reason": {"type": "string"},
-                    "approved_mismatch_count": {"type": "integer"},
+                    # Bound to the reviewed dry run (P0004.1.1 §二).
+                    "approved_run_id": {"type": "string", "minLength": 8},
+                    "approved_digest": {"type": "string", "minLength": 32},
+                    "approved_mismatch_count": {"type": "integer", "minimum": 0},
+                    # Filled server-side from the verified approval grant; a
+                    # caller-supplied value is ignored (never trusted).
+                    "authorized_by": {"type": "string"},
                 },
             },
             output_schema={
@@ -327,10 +339,11 @@ def make_handlers(session: Session) -> dict[str, callable]:
     def rebuild_dry(payload: dict) -> dict:
         from factoryflow.services import reservation_service
 
+        warehouse_id = payload.get("warehouse_id")
+        if warehouse_id is None:
+            raise ValueError("warehouse_id is required for a rebuild dry run")
         report = reservation_service.rebuild_reserved(
-            session,
-            mode="dry_run",
-            warehouse_id=payload.get("warehouse_id"),
+            session, mode="dry_run", warehouse_id=warehouse_id,
             threshold=payload.get("threshold", 0),
         )
         reservation_service.record_run(
@@ -347,17 +360,23 @@ def make_handlers(session: Session) -> dict[str, callable]:
             mode="apply",
             warehouse_id=payload.get("warehouse_id"),
             threshold=payload.get("threshold", 0),
-            authorized_by=payload["authorized_by"],
+            # ``authorized_by`` is injected by CapabilityClient from the verified
+            # grant; the payload value (if any) was never trusted.
+            authorized_by=payload.get("authorized_by") or "unverified",
             reason=payload["reason"],
             approved_mismatch_count=payload["approved_mismatch_count"],
+            approved_run_id=payload["approved_run_id"],
+            approved_digest=payload["approved_digest"],
         )
-        reservation_service.record_run(
-            session,
-            report,
-            warehouse_id=payload.get("warehouse_id"),
-            authorized_by=payload["authorized_by"],
-            approved_mismatch_count=payload["approved_mismatch_count"],
-        )
+        if report.outcome != "aborted":
+            reservation_service.record_run(
+                session,
+                report,
+                warehouse_id=payload.get("warehouse_id"),
+                authorized_by=payload.get("authorized_by"),
+                approved_mismatch_count=payload["approved_mismatch_count"],
+                approved_run_id=payload["approved_run_id"],
+            )
         session.flush()
         return report.as_dict()
 

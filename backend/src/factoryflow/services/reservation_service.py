@@ -135,9 +135,13 @@ def create_reservation(
         or 0
     ) + 1
 
+    # Created fully "unallocated" so the INV-18 check constraint holds at every
+    # step; allocations then move quantity from shortfall to allocated.
     group = ReservationGroup(
         source_type=source_type, source_id=source_id, source_line=source_line,
-        generation=generation, total_qty=wanted, uom=uom, state="open",
+        generation=generation, total_qty=wanted,
+        allocated_qty=Decimal(0), shortfall_qty=wanted,
+        uom=uom, state="open",
     )
     session.add(group)
     session.flush()
@@ -186,9 +190,11 @@ def create_reservation(
         )
         left -= take
 
-    if left > 0:
-        # Keep the group but record the shortfall; the caller decides.
-        group.state = "open"
+    # INV-18: persist both halves of the demand so a partial allocation is a
+    # stored fact, never a transient attribute on the ORM object.
+    allocated = wanted - left
+    group.allocated_qty = allocated
+    group.shortfall_qty = left
     session.add(
         ReservationCommand(
             command_ref=command_ref, payload_hash=hash_, action="create",
@@ -196,7 +202,22 @@ def create_reservation(
         )
     )
     session.flush()
-    group.shortfall = left  # type: ignore[attr-defined]
+
+    # The persisted quantities must agree with the allocation rows.
+    allocation_sum = session.execute(
+        select(func.coalesce(func.sum(ReservationAllocation.qty), 0)).where(
+            ReservationAllocation.group_id == group.id
+        )
+    ).scalar()
+    if Decimal(allocation_sum) != allocated:
+        raise DataIntegrityError(
+            "reservation group quantities disagree with its allocations",
+            details={
+                "group_id": group.id,
+                "allocated_qty": str(group.allocated_qty),
+                "allocation_sum": str(allocation_sum),
+            },
+        )
     return group
 
 
@@ -405,6 +426,8 @@ class RebuildReport:
     outcome: str
     aborted_reason: str | None
     mismatches: list[dict]
+    #: Digest of the mismatch snapshot; an apply must present this exact value.
+    snapshot_digest: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -412,8 +435,23 @@ class RebuildReport:
             "keys_checked": self.keys_checked, "keys_changed": self.keys_changed,
             "mismatch_count": self.mismatch_count, "threshold": self.threshold,
             "outcome": self.outcome, "aborted_reason": self.aborted_reason,
+            "snapshot_digest": self.snapshot_digest,
             "mismatches": self.mismatches,
         }
+
+
+def _snapshot_digest(mismatches: list[dict]) -> str:
+    """Stable digest of a mismatch snapshot (order-independent)."""
+    canonical = sorted(
+        (
+            m.get("location_id"),
+            m.get("identity_id"),
+            m.get("current"),
+            m.get("expected"),
+        )
+        for m in mismatches
+    )
+    return hashlib.sha256(json.dumps(canonical, default=str).encode()).hexdigest()
 
 
 def _expected_reserved(
@@ -452,21 +490,36 @@ def rebuild_reserved(
     authorized_by: str | None = None,
     reason: str | None = None,
     approved_mismatch_count: int | None = None,
+    approved_run_id: str | None = None,
+    approved_digest: str | None = None,
 ) -> RebuildReport:
-    """Recompute `reserved` per balance key (F06).
+    """Recompute `reserved` per balance key (F06 / §二).
+
+    ``warehouse_id`` is mandatory (the advisory lock is part of the contract).
+    ``apply`` is only accepted when the caller presents the ``run_id`` and
+    ``snapshot_digest`` of the dry run a human reviewed; the digest is recomputed
+    and compared, so a stale approval is refused rather than applied.
 
     dry_run (default) never touches balances. `apply` requires authorization and
     an approval that matches the observed mismatch count.
     """
     if mode not in ("dry_run", "apply"):
         raise ValidationError(f"unknown mode {mode!r}")
+    # §二: the lock protocol must not be bypassable by omitting warehouse_id.
+    if warehouse_id is None:
+        raise ValidationError(
+            "rebuild requires an explicit warehouse_id; the advisory lock cannot be skipped"
+        )
     if mode == "apply":
         if not authorized_by or not reason:
             raise ValidationError("apply requires authorized_by and reason")
+        if not approved_run_id or not approved_digest:
+            raise ValidationError(
+                "apply requires approved_run_id and approved_digest from a reviewed dry run"
+            )
 
     run_id = str(uuid.uuid4())
-    if warehouse_id is not None:
-        acquire_rebuild_lock(session, warehouse_id)
+    acquire_rebuild_lock(session, warehouse_id)
 
     expected = _expected_reserved(session, warehouse_id=warehouse_id)
     balance_stmt = select(StockBalance)
@@ -506,25 +559,37 @@ def rebuild_reserved(
                 }
             )
 
+    digest = _snapshot_digest(mismatches)
     blocked_reason = None
     if fatal:
         blocked_reason = "expected > on_hand (data corruption, not a difference)"
-    elif mismatches and mode == "apply":
-        if approved_mismatch_count is None:
+    elif mode == "apply":
+        if approved_digest and approved_digest != digest:
+            # The data changed between the reviewed dry run and this apply.
+            blocked_reason = (
+                "approval is stale: the mismatch snapshot changed since the dry run"
+            )
+        elif approved_mismatch_count is None:
             blocked_reason = "apply requires approved_mismatch_count"
         elif approved_mismatch_count != len(mismatches):
             blocked_reason = (
                 f"approval ({approved_mismatch_count}) does not match observed "
                 f"mismatches ({len(mismatches)})"
             )
-    elif len(mismatches) > threshold and mode == "apply":
-        blocked_reason = f"mismatches ({len(mismatches)}) exceed threshold ({threshold})"
+        elif threshold > 0 and len(mismatches) > threshold:
+            # Threshold is an *automatic* gate. With threshold = 0 (default) an
+            # authorised apply that approved the exact count is allowed; a
+            # positive threshold caps even authorised applies.
+            blocked_reason = (
+                f"mismatches ({len(mismatches)}) exceed configured threshold ({threshold})"
+            )
 
     if blocked_reason:
         report = RebuildReport(
             run_id=run_id, mode=mode, keys_checked=keys_checked, keys_changed=0,
             mismatch_count=len(mismatches), threshold=threshold, outcome="aborted",
             aborted_reason=blocked_reason, mismatches=mismatches,
+            snapshot_digest=digest,
         )
         return report  # caller persists evidence after rollback
 
@@ -532,7 +597,7 @@ def rebuild_reserved(
         return RebuildReport(
             run_id=run_id, mode=mode, keys_checked=keys_checked, keys_changed=0,
             mismatch_count=len(mismatches), threshold=threshold, outcome="ok",
-            aborted_reason=None, mismatches=mismatches,
+            aborted_reason=None, mismatches=mismatches, snapshot_digest=digest,
         )
 
     # apply: per-key absolute assignment, deterministic order, no global zeroing
@@ -552,13 +617,14 @@ def rebuild_reserved(
     return RebuildReport(
         run_id=run_id, mode=mode, keys_checked=keys_checked, keys_changed=changed,
         mismatch_count=len(mismatches), threshold=threshold, outcome="ok",
-        aborted_reason=None, mismatches=mismatches,
+        aborted_reason=None, mismatches=mismatches, snapshot_digest=digest,
     )
 
 
 def record_run(session: Session, report: RebuildReport, *, warehouse_id: int | None = None,
                authorized_by: str | None = None,
-               approved_mismatch_count: int | None = None) -> ReservationRebuildRun:
+               approved_mismatch_count: int | None = None,
+               approved_run_id: str | None = None) -> ReservationRebuildRun:
     """Persist run evidence. Must be callable in a **separate** transaction."""
     run = ReservationRebuildRun(
         run_id=report.run_id, mode=report.mode, warehouse_id=warehouse_id,
@@ -566,6 +632,7 @@ def record_run(session: Session, report: RebuildReport, *, warehouse_id: int | N
         mismatch_count=report.mismatch_count, threshold=report.threshold,
         outcome=report.outcome, aborted_reason=report.aborted_reason,
         authorized_by=authorized_by, approve_count=approved_mismatch_count,
+        snapshot_digest=report.snapshot_digest, approved_run_id=approved_run_id,
         finished_at=_now(),
     )
     session.add(run)

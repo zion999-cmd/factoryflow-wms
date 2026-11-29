@@ -26,6 +26,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Callable
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError, ValidationError as JsonSchemaError
+
 #: `CAP-<DOMAIN>-<NNN>` — the same identifier space used by the coverage matrix.
 CAPABILITY_ID = re.compile(r"^CAP-[A-Z]{2,5}-[0-9]{3}$")
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -161,37 +164,30 @@ class CapabilityRegistry:
 
 # ------------------------------------------------------------------ helpers
 def validate_input(contract: CapabilityContract, payload: dict[str, Any]) -> None:
-    """Minimal JSON-Schema object validation (required/type/enum/additional)."""
-    schema = contract.input_schema
-    if not isinstance(payload, dict):
-        raise ContractError("payload must be an object")
+    """Validate input with the mature `jsonschema` Draft 2020-12 validator.
 
-    required = schema.get("required", [])
-    for key in required:
-        if key not in payload:
-            raise ContractError(f"missing required field {key!r}")
+    P0004.1.1 §四 requires reusing an established validator instead of
+    maintaining a second rule interpreter.
+    """
+    _validate_against(contract.input_schema, payload, f"{contract.capability_id} input")
 
-    properties = schema.get("properties", {})
-    if schema.get("additionalProperties") is False:
-        extra = set(payload) - set(properties)
-        if extra:
-            raise ContractError(f"unexpected fields: {sorted(extra)}")
 
-    type_map = {
-        "string": str, "integer": int, "number": (int, float),
-        "boolean": bool, "object": dict, "array": list,
-    }
-    for key, value in payload.items():
-        spec = properties.get(key)
-        if not spec:
-            continue
-        expected = spec.get("type")
-        if expected in type_map and not isinstance(value, type_map[expected]):
-            raise ContractError(
-                f"field {key!r} must be {expected}, got {type(value).__name__}"
-            )
-        if "enum" in spec and value not in spec["enum"]:
-            raise ContractError(f"field {key!r} must be one of {spec['enum']}")
+def validate_output(contract: CapabilityContract, result: dict[str, Any]) -> None:
+    """Validate the handler result against the declared output schema."""
+    _validate_against(contract.output_schema, result, f"{contract.capability_id} output")
+
+
+def _validate_against(schema: dict[str, Any], payload: Any, label: str) -> None:
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as exc:  # pragma: no cover - developer error
+        raise ContractError(f"{label}: schema itself is invalid: {exc.message}") from exc
+    validator = Draft202012Validator(schema)
+    errors = sorted(validator.iter_errors(payload), key=lambda e: list(e.absolute_path))
+    if errors:
+        first = errors[0]
+        where = "/".join(str(p) for p in first.absolute_path) or "<root>"
+        raise ContractError(f"{label}: {where}: {first.message}")
 
 
 def authorise(contract: CapabilityContract, granted: set[str]) -> None:

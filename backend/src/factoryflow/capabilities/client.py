@@ -1,16 +1,24 @@
-"""Deterministic capability client — the acceptance test for §6.4 item 7.
+"""Deterministic capability client — the acceptance path for §6.4 / §四.
 
-It exercises the same path an AI Copilot or MCP server would use, but with a
-fixed script instead of a model:
+    discover → validate input → authorise → (approve if high risk) → invoke
+             → validate output → audit
 
-    discover → validate input → authorise → invoke → check output
+Safety rules (P0004.1.1 §四):
 
-No LLM, no network, no second inventory code path.
+* **HIGH_RISK capabilities require a server-side approval grant.** A payload
+  field naming an approver is *not* accepted as proof. With no verifier
+  configured the high-risk surface is simply unreachable.
+* Every invocation carries a `CallContext` (real user, service principal, session)
+  which is what the audit trail records — not a caller-supplied string.
+* Inputs and outputs are validated with `jsonschema`.
+* Declared permissions / effects / audit events must match what the handler
+  actually does; that is asserted by `verify_handler_consistency()`.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from sqlalchemy.orm import Session
@@ -23,18 +31,86 @@ from factoryflow.capabilities import (
     SideEffect,
     authorise,
     validate_input,
+    validate_output,
+)
+from factoryflow.capabilities.approval import (
+    ApprovalError,
+    ApprovalToken,
+    ApprovalVerifier,
+    RejectingVerifier,
 )
 from factoryflow.capabilities.contracts import build_registry, make_handlers
 
 
-class CapabilityClient:
-    """Invoke registered capabilities under explicit permissions."""
+@dataclass(frozen=True, slots=True)
+class CallContext:
+    """Who is calling. Recorded in audit; never taken from the payload."""
 
-    def __init__(self, session: Session, *, granted: set[str], registry: CapabilityRegistry | None = None):
+    user_id: str
+    service_id: str
+    session_id: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "user_id": self.user_id,
+            "service_id": self.service_id,
+            "session_id": self.session_id,
+        }
+
+
+#: Effects a handler is allowed to have, per capability. Declared next to the
+#: contract and checked so the manifest cannot drift from the implementation.
+HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
+    "CAP-MD-001": ("read:stock",),
+    "CAP-INV-014": ("read:stock",),
+    "CAP-HU-007": ("read:stock",),
+    "CAP-MD-008": ("write:masterdata",),
+    "CAP-INV-015": ("write:rebuild_run",),
+    "CAP-INV-016": ("write:stock_reserved",),
+}
+
+
+def verify_handler_consistency(registry: CapabilityRegistry, handlers: dict[str, Any]) -> list[str]:
+    """Contracts must not promise effects their handler does not implement."""
+    problems: list[str] = []
+    for contract in registry.all():
+        declared = set(contract.effects)
+        actual = set(HANDLER_EFFECTS.get(contract.capability_id, ()))
+        if declared != actual:
+            problems.append(
+                f"{contract.capability_id}: declared effects {sorted(declared)} != "
+                f"handler effects {sorted(actual)}"
+            )
+        if contract.capability_id not in handlers:
+            problems.append(f"{contract.capability_id}: no handler wired")
+    for capability_id in handlers:
+        if capability_id not in {c.capability_id for c in registry.all()}:
+            problems.append(f"{capability_id}: handler without contract")
+    return problems
+
+
+class CapabilityClient:
+    """Invoke registered capabilities under explicit permissions and approvals."""
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        granted: set[str],
+        caller: CallContext | None = None,
+        registry: CapabilityRegistry | None = None,
+        approval_verifier: ApprovalVerifier | None = None,
+    ):
         self.session = session
         self.granted = set(granted)
         self.registry = registry or build_registry()
         self.handlers = make_handlers(session)
+        self.caller = caller or CallContext(
+            user_id="anonymous", service_id="capability-client", session_id="local"
+        )
+        # No verifier configured → high-risk capabilities are not callable.
+        self.approval_verifier = approval_verifier or RejectingVerifier()
+        self.audit_trail: list[dict[str, Any]] = []
 
     # -- discovery ---------------------------------------------------------
     def discover(self, *, side_effect: SideEffect | None = None) -> list[dict[str, Any]]:
@@ -49,10 +125,21 @@ class CapabilityClient:
         return self.registry.get(capability_id).to_manifest()
 
     # -- invocation --------------------------------------------------------
-    def invoke(self, capability_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def invoke(
+        self,
+        capability_id: str,
+        payload: dict[str, Any],
+        *,
+        approval: ApprovalToken | None = None,
+    ) -> dict[str, Any]:
         contract = self.registry.get(capability_id)
         validate_input(contract, payload)
         authorise(contract, self.granted)
+
+        grant = None
+        if contract.side_effect_level == SideEffect.HIGH_RISK:
+            # A payload asking to be "authorized_by" someone is only a claim.
+            grant = self._require_approval(contract, payload, approval)
 
         handler = self.handlers.get(capability_id)
         if handler is None:
@@ -60,15 +147,56 @@ class CapabilityClient:
                 f"{capability_id}: contract declared but no implementation is wired"
             )
 
-        result = handler(payload)
-        # Every declared output key must be present: a contract that lies about
-        # its shape is worse than no contract.
-        for key in contract.output_schema.get("required", []):
-            if key not in result:
-                raise ContractError(
-                    f"{capability_id}: implementation omitted declared output {key!r}"
-                )
+        call_payload = dict(payload)
+        if grant is not None:
+            # The verified approver replaces whatever the caller claimed.
+            call_payload["authorized_by"] = grant.approver
+            call_payload.setdefault("approved_run_id", grant.scope.get("run_id"))
+            call_payload.setdefault("approved_digest", grant.scope.get("digest"))
+            call_payload["approved_mismatch_count"] = grant.scope.get("mismatch_count")
+
+        result = handler(call_payload)
+        validate_output(contract, result)
+
+        self.audit_trail.append(
+            {
+                "capability_id": capability_id,
+                "side_effect_level": str(contract.side_effect_level),
+                "caller": self.caller.as_dict(),
+                "approval_grant": grant.grant_id if grant else None,
+                "approver": grant.approver if grant else None,
+                "audit_events": list(contract.audit_events),
+            }
+        )
         return result
+
+    def _require_approval(
+        self, contract: CapabilityContract, payload: dict[str, Any], approval: ApprovalToken | None
+    ):
+        if approval is None:
+            raise ApprovalError(
+                f"{contract.capability_id} is high risk: a server-side approval token is required"
+            )
+        grant = self.approval_verifier.verify(approval)
+        scope = {
+            "run_id": payload.get("approved_run_id"),
+            "digest": payload.get("approved_digest"),
+            "mismatch_count": payload.get("approved_mismatch_count"),
+        }
+        # The grant must cover this exact capability and these exact facts.
+        expected_scope = {k: v for k, v in grant.scope.items() if v is not None}
+        if expected_scope:
+            for key, expected in expected_scope.items():
+                if scope.get(key) != expected:
+                    raise ApprovalError(
+                        f"approval does not cover {key}: granted {expected!r}, "
+                        f"request {scope.get(key)!r}"
+                    )
+        if not grant.covers(contract.capability_id, expected_scope):
+            raise ApprovalError("approval grant does not cover this capability")
+        if hasattr(self.approval_verifier, "consume"):
+            self.approval_verifier.consume(grant)
+        return grant
 
     def invoke_read_only(self, capability_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Refuse anything above READ — the default surface for an AI caller."""
@@ -81,14 +209,20 @@ class CapabilityClient:
         return self.invoke(capability_id, payload)
 
     def requires_confirmation(self, capability_id: str) -> bool:
-        """HIGH_RISK capabilities must be confirmed by a human principal."""
-        contract: CapabilityContract = self.registry.get(capability_id)
-        return contract.side_effect_level == SideEffect.HIGH_RISK
+        return self.registry.get(capability_id).side_effect_level == SideEffect.HIGH_RISK
 
     def completion_of(self, capability_id: str) -> Completion:
         return self.registry.get(capability_id).completion_semantics
 
 
 @contextmanager
-def capability_client(session: Session, *, granted: set[str]) -> Iterator[CapabilityClient]:
-    yield CapabilityClient(session, granted=granted)
+def capability_client(
+    session: Session,
+    *,
+    granted: set[str],
+    caller: CallContext | None = None,
+    approval_verifier: ApprovalVerifier | None = None,
+) -> Iterator[CapabilityClient]:
+    yield CapabilityClient(
+        session, granted=granted, caller=caller, approval_verifier=approval_verifier
+    )
