@@ -15,11 +15,15 @@ Invariants (enforced by CHECK constraints here, by the service layer at runtime)
         (quantities are never summed across UOMs)
     I5  reserved + held <= on_hand                          (per balance key)
 
-Backfill policy (deliberately conservative):
+Backfill policy (R01.2 patch F01 — verify, never clamp):
   * Holds that are **pinned** to a balance key (``location_id`` and
     ``identity_id`` both set) were the only ones ever counted in
-    ``stock_balance.held`` before this migration, so they are allocated exactly,
-    capped by the ``held`` they already contributed.
+    ``stock_balance.held`` before this migration. They are allocated with their
+    **full** ``qty`` — no ``LEAST`` truncation. Before writing anything the
+    migration verifies I4 (UOM), I2 (Σ per key == ``held``) and that each pinned
+    hold has a balance row; any disagreement **aborts** with a diff report. An
+    operator must reconcile the data and re-run; the migration never silently
+    repairs frozen quantities.
   * **Range** holds (location/hu/batch) were never materialised; they kept
     ``allocated_qty`` at 0 and rely on the *scope gate* (which blocks allocation
     in their scope regardless of quantity). Backfilling them greedily here would
@@ -83,16 +87,111 @@ def upgrade() -> None:
         "allocated_qty >= 0 AND allocated_qty <= qty",
     )
 
-    # Pinned holds: allocate exactly the quantity they already froze, capped by
-    # the cached `held` on that balance key (it cannot exceed it by construction).
+    # ------------------------------------------------------------------
+    # Pinned holds: allocate their FULL qty, never a truncated amount.
+    #
+    # The cached `stock_balance.held` is the only pre-existing evidence of how
+    # much was really frozen, so the migration *verifies* against it instead of
+    # guessing:
+    #
+    #   1. UOM must agree (hold / balance / identity)           — I4
+    #   2. per balance key: Σ(open pinned hold qty) == held     — I2
+    #   3. every pinned hold must have a balance row
+    #
+    # Any disagreement aborts the migration with a diff report. Auto-clamping
+    # (the previous LEAST(h.qty, b.held)) would silently change frozen
+    # quantities, which is exactly what must not happen on an upgrade.
+    # ------------------------------------------------------------------
+
+    # (1) UOM consistency before anything is written.
+    op.execute(
+        """
+        DO $$
+        DECLARE bad text;
+        BEGIN
+            SELECT string_agg(format('hold %s: hold_uom=%s balance_uom=%s', h.id, h.uom, b.uom), '; ')
+              INTO bad
+              FROM stock_hold h
+              JOIN stock_balance b
+                ON b.location_id = h.location_id
+               AND b.identity_id = h.identity_id
+             WHERE h.state = 'open'
+               AND h.location_id IS NOT NULL
+               AND h.identity_id IS NOT NULL
+               AND h.uom <> b.uom;
+            IF bad IS NOT NULL THEN
+                RAISE EXCEPTION 'hold backfill aborted (UOM mismatch, I4): %', bad;
+            END IF;
+        END $$;
+        """
+    )
+
+    # (3) Pinned holds with no balance row can never be reconciled.
+    op.execute(
+        """
+        DO $$
+        DECLARE bad text;
+        BEGIN
+            SELECT string_agg(format('hold %s (loc %s, identity %s)', h.id, h.location_id, h.identity_id), '; ')
+              INTO bad
+              FROM stock_hold h
+              LEFT JOIN stock_balance b
+                ON b.location_id = h.location_id
+               AND b.identity_id = h.identity_id
+             WHERE h.state = 'open'
+               AND h.location_id IS NOT NULL
+               AND h.identity_id IS NOT NULL
+               AND b.id IS NULL;
+            IF bad IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'hold backfill aborted: pinned hold(s) without a balance row: %', bad;
+            END IF;
+        END $$;
+        """
+    )
+
+    # (2) Per balance key: the sum of the open pinned holds must equal `held`.
+    #     A mismatch means the cached column and the hold rows already disagree;
+    #     the migration stops and reports the difference rather than repairing it.
+    op.execute(
+        """
+        DO $$
+        DECLARE diff text;
+        BEGIN
+            SELECT string_agg(
+                       format('key (location=%s, identity=%s): holds=%s cached_held=%s',
+                              loc, ident, hold_sum, held),
+                       '; ')
+              INTO diff
+              FROM (
+                SELECT h.location_id AS loc,
+                       h.identity_id AS ident,
+                       sum(h.qty)    AS hold_sum,
+                       max(b.held)   AS held
+                  FROM stock_hold h
+                  JOIN stock_balance b
+                    ON b.location_id = h.location_id
+                   AND b.identity_id = h.identity_id
+                 WHERE h.state = 'open'
+                   AND h.location_id IS NOT NULL
+                   AND h.identity_id IS NOT NULL
+                 GROUP BY h.location_id, h.identity_id
+                HAVING sum(h.qty) <> max(b.held)
+              ) d;
+            IF diff IS NOT NULL THEN
+                RAISE EXCEPTION
+                    'hold backfill aborted (I2): pinned holds disagree with stock_balance.held: %',
+                    diff;
+            END IF;
+        END $$;
+        """
+    )
+
+    # Only now write the allocations — with the full qty, no truncation.
     op.execute(
         """
         INSERT INTO stock_hold_allocation (hold_id, location_id, identity_id, qty, uom)
-        SELECT h.id,
-               h.location_id,
-               h.identity_id,
-               LEAST(h.qty, b.held),
-               h.uom
+        SELECT h.id, h.location_id, h.identity_id, h.qty, h.uom
           FROM stock_hold h
           JOIN stock_balance b
             ON b.location_id = h.location_id
@@ -100,8 +199,7 @@ def upgrade() -> None:
          WHERE h.state = 'open'
            AND h.location_id IS NOT NULL
            AND h.identity_id IS NOT NULL
-           AND b.held > 0
-           AND LEAST(h.qty, b.held) > 0
+           AND h.qty > 0
         """
     )
 
@@ -116,20 +214,52 @@ def upgrade() -> None:
         """
     )
 
-    # Post-condition: no hold may claim more than it allocated.
+    # Post-condition I1: allocated_qty must equal the allocation rows.
     op.execute(
         """
         DO $$
-        DECLARE bad int;
+        DECLARE diff text;
         BEGIN
-            SELECT count(*) INTO bad
+            SELECT string_agg(
+                       format('hold %s: allocated_qty=%s allocations=%s',
+                              h.id, h.allocated_qty, COALESCE(a.s, 0)), '; ')
+              INTO diff
               FROM stock_hold h
-              JOIN (SELECT hold_id, sum(qty) AS s
-                      FROM stock_hold_allocation GROUP BY hold_id) a
+              LEFT JOIN (SELECT hold_id, sum(qty) AS s
+                           FROM stock_hold_allocation GROUP BY hold_id) a
                 ON a.hold_id = h.id
-             WHERE a.s <> h.allocated_qty;
-            IF bad > 0 THEN
-                RAISE EXCEPTION 'hold allocation backfill inconsistent for % hold(s)', bad;
+             WHERE h.allocated_qty <> COALESCE(a.s, 0);
+            IF diff IS NOT NULL THEN
+                RAISE EXCEPTION 'hold backfill inconsistent (I1): %', diff;
+            END IF;
+        END $$;
+        """
+    )
+
+    # Post-condition I2: per balance key, allocations must equal the cached held.
+    op.execute(
+        """
+        DO $$
+        DECLARE diff text;
+        BEGIN
+            SELECT string_agg(
+                       format('key (location=%s, identity=%s): allocations=%s held=%s',
+                              loc, ident, alloc_sum, held), '; ')
+              INTO diff
+              FROM (
+                SELECT a.location_id AS loc,
+                       a.identity_id AS ident,
+                       sum(a.qty)    AS alloc_sum,
+                       max(b.held)   AS held
+                  FROM stock_hold_allocation a
+                  JOIN stock_balance b
+                    ON b.location_id = a.location_id
+                   AND b.identity_id = a.identity_id
+                 GROUP BY a.location_id, a.identity_id
+                HAVING sum(a.qty) <> max(b.held)
+              ) d;
+            IF diff IS NOT NULL THEN
+                RAISE EXCEPTION 'hold backfill inconsistent (I2): %', diff;
             END IF;
         END $$;
         """

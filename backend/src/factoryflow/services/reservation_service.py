@@ -692,34 +692,64 @@ def create_hold(
 
 
 def release_hold(session: Session, *, hold_id: int) -> StockHold:
-    """Release a hold exactly, under the same warehouse lock protocol (§3)."""
+    """Release a hold exactly.
+
+    Lock order (F02) — **always** warehouse advisory lock → row lock → mutate:
+
+        1. read the hold *without* a row lock, only to learn its scope;
+        2. take the scope (exclusive) advisory lock for every involved
+           warehouse, in sorted order;
+        3. re-read the hold `FOR UPDATE` and re-validate scope + state;
+        4. release the allocation rows and the cached `held`.
+
+    Taking the hold row lock first (the previous behaviour) inverted the order
+    against `create_hold` / `hu_service.move` / `rebuild_reserved` and could
+    deadlock: one session holds the row and waits for the advisory lock, another
+    holds the advisory lock and waits for that row.
+    """
+    # --- 1. lock-free probe, used only to resolve the warehouses -------------
+    probe = session.execute(
+        select(StockHold).where(StockHold.id == hold_id)
+    ).scalar_one_or_none()
+    if probe is None:
+        raise ValidationError(f"unknown hold {hold_id}")
+
+    probe_scope = (
+        probe.scope, probe.scope_ref, probe.location_id, probe.identity_id
+    )
+
+    # --- 2. advisory locks first, sorted warehouse ids ----------------------
+    warehouse_ids = _hold_scope_warehouses(
+        session, scope=probe.scope, scope_ref=probe.scope_ref,
+        location_id=probe.location_id, identity_id=probe.identity_id,
+    )
+    for warehouse_id in sorted(warehouse_ids):
+        locks.acquire_scope_lock(session, warehouse_id)
+
+    # --- 3. row lock, then re-validate what we locked against ---------------
     hold = session.execute(
         select(StockHold).where(StockHold.id == hold_id).with_for_update()
     ).scalar_one_or_none()
     if hold is None:
         raise ValidationError(f"unknown hold {hold_id}")
+    if (hold.scope, hold.scope_ref, hold.location_id, hold.identity_id) != probe_scope:
+        raise ConflictError(
+            "hold scope changed while acquiring the warehouse lock",
+            details={"hold_id": hold_id},
+        )
     if hold.state != "open":
         return hold
 
-    # The warehouses are derived from the hold's own scope (not from the
-    # allocation rows we are about to read), so the lock precedes every read of
-    # occupancy data. Allocations are re-read *under* the lock.
-    warehouse_ids = _hold_scope_warehouses(
-        session, scope=hold.scope, scope_ref=hold.scope_ref,
-        location_id=hold.location_id, identity_id=hold.identity_id,
-    )
-    for warehouse_id in sorted(warehouse_ids):
-        locks.acquire_scope_lock(session, warehouse_id)
-
+    # --- 4. release exactly ------------------------------------------------
     allocations = list(
         session.execute(
             select(StockHoldAllocation)
             .where(StockHoldAllocation.hold_id == hold.id)
+            .order_by(StockHoldAllocation.location_id, StockHoldAllocation.identity_id)
             .with_for_update()
         ).scalars()
     )
 
-    released = Decimal(0)
     for allocation in allocations:
         balance = session.execute(
             select(StockBalance)
@@ -746,7 +776,6 @@ def release_hold(session: Session, *, hold_id: int) -> StockHold:
                 },
             )
         balance.held = cached - allocation.qty
-        released += allocation.qty
         session.delete(allocation)
 
     hold.allocated_qty = Decimal(0)

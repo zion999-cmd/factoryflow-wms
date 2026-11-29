@@ -341,6 +341,68 @@ def invariant_violations(
                 }
             )
 
+    # I1: Σ allocations must equal the hold's own allocated_qty.
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    hold_stmt = select(_Hold)
+    if warehouse_id is not None:
+        hold_stmt = hold_stmt.join(
+            StockHoldAllocation, StockHoldAllocation.hold_id == _Hold.id
+        ).join(Location, Location.id == StockHoldAllocation.location_id).where(
+            Location.warehouse_id == warehouse_id
+        ).distinct()
+    for hold in session.execute(hold_stmt).scalars():
+        alloc_sum = _as_decimal(
+            session.execute(
+                select(func.coalesce(func.sum(StockHoldAllocation.qty), 0)).where(
+                    StockHoldAllocation.hold_id == hold.id
+                )
+            ).scalar()
+        )
+        if alloc_sum != _as_decimal(hold.allocated_qty):
+            problems.append(
+                {
+                    "invariant": "I1-hold-vs-allocations",
+                    "hold_id": hold.id,
+                    "allocated_qty": str(hold.allocated_qty),
+                    "allocations": str(alloc_sum),
+                }
+            )
+        if hold.state == "open" and alloc_sum > _as_decimal(hold.qty):
+            problems.append(
+                {
+                    "invariant": "I1-hold-over-allocated",
+                    "hold_id": hold.id,
+                    "qty": str(hold.qty),
+                    "allocations": str(alloc_sum),
+                }
+            )
+
+    # I4: an allocation's uom must agree with its hold and its identity.
+    i4_stmt = (
+        select(
+            StockHoldAllocation,
+            _Hold.uom,
+            InventoryIdentity.uom,
+        )
+        .join(_Hold, _Hold.id == StockHoldAllocation.hold_id)
+        .join(InventoryIdentity, InventoryIdentity.id == StockHoldAllocation.identity_id)
+        .join(Location, Location.id == StockHoldAllocation.location_id)
+    )
+    if warehouse_id is not None:
+        i4_stmt = i4_stmt.where(Location.warehouse_id == warehouse_id)
+    for alloc, hold_uom, identity_uom in session.execute(i4_stmt).all():
+        if not (alloc.uom == hold_uom == identity_uom):
+            problems.append(
+                {
+                    "invariant": "I4-uom-mismatch",
+                    "allocation_id": alloc.id,
+                    "allocation_uom": alloc.uom,
+                    "hold_uom": hold_uom,
+                    "identity_uom": identity_uom,
+                }
+            )
+
     for balance in _balances():
         key = (balance.location_id, balance.identity_id)
         if _as_decimal(balance.reserved) != reserved_actual.get(key, Decimal(0)):

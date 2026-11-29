@@ -1821,3 +1821,406 @@ def test_concurrent_hold_and_rebuild(engine, structure):
     s.close()
     assert rebuild_result in ("ok",) or "Error" in str(rebuild_result)
     assert violations == []
+
+
+# ============================ R01.2 patch F01: 0007 backfill must abort, not clamp
+def _scratch_db(prefix: str):
+    """Create a throwaway database; yields (name, url, admin_engine)."""
+    import os
+
+    from sqlalchemy import create_engine, text
+
+    base = os.environ.get(
+        "FFWMS_TEST_DATABASE_URL",
+        "postgresql+psycopg://localhost:5433/factoryflow_test",
+    )
+    name = f"factoryflow_test_{prefix}_{uuid4().hex[:8]}"
+    url = base.rsplit("/", 1)[0] + f"/{name}"
+    admin = create_engine(base.rsplit("/", 1)[0] + "/postgres", isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{name}"'))
+    return name, url, admin
+
+
+def _drop_scratch(name: str, admin) -> None:
+    from sqlalchemy import text
+
+    with admin.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    admin.dispose()
+
+
+def _alembic(url: str):
+    from alembic.config import Config
+
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    return cfg
+
+
+def _seed_pinned_hold(engine, *, held: str, hold_qty: str, hold_uom: str = "EA",
+                      balance_uom: str = "EA", two_holds: bool = False):
+    """Seed a pinned hold whose qty may deliberately disagree with `held`."""
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        owner_id = conn.execute(
+            text("INSERT INTO owner (code, name) VALUES ('O','o') RETURNING id")
+        ).scalar()
+        wh = conn.execute(
+            text("INSERT INTO warehouse (code, name) VALUES ('W','w') RETURNING id")
+        ).scalar()
+        loc = conn.execute(
+            text(
+                "INSERT INTO location (warehouse_id, code, name, kind)"
+                " VALUES (:w,'L','l','bulk') RETURNING id"
+            ),
+            {"w": wh},
+        ).scalar()
+        prod = conn.execute(
+            text(
+                "INSERT INTO product (sku, name, uom, batch_tracked, decimals_allowed,"
+                " serial_controlled, active) VALUES ('S','p',:u,false,false,false,true)"
+                " RETURNING id"
+            ),
+            {"u": balance_uom},
+        ).scalar()
+        identity_id = conn.execute(
+            text(
+                "INSERT INTO inventory_identity (owner_id, product_id, uom, quality_status)"
+                " VALUES (:o,:p,:u,'AVAILABLE') RETURNING id"
+            ),
+            {"o": owner_id, "p": prod, "u": balance_uom},
+        ).scalar()
+        conn.execute(
+            text(
+                "INSERT INTO stock_balance (warehouse_id, location_id, product_id, on_hand,"
+                " reserved, held, uom, identity_id) VALUES (:w,:l,:p,100,0,:h,:u,:i)"
+            ),
+            {"w": wh, "l": loc, "p": prod, "h": held, "u": balance_uom, "i": identity_id},
+        )
+        for index in range(2 if two_holds else 1):
+            conn.execute(
+                text(
+                    "INSERT INTO stock_hold (scope, scope_ref, location_id, identity_id,"
+                    " qty, uom, reason_code, responsible, state)"
+                    " VALUES ('identity', :ref, :l, :i, :q, :u, 'qc', 'qa', 'open')"
+                ),
+                {"ref": f"h{index}", "l": loc, "i": identity_id, "q": hold_qty, "u": hold_uom},
+            )
+
+
+def test_backfill_aborts_when_cached_held_is_lower_than_hold_qty(monkeypatch):
+    """Counterexample 1: held=5 but the pinned hold asks for 10 → abort + diff."""
+    import os
+
+    from alembic import command
+    from sqlalchemy import create_engine
+
+    name, url, admin = _scratch_db("hold_short")
+    previous = os.environ.get("FFWMS_DATABASE_URL")
+    try:
+        os.environ["FFWMS_DATABASE_URL"] = url
+        cfg = _alembic(url)
+        command.upgrade(cfg, "0006")
+        engine = create_engine(url)
+        _seed_pinned_hold(engine, held="5", hold_qty="10")
+        engine.dispose()
+
+        with pytest.raises(Exception) as excinfo:
+            command.upgrade(cfg, "0007")
+        message = str(excinfo.value)
+        assert "hold backfill aborted" in message
+        assert "I2" in message or "disagree" in message
+    finally:
+        if previous is None:
+            os.environ.pop("FFWMS_DATABASE_URL", None)
+        else:
+            os.environ["FFWMS_DATABASE_URL"] = previous
+        _drop_scratch(name, admin)
+
+
+def test_backfill_aborts_on_multiple_holds_over_allocating_one_key(monkeypatch):
+    """Counterexample 2: two pinned holds (10+10) but held=10 → abort, no clamp."""
+    import os
+
+    from alembic import command
+    from sqlalchemy import create_engine
+
+    name, url, admin = _scratch_db("hold_multi")
+    previous = os.environ.get("FFWMS_DATABASE_URL")
+    try:
+        os.environ["FFWMS_DATABASE_URL"] = url
+        cfg = _alembic(url)
+        command.upgrade(cfg, "0006")
+        engine = create_engine(url)
+        _seed_pinned_hold(engine, held="10", hold_qty="10", two_holds=True)
+        engine.dispose()
+
+        with pytest.raises(Exception) as excinfo:
+            command.upgrade(cfg, "0007")
+        assert "hold backfill aborted" in str(excinfo.value)
+    finally:
+        if previous is None:
+            os.environ.pop("FFWMS_DATABASE_URL", None)
+        else:
+            os.environ["FFWMS_DATABASE_URL"] = previous
+        _drop_scratch(name, admin)
+
+
+def test_backfill_aborts_on_uom_mismatch(monkeypatch):
+    """I4 is enforced at migration time, not only at runtime."""
+    import os
+
+    from alembic import command
+    from sqlalchemy import create_engine
+
+    name, url, admin = _scratch_db("hold_uom")
+    previous = os.environ.get("FFWMS_DATABASE_URL")
+    try:
+        os.environ["FFWMS_DATABASE_URL"] = url
+        cfg = _alembic(url)
+        command.upgrade(cfg, "0006")
+        engine = create_engine(url)
+        _seed_pinned_hold(engine, held="10", hold_qty="10", hold_uom="KG")
+        engine.dispose()
+
+        with pytest.raises(Exception) as excinfo:
+            command.upgrade(cfg, "0007")
+        assert "UOM mismatch" in str(excinfo.value) or "I4" in str(excinfo.value)
+    finally:
+        if previous is None:
+            os.environ.pop("FFWMS_DATABASE_URL", None)
+        else:
+            os.environ["FFWMS_DATABASE_URL"] = previous
+        _drop_scratch(name, admin)
+
+
+def test_backfill_succeeds_when_consistent(monkeypatch):
+    """A consistent database migrates to 0007 with full (unclamped) allocations."""
+    import os
+
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    name, url, admin = _scratch_db("hold_ok")
+    previous = os.environ.get("FFWMS_DATABASE_URL")
+    try:
+        os.environ["FFWMS_DATABASE_URL"] = url
+        cfg = _alembic(url)
+        command.upgrade(cfg, "0006")
+        engine = create_engine(url)
+        _seed_pinned_hold(engine, held="10", hold_qty="10")
+        engine.dispose()
+
+        command.upgrade(cfg, "0007")
+
+        engine = create_engine(url)
+        with engine.connect() as conn:
+            allocation = conn.execute(
+                text("SELECT qty, uom FROM stock_hold_allocation")
+            ).one()
+            allocated = conn.execute(
+                text("SELECT allocated_qty FROM stock_hold")
+            ).scalar()
+            held = conn.execute(text("SELECT held FROM stock_balance")).scalar()
+        engine.dispose()
+        assert str(allocation[0]).startswith("10")
+        assert allocation[1] == "EA"
+        assert str(allocated).startswith("10")
+        assert str(held).startswith("10")
+    finally:
+        if previous is None:
+            os.environ.pop("FFWMS_DATABASE_URL", None)
+        else:
+            os.environ["FFWMS_DATABASE_URL"] = previous
+        _drop_scratch(name, admin)
+
+
+def test_invariants_detect_i1_and_i4_drift(db, structure):
+    """I1/I4 must be validated against the real database, not just asserted in code."""
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    lot = _batch_stock(db, structure, {"A": "20"})
+    hold = reservation_service.create_hold(
+        db, scope="batch", qty="10", uom="EA", reason_code="qc",
+        responsible="qa", scope_ref=lot,
+    )
+    db.commit()
+    assert inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    ) == []
+
+    # I1 drift: allocated_qty no longer matches the allocation rows.
+    hold.allocated_qty = Decimal("7")
+    db.commit()
+    problems = inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    )
+    assert any(p["invariant"] == "I1-hold-vs-allocations" for p in problems)
+    hold.allocated_qty = Decimal("10")
+    db.commit()
+
+    # I4 drift: an allocation whose uom disagrees with the identity.
+    from factoryflow.domain.reservation import StockHoldAllocation as _Alloc
+
+    allocation = db.execute(
+        select(_Alloc).where(_Alloc.hold_id == hold.id)
+    ).scalar_one()
+    allocation.uom = "KG"
+    db.commit()
+    problems = inventory_service.invariant_violations(
+        db, warehouse_id=structure.warehouse.id
+    )
+    assert any(p["invariant"] == "I4-uom-mismatch" for p in problems)
+
+
+# ============================== R01.2 patch F02: release_hold lock order
+def test_release_hold_does_not_invert_the_lock_order(engine, structure):
+    """Controlled interleaving: advisory first, then the hold row lock.
+
+    With the old order (row lock → advisory lock) this interleaving deadlocks:
+    one session holds the hold row and waits for the advisory lock while the
+    other holds the advisory lock and waits for that row. The fixed order makes
+    both finish; the test fails on timeout/deadlock rather than by waiting longer.
+    """
+    setup = Session(engine)
+    receipt(setup, structure, 40, batch="L-ORDER")
+    setup.commit()
+    hold = reservation_service.create_hold(
+        setup, scope="batch", qty="20", uom="EA", reason_code="qc",
+        responsible="qa", scope_ref="L-ORDER",
+    )
+    hold_id = hold.id
+    setup.commit()
+    setup.close()
+
+    state: dict[str, object] = {}
+    holder_ready = threading.Event()
+    release_holder = threading.Event()
+
+    def advisory_holder() -> None:
+        """Holds the advisory lock, then grabs the hold row (the contested order)."""
+        s = Session(engine)
+        try:
+            from sqlalchemy import text as _text
+
+            # Acquire the same scope lock release_hold needs.
+            s.execute(
+                _text("SELECT pg_advisory_xact_lock(:ns, :wh)"),
+                {"ns": 0x5253, "wh": structure.warehouse.id},
+            )
+            holder_ready.set()
+            release_holder.wait(5)
+            # Now take the row: under the fixed order release_hold is waiting on
+            # the advisory lock, so this must succeed without a cycle.
+            from factoryflow.domain.reservation import StockHold as _Hold
+
+            s.execute(
+                select(_Hold).where(_Hold.id == hold_id).with_for_update()
+            ).scalar_one()
+            s.commit()
+            state["holder"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            state["holder"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            s.close()
+
+    def releaser() -> None:
+        s = Session(engine)
+        try:
+            holder_ready.wait(5)
+            # Release the advisory lock shortly after, so the releaser can proceed.
+            threading.Timer(0.2, release_holder.set).start()
+            reservation_service.release_hold(s, hold_id=hold_id)
+            s.commit()
+            state["release"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            state["release"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            s.close()
+
+    t1 = threading.Thread(target=advisory_holder)
+    t2 = threading.Thread(target=releaser)
+    t1.start()
+    t2.start()
+    t1.join(20)
+    t2.join(20)
+    release_holder.set()
+
+    assert not t1.is_alive() and not t2.is_alive(), "deadlock: threads did not finish"
+    assert state.get("holder") == "ok", state.get("holder")
+    assert state.get("release") == "ok", state.get("release")
+
+    s = Session(engine)
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    assert s.get(_Hold, hold_id).state == "released"
+    assert inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    ) == []
+    s.close()
+
+
+def test_release_hold_survives_concurrent_hu_move(engine, structure):
+    """release_hold × hu move: same advisory level, no deadlock, no orphans."""
+    setup = Session(engine)
+    hu, _ = _hu_with_stock(setup, structure, "HU-ORD", "30")
+    hu_id = hu.id
+    setup.commit()
+    hold = reservation_service.create_hold(
+        setup, scope="location", qty="10", uom="EA", reason_code="qc",
+        responsible="qa", scope_ref=str(structure.loc_a.id),
+    )
+    hold_id = hold.id
+    setup.commit()
+    setup.close()
+
+    results: list = [None, None]
+
+    def move_worker(index):
+        s = Session(engine)
+        try:
+            from factoryflow.domain.hu import HandlingUnit
+
+            hu_obj = s.get(HandlingUnit, hu_id)
+            hu_service.move(s, hu=hu_obj, to_location_id=structure.loc_b.id,
+                            command_ref=ref("mv"), allow_held=True, reason="approved")
+            s.commit()
+            results[index] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            results[index] = f"{type(exc).__name__}"
+        finally:
+            s.close()
+
+    def release_worker(index):
+        s = Session(engine)
+        try:
+            reservation_service.release_hold(s, hold_id=hold_id)
+            s.commit()
+            results[index] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            s.rollback()
+            results[index] = f"{type(exc).__name__}"
+        finally:
+            s.close()
+
+    threads = [
+        threading.Thread(target=move_worker, args=(0,)),
+        threading.Thread(target=release_worker, args=(1,)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+
+    assert all(not t.is_alive() for t in threads), "deadlock: threads did not finish"
+    s = Session(engine)
+    violations = inventory_service.invariant_violations(
+        s, warehouse_id=structure.warehouse.id
+    )
+    s.close()
+    assert violations == [], violations

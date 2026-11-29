@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.1.1-R01.2 完成（StockHold 精确分配 + 两级锁协议 + 范围冻结闸门），等待复审
+- 当前阶段：P0004.1.1-R01.2 审核补丁完成（F01 回填改为校验后中止、F02 release_hold 锁顺序），等待差异复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -35,7 +35,8 @@
 | P0004.1.1 | 领域基础正确性与能力安全加固 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1.md` |
 | P0004.1.1-R01 | 库存一致性与授权边界修复 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.md` |
 | P0004.1.1-R01.1 | 最终一致性修正（第二轮复审） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.1.md` |
-| P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md`；`make test` **305** passed；§九 登记 5 项遗留 |
+| P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md` |
+| P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
 | P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -43,7 +44,7 @@
 
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
-| 自动化测试 | backend **305** passed、contract **83** passed | 证明工程基座、领域基础、加固项与 RCS 协议 Mock 可靠；**不含任何业务单据** |
+| 自动化测试 | backend **312** passed、contract **83** passed | 证明工程基座、领域基础、加固项与 RCS 协议 Mock 可靠；**不含任何业务单据** |
 | 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **15/75**（+13 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **20.0%**（P0004.1 前为 0.0%） |
 | 可重放业务场景 | **0 / 19**（S-01~S-19 均未实现）；另有领域基础场景 14/14 通过 | 业务闭环仍未交付 |
 
@@ -65,6 +66,8 @@
 - 结构化日志（JSON Lines / UTC ISO-8601 / 稳定字段）
 - 请求关联（trace / request / correlation / command_ref 分离，contextvars 隔离）
 - 统一异常分类与稳定错误码
+- 不变量校验现覆盖 I1（hold↔allocations）、I2（held↔allocations、孤儿）、I4（UOM 一致），
+  以及 INV-A1/A2/A3/A4；迁移 `0007` 在回填前校验 I4/I2、回填后断言 I1/I2，不一致即中止并输出差异。
 - 配置校验与凭证脱敏（统一文本路径：traceback / 结构化字段 / 内部诊断均做 SQL 字面量脱敏；
   响应零容忍。**正则脱敏属纵深防御，非安全保证**）
 - 健康检查（live / ready / 兼容 /health）
