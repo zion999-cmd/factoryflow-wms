@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from factoryflow.observability.redaction import redact_text, sanitize
+from factoryflow.observability.redaction import redact_sql, redact_text, sanitize
 
 MAX_PUBLIC_MESSAGE = 300
 
@@ -34,12 +34,13 @@ class AppError(Exception):
     #: safe, client-facing message used when the instance message is not curated
     default_message: str = "internal error"
 
-    #: Whether the caller-supplied message may be shown to clients. Classes that
-    #: wrap infrastructure/integration failures set this to False so a raw
-    #: driver message ("relation stock_ledger does not exist") cannot escape.
-    expose_message: bool = True
-    #: Whether caller-supplied details may be shown to clients.
-    expose_details: bool = True
+    #: Whether the caller-supplied message may be shown to clients.
+    #: The BASE class is default-safe (False): instantiating ``AppError``
+    #: directly always yields the curated ``default_message``. Only subclasses
+    #: whose messages are written by this repository opt in.
+    expose_message: bool = False
+    #: Whether caller-supplied details may be shown to clients (default-safe).
+    expose_details: bool = False
 
     def __init__(
         self,
@@ -78,18 +79,39 @@ class AppError(Exception):
         return {"error": error}
 
     def log_context(self) -> dict[str, Any]:
-        """Diagnostics for the logs (never for the HTTP response)."""
+        """Diagnostics for the logs (never for the HTTP response).
+
+        Statement *shape* is kept so an ERROR log stays actionable, but SQL
+        literal values are redacted (see error-handling.md §3). Credentials are
+        redacted by the usual rules.
+        """
         context: dict[str, Any] = {"error_code": self.code}
         if self.internal_message and self.internal_message != self.message:
-            context["internal_message"] = redact_text(
-                str(self.internal_message), max_length=MAX_PUBLIC_MESSAGE * 2
+            context["internal_message"] = redact_sql(
+                redact_text(
+                    str(self.internal_message), max_length=MAX_PUBLIC_MESSAGE * 2
+                )
             )
         if self.internal_details:
-            context["internal_details"] = sanitize(self.internal_details)
+            details = sanitize(self.internal_details)
+            context["internal_details"] = _redact_sql_values(details)
         return context
 
     def __repr__(self) -> str:  # keeps repr free of details by default
         return f"{type(self).__name__}(code={self.code!r})"
+
+
+def _redact_sql_values(value: Any, depth: int = 0) -> Any:
+    """Redact SQL literals inside an already-sanitized structure."""
+    if depth > 6:
+        return value
+    if isinstance(value, dict):
+        return {key: _redact_sql_values(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_sql_values(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return redact_sql(value)
+    return value
 
 
 class DomainError(AppError):
@@ -98,6 +120,10 @@ class DomainError(AppError):
     code = "DOMAIN_ERROR"
     http_status = 422
     default_message = "domain rule violated"
+    # Messages are composed by our domain code (ids, quantities), never raw
+    # driver text, so they may be exposed after redaction.
+    expose_message = True
+    expose_details = True
 
 
 class ValidationError(AppError, ValueError):
@@ -110,6 +136,8 @@ class ValidationError(AppError, ValueError):
     code = "VALIDATION_ERROR"
     http_status = 422
     default_message = "invalid request"
+    expose_message = True
+    expose_details = True
 
 
 class ConflictError(AppError):
@@ -118,6 +146,8 @@ class ConflictError(AppError):
     code = "CONFLICT"
     http_status = 409
     default_message = "conflict with current state"
+    expose_message = True
+    expose_details = True
 
 
 class IntegrationError(AppError):

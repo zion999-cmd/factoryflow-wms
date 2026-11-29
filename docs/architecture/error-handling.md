@@ -64,17 +64,36 @@ AppError                      code=INTERNAL_ERROR    500  retryable=False
 `"dependency unavailable"`，原始文本进入 `log_context()` 并被脱敏/截断。
 错误码、HTTP 状态与 `retryable` 契约**保持不变**。
 
-## 3. 禁止泄漏
+## 3. 禁止泄漏（响应 vs 日志，两套规则）
 
-响应与日志均不得出现：
+P0003.2.2 统一了代码与规范：**API 响应**与**内部诊断日志**允许的内容不同。
+此前本节把两者写成同一套规则，与实现不一致。
 
-- 数据库连接串 / 账号密码（`postgresql://user:pw@host` 形式会被拦截为 `[REDACTED]`）；
-- SQL 语句、表名细节；
-- 密钥、Token、AppKey、Cookie、Authorization；
-- 内部堆栈（仅在**日志**中，以脱敏 + 截断的 `traceback` 出现）。
+| 内容 | API 响应 | 内部诊断日志（ERROR/WARNING） |
+|------|----------|-------------------------------|
+| 数据库连接串 / 账号密码 | ❌ 禁止 | ❌ 禁止（`[REDACTED]`） |
+| 密钥 / Token / AppKey / Cookie / Authorization | ❌ 禁止 | ❌ 禁止（`[REDACTED]`） |
+| **SQL 语句形态**（`SELECT … FROM … WHERE …`） | ❌ **一律禁止** | ✅ **允许**（定位故障所需） |
+| **SQL 字面量值**（`'hunter2'`、`42`） | ❌ 禁止 | ❌ 禁止（`[REDACTED]`） |
+| 表名 / schema 名 | ❌ 禁止 | ✅ 允许 |
+| 内部堆栈 | ❌ 禁止 | ✅ 允许（脱敏 + 截断） |
 
-实现：`factoryflow.observability.redaction`（`sanitize()` / `redact_text()` / `safe_traceback()`）。
-所有日志、审计 `sanitized_metadata`、异常 `details` 都经过该处理。
+理由：`P0003.2 §四` 要求「ERROR 日志包含能够定位问题的内部上下文」，因此日志必须保留
+SQL **形态**；而客户端不得看到任何数据库内部结构。两者由不同函数保证：
+
+| 能力 | 函数 | 作用对象 |
+|------|------|----------|
+| 键名/凭证脱敏 | `sanitize()` / `redact_text()` | 响应、日志、审计 metadata |
+| SQL 字面量脱敏 | `redact_sql()` | **仅**内部诊断（`log_context()`） |
+| traceback 截断 + 脱敏 | `safe_traceback()` | 仅日志 |
+
+`AppError.log_context()` 对 `internal_message` 与 `internal_details` 应用 `redact_sql()`：
+
+```text
+输入  SELECT * FROM stock_ledger WHERE pwd = 'hunter2' AND id = 42
+日志  SELECT * FROM stock_ledger WHERE pwd = [REDACTED] AND id = [REDACTED]
+响应  不出现（响应侧根本不经过 log_context()）
+```
 
 ## 4. 重试策略
 

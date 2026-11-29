@@ -81,28 +81,45 @@ class CorrelationMiddleware:
         app: ASGIApp,
         *,
         trust_trace_id: bool = True,
+        trusted_trace_sources: set[str] | None = None,
         trusted_correlation_sources: set[str] | None = None,
         trusted_correlation_header: str = "x-ffwms-trusted-source",
         trusted_correlation_token: str = "",
     ) -> None:
         self.app = app
         self.trust_trace_id = trust_trace_id
+        self.trusted_trace_sources = (
+            None if trusted_trace_sources is None else set(trusted_trace_sources)
+        )
         self.trusted_sources = set(trusted_correlation_sources or set())
         self.trusted_header = trusted_correlation_header.lower()
         self.trusted_token = trusted_correlation_token
+
+    def _token_ok(self, headers: dict[str, str]) -> bool:
+        if not self.trusted_token:
+            return False
+        import secrets
+
+        supplied = headers.get(self.trusted_header)
+        return bool(supplied) and secrets.compare_digest(supplied, self.trusted_token)
+
+    def is_trusted_trace_source(self, scope: dict[str, Any]) -> bool:
+        """Trace ids: format check plus, when configured, a source check."""
+        if not self.trust_trace_id:
+            return False
+        if self.trusted_trace_sources is None:
+            return True
+        host = _client_host(scope)
+        if host and host in self.trusted_trace_sources:
+            return True
+        return self._token_ok(_headers_dict(scope))
 
     # -- trust -------------------------------------------------------------
     def is_trusted_correlation_source(self, scope: dict[str, Any]) -> bool:
         host = _client_host(scope)
         if host and host in self.trusted_sources:
             return True
-        if self.trusted_token:
-            import secrets
-
-            supplied = _headers_dict(scope).get(self.trusted_header)
-            if supplied and secrets.compare_digest(supplied, self.trusted_token):
-                return True
-        return False
+        return self._token_ok(_headers_dict(scope))
 
     # -- asgi --------------------------------------------------------------
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -110,10 +127,13 @@ class CorrelationMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # --- trace id: distributed tracing, format check only ---------------
+        # --- trace id: distributed tracing; format + optional source check --
         inbound_trace = _header(scope, TRACE_HEADER) if self.trust_trace_id else None
-        trace_rejected = bool(inbound_trace) and not is_trusted_id(inbound_trace)
-        trace_id = inbound_trace if is_trusted_id(inbound_trace) else uuid.uuid4().hex
+        trace_acceptable = is_trusted_id(inbound_trace) and self.is_trusted_trace_source(
+            scope
+        )
+        trace_rejected = bool(inbound_trace) and not trace_acceptable
+        trace_id = inbound_trace if trace_acceptable else uuid.uuid4().hex
 
         # --- request id -----------------------------------------------------
         inbound_request = _header(scope, REQUEST_HEADER)
@@ -206,6 +226,7 @@ def install_observability(
     app: FastAPI,
     *,
     trust_trace_id: bool = True,
+    trusted_trace_sources: set[str] | None = None,
     trusted_correlation_sources: set[str] | None = None,
     trusted_correlation_header: str = "x-ffwms-trusted-source",
     trusted_correlation_token: str = "",
@@ -214,6 +235,7 @@ def install_observability(
     app.add_middleware(
         CorrelationMiddleware,
         trust_trace_id=trust_trace_id,
+        trusted_trace_sources=trusted_trace_sources,
         trusted_correlation_sources=trusted_correlation_sources,
         trusted_correlation_header=trusted_correlation_header,
         trusted_correlation_token=trusted_correlation_token,

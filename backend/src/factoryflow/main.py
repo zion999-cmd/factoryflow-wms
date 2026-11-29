@@ -31,6 +31,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     install_observability(
         app,
         trust_trace_id=config.trust_inbound_trace_id,
+        trusted_trace_sources=config.trusted_trace_sources,
         trusted_correlation_sources=config.trusted_correlation_sources,
         trusted_correlation_header=config.trusted_correlation_header,
         trusted_correlation_token=config.trusted_correlation_token,

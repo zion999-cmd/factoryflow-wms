@@ -234,3 +234,80 @@ def test_correlation_trust_does_not_affect_startup_validation():
         trusted_correlation_sources={"gateway"},
     )
     s.validate_for_startup()  # trust configuration is not a startup blocker
+
+
+# --- P0003.2.2 item 3: trusted-source env parsing --------------------------
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("127.0.0.1,gateway", {"127.0.0.1", "gateway"}),
+        ("a, b , c ,,", {"a", "b", "c"}),
+        ("single", {"single"}),
+        ("", set()),
+        ('["10.0.0.5", "gw"]', {"10.0.0.5", "gw"}),
+        ("a b", {"a", "b"}),
+        ("a;b", {"a", "b"}),
+    ],
+)
+def test_parse_str_set_accepts_documented_forms(raw, expected):
+    from factoryflow.config import parse_str_set
+
+    assert parse_str_set(raw) == expected
+
+
+def test_parse_str_set_rejects_invalid_json():
+    from factoryflow.config import parse_str_set
+
+    with pytest.raises(ValueError, match="invalid JSON"):
+        parse_str_set("[not, json")
+    with pytest.raises(ValueError, match="expected a JSON list"):
+        parse_str_set('{"a": 1}')
+
+
+def test_trusted_correlation_sources_from_real_env(monkeypatch):
+    """The documented comma-separated env form must actually load."""
+    monkeypatch.setenv("FFWMS_TRUSTED_CORRELATION_SOURCES", "127.0.0.1,gateway")
+    s = Settings()
+    assert s.trusted_correlation_sources == {"127.0.0.1", "gateway"}
+    assert s.is_trusted_correlation_source("gateway") is True
+    assert s.is_trusted_correlation_source("203.0.113.7") is False
+
+
+def test_trusted_correlation_sources_from_env_json(monkeypatch):
+    monkeypatch.setenv("FFWMS_TRUSTED_CORRELATION_SOURCES", '["10.0.0.5", "gw"]')
+    assert Settings().trusted_correlation_sources == {"10.0.0.5", "gw"}
+
+
+def test_trusted_correlation_sources_env_empty(monkeypatch):
+    monkeypatch.setenv("FFWMS_TRUSTED_CORRELATION_SOURCES", "")
+    assert Settings().trusted_correlation_sources == set()
+
+
+def test_trusted_trace_sources_from_real_env(monkeypatch):
+    monkeypatch.setenv("FFWMS_TRUSTED_TRACE_SOURCES", "proxy-1,proxy-2")
+    s = Settings()
+    assert s.trusted_trace_sources == {"proxy-1", "proxy-2"}
+    assert s.is_trusted_trace_source("proxy-1") is True
+    assert s.is_trusted_trace_source("evil-client") is False
+
+
+def test_trusted_trace_sources_unset_keeps_format_only_behaviour():
+    s = Settings()
+    assert s.trusted_trace_sources is None
+    assert s.is_trusted_trace_source("any-client") is True
+    assert Settings(trust_inbound_trace_id=False).is_trusted_trace_source("x") is False
+
+
+def test_both_source_sets_load_together_from_env(monkeypatch):
+    monkeypatch.setenv("FFWMS_TRUSTED_CORRELATION_SOURCES", "gw")
+    monkeypatch.setenv("FFWMS_TRUSTED_TRACE_SOURCES", "gw")
+    s = Settings()
+    assert s.is_trusted_correlation_source("gw") is True
+    assert s.is_trusted_trace_source("gw") is True
+
+
+def test_mutable_default_is_not_shared_between_instances():
+    a = Settings()
+    b = Settings()
+    a.trusted_correlation_sources.add("x")
+    assert "x" not in b.trusted_correlation_sources

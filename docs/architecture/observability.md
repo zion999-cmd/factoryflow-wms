@@ -61,6 +61,33 @@ log.exception("posting_failed", "posting aborted")   # 带安全 traceback
 **四者不可互相替代**（P0003.2 §三.7）。`command_ref` 只能通过 `bind_business` 绑定，
 且 `bind_business` 拒绝未知字段，防止把 trace id 塞进业务标识。
 
+### 2.2 信任边界：公网入口 / 反向代理 / 内部服务
+
+三类部署位置的期望配置不同。**默认配置面向公网入口**（最保守）：
+
+| 位置 | `TRUSTED_TRACE_SOURCES` | `TRUSTED_CORRELATION_SOURCES` | 行为 |
+|------|-------------------------|-------------------------------|------|
+| **公网入口（默认）** | 未设置（None） | 空 | trace 仅格式校验；correlation 一律本地 mint |
+| **公网入口（严格）** | = 代理地址 | = 代理地址 | 客户端伪造的 trace/correlation 全部被替换 |
+| **反向代理之后** | = 代理地址 | = 代理地址 | 代理注入的可信 id 被透传 |
+| **内部服务网格** | 对端地址，或留空 | 对端地址，或共享 token | 端到端链路连续 |
+
+要点：
+
+1. **公网客户端不可信**：`trusted_trace_sources` 一旦设置，未列入来源的请求所带
+   `X-Trace-ID` 会被替换（事件 `trace_id_rejected`），避免客户端伪造链路。
+   若完全不做链路追踪，可设 `FFWMS_TRUST_INBOUND_TRACE_ID=false` 全部丢弃。
+2. **反向代理是唯一边界**：代理必须**先剥离**客户端自带的
+   `X-Trace-ID` / `X-Request-ID` / `X-Correlation-ID`，再注入自己的值，否则客户端可绕过。
+   `trusted_*_sources` 只应填**代理/网关地址**，不要填客户端网段。
+3. **内部服务之间**：优先用共享 token（`FFWMS_TRUSTED_CORRELATION_TOKEN`，头名由
+   `FFWMS_TRUSTED_CORRELATION_HEADER` 指定）而不是地址白名单，避免 NAT/扩缩容后失配。
+4. **correlation 默认不受信**（空集合）：即使格式合法也会被替换，防止任意客户端污染日志关联。
+5. **`request_id`** 始终由本服务生成或按格式采纳，不参与跨服务语义，仅用于单请求排查。
+
+地址取自连接对端（`scope["client"]`）。多层代理下对端是**最近一跳代理**，因此白名单
+应填最后一跳代理，而不是原始客户端。
+
 ### 2.1 格式有效性 vs 来源可信性（P0003.2.1 R03）
 
 correlation id 有**两道独立检查**，任一不满足都不会被采用：
@@ -116,8 +143,9 @@ correlation id 有**两道独立检查**，任一不满足都不会被采用：
 | `FFWMS_LOG_LEVEL` | INFO | 非法值启动即失败 |
 | `FFWMS_LOG_FORMAT` | json | json / text；生产必须 json |
 | `FFWMS_LOG_MAX_TRACEBACK_CHARS` | 4000 | traceback 截断长度 |
-| `FFWMS_TRUST_INBOUND_TRACE_ID` | true | trace id 是否仅凭格式透传 |
-| `FFWMS_TRUSTED_CORRELATION_SOURCES` | 空 | 允许透传 correlation id 的来源地址（逗号分隔）；空=全部不受信 |
+| `FFWMS_TRUST_INBOUND_TRACE_ID` | true | trace id 是否可透传（false = 全部丢弃重生成） |
+| `FFWMS_TRUSTED_TRACE_SOURCES` | 未设置 | 允许透传 trace id 的来源（逗号分隔/JSON 数组）；未设置=仅格式校验 |
+| `FFWMS_TRUSTED_CORRELATION_SOURCES` | 空 | 允许透传 correlation id 的来源（逗号分隔/JSON 数组）；空=全部不受信 |
 | `FFWMS_TRUSTED_CORRELATION_HEADER` | `x-ffwms-trusted-source` | 上游共享 token 头名 |
 | `FFWMS_TRUSTED_CORRELATION_TOKEN` | 空 | 共享 token；配置后匹配即视为受信来源 |
 | `FFWMS_READINESS_CHECK_DATABASE` | true | ready 是否检库 |

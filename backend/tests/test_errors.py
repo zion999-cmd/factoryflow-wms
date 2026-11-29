@@ -392,3 +392,115 @@ def test_internal_diagnostics_appear_in_the_error_log():
     # public message in the log, internals kept but redacted
     assert "dependency unavailable" in entry["message"]
     assert "supersecret" not in rendered
+
+
+# --- P0003.2.2 item 1: the AppError base class is default-safe --------------
+def test_app_error_base_class_is_default_safe():
+    exc = AppError(f"driver failed on {SECRET_DSN}; SELECT * FROM secret_table")
+    payload = exc.to_payload()["error"]
+
+    assert payload["code"] == "INTERNAL_ERROR"
+    assert payload["message"] == "internal error"
+    assert payload["retryable"] is False
+    assert "details" not in payload
+
+    blob = json.dumps(payload)
+    for leak in ("supersecret", "SELECT", "secret_table", "postgresql"):
+        assert leak not in blob, leak
+
+
+def test_app_error_base_status_is_500_and_payload_safe():
+    resp_holder = {}
+
+    app = FastAPI()
+    install_observability(app)
+
+    @app.get("/bare")
+    def bare() -> dict:
+        raise AppError(f"boom {SECRET_DSN}")
+
+    with TestClient(app, raise_server_exceptions=False) as local:
+        resp = local.get("/bare")
+    resp_holder["resp"] = resp
+
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["error"]["code"] == "INTERNAL_ERROR"
+    assert body["error"]["message"] == "internal error"
+    assert "supersecret" not in json.dumps(body)
+
+
+def test_app_error_base_keeps_internal_diagnostics_for_logs():
+    exc = AppError(
+        "public-safe placeholder",
+        internal=f"raw: SELECT * FROM t WHERE pw = 'hunter2'",
+        details={"sql": "SELECT * FROM t WHERE pw = 'hunter2'"},
+    )
+    payload = json.dumps(exc.to_payload())
+    # base class never exposes details, even when provided
+    assert "SELECT" not in payload
+
+    context = exc.log_context()
+    # statement shape kept, literals redacted
+    assert "SELECT * FROM t" in context["internal_message"]
+    assert "hunter2" not in json.dumps(context)
+    assert "[REDACTED]" in json.dumps(context)
+
+
+def test_subclasses_opt_into_exposure_explicitly():
+    assert AppError.expose_message is False
+    assert AppError.expose_details is False
+    assert DomainError.expose_message is True
+    assert ValidationError.expose_message is True
+    assert ConflictError.expose_message is True
+    assert IntegrationError.expose_message is False
+    assert InfrastructureError.expose_message is False
+
+
+# --- P0003.2.2 item 2: SQL in logs vs responses ----------------------------
+def test_sql_literals_are_redacted_in_internal_logs():
+    exc = InfrastructureError(
+        "db error",
+        internal="psycopg: SELECT * FROM stock_ledger WHERE pwd = 'hunter2' AND id = 42",
+    )
+    context = exc.log_context()
+    rendered = json.dumps(context)
+    assert "hunter2" not in rendered
+    assert "[REDACTED]" in rendered
+    # the statement shape stays so the log is actionable
+    assert "SELECT * FROM stock_ledger" in rendered
+
+
+def test_sql_literals_are_redacted_in_internal_details():
+    exc = InfrastructureError(
+        "db error",
+        details={"sql": "UPDATE t SET token = 'abc123' WHERE id = 9"},
+    )
+    context = exc.log_context()
+    rendered = json.dumps(context["internal_details"])
+    assert "abc123" not in rendered
+    assert "[REDACTED]" in rendered
+
+
+def test_sql_is_never_returned_to_a_client():
+    app = FastAPI()
+    install_observability(app)
+
+    @app.get("/sql")
+    def sql() -> dict:
+        raise InfrastructureError(
+            "SELECT * FROM stock_ledger WHERE pwd = 'hunter2'",
+            details={"sql": "SELECT * FROM stock_ledger"},
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as local:
+        body = local.get("/sql").json()
+    rendered = json.dumps(body)
+    assert "SELECT" not in rendered
+    assert "stock_ledger" not in rendered
+    assert "hunter2" not in rendered
+
+
+def test_non_sql_internal_message_is_untouched():
+    exc = InfrastructureError("x", internal="connection refused (timeout=5s)")
+    assert exc.log_context()["internal_message"] == "connection refused (timeout=5s)"

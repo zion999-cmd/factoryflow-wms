@@ -64,6 +64,40 @@ _INLINE_SECRET = re.compile(
 
 _MAX_STRING = 500
 
+# --- SQL statement handling -------------------------------------------------
+# Policy (docs/architecture/error-handling.md §3): statement *shape* is allowed
+# in internal diagnostics because it is what makes an ERROR log actionable,
+# but SQL is NEVER returned to an API client, and literal values inside a
+# statement are redacted so credentials/params cannot leak.
+_SQL_START = re.compile(
+    r"(?is)\b(select|insert\s+into|update|delete\s+from|with|alter\s+table|"
+    r"create\s+table|drop\s+table|truncate)\b"
+)
+_SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_SQL_NUMERIC_LITERAL = re.compile(r"(?<=[=(,\s])\b\d+(?:\.\d+)?\b")
+
+LOOKS_LIKE_SQL = _SQL_START
+
+
+def contains_sql(value: str) -> bool:
+    """Heuristic: does this text look like it contains a SQL statement?"""
+    return bool(_SQL_START.search(value))
+
+
+def redact_sql(value: str) -> str:
+    """Redact literal values inside SQL while keeping the statement shape.
+
+    ``SELECT * FROM t WHERE pwd = 'hunter2' AND id = 42``
+      -> ``SELECT * FROM t WHERE pwd = '[REDACTED]' AND id = [REDACTED]``
+
+    Only applied to internal diagnostics; clients never receive SQL at all.
+    """
+    if not contains_sql(value):
+        return value
+    out = _SQL_STRING_LITERAL.sub("'[REDACTED]'", value)
+    out = _SQL_NUMERIC_LITERAL.sub("[REDACTED]", out)
+    return out
+
 
 def is_sensitive_key(key: str) -> bool:
     lowered = key.strip().lower()

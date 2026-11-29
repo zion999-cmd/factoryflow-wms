@@ -337,3 +337,71 @@ def test_untrusted_trace_id_is_logged_for_security_correlation():
     assert rejected, records
     # Diagnostic echo lives in ``details`` so the record shape stays stable.
     assert rejected[0]["details"]["rejected_trace_id"] == "bad;id"
+
+
+# --- P0003.2.2 item 4: trust boundaries at the edge / proxy / internal -----
+def test_public_client_cannot_forge_a_trace_id_when_sources_are_configured():
+    """Edge deployment: only the proxy may supply ids."""
+    app = build_app(trusted_trace_sources={"proxy-only"})
+    with TestClient(app) as local:
+        resp = local.get("/ctx", headers={"X-Trace-ID": TRUSTED})
+    # TestClient's peer is "testclient", not "proxy-only" → replaced.
+    assert resp.json()["trace_id"] != TRUSTED
+    assert is_trusted_id(resp.json()["trace_id"])
+
+
+def test_trace_id_from_trusted_proxy_is_propagated():
+    app = build_app(trusted_trace_sources={"testclient"})
+    with TestClient(app) as local:
+        resp = local.get("/ctx", headers={"X-Trace-ID": TRUSTED})
+    assert resp.json()["trace_id"] == TRUSTED
+    assert resp.headers["x-trace-id"] == TRUSTED
+
+
+def test_trusted_proxy_still_rejects_malformed_trace_id():
+    app = build_app(trusted_trace_sources={"testclient"})
+    with TestClient(app) as local:
+        resp = local.get("/ctx", headers={"X-Trace-ID": "bad id; DROP"})
+    assert resp.json()["trace_id"] != "bad id; DROP"
+    assert is_trusted_id(resp.json()["trace_id"])
+
+
+def test_internal_service_can_propagate_both_ids_with_shared_token():
+    app = build_app(
+        trusted_trace_sources={"proxy-only"},
+        trusted_correlation_sources=set(),
+        trusted_correlation_header="x-ffwms-trusted-source",
+        trusted_correlation_token="svc-token",
+    )
+    with TestClient(app) as local:
+        resp = local.get(
+            "/ctx",
+            headers={
+                "X-Trace-ID": TRUSTED,
+                "X-Correlation-ID": "corr-internal-0001",
+                "X-FFWMS-Trusted-Source": "svc-token",
+            },
+        )
+    body = resp.json()
+    assert body["trace_id"] == TRUSTED
+    assert body["correlation_id"] == "corr-internal-0001"
+
+
+def test_untrusted_trace_source_minting_is_logged():
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG"),
+        stream=stream,
+        force=True,
+    )
+    try:
+        with TestClient(build_app(trusted_trace_sources={"proxy-only"})) as local:
+            local.get("/ctx", headers={"X-Trace-ID": TRUSTED})
+    finally:
+        reset_logging()
+
+    records = [json.loads(l) for l in stream.getvalue().splitlines() if l.strip()]
+    rejected = [r for r in records if r["event"] == "trace_id_rejected"]
+    assert rejected, records
+    assert rejected[0]["details"]["rejected_trace_id"] == TRUSTED
