@@ -1,15 +1,22 @@
 """Correlation middleware (pure ASGI) and shared observability installation.
 
-Responsibilities (P0003.2 §三):
-  * create or accept a trusted trace id per HTTP request;
-  * put it in the contextvar, the logs and the HTTP response headers;
+Responsibilities (P0003.2 §三, refined by P0003.2.1 R03):
+  * create or accept a trace id per HTTP request;
+  * propagate a correlation id **only from a trusted source**;
+  * put them in the contextvar, the logs and the HTTP response headers;
   * keep concurrent requests isolated (contextvars);
   * always reset the context, so nothing leaks between requests;
   * never conflate trace_id / request_id / correlation_id / command_ref.
 
-Inbound ids are only trusted when they match :data:`SAFE_ID`; otherwise a fresh
-internal id is generated and the rejected value is only echoed (sanitised) into
-the log for security correlation.
+Two independent checks gate an inbound correlation id:
+
+  1. **format validity** — must match :data:`SAFE_ID` (length + charset);
+  2. **source trust** — the peer must be in ``trusted_correlation_sources`` or
+     present the configured shared token.
+
+Anything else is replaced by a locally minted id, so an arbitrary client cannot
+forge log correlation. The rejected value is echoed (sanitised) into the log for
+security correlation.
 """
 
 from __future__ import annotations
@@ -54,33 +61,84 @@ def _header(scope: dict[str, Any], name: str) -> str | None:
     return None
 
 
+def _headers_dict(scope: dict[str, Any]) -> dict[str, str]:
+    return {
+        key.decode("latin-1").lower(): value.decode("latin-1")
+        for key, value in scope.get("headers", [])
+    }
+
+
+def _client_host(scope: dict[str, Any]) -> str | None:
+    client = scope.get("client")
+    return client[0] if client else None
+
+
 class CorrelationMiddleware:
     """Assign, propagate and clean up request correlation."""
 
-    def __init__(self, app: ASGIApp, trusted_headers: bool = True) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        trust_trace_id: bool = True,
+        trusted_correlation_sources: set[str] | None = None,
+        trusted_correlation_header: str = "x-ffwms-trusted-source",
+        trusted_correlation_token: str = "",
+    ) -> None:
         self.app = app
-        self.trusted_headers = trusted_headers
+        self.trust_trace_id = trust_trace_id
+        self.trusted_sources = set(trusted_correlation_sources or set())
+        self.trusted_header = trusted_correlation_header.lower()
+        self.trusted_token = trusted_correlation_token
 
+    # -- trust -------------------------------------------------------------
+    def is_trusted_correlation_source(self, scope: dict[str, Any]) -> bool:
+        host = _client_host(scope)
+        if host and host in self.trusted_sources:
+            return True
+        if self.trusted_token:
+            import secrets
+
+            supplied = _headers_dict(scope).get(self.trusted_header)
+            if supplied and secrets.compare_digest(supplied, self.trusted_token):
+                return True
+        return False
+
+    # -- asgi --------------------------------------------------------------
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        inbound_trace = _header(scope, TRACE_HEADER) if self.trusted_headers else None
-        rejected = bool(inbound_trace) and not is_trusted_id(inbound_trace)
+        # --- trace id: distributed tracing, format check only ---------------
+        inbound_trace = _header(scope, TRACE_HEADER) if self.trust_trace_id else None
+        trace_rejected = bool(inbound_trace) and not is_trusted_id(inbound_trace)
         trace_id = inbound_trace if is_trusted_id(inbound_trace) else uuid.uuid4().hex
 
-        inbound_request = _header(scope, REQUEST_HEADER) if self.trusted_headers else None
+        # --- request id -----------------------------------------------------
+        inbound_request = _header(scope, REQUEST_HEADER)
         request_id = (
             inbound_request if is_trusted_id(inbound_request) else uuid.uuid4().hex
         )
 
-        inbound_corr = _header(scope, CORRELATION_HEADER) if self.trusted_headers else None
-        correlation_id = inbound_corr if is_trusted_id(inbound_corr) else None
+        # --- correlation id: format validity AND source trust ---------------
+        inbound_corr = _header(scope, CORRELATION_HEADER)
+        corr_format_valid = is_trusted_id(inbound_corr)
+        corr_source_trusted = self.is_trusted_correlation_source(scope)
+        if inbound_corr and corr_format_valid and corr_source_trusted:
+            correlation_id: str | None = inbound_corr
+            correlation_status = "accepted"
+        elif inbound_corr:
+            correlation_id = uuid.uuid4().hex
+            correlation_status = (
+                "rejected_untrusted_source"
+                if corr_format_valid
+                else "rejected_malformed"
+            )
+        else:
+            correlation_id = None
+            correlation_status = "absent"
 
-        # Publish ids in the ASGI scope state: Starlette's outermost
-        # ServerErrorMiddleware runs *after* this middleware has cleaned the
-        # contextvar, so handlers need a context-independent copy.
         state = scope.setdefault("state", {})
         state[CORRELATION_STATE_KEY] = {
             "trace_id": trace_id,
@@ -92,8 +150,10 @@ class CorrelationMiddleware:
             trace_id=trace_id,
             request_id=request_id,
             correlation_id=correlation_id,
-            trace_id_rejected=rejected,
-            rejected_trace_id=sanitize_rejected_id(inbound_trace) if rejected else None,
+            trace_id_rejected=trace_rejected,
+            rejected_trace_id=(
+                sanitize_rejected_id(inbound_trace) if trace_rejected else None
+            ),
         )
 
         started = time.perf_counter()
@@ -117,44 +177,54 @@ class CorrelationMiddleware:
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
             status = status_holder.get("status")
-            message = f"{scope.get('method')} {scope.get('path')} -> {status}"
+            text = f"{scope.get('method')} {scope.get('path')} -> {status}"
             extra: dict[str, Any] = {"duration_ms": duration_ms}
-            if rejected:
+            if trace_rejected:
                 extra["error_code"] = "TRACE_ID_REJECTED"
             if status is not None and status >= 400:
-                log.info("http_request", message, **extra)
+                log.info("http_request", text, **extra)
             else:
-                log.debug("http_request", message, **extra)
-            if rejected:
+                log.debug("http_request", text, **extra)
+
+            if trace_rejected:
                 log.warning(
                     "trace_id_rejected",
                     "inbound trace id was not trusted; generated an internal id",
                     rejected_trace_id=sanitize_rejected_id(inbound_trace),
                 )
+            if correlation_status.startswith("rejected"):
+                # Keep the evidence, never the forged value in the response.
+                log.warning(
+                    "correlation_id_rejected",
+                    f"inbound correlation id {correlation_status}; minted an internal id",
+                    rejected_correlation_id=sanitize_rejected_id(inbound_corr),
+                )
             reset_context(token)
 
 
-def request_ids(request: Request) -> dict[str, str | None]:
-    """Read correlation ids for a request, independent of the contextvar."""
-    stored = request.scope.get("state", {}).get(CORRELATION_STATE_KEY)
-    if stored:
-        return dict(stored)
-    ctx = current_context()
-    return {
-        "trace_id": ctx.trace_id,
-        "request_id": ctx.request_id,
-        "correlation_id": ctx.correlation_id,
-    }
-
-
-def install_observability(app: FastAPI, *, trusted_headers: bool = True) -> None:
+def install_observability(
+    app: FastAPI,
+    *,
+    trust_trace_id: bool = True,
+    trusted_correlation_sources: set[str] | None = None,
+    trusted_correlation_header: str = "x-ffwms-trusted-source",
+    trusted_correlation_token: str = "",
+) -> None:
     """Attach the correlation middleware and shared exception handlers."""
-    app.add_middleware(CorrelationMiddleware, trusted_headers=trusted_headers)
+    app.add_middleware(
+        CorrelationMiddleware,
+        trust_trace_id=trust_trace_id,
+        trusted_correlation_sources=trusted_correlation_sources,
+        trusted_correlation_header=trusted_correlation_header,
+        trusted_correlation_token=trusted_correlation_token,
+    )
 
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
         ids = request_ids(request)
-        fields = {"error_code": exc.code}
+        # Internal diagnostics go to the log; the client only gets the
+        # curated public payload from ``to_payload()``.
+        fields = exc.log_context()
         if ids.get("trace_id"):
             fields["trace_id"] = ids["trace_id"]
         if exc.retryable:
@@ -182,3 +252,16 @@ def install_observability(app: FastAPI, *, trusted_headers: bool = True) -> None
             },
             status_code=500,
         )
+
+
+def request_ids(request: Request) -> dict[str, str | None]:
+    """Read correlation ids for a request, independent of the contextvar."""
+    stored = request.scope.get("state", {}).get(CORRELATION_STATE_KEY)
+    if stored:
+        return dict(stored)
+    ctx = current_context()
+    return {
+        "trace_id": ctx.trace_id,
+        "request_id": ctx.request_id,
+        "correlation_id": ctx.correlation_id,
+    }

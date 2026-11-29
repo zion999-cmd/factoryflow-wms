@@ -28,7 +28,13 @@ def create_app(config: Settings | None = None) -> FastAPI:
     )
 
     app = FastAPI(title="FactoryFlow WMS", version="0.1.0")
-    install_observability(app, trusted_headers=config.correlation_header_trusted)
+    install_observability(
+        app,
+        trust_trace_id=config.trust_inbound_trace_id,
+        trusted_correlation_sources=config.trusted_correlation_sources,
+        trusted_correlation_header=config.trusted_correlation_header,
+        trusted_correlation_token=config.trusted_correlation_token,
+    )
     app.include_router(health_router)
     app.include_router(router)
     return app

@@ -23,7 +23,7 @@ from typing import Any, Mapping
 
 from factoryflow.config import Settings, settings as default_settings
 from factoryflow.observability.context import current_context
-from factoryflow.observability.redaction import safe_traceback, sanitize
+from factoryflow.observability.redaction import redact_text, safe_traceback, sanitize
 
 SERVICE_LOGGER_NAME = "factoryflow"
 
@@ -103,7 +103,15 @@ class JsonFormatter(logging.Formatter):
 
 
 class TextFormatter(logging.Formatter):
-    """Human-readable single line for local development."""
+    """Human-readable single line for local development.
+
+    Applies exactly the same redaction rules as :class:`JsonFormatter` so the
+    text format can never leak what the JSON format hides.
+    """
+
+    def __init__(self, max_detail_chars: int = 300):
+        super().__init__()
+        self.max_detail_chars = max_detail_chars
 
     def format(self, record: logging.LogRecord) -> str:
         ctx = current_context()
@@ -113,13 +121,42 @@ class TextFormatter(logging.Formatter):
             getattr(record, "component", record.name),
             str(getattr(record, "event", "log")),
         ]
-        if ctx.trace_id:
-            parts.append(f"trace={ctx.trace_id}")
-        if ctx.correlation_id:
-            parts.append(f"corr={ctx.correlation_id}")
+        trace_id = getattr(record, "trace_id", None) or ctx.trace_id
+        correlation_id = getattr(record, "correlation_id", None) or ctx.correlation_id
+        if trace_id:
+            parts.append(f"trace={redact_text(str(trace_id))}")
+        if correlation_id:
+            parts.append(f"corr={redact_text(str(correlation_id))}")
+
         message = record.getMessage()
         if message:
-            parts.append(message)
+            # Redact free text: a careless caller may embed a DSN or token.
+            parts.append(redact_text(message))
+
+        # Structured extras: sanitize, then render as compact key=value pairs.
+        details: dict[str, Any] = {}
+        for field in OPTIONAL_FIELDS:
+            value = getattr(record, field, None)
+            if value is not None:
+                details[field] = value
+        extra_details = getattr(record, "details", None)
+        if extra_details:
+            details["details"] = extra_details
+        if details:
+            rendered = json.dumps(
+                sanitize(details), ensure_ascii=False, default=str, sort_keys=True
+            )
+            if len(rendered) > self.max_detail_chars:
+                rendered = rendered[: self.max_detail_chars] + "…"
+            parts.append(rendered)
+
+        if record.exc_info and record.exc_info[0] is not None:
+            parts.append(f"exception={record.exc_info[0].__name__}")
+            parts.append(
+                safe_traceback(
+                    "".join(traceback.format_exception(*record.exc_info))
+                ).replace("\n", " ")
+            )
         return " ".join(parts)
 
 

@@ -236,3 +236,121 @@ def test_unknown_extra_does_not_break_record_shape(log_stream):
     get_logger("unit").info("evt", "msg", unexpected_field="value")
     record = records(log_stream)[0]
     assert REQUIRED_FIELDS <= set(record)
+
+
+# --- R01 (P0003.2.1): text format must apply the same redaction rules --------
+@pytest.fixture()
+def text_stream():
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.DEVELOPMENT, log_level="DEBUG", log_format="text"),
+        stream=stream,
+        force=True,
+    )
+    try:
+        yield stream
+    finally:
+        reset_logging()
+
+
+def test_text_log_redacts_database_password_in_message(text_stream):
+    get_logger("unit").info(
+        "db",
+        "connecting to postgresql+psycopg://wms:topsecret@db:5432/wms failed",
+    )
+    blob = text_stream.getvalue()
+    assert "topsecret" not in blob
+    assert "[REDACTED]" in blob
+
+
+def test_text_log_redacts_token_and_authorization_fields(text_stream):
+    get_logger("unit").info(
+        "auth",
+        "checking credentials",
+        authorization="Bearer abcdef123456",
+        token="tok_987654321",
+        password="hunter2",
+    )
+    blob = text_stream.getvalue()
+    for secret in ("abcdef123456", "tok_987654321", "hunter2"):
+        assert secret not in blob, secret
+    assert "[REDACTED]" in blob
+
+
+def test_text_log_redacts_inline_secret_fragments(text_stream):
+    get_logger("unit").info("login", "login failed password=hunter2 token=abc123xyz")
+    blob = text_stream.getvalue()
+    assert "hunter2" not in blob
+    assert "abc123xyz" not in blob
+
+
+def test_text_log_redacts_structured_details(text_stream):
+    get_logger("unit").info(
+        "cfg",
+        "loaded",
+        database_url="postgresql+psycopg://u:secretpw@h/db",
+        appkey="my-app-key-value",
+    )
+    blob = text_stream.getvalue()
+    assert "secretpw" not in blob
+    assert "my-app-key-value" not in blob
+
+
+def test_text_log_redacts_traceback(text_stream):
+    log = get_logger("unit")
+    try:
+        raise RuntimeError("boom postgresql://u:secretpw@h/db password=hunter2")
+    except RuntimeError:
+        log.exception("failure", "operation failed")
+    blob = text_stream.getvalue()
+    assert "secretpw" not in blob
+    assert "hunter2" not in blob
+    assert "RuntimeError" in blob
+
+
+def test_text_and_json_redact_the_same_secrets():
+    """Both formatters must hide the identical set of credentials."""
+    secrets = ("topsecret", "hunter2", "abcdef123456")
+
+    json_stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG", log_format="json"),
+        stream=json_stream,
+        force=True,
+    )
+    try:
+        get_logger("unit").info(
+            "same",
+            "dsn postgresql://u:topsecret@h/db password=hunter2",
+            authorization="Bearer abcdef123456",
+        )
+    finally:
+        reset_logging()
+
+    text_stream = io.StringIO()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG", log_format="text"),
+        stream=text_stream,
+        force=True,
+    )
+    try:
+        get_logger("unit").info(
+            "same",
+            "dsn postgresql://u:topsecret@h/db password=hunter2",
+            authorization="Bearer abcdef123456",
+        )
+    finally:
+        reset_logging()
+
+    for secret in secrets:
+        assert secret not in json_stream.getvalue(), f"json leaked {secret}"
+        assert secret not in text_stream.getvalue(), f"text leaked {secret}"
+
+
+def test_text_details_are_length_capped(text_stream):
+    get_logger("unit").info("big", "msg", note="x" * 5000)
+    line = text_stream.getvalue()
+    assert len(line) < 2000
+    assert "…" in line

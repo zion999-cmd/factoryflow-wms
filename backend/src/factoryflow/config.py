@@ -7,6 +7,7 @@ committed. Production must never silently fall back to a development default.
 from __future__ import annotations
 
 import os
+import secrets
 from enum import StrEnum
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,9 +46,21 @@ class Settings(BaseSettings):
     log_max_traceback_chars: int = 4000
 
     # --- correlation ------------------------------------------------------
-    # Inbound trace/correlation ids are only trusted when they match this
-    # pattern; anything else is replaced with a freshly generated id.
-    correlation_header_trusted: bool = True
+    # Format validity and source trust are separate concerns (P0003.2.1 R03).
+    #   * A well-formed inbound id is *format valid*.
+    #   * It is only *trusted* when the request comes from a configured
+    #     trusted source; otherwise an internal id is generated so clients
+    #     cannot forge log correlation.
+    # Trace ids are propagated from any well-formed header (distributed
+    # tracing); correlation ids require a trusted source by default.
+    trust_inbound_trace_id: bool = True
+    #: Client addresses allowed to pass an inbound X-Correlation-ID. Empty
+    #: (default) means "nobody": correlation ids are always minted locally.
+    trusted_correlation_sources: set[str] = set()
+    #: Optional shared token for upstream services that are not identifiable by
+    #: address. When set and matched, the request counts as a trusted source.
+    trusted_correlation_header: str = "x-ffwms-trusted-source"
+    trusted_correlation_token: str = ""
 
     # --- readiness --------------------------------------------------------
     readiness_check_database: bool = True
@@ -80,6 +93,19 @@ class Settings(BaseSettings):
                 raise ConfigError(
                     "production requires FFWMS_LOG_FORMAT=json for structured logging"
                 )
+
+    def is_trusted_correlation_source(
+        self, client_host: str | None, headers: dict[str, str] | None = None
+    ) -> bool:
+        """Decide whether this request may pass an inbound correlation id."""
+        if client_host and client_host in self.trusted_correlation_sources:
+            return True
+        token = self.trusted_correlation_token
+        if token and headers:
+            supplied = headers.get(self.trusted_correlation_header.lower())
+            if supplied and secrets.compare_digest(supplied, token):
+                return True
+        return False
 
     @property
     def is_production(self) -> bool:

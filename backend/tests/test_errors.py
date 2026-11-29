@@ -252,3 +252,143 @@ def test_errors_are_not_silently_swallowed():
         reset_logging()
     records = [json.loads(l) for l in stream.getvalue().splitlines() if l.strip()]
     assert any(r["event"] == "app_error" for r in records)
+
+
+# --- R02 (P0003.2.1): internal detail must never reach the client -----------
+def build_leaky_app() -> FastAPI:
+    """A developer careless enough to pass raw internals everywhere."""
+    app = FastAPI()
+    install_observability(app)
+
+    @app.get("/leaky-infra")
+    def leaky_infra() -> dict:
+        raise InfrastructureError(
+            "psycopg error: SELECT * FROM secret_table failed "
+            f"on {SECRET_DSN}"
+        )
+
+    @app.get("/leaky-infra-details")
+    def leaky_infra_details() -> dict:
+        raise InfrastructureError(
+            "db down",
+            details={"sql": "SELECT * FROM secret_table", "dsn": SECRET_DSN},
+        )
+
+    @app.get("/leaky-integration")
+    def leaky_integration() -> dict:
+        raise IntegrationError(
+            'rcs said 401: Authorization: Bearer abcdef123456 for appkey=my-key'
+        )
+
+    @app.get("/leaky-validation")
+    def leaky_validation() -> dict:
+        raise ValidationError("bad token=abcdef123456 in request")
+
+    return app
+
+
+@pytest.fixture()
+def leaky_client():
+    with TestClient(build_leaky_app(), raise_server_exceptions=False) as c:
+        yield c
+
+
+def test_infrastructure_message_is_curated_not_passed_through(leaky_client):
+    body = leaky_client.get("/leaky-infra").json()
+    blob = json.dumps(body)
+    assert body["error"]["message"] == "dependency unavailable"
+    for leak in ("secret_table", "SELECT", "supersecret", "psycopg"):
+        assert leak not in blob, leak
+
+
+def test_infrastructure_details_are_not_exposed(leaky_client):
+    body = leaky_client.get("/leaky-infra-details").json()
+    blob = json.dumps(body)
+    assert "details" not in body["error"]
+    assert "secret_table" not in blob
+    assert "supersecret" not in blob
+
+
+def test_integration_message_is_curated(leaky_client):
+    body = leaky_client.get("/leaky-integration").json()
+    blob = json.dumps(body)
+    assert body["error"]["message"] == "external integration failed"
+    for leak in ("abcdef123456", "my-key", "appkey"):
+        assert leak not in blob, leak
+
+
+def test_domain_message_is_redacted_but_kept(leaky_client):
+    body = leaky_client.get("/leaky-validation").json()
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+    # The curated part survives so the client can act on it...
+    assert "bad" in body["error"]["message"]
+    # ...but the credential does not.
+    assert "abcdef123456" not in json.dumps(body)
+
+
+def test_public_contract_is_unchanged(leaky_client):
+    """Codes, HTTP statuses and retryable flags must keep their values."""
+    inf = leaky_client.get("/leaky-infra")
+    assert inf.status_code == 503
+    assert inf.json()["error"]["code"] == "INFRASTRUCTURE_ERROR"
+    assert inf.json()["error"]["retryable"] is True
+
+    val = leaky_client.get("/leaky-validation")
+    assert val.status_code == 422
+    assert val.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert val.json()["error"]["retryable"] is False
+
+    integ = leaky_client.get("/leaky-integration")
+    assert integ.status_code == 502
+    assert integ.json()["error"]["code"] == "INTEGRATION_ERROR"
+    assert integ.json()["error"]["retryable"] is True
+
+
+def test_internal_diagnostics_are_kept_for_logs():
+    exc = InfrastructureError(
+        "psycopg: SELECT * FROM secret_table", internal="psycopg: relation missing"
+    )
+    assert exc.message == "dependency unavailable"
+    assert exc.internal_message == "psycopg: relation missing"
+    context = exc.log_context()
+    assert context["error_code"] == "INFRASTRUCTURE_ERROR"
+    assert "relation missing" in context["internal_message"]
+    # and the payload never includes them
+    assert "relation missing" not in json.dumps(exc.to_payload())
+
+
+def test_internal_details_are_redacted_in_log_context():
+    exc = InfrastructureError("boom", details={"dsn": SECRET_DSN, "table": "t"})
+    context = exc.log_context()
+    rendered = json.dumps(context)
+    assert "supersecret" not in rendered
+    assert context["internal_details"]["table"] == "t"
+
+
+def test_domain_error_details_stay_available():
+    exc = InsufficientStock(1, 2, "B1", 5, 10)
+    payload = exc.to_payload()["error"]
+    assert payload["code"] == "STOCK_INSUFFICIENT"
+    assert payload["details"]["on_hand"] == "5"
+
+
+def test_internal_diagnostics_appear_in_the_error_log():
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG"), stream=stream, force=True
+    )
+    try:
+        with TestClient(build_leaky_app(), raise_server_exceptions=False) as local:
+            local.get("/leaky-infra")
+    finally:
+        reset_logging()
+
+    records = [json.loads(l) for l in stream.getvalue().splitlines() if l.strip()]
+    app_errors = [r for r in records if r["event"] == "app_error"]
+    assert app_errors
+    entry = app_errors[0]
+    rendered = json.dumps(entry)
+    # public message in the log, internals kept but redacted
+    assert "dependency unavailable" in entry["message"]
+    assert "supersecret" not in rendered

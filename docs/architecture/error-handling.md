@@ -42,6 +42,28 @@ AppError                      code=INTERNAL_ERROR    500  retryable=False
 - 未分类异常统一返回 `INPUT`→`INTERNAL_ERROR` / 500，且附带 `trace_id` 便于对日志。
 - `details` 只放标识与标量（id、数量、批次等），**不得**放 SQL、DSN、请求体、请求头。
 
+## 2.1 安全对外消息 vs 内部诊断（P0003.2.1 R02）
+
+`AppError` 把两个通道分开，**开发者的疏忽无法把内部细节泄露给客户端**：
+
+| 通道 | 属性 | 是否进入响应 |
+|------|------|--------------|
+| 对外消息 | `message`（curated + 脱敏 + ≤300 字符） | 是 |
+| 对外细节 | `details`（`sanitize()` 后） | 视 `expose_details` 而定 |
+| 内部诊断 | `internal_message` / `internal_details` | **否**（仅 `log_context()` 进日志） |
+
+类级开关：
+
+| 类 | `expose_message` | `expose_details` | 理由 |
+|----|------------------|------------------|------|
+| `DomainError` / `ValidationError` / `ConflictError` | 是 | 是 | 消息由本仓库代码撰写 |
+| `IntegrationError` | **否** | **否** | 厂商/外部系统文本可能含密钥 |
+| `InfrastructureError` | **否** | **否** | 驱动异常可能含 SQL、schema、DSN |
+
+因此 `raise InfrastructureError(str(driver_error))` 在客户端只会看到
+`"dependency unavailable"`，原始文本进入 `log_context()` 并被脱敏/截断。
+错误码、HTTP 状态与 `retryable` 契约**保持不变**。
+
 ## 3. 禁止泄漏
 
 响应与日志均不得出现：

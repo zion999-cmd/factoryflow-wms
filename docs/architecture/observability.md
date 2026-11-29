@@ -7,6 +7,8 @@
 
 - 模块：`factoryflow.observability.logging`
 - 输出：**JSON Lines 到 stdout**（`FFWMS_LOG_FORMAT=json`，默认）；本机调试可用 `text`。
+- **两种格式使用完全相同的脱敏规则**（P0003.2.1 R01）：`text` 格式同样会对
+  message、结构化字段与 traceback 应用 `redact_text` / `sanitize`，并截断 `details`。
 - 时间：**UTC ISO-8601 带时区**（`...+00:00`）。
 
 ### 1.1 记录字段（稳定）
@@ -51,17 +53,32 @@ log.exception("posting_failed", "posting aborted")   # 带安全 traceback
 
 | 标识 | 来源 | 用途 |
 |------|------|------|
-| `trace_id` | 入站 `X-Trace-ID`（受信则复用，否则生成） | 单次请求追踪 |
+| `trace_id` | 入站 `X-Trace-ID`（格式合法则复用，否则生成） | 单次请求追踪 |
 | `request_id` | 入站 `X-Request-ID`（同上） | 单个 HTTP 请求 |
-| `correlation_id` | 入站 `X-Correlation-ID`，或业务代码显式绑定 | 跨请求业务流程 |
+| `correlation_id` | 入站 `X-Correlation-ID`（**须来源受信**），或业务代码显式绑定 | 跨请求业务流程 |
 | `command_ref` | 仅业务代码 `bind_business(command_ref=…)` | 库存过账幂等命令 |
 
 **四者不可互相替代**（P0003.2 §三.7）。`command_ref` 只能通过 `bind_business` 绑定，
 且 `bind_business` 拒绝未知字段，防止把 trace id 塞进业务标识。
 
-受信校验：仅接受匹配 `^[A-Za-z0-9][A-Za-z0-9._:-]{7,63}$` 且 ≤64 字节的入站 id；
-不合法者**重新生成内部 id**，并把被拒值以 `trace_id_rejected` 事件、
-`details.rejected_trace_id`（净化、≤64 字符）记录，用于安全关联。
+### 2.1 格式有效性 vs 来源可信性（P0003.2.1 R03）
+
+correlation id 有**两道独立检查**，任一不满足都不会被采用：
+
+| 检查 | 判定 | 不通过时 |
+|------|------|----------|
+| **格式有效性** | 匹配 `^[A-Za-z0-9][A-Za-z0-9._:-]{7,63}$` 且 ≤64 字节 | 生成本地 id，记 `rejected_malformed` |
+| **来源可信性** | peer 地址在 `FFWMS_TRUSTED_CORRELATION_SOURCES` 内，或携带正确的共享 token 头 | 生成本地 id，记 `rejected_untrusted_source` |
+
+默认 **没有任何来源受信**，因此客户端无法通过伪造 `X-Correlation-ID` 干扰日志关联；
+内部会生成本地 id 并回填响应头。受信任上游（如本公司网关/编排器）可通过地址白名单或
+共享 token 获得透传能力。
+
+`trace_id` 采用**仅格式校验**（分布式追踪语义），可通过 `FFWMS_TRUST_INBOUND_TRACE_ID=false` 关闭。
+
+不合法/不受信的入站值不会进入响应，只以事件 `trace_id_rejected` /
+`correlation_id_rejected` 与 `details.rejected_trace_id` / `details.rejected_correlation_id`
+（净化、≤64 字符）记录，供安全关联。
 
 并发隔离：上下文存放于 `contextvars.ContextVar`；请求结束在 `finally` 中 `reset`，
 **不跨请求泄漏**。响应头回填 `X-Trace-ID`、`X-Request-ID`，有 correlation 时回填 `X-Correlation-ID`。
@@ -99,7 +116,10 @@ log.exception("posting_failed", "posting aborted")   # 带安全 traceback
 | `FFWMS_LOG_LEVEL` | INFO | 非法值启动即失败 |
 | `FFWMS_LOG_FORMAT` | json | json / text；生产必须 json |
 | `FFWMS_LOG_MAX_TRACEBACK_CHARS` | 4000 | traceback 截断长度 |
-| `FFWMS_CORRELATION_HEADER_TRUSTED` | true | 是否信任合法入站 id |
+| `FFWMS_TRUST_INBOUND_TRACE_ID` | true | trace id 是否仅凭格式透传 |
+| `FFWMS_TRUSTED_CORRELATION_SOURCES` | 空 | 允许透传 correlation id 的来源地址（逗号分隔）；空=全部不受信 |
+| `FFWMS_TRUSTED_CORRELATION_HEADER` | `x-ffwms-trusted-source` | 上游共享 token 头名 |
+| `FFWMS_TRUSTED_CORRELATION_TOKEN` | 空 | 共享 token；配置后匹配即视为受信来源 |
 | `FFWMS_READINESS_CHECK_DATABASE` | true | ready 是否检库 |
 
 ## 6. 复用约定（验收标准）

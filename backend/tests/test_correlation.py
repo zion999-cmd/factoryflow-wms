@@ -29,9 +29,9 @@ from factoryflow.observability.middleware import install_observability
 TRUSTED = "trace-0123456789abcdef"
 
 
-def build_app() -> FastAPI:
+def build_app(**trust) -> FastAPI:
     app = FastAPI()
-    install_observability(app)
+    install_observability(app, **trust)
 
     @app.get("/ctx")
     def ctx() -> dict:
@@ -136,9 +136,93 @@ def test_inbound_request_id_is_separate_from_trace_id(client):
 
 def test_correlation_id_is_none_unless_provided(client):
     assert client.get("/ctx").json()["correlation_id"] is None
+    assert "x-correlation-id" not in client.get("/ctx").headers
+
+
+def test_inbound_correlation_id_from_untrusted_source_is_replaced(client):
+    """R03: a valid-looking but unverifiable correlation id is not trusted."""
     provided = client.get("/ctx", headers={"X-Correlation-ID": "corr-flow-0001"})
-    assert provided.json()["correlation_id"] == "corr-flow-0001"
-    assert provided.headers["x-correlation-id"] == "corr-flow-0001"
+    minted = provided.json()["correlation_id"]
+    assert minted != "corr-flow-0001", "a client must not be able to forge correlation"
+    assert is_trusted_id(minted)
+    assert provided.headers["x-correlation-id"] == minted
+
+
+def test_untrusted_source_minting_is_logged_with_evidence():
+    stream = io.StringIO()
+    reset_logging()
+    configure_logging(
+        Settings(environment=Environment.TEST, log_level="DEBUG"),
+        stream=stream,
+        force=True,
+    )
+    try:
+        with TestClient(build_app()) as local:
+            local.get("/ctx", headers={"X-Correlation-ID": "corr-forged-0001"})
+    finally:
+        reset_logging()
+
+    records = [json.loads(l) for l in stream.getvalue().splitlines() if l.strip()]
+    rejected = [r for r in records if r["event"] == "correlation_id_rejected"]
+    assert rejected, records
+    assert rejected[0]["details"]["rejected_correlation_id"] == "corr-forged-0001"
+
+
+def test_trusted_source_correlation_id_is_propagated():
+    app = build_app(trusted_correlation_sources={"testclient"})
+    with TestClient(app) as local:
+        resp = local.get("/ctx", headers={"X-Correlation-ID": "corr-flow-0001"})
+    assert resp.json()["correlation_id"] == "corr-flow-0001"
+    assert resp.headers["x-correlation-id"] == "corr-flow-0001"
+
+
+def test_trusted_source_still_rejects_malformed_correlation_id():
+    app = build_app(trusted_correlation_sources={"testclient"})
+    with TestClient(app) as local:
+        resp = local.get("/ctx", headers={"X-Correlation-ID": "bad id; DROP"})
+    minted = resp.json()["correlation_id"]
+    assert minted != "bad id; DROP"
+    assert is_trusted_id(minted)
+
+
+def test_trusted_source_token_grants_passthrough():
+    app = build_app(
+        trusted_correlation_header="x-ffwms-trusted-source",
+        trusted_correlation_token="shared-secret-token",
+    )
+    with TestClient(app) as local:
+        trusted = local.get(
+            "/ctx",
+            headers={
+                "X-Correlation-ID": "corr-flow-0002",
+                "X-FFWMS-Trusted-Source": "shared-secret-token",
+            },
+        )
+        untrusted = local.get("/ctx", headers={"X-Correlation-ID": "corr-flow-0003"})
+        wrong_token = local.get(
+            "/ctx",
+            headers={
+                "X-Correlation-ID": "corr-flow-0004",
+                "X-FFWMS-Trusted-Source": "not-the-token",
+            },
+        )
+    assert trusted.json()["correlation_id"] == "corr-flow-0002"
+    assert untrusted.json()["correlation_id"] != "corr-flow-0003"
+    assert wrong_token.json()["correlation_id"] != "corr-flow-0004"
+
+
+def test_trust_and_format_are_independent_checks():
+    """A trusted source with a malformed id, and an untrusted source with a
+    well-formed id, must both end up with a locally minted id."""
+    app = build_app(trusted_correlation_sources={"testclient"})
+    with TestClient(app) as local:
+        malformed = local.get("/ctx", headers={"X-Correlation-ID": "<script>"})
+    assert is_trusted_id(malformed.json()["correlation_id"])
+
+    untrusted = build_app()
+    with TestClient(untrusted) as local:
+        wellformed = local.get("/ctx", headers={"X-Correlation-ID": "corr-0123456789"})
+    assert wellformed.json()["correlation_id"] != "corr-0123456789"
 
 
 def test_business_correlation_is_explicitly_propagated(client):

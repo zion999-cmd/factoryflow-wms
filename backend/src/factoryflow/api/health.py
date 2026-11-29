@@ -36,7 +36,9 @@ def check_database(session: Session) -> None:
         # Internal detail stays in the log; the response stays generic.
         log.error("readiness_database_unavailable", "database check failed")
         raise InfrastructureError(
-            "database unavailable", details={"check": "database"}
+            "database unavailable",
+            details={"check": "database"},
+            internal=f"{type(exc).__name__}: {exc}",
         ) from exc
 
 

@@ -187,3 +187,50 @@ def test_sanitize_caps_string_length():
     out = sanitize({"note": "x" * 1000})
     assert len(out["note"]) < 600
     assert "truncated" in out["note"]
+
+
+# --- R03 (P0003.2.1): correlation trust policy -----------------------------
+def test_no_trusted_correlation_sources_by_default():
+    s = Settings()
+    assert s.trusted_correlation_sources == set()
+    assert s.trusted_correlation_token == ""
+    assert s.is_trusted_correlation_source("10.0.0.9") is False
+    assert s.is_trusted_correlation_source(None) is False
+
+
+def test_trusted_source_by_address():
+    s = Settings(trusted_correlation_sources={"10.0.0.5", "gateway"})
+    assert s.is_trusted_correlation_source("10.0.0.5") is True
+    assert s.is_trusted_correlation_source("gateway") is True
+    assert s.is_trusted_correlation_source("10.0.0.6") is False
+
+
+def test_trusted_source_by_shared_token():
+    s = Settings(
+        trusted_correlation_header="x-ffwms-trusted-source",
+        trusted_correlation_token="token-abc",
+    )
+    headers = {"x-ffwms-trusted-source": "token-abc"}
+    assert s.is_trusted_correlation_source("203.0.113.9", headers) is True
+    assert (
+        s.is_trusted_correlation_source(
+            "203.0.113.9", {"x-ffwms-trusted-source": "wrong"}
+        )
+        is False
+    )
+    assert s.is_trusted_correlation_source("203.0.113.9", {}) is False
+
+
+def test_trace_id_trust_is_configured_separately():
+    s = Settings()
+    assert s.trust_inbound_trace_id is True
+    assert Settings(trust_inbound_trace_id=False).trust_inbound_trace_id is False
+
+
+def test_correlation_trust_does_not_affect_startup_validation():
+    s = Settings(
+        environment=Environment.PRODUCTION,
+        database_url="postgresql+psycopg://wms@prod-db:5432/wms",
+        trusted_correlation_sources={"gateway"},
+    )
+    s.validate_for_startup()  # trust configuration is not a startup blocker
