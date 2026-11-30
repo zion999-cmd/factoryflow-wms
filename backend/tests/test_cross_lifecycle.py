@@ -993,3 +993,101 @@ def test_af5_partial_plan_is_refused_before_any_posting(db, wh):
     unit_row = db.get(HandlingUnit, unit.id)
     assert unit_row.location_id == wh.bin_a.id
     assert all_invariant_violations(db) == []
+
+
+def test_af5_cross_warehouse_full_pallet_completes(db, wh):
+    """A-F5 §4–5: whole pallet goes into IN_TRANSIT and completes its arrival.
+
+    Source 0, bucket 0, destination 80, HU at the destination, conserving ledger
+    and no invariant left behind. The destination is a location in the same
+    warehouse: the *bookkeeping* of the in-transit leg is what this package
+    covers, while posting into another warehouse's locations is still refused by
+    the placement rules and remains a registered gap (see handoff).
+    """
+    unit, identities = _two_lot_pallet(db, wh, 50, 30)
+    assert total_on_hand(db, wh) == D("80")
+
+    other = Warehouse(code=uniq("WH2"), name="Second")
+    db.add(other)
+    db.flush()
+    transit_zone = Zone(
+        warehouse_id=wh.warehouse.id, code=uniq("ZT"), name="Transit", kind="in_transit"
+    )
+    db.add(transit_zone)
+    db.flush()
+    bucket = Location(
+        warehouse_id=wh.warehouse.id, code=uniq("INT"), name="In transit",
+        kind="bulk", zone_id=transit_zone.id,
+    )
+    db.add(bucket)
+    db.commit()
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TRX"), warehouse_id=wh.warehouse.id,
+        kind="cross_warehouse", to_warehouse_id=other.id,
+        reason="custody transfer",
+        lines=[
+            {
+                "identity_id": identity.id,
+                "qty": D(
+                    db.scalar(
+                        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                            StockBalance.identity_id == identity.id
+                        )
+                    )
+                    or 0
+                ),
+                "from_location_id": wh.bin_a.id,
+                "to_location_id": wh.bin_b.id,
+            }
+            for identity in identities
+        ],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    task_service.assign_task(db, task.id, assignee="forklift-1")
+    started = transfer_service.start_transfer_task(db, task.id)
+    db.commit()
+
+    # After the outbound leg: the source is empty, the bucket holds everything,
+    # and the pallet is physically in the bucket.
+    assert started["in_transit_location_id"] == bucket.id
+    assert all(
+        entry["quantity_sources"] == ["IN_TRANSIT"] for entry in started["transits"]
+    )
+    assert on_hand_at(db, wh.bin_a.id) == D("0")
+    assert on_hand_at(db, bucket.id) == D("80")
+    assert total_on_hand(db, wh) == D("80"), "moving into the bucket conserves"
+    db.refresh(unit)
+    assert unit.location_id == bucket.id, "the pallet travelled into the bucket"
+
+    # Arrival: the posting source must be the bucket, not the emptied origin.
+    for line in task.lines:
+        transfer_service.confirm_transfer_line(db, task_id=task.id, line_no=line.line_no)
+    db.commit()
+    transfer_service.post_transfer_task(db, task.id)
+    db.commit()
+
+    assert on_hand_at(db, wh.bin_a.id) == D("0"), "source stays empty"
+    assert on_hand_at(db, bucket.id) == D("0"), "the bucket is emptied"
+    assert on_hand_at(db, wh.bin_b.id) == D("80"), "the whole pallet arrived"
+    assert total_on_hand(db, wh) == D("80")
+    db.expire_all()
+    unit = db.get(HandlingUnit, unit.id)
+    assert unit.location_id == wh.bin_b.id, "HU position is the real position"
+    task = db.get(WarehouseTask, task.id)
+    assert task.state == "posted"
+
+    # Conserving ledger: 80 out and 80 into the bucket, then 80 out of the
+    # bucket and 80 into the destination.
+    out_rows = ledger_movement(db, wh, "transfer_out")
+    in_rows = ledger_movement(db, wh, "transfer")
+    assert (out_rows, in_rows) == (D("0"), D("0")), "each leg nets to zero"
+    arrivals = db.scalars(
+        select(StockLedger).where(
+            StockLedger.movement_type == "transfer",
+            StockLedger.location_id == wh.bin_b.id,
+        )
+    ).all()
+    assert sum((D(row.qty_change) for row in arrivals), D(0)) == D("80")
+    assert all_invariant_violations(db) == []

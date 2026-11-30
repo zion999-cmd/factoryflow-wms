@@ -686,31 +686,13 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         raise TaskStateError(f"task {task.task_no} has no confirmed line")
 
     acquire_scope_lock(session, task.warehouse_id)
-    _assert_whole_hu_coverage(
-        session,
-        movements=[
-            (
-                line.identity_id,
-                _dec(line.confirmed_qty),
-                # The transits know the real source (the bucket for IN_TRANSIT).
-                next(
-                    (
-                        t.from_location_id
-                        for t in session.scalars(
-                            select(TaskTransit).where(
-                                TaskTransit.task_line_id == line.id,
-                                TaskTransit.state == "PENDING",
-                            )
-                        ).all()
-                    ),
-                    line.from_location_id,
-                ),
-                line.actual_to_location_id or line.suggested_location_id,
-            )
-            for line in actionable
-        ],
-        context="movement posting",
-    )
+
+    # Business origin (`TaskTransit.from_location_id`, kept for I-C2) is not the
+    # same thing as the location the stock is *now* posted from: for an IN_TRANSIT
+    # movement the units already sit in the bucket, so the pallet check must look
+    # at the bucket, otherwise a legitimate cross-warehouse completion is refused
+    # for a source that is empty by design (A-F5 §1–3).
+    movements: list[tuple[int, Decimal, int, int]] = []
     targets: list[int] = []
     for line in actionable:
         rows = session.scalars(
@@ -720,7 +702,20 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         ).all()
         if not rows:
             raise TransitError(f"line {line.line_no} lost its in-transit record")
+        posting_source = _posting_source(session, task, rows[0])
         targets.append(rows[0].to_location_id)
+        movements.append(
+            (
+                line.identity_id,
+                _dec(line.confirmed_qty),
+                posting_source,
+                rows[0].to_location_id,
+            )
+        )
+
+    _assert_whole_hu_coverage(
+        session, movements=movements, context="movement posting"
+    )
     _lock_target_locations(session, targets)
 
     posted_lines: list[dict[str, Any]] = []
@@ -760,11 +755,7 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
             hu_id=line.hu_id,
             note=f"transfer {task.task_no}",
         )
-        leaving = (
-            _in_transit_location(session, line.task_id and task.warehouse_id)
-            if any(r.quantity_source == "IN_TRANSIT" for r in transit_rows)
-            else transit.from_location_id
-        )
+        leaving = _posting_source(session, task, transit)
         posting = [
             PostingLine(location_id=leaving, qty_change=-qty, **common),
             PostingLine(location_id=target.id, qty_change=qty, **common),
@@ -932,6 +923,20 @@ def _movements_from_order(order_lines) -> list[tuple[int, Decimal, int, int]]:
         for line in order_lines
         if line.state != "cancelled"
     ]
+
+
+def _posting_source(
+    session: Session, task: WarehouseTask, transit: TaskTransit
+) -> int:
+    """Where the stock physically is right now for this transit row.
+
+    `IN_TRANSIT` rows keep the business origin in `from_location_id` (that is what
+    I-C2 verifies is empty), while the units are actually in the bucket. Every
+    other source keeps the stock on the source location.
+    """
+    if transit.quantity_source == "IN_TRANSIT":
+        return _in_transit_location(session, task.warehouse_id).id
+    return transit.from_location_id
 
 
 def _hu_empty_at(session: Session, hu_id: int, location_id: int) -> bool:

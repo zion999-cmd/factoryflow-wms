@@ -45,7 +45,7 @@
 | P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **REVIEWED** | **PASS** | 审核通过；见 `docs/handoffs/P0004.2-E.md` |
 | P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | DOING | NOT_APPLICABLE | 见 `docs/proposals/P0004.3.md`；按 A→B→C→D 逐包推进 |
-| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 9 测试） | `docs/handoffs/P0004.3-A.md`；修 3 处跨流程缺陷（含 A-F5 P0） |
+| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 10 测试） | `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
 | P0004.3-B～D | 异常恢复 / 并发对账 / 总体验收 | TODO | NOT_TESTED | 需授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -141,7 +141,9 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   单据/任务/余额/流水/审计 + 六族不变量 + `ok` 结论，退出码即判定。
 - **A-F5 定点修复（P0）**：移库保护改为以 **HU 完整内容**为单位，四个入口（建单/建任务/
   开始位移/过账）在写库存前拦截部分整托移动；跨仓 `IN_TRANSIT` 同样在入桶前校验。
-- 测试：backend **485 passed**（+9）、contract 83、capabilities 45、docs-check C1–C23；
+- **A-F6**：跨仓过账的整托检查改用**当前实际过账来源**（在途桶），合法跨仓完成不再被误拒；
+  双身份整托跨仓正例实测：源 0 / 桶 0 / 目标 80 / HU 在目标 / 流水守恒。
+- 测试：backend **486 passed**（+10）、contract 83、capabilities 45、docs-check C1–C23；
   能力矩阵与场景口径未变（`STANDARD` 50/75、场景 14/19）。
 
 ## P0004.2-F F02 最终幂等补充（上轮）
