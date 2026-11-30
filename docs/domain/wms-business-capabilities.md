@@ -108,7 +108,7 @@ HU 标签丢失 → 补打标签并保留新旧编码映射（不得直接改主
 ## 4. 库存管理（Inventory）
 
 **标准业务对象**：InventoryIdentity（库存身份）、StockBalance（余额）、StockLedger（流水）、
-StockStatus（可用/待检/冻结/不良）、StockHold（冻结记录）、StockReservation（预占记录）、
+StockStatus（可用/待检/冻结/不良）、StockHold（冻结记录）、ReservationGroup/ReservationAllocation（预占组 + 组内分配）、
 StockAdjustment（调整单据）。
 
 **输入**：过账（入库/上架/移库/拣货/发运/调整/盘点差异）。
@@ -207,7 +207,7 @@ StockFreeze/Hold、StockStatusChange（质量状态转换）。
 
 **标准业务对象**：OutboundOrder、OutboundLine、Allocation、
 `ReservationGroup`（需求行的一次分配尝试）+ `ReservationAllocation`（组内按余额键的 N 条分配）、
-StockReservation（来源/暂存两种作用域）、
+ReservationGroup（来源/暂存两种作用域）→ ReservationAllocation（明细）、
 **StagingBinding**（暂存库存 ↔ 出库行）、PickTask、PickConfirmation、PackingUnit、Shipment。
 
 **输入**：销售 / 调拨 / 生产领料的出库需求。

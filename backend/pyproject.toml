@@ -25,6 +25,10 @@ dev = [
     "pytest-timeout>=2.3",
     # fastapi.testclient needs httpx2 on this Starlette line (test-only).
     "httpx2>=0.1",
+    # Property/metamorphic tests for receiving (P0004.2-A intake D-3). Used only
+    # where a real business property exists (conservation, monotonicity), never
+    # to pad a test count.
+    "hypothesis>=6.100",
 ]
 
 [tool.setuptools.packages.find]

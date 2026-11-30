@@ -67,6 +67,14 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-MD-008": ("write:masterdata",),
     "CAP-INV-015": ("write:rebuild_run",),
     "CAP-INV-016": ("write:stock_reserved",),
+    # P0004.2-A inbound surface.
+    "CAP-IN-005": ("read:inbound",),
+    "CAP-IN-006": ("write:inbound_order",),
+    "CAP-IN-007": ("write:receipt",),
+    "CAP-IN-008": ("write:stock", "write:receipt"),
+    "CAP-IN-009": ("read:inbound",),
+    "CAP-IN-010": ("write:receipt_variance",),
+    "CAP-IN-011": ("write:receipt_variance", "write:stock"),
 }
 
 
@@ -151,6 +159,10 @@ class CapabilityClient:
 
         call_payload = dict(payload)
         if grant is not None:
+            # The handler receives the *verified object*, not a claim. Handlers
+            # that need real authority (e.g. accepting an over-receipt) check
+            # `covers()` on it; a payload string is never treated as proof.
+            call_payload["_approval_grant"] = grant
             # The verified approver replaces whatever the caller claimed.
             call_payload["authorized_by"] = grant.approver
             call_payload.setdefault("approved_run_id", grant.scope.get("run_id"))
@@ -204,11 +216,18 @@ class CapabilityClient:
                 f"{contract.capability_id} is high risk: a server-side approval token is required"
             )
         grant = self.approval_verifier.verify(approval)
-        scope = {
-            "run_id": payload.get("approved_run_id"),
-            "digest": payload.get("approved_digest"),
-            "mismatch_count": payload.get("approved_mismatch_count"),
-        }
+        # The request's scope is whatever the caller actually asked for: every
+        # payload field, plus the historical rebuild aliases so an existing
+        # grant keeps working. A grant may only constrain fields that appear
+        # here, so an approval for one variance cannot authorise another.
+        scope = dict(payload)
+        scope.update(
+            {
+                "run_id": payload.get("approved_run_id"),
+                "digest": payload.get("approved_digest"),
+                "mismatch_count": payload.get("approved_mismatch_count"),
+            }
+        )
         # The grant must cover this exact capability and these exact facts.
         expected_scope = {k: v for k, v in grant.scope.items() if v is not None}
         if expected_scope:

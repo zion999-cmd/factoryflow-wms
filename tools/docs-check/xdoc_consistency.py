@@ -95,14 +95,18 @@ if bad_rows:
 totals = collections.Counter()
 for (sc, st), n in stat.items():
     totals[sc] += n
-expected = {"BASELINE": 12, "STANDARD": 75, "PLUGIN": 3, "ADAPTER": 4}
+# P0004.2-A added CAP-IN-005 … CAP-IN-011 (the inbound operations that need
+# one-to-one contracts), so the STANDARD denominator moved 75 → 82. The change
+# is recorded in docs/handoffs/P0004.2-A.md; the constant is pinned here so a
+# silent scope change still fails the check.
+expected = {"BASELINE": 12, "STANDARD": 82, "PLUGIN": 3, "ADAPTER": 4}
 if dict(totals) != expected:
     fails.append(f"C3 scope totals {dict(totals)} != documented {expected}")
 std_impl = stat[("STANDARD", "IMPLEMENTED")]
 std_partial = stat[("STANDARD", "PARTIAL")]
 std_designed = stat[("STANDARD", "DESIGNED")]
 expected_row = (
-    f"| `STANDARD` | 75 | **{std_impl}** | **{std_partial}** | {std_designed} |"
+    f"| `STANDARD` | 82 | **{std_impl}** | **{std_partial}** | {std_designed} |"
 )
 if expected_row not in files["cov"]:
     fails.append(

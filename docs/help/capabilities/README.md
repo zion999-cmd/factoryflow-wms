@@ -11,5 +11,12 @@
 | 创建库区 | CAP-MD-008 | draft |
 | 预占重建（dry-run） | CAP-INV-015 | draft |
 | 预占重建（授权 apply） | CAP-INV-016 | **high_risk** |
+| 查询入库单据 | CAP-IN-005 | read |
+| 创建入库单 | CAP-IN-006 | draft |
+| 到货登记 | CAP-IN-007 | draft |
+| 收货确认 | CAP-IN-008 | write |
+| 差异查询 | CAP-IN-009 | read |
+| 差异裁决（拒绝/关闭） | CAP-IN-010 | draft |
+| 超收接受（授权） | CAP-IN-011 | **high_risk** |
 
 文档结构与契约字段一一对应（用途 / 使用条件 / 步骤 / 结果 / 常见错误 / 权限 / 风险 / 版本）。

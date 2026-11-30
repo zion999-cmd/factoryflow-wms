@@ -50,7 +50,7 @@
   **InventoryIdentity** ─── StockBalance (一对多：同一身份可在多个库位)
   **StockLedger**  (append-only)
   **PostingCommand** (幂等)
-  **StockHold**   **StockReservation**(来源预占 / 暂存预占)
+  **StockHold**   **ReservationGroup** ── **ReservationAllocation**(来源预占 / 暂存预占)
   **StagingBinding** (暂存库存 ↔ 出库行，强制归属)
   **TaskTransit** (在途记录，不改余额)
 
@@ -59,7 +59,7 @@
   **Receipt** ── ReceiptLine ── ReceiptVariance
   **PutawayOrder** ── PutawayLine
   **TransferOrder** ── TransferLine
-  **OutboundOrder** ── OutboundLine ── **Allocation** ── StockReservation
+  **OutboundOrder** ── OutboundLine ── **outbound_allocation** ── ReservationGroup
   **Shipment** ── PackingUnit
   **CountPlan** ── CountTask ── CountResult ── CountVariance ── **CountAdjustment**
   **ReturnOrder** ── ReturnReceipt
@@ -99,11 +99,11 @@
 | StockLedger | 实体（只追加） | ✅ | 流水，唯一库存事实源 |
 | PostingCommand | 实体 | ✅ | 幂等记录 |
 | StockHold | 实体 | ✅ | 冻结记录（原因/责任/期限） |
-| StockReservation | 实体 | ✅ | 预占记录（绑定需求） |
-| InboundOrder / Receipt | 实体 | ✅ | 入库需求 / 收货事实 |
-| PutawayOrder | 实体 | ✅ | 上架需求 |
+| ReservationGroup / ReservationAllocation | 实体 | ✅ | 预占组 + 组内分配（两层，D0007 口径） |
+| InboundOrder / Receipt / ReceiptVariance | 实体 | ✅ | 入库需求 / 收货事实 / 差异（P0004.2-A 已实施，见 §6.6） |
+| PutawayOrder | 实体 | ⏳ | 上架需求（A 以 `putaway_demand` 承载待上架，B 建任务） |
 | TransferOrder | 实体 | ✅ | 移库/补库需求 |
-| OutboundOrder / Allocation / Shipment | 实体 | ✅ | 出库需求 / 分配 / 发运 |
+| OutboundOrder / `outbound_allocation` / Shipment | 实体 | ⏳ | 出库需求 / 分配 / 发运（D 包） |
 | CountPlan / CountAdjustment | 实体 | ✅ | 盘点计划 / 调整 |
 | ReturnOrder | 实体 | ✅ | 退货 |
 | WarehouseTask | 实体 | ✅ | 作业任务（执行中立） |
@@ -432,7 +432,7 @@ Accessibility（中性枚举，描述"能否直接取货"）
 | 量 | 定义 | 落库 | 可为负 | 来源 |
 |----|------|------|--------|------|
 | `on_hand` | 该余额行（库位 × 身份）的账面物理量 | ✅ 物化 | 否（DB 约束 + 过账校验） | `sum(stock_ledger.qty_change)` 按余额键 |
-| `reserved` | 被**已承诺需求**锁定的量（出库分配、发运暂存绑定） | ✅ 可重建缓存 | 否 | `sum(open StockReservation.qty)` |
+| `reserved` | 被**已承诺需求**锁定的量（出库分配、发运暂存绑定） | ✅ 可重建缓存 | 否 | `Σ(open ReservationAllocation.qty − fulfilled_qty)`（按余额键） |
 | `held` | 被**冻结**的量（质量/审计/调查，与需求无关） | ✅ 可重建缓存 | 否 | `sum(open StockHold.qty)` |
 | `protected_free` | 已承诺给**在途任务**、尚未完成位移确认的**自由**库存量（`quantity_source=FREE`） | ❌ 由任务记录派生 | 否 | `sum(TaskTransit.qty where state=PENDING and quantity_source=FREE)` |
 | `allocatable` | 可被新需求分配的量 | ❌ **不落库** | 否 | 见 §5.2 计算式 |
@@ -564,7 +564,7 @@ open ──┬─► partially_fulfilled ──► fulfilled
 
 - 必须绑定 `source_type + source_id`（哪张出库单哪一行）。
 - 释放必须留痕（`cancelled` / `expired` / `reallocated` / `short_closed`）。
-- **重建来源**：`rebuild_reserved()` 由「未关闭的 StockReservation」重算；
+- **重建来源**：`rebuild_reserved()` 由「未关闭的 ReservationGroup + 其 open ReservationAllocation」重算；
   当前抛 `NotImplementedError` 是**正确的**——预占来源（Allocation/OutboundOrder）未建立前，
   任何"清零 reserved"都会造成数据损坏。
 
@@ -846,6 +846,42 @@ TaskTransit
 - `execution_completed` / `TASK_COMPLETE` **不等于**库存过账（见
   `docs/contracts/transport-execution.md` §5.1）。
 - `transport_request_id` / `vendor_task_code` **不得**进入 `InventoryIdentity` 或 `StockLedger` 键。
+
+### 6.6 收货与 HU 的数量关联（P0004.2-A / intake D-2，已实施）
+
+收货不是"往一个库位写一个数量"，而是三个可能互不相等的事实：
+
+| 事实 | 落点 | 说明 |
+|------|------|------|
+| 需求 | `inbound_line.expected_qty` | 计划收多少，**不随到货改写** |
+| 实到 | `receipt_line.arrived_qty` | 现场实际到货累计（可能超收/短收） |
+| 入库 | `receipt_line.accepted_qty` | 真正进入库存的数量，等于流水净额 |
+
+三者在同一行上并存，差额必须由差异记录解释，**不得**用调整数量抹平。
+
+**数量关联明细**：`receipt_hu_allocation(receipt_line_id, hu_id, identity_id, qty, uom)` 是
+"本次入库量如何分布到各 HU"的唯一物化事实。
+
+关联规则（A 包登记，B 之后包必须遵守）：
+
+1. `receipt_line` 可以关联**多个** HU：一行 200 可以拆成两个 HU 各 100。
+2. `hu_id` 可为 `NULL`，表示**散货**（无载具）入库；散货按 `identity_id` 汇总一行。
+3. HU 必须与收货单**同仓库、同货主**，且未 `retired`，否则拒绝（不兼容 HU）。
+4. 数量关联必须能区分**货主、批次、质量状态、库存身份**（`identity_id` 是解析后的结果，
+   不是由调用方自由填写）。
+5. **守恒**：`Σ receipt_hu_allocation.qty == receipt_line.accepted_qty`（I-A4），
+   任一不一致即拒绝确认，不允许部分过账。
+6. 货主默认继承单据头；业务覆盖必须显式给出并有权限，不得由物料主数据反推。
+7. 批次经 `posting.resolve_identity` 解析；批次管理物料缺批次即拒绝确认。
+8. 收货只产生**收货库位库存 + 待上架需求**（`putaway_demand`），
+   **不代表已上架**。上架是 B 包的任务，`putaway_demand` 只是它取用的需求队列。
+9. 收货库位限 `dock` / `staging` 类；直接收到存储位等于悄悄完成上架，A 包明确拒绝。
+
+**差异记录**：`receipt_variance(kind, qty, state, reason_code, approval_grant_id)`。
+
+- `over_receipt`：到货超过需求余量的部分。到货时**不入库**，等裁决。
+- `short_receipt`：关闭收货时实到少于需求的部分，由**授权**关闭，数量永不计入库存。
+- `state`：`open → accepted | rejected | closed`。接受超收需 `ApprovalGrant`（CAP-IN-011）。
 
 ## 7. E. 事务与幂等
 

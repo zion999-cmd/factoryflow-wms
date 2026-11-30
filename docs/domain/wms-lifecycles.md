@@ -73,6 +73,27 @@
 **重复请求**：同 `receipt_line` 重复确认 → 幂等（同 `command_ref`）；不同 ref 但数量相同 → 幂等识别。
 **失败恢复**：差异裁决过账失败 → 停留 `variance_pending`，不回退到 `receiving`。
 
+### 2.1 P0004.2-A 实施后的实际状态机（A 包唯一口径）
+
+已实现的转移（`services/inbound_service.py` 中 `_ORDER_TRANSITIONS` / `_RECEIPT_TRANSITIONS`
+是权威表，非法转移一律 `INBOUND_STATE_INVALID`）：
+
+```
+InboundOrder: draft → open → partially_received ⇄ → received → closed
+                                 ↘ received → closed        ↘ draft/open → cancelled
+Receipt:      expected → arrived → receiving ⇄ → received → closed
+                                    ↘ variance_pending ⇄ → received
+```
+
+| 与上表设计的差异 | 说明 |
+|------------------|------|
+| `received` 由「全部行达到需求」或「关闭收货」触发 | 部分收货期间订单只到 `partially_received` |
+| `close_receipt` 在**存在 open 差异**时拒绝关闭 | 未裁决差异不允许静默收口（§5 硬约束） |
+| **短收关闭需要授权**（`ApprovalGrant` 覆盖 CAP-IN-010） | S-02 的"审批短收关闭"落地为强制授权，而不是可选参数 |
+| 超收「接受」需 `ApprovalGrant` 覆盖 CAP-IN-011 | 不接受调用方在请求体里自称 `authorized_by` |
+| 差异类型当前仅实现 `over_receipt` / `short_receipt` | `wrong_item / damaged / quality_reject` 属 B/D 包（未实现，矩阵不标 IMPLEMENTED） |
+| 容忍阈值未实现 | Q7 的 `receipt_tolerance_pct` 机制未移植；当前规则是"超出需求余量即差异" |
+
 ---
 
 ## 3. HU 生命周期（HandlingUnit）
@@ -170,7 +191,7 @@
 
 ---
 
-## 6. 库存预占与释放生命周期（StockReservation，R03）
+## 6. 库存预占与释放生命周期（ReservationGroup → ReservationAllocation，R03）
 
 ### 6.1 两种作用域
 

@@ -37,15 +37,23 @@
 统计脚本：按本文件全部 `| CAP-` 行解析 `Scope` 列与行内首个状态词，逐行累加。
 **同一能力只登记一次**（避免早期版本 `rebuild_balances`、`并发扣减`、`审计追加只读` 被重复计数）。
 
+**P0004.2-A 交付后（脚本重算）**：
+
+> **能力总数 94 → 101 的口径变化（明示，不隐瞒）**：A 包在矩阵中**新增 7 项**
+> `CAP-IN-005 ~ CAP-IN-011`（业务查询 / 建单 / 到货 / 收货确认 / 差异查询 / 裁决 / 超收接受）。
+> 这些是 P0004.2 §六要求提供契约的**实际业务操作**，原先 4 项 `CAP-IN-001~004` 是能力组，
+> 无法一对一对应契约。分母因此从 75 变为 82；`S-02` 场景由 NOT_TESTED 变为 PASSED。
+> 该调整已登记在 `docs/handoffs/P0004.2-A.md`，**不是**为抬高比例而拆分。
+
 **P0004.1 交付后（脚本重算，2026-11-30）**：
 
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **15** | **13** | 47 | 100% | **20.0%** |
+| `STANDARD` | 82 | **25** | **14** | 43 | 100% | **30.5%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
-| **合计** | **94** | **28** | **15** | **51** | 100% | 29.8% |
+| **合计** | **101** | **38** | **16** | **47** | 100% | 37.6% |
 
 > **P0004.1 之前**：`STANDARD` 实现覆盖为 **0.0%**（0/75）。
 > **P0004.1 之后**：**20.0%**（15/75），另有 13 项 PARTIAL。
@@ -53,7 +61,23 @@
 > 冻结、可用量计算、质量/HU 转换过账。**仍未实现**：入库/上架/出库/盘点/逆向单据与任务、
 > 在途保护（`TaskTransit`）、堆叠服务、容量校验。
 
-**场景验收**：业务场景 S-01~S-19 仍为 **0 / 19**（业务单据未实现）。
+> **P0004.2-A 之后**：`STANDARD` 实现覆盖 **30.5%**（25/82）。增量来自收货与入库全链路
+> （单/行/收货/差异/待上架 + 7 项契约能力）。**仍未实现**：上架任务、出库五步、盘点、逆向、
+> `TaskTransit` 在途保护、堆叠服务、容量/混放校验。
+
+**场景验收**：**1 / 19**。
+
+| 场景 | 状态 | 说明 |
+|------|------|------|
+| S-02 部分收货/超收/短收/差异关闭 | ✅ **PASSED** | 案例 A–E + 性质测试；全部业务结果与设计真值一致 |
+| S-01 收货入库 | 🟡 部分 | 收货段已实现并验证；上架段属 B 包 |
+| S-03 混装/多 HU | 🟡 部分 | 一行多 HU 数量关联已实现（案例 E）；混放校验未实现 |
+| S-04~S-19 | ❌ 未开始 | 属 B~F 包 |
+
+> **S-02 的实施差异（须复审）**：设计写"接受超收 → 过账 +55 全额"。实现为
+> **分两笔**：到货时先按需求余量入库 40（`movement_type=receipt`），裁决接受后再入 15
+> （`movement_type=receipt_over_accepted`）。最终库存 115、单据 `closed`、审计
+> `variance.accept` 均符合真值，但流水是两行而非一行。理由：不让"需求内的部分"滞留未入库。
 P0004.1 另有**领域基础场景** `test_domain_foundation.py` 14 项全部通过（S1–S11，
 覆盖 owner/quality 隔离、跨库位分配、generation 重分配、重放释放、并发不超发、
 HU 五种操作守恒、内容对账、重建授权、契约校验），它们验证的是**领域基础**，
@@ -169,10 +193,17 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-IN-001 | STANDARD | 入库 | 入库通知 → 收货 → 待上架 | S-01 | 收货过账 | DESIGNED | NOT_TESTED |
-| CAP-IN-002 | STANDARD | 入库 | 部分收货 | S-02 | 按实收 | DESIGNED | NOT_TESTED |
-| CAP-IN-003 | STANDARD | 入库 | 差异记录与裁决 | S-02 | 按裁决 | DESIGNED | NOT_TESTED |
-| CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 状态转换过账 | DESIGNED | NOT_TESTED |
+| CAP-IN-001 | STANDARD | 入库 | 入库通知 → 收货 → 待上架 | S-01 | 收货过账 + 待上架需求 | IMPLEMENTED | PASSED（A 包收货段；上架待 B） |
+| CAP-IN-002 | STANDARD | 入库 | 部分收货 | S-02 | 按实收、需求余量 | IMPLEMENTED | PASSED（S-02 案例 A/B） |
+| CAP-IN-003 | STANDARD | 入库 | 差异记录与裁决 | S-02 | 按裁决（超收接受需授权） | IMPLEMENTED | PASSED（案例 B/C/D） |
+| CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 收货按质量状态入库；待检→可用转换过账（P0004.1 基础） | PARTIAL | 收货侧 PASSED；转换未做场景化验证 |
+| CAP-IN-005 | STANDARD | 入库 | 查询入库单据（单/收货/待上架） | S-01 | 只读 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
+| CAP-IN-006 | STANDARD | 入库 | 创建入库单（需求） | S-01 | 建 `draft`，显式 dispatch | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
+| CAP-IN-007 | STANDARD | 入库 | 到货登记 | S-01 | 建收货单 + `arrived`，不过账 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
+| CAP-IN-008 | STANDARD | 入库 | 收货确认 | S-01, S-02, S-03 | 过账 + HU 数量关联 + 待上架需求 | IMPLEMENTED | PASSED（案例 A–E、性质测试 P1） |
+| CAP-IN-009 | STANDARD | 入库 | 差异查询 | S-02 | 只读 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
+| CAP-IN-010 | STANDARD | 入库 | 差异裁决（拒绝/关闭短收） | S-02 | 不入库；短收关闭需授权 | IMPLEMENTED | PASSED（案例 B/D） |
+| CAP-IN-011 | STANDARD | 入库 | 超收接受（受控） | S-02 | high_risk；需 `ApprovalGrant` | IMPLEMENTED | PASSED（案例 C + 越权拒绝） |
 
 ## 7. STANDARD — 上架（3 项）
 

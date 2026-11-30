@@ -4,18 +4,20 @@
 # 凭据通过环境变量注入，不写入仓库：
 #   FFWMS_DATABASE_URL / FFWMS_TEST_DATABASE_URL
 
+BACKEND ?= backend
 PYTHON ?= backend/.venv/bin/python
 PIP    ?= backend/.venv/bin/pip
 PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
+.PHONY: help venv install migrate seed test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
 	@echo "make install   安装 backend（可编辑 + dev 依赖）"
 	@echo "make migrate   迁移开发数据库（需 FFWMS_DATABASE_URL）"
+	@echo "make seed      写入标准主数据种子（幂等，不覆盖既有数据）"
 	@echo "make test      运行测试（需 FFWMS_TEST_DATABASE_URL）"
 	@echo "make contract  RCS mock 合同测试（RC-01~RC-12，无需数据库）"
 	@echo "make docs-check 领域设计文档跨文档一致性检查（无需依赖）"
@@ -52,6 +54,9 @@ capabilities:
 
 invariants:
 	cd backend && ../$(PYTHON) ../tools/wms-ops/verify_invariants.py
+
+seed:
+	cd $(BACKEND) && ../$(PYTHON) ../tools/wms-ops/seed_standard.py
 
 reconcile:
 	cd backend && ../$(PYTHON) ../tools/wms-ops/reconcile.py

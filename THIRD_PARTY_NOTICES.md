@@ -25,12 +25,16 @@ The authoritative reuse analysis is `docs/research/wms-reuse-gap-matrix.md`,
 | `backend/src/factoryflow/services/hu_service.py` | `api/wms/services/containers.py` | Adapted: `CAN_HOLD` matrix, nesting with cycle detection, family move, content-from-ledger |
 | `backend/src/factoryflow/services/masterdata_service.py` | `api/wms/models/structure.py` | Adapted: site/warehouse/zone/location vocabulary, `Zone.kind`, `Location.access/mixing/capacity` |
 | `backend/src/factoryflow/services/reservation_service.py` | `api/wms/services/reservations.py` | Adapted: rebuild-from-open-records, FEFO→FIFO ordering, `with_for_update` |
+| `backend/src/factoryflow/domain/inbound.py` | `api/wms/models/documents.py` (`Receipt`/`ReceiptLine`) | Adapted: document shape, cumulative received quantity, receipt lifecycle vocabulary; extended with `ReceiptVariance`, `ReceiptHuAllocation`, `PutawayDemand` (P0004.2-A) |
+| `backend/src/factoryflow/services/inbound_service.py` | `api/wms/services/tasks.py` (`_confirm_receive`) | Adapted: mandatory receiving location, batch match/tracking rules, mixing check, over-tolerance needs authority, cumulative quantity, event emission (P0004.2-A) |
 
 ### What was deliberately **not** taken
 
 - `max(0, reserved - qty)` release clamping (loses newer reservations) — replaced by idempotent, state-guarded release.
 - Zero-then-rebuild of `reserved` — replaced by advisory-locked, per-key absolute assignment.
 - Container codes as free-text content keys — replaced by `hu_id` foreign keys.
+- `actor.supervisor` self-asserted permission for over-tolerance receipts — replaced by a server-verified `ApprovalGrant` (P0004.2-A).
+- `receipt_tolerance_pct` configurable tolerance — not ported; the packaged rule is "beyond the demand remainder is a variance" (recorded as a follow-up).
 - The React/Vite/Scanner frontend, printing, SSO, and the demo seed data.
 
 ---

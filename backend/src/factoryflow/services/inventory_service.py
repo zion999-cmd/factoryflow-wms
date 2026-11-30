@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.masterdata import Lot
@@ -444,6 +444,89 @@ def invariant_violations(
                 }
             )
     return problems
+
+
+def check_frozen_balance_reverse(
+    session: Session, *, warehouse_id: int | None = None
+) -> dict:
+    """Reverse reconciliation of the held cache, starting from `stock_balance`.
+
+    P0004.2-A intake D-4 asks for an operator-facing entry point: the forward
+    view (hold → allocations → balance) is already enforced by I1/I2, but a
+    production migration must also be able to ask *the other question* — "does
+    every balance row that claims frozen quantity actually have allocations
+    behind it?" — and get a machine-checkable answer plus an exit code.
+
+    Returns a report with one row per balance key; ``ok`` is True only when every
+    row agrees exactly. Rows are never adjusted here: this is a read-only gate.
+    """
+    from factoryflow.domain.reservation import StockHoldAllocation
+
+    stmt = (
+        select(StockBalance)
+        .join(Location, StockBalance.location_id == Location.id)
+        .order_by(StockBalance.location_id, StockBalance.identity_id)
+    )
+    if warehouse_id is not None:
+        stmt = stmt.where(Location.warehouse_id == warehouse_id)
+
+    rows: list[dict] = []
+    mismatches = 0
+    for balance in session.scalars(stmt).all():
+        allocated = Decimal(
+            session.scalar(
+                select(func.coalesce(func.sum(StockHoldAllocation.qty), 0)).where(
+                    StockHoldAllocation.location_id == balance.location_id,
+                    StockHoldAllocation.identity_id == balance.identity_id,
+                )
+            )
+            or 0
+        )
+        held = Decimal(balance.held or 0)
+        agrees = held == allocated
+        if not agrees:
+            mismatches += 1
+        rows.append(
+            {
+                "location_id": balance.location_id,
+                "identity_id": balance.identity_id,
+                "balance_held": str(held),
+                "allocated_total": str(allocated),
+                "agrees": agrees,
+            }
+        )
+
+    orphans = session.execute(
+        select(
+            StockHoldAllocation.location_id,
+            StockHoldAllocation.identity_id,
+            StockHoldAllocation.qty,
+        ).where(
+            ~exists().where(
+                and_(
+                    StockBalance.location_id == StockHoldAllocation.location_id,
+                    StockBalance.identity_id == StockHoldAllocation.identity_id,
+                )
+            )
+        )
+    ).all()
+
+    return {
+        "check": "frozen-reverse",
+        "warehouse_id": warehouse_id,
+        "balances": len(rows),
+        "mismatches": mismatches,
+        "orphan_allocations": [
+            {
+                "location_id": loc,
+                "identity_id": ident,
+                "qty": str(qty),
+            }
+            for loc, ident, qty in orphans
+        ],
+        "ok": mismatches == 0 and not orphans,
+        "rows": rows,
+    }
 
 
 def reconcile(session: Session, *, warehouse_id: int | None = None) -> dict:

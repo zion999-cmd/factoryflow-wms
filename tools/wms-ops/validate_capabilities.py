@@ -36,6 +36,10 @@ from factoryflow.capabilities.client import (  # noqa: E402
 from factoryflow.capabilities.contracts import build_registry  # noqa: E402
 from factoryflow.errors import AppError  # noqa: E402
 
+# Importing the service modules registers their error subclasses, so a contract
+# may not declare a code that no reachable exception actually carries.
+from factoryflow.services import inbound_service  # noqa: E402,F401
+
 DOCS = ROOT / "docs"
 
 

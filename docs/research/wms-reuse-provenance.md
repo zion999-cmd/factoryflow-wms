@@ -48,6 +48,30 @@
 所有 ADAPTED_CODE 文件均在模块 docstring 中写明 `Derived from Q7 Simple WMS
 (MIT, commit d0b1cbe)`。集中声明见根目录 `THIRD_PARTY_NOTICES.md`。
 
+## 1.6 P0004.2-A 收货与入库（A 包新增）
+
+复用审查对象：**Q7 Simple WMS（MIT，commit `d0b1cbe`）的收货实现**，
+按 P0004.2-A §3 要求逐点分析 `tasks.py` 的收货确认与 Documents/Receipt 模型。
+
+| 本仓库模块 | 来源 | 类别 | 许可证 | 复用了什么 / 改变了什么 |
+|-----------|------|------|--------|--------------------------|
+| `domain/inbound.py` `Receipt` / `ReceiptLine` | Q7 `api/wms/models/documents.py:Receipt/ReceiptLine` | **ADAPTED_CODE** | MIT | 单据头字段组合（`owner`/`external_ref`/`kind`/`dock`/`carrier`/`arrived_at`/`closed_at`）、行上的 `expected_qty` + 累计 `received_qty`、生命周期词汇 `expected/arrived/receiving/complete/closed_short/cancelled`。**改变**：拆成"实到"与"入库"两个累计量（Q7 只有 `actual_qty`），新增 `ReceiptVariance`、`ReceiptHuAllocation`、`PutawayDemand`，身份走 `resolve_identity` 而非 `batch` 字符串列。 |
+| `services/inbound_service.py:confirm_receipt_line` | Q7 `api/wms/services/tasks.py:_confirm_receive` | **ADAPTED_CODE** | MIT | 逐条保留 Q7 的现场规则：**必须给收货库位**、批次必须匹配行且批次管理物料必须扫批次、数量必须 > 0、混放检查（`check_mixing`）、超出自设容差需要主管权限、`line.actual_qty` 累计、达到需求量即 `done`、发事件 + 完成钩子。**改变**：① 超容差改为"生成 `ReceiptVariance` 等待**服务端核验的**审批凭证"，取代 Q7 的 `actor.supervisor` 布尔自证；② 入库按 `hu_allocations` 逐 HU 过账；③ 幂等由 `ReceiptConfirmation(command_ref)` + `PostingCommand` 双重保证；④ 事件改为 `audit_event` 表。 |
+| `services/inbound_service.py:adjudicate_variance` | Q7 无对应（Q7 用 `reason="supervisor_override"` 标记流水） | **EQUIVALENT_DESIGN** | 自有 | 差异独立成记录（R00 §五.2 设计），接受超收必须持 `ApprovalGrant`（P0004.1.1 §四规则的复用）。 |
+| `services/standard_seed.py` | Q7 `services/settings` 结构词汇 + `NON_PROMISABLE_ZONE_KINDS` | **EQUIVALENT_DESIGN** | MIT（词汇） | 库位物理类型与库区功能类型的区分，沿用 Q7/本仓库既有 `kind` 词汇。 |
+
+**未复用 / 明确否决的部分**：
+
+| Q7 机制 | 决定 | 原因 |
+|---------|------|------|
+| `receipt_tolerance_pct` 容忍阈值 | **未移植**（记为待办） | 需要按仓库配置 + 审批联动；A 包先用"超出需求余量即差异"的硬规则，避免引入未经验证的可配置阈值 |
+| `actor.supervisor` 布尔权限 | **否决** | 调用方自证权限（P0004.1.1 §四）；改为服务端核验的 `ApprovalGrant` |
+| `_confirm_receive` 只写一个 `movement_type="receipt"` 流水 | **变更** | 需要区分"需求内入库"与"授权接受的超收"（`receipt_over_accepted`），报文与决策可追溯 |
+| Q7 的 `task` 驱动收货（收货即任务确认） | **不采用** | FactoryFlow 的 `WarehouseTask` 属 B 包；A 包只产生 `putaway_demand`，Core 不依赖执行方 |
+
+**MIT 义务**：`domain/inbound.py` 与 `services/inbound_service.py` 的模块 docstring 均已写明
+"Reuse (Q7 Simple WMS, MIT, commit d0b1cbe)" 及逐条改变点；本表为第二处记录。
+
 ## 2. 仅实现等价设计（EQUIVALENT_DESIGN）
 
 > **没有任何代码被复制**。以下均为 P0004 设计层的语义借鉴，实现须独立编写。

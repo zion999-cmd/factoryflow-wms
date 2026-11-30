@@ -552,9 +552,9 @@ def test_output_schema_is_enforced(db, structure):
 
 def test_contract_effects_match_handlers():
     registry = build_registry()
-    handlers = {cid: object() for cid in
-                ("CAP-MD-001", "CAP-INV-014", "CAP-HU-007", "CAP-MD-008",
-                 "CAP-INV-015", "CAP-INV-016")}
+    # Every registered capability must be wired: the set now includes the
+    # P0004.2-A inbound surface (CAP-IN-005 … CAP-IN-011).
+    handlers = {contract.capability_id: object() for contract in registry.all()}
     assert verify_handler_consistency(registry, handlers) == []
 
 

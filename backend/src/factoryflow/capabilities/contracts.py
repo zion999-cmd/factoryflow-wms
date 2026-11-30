@@ -47,6 +47,49 @@ def _stock_rows_schema() -> dict[str, Any]:
     }
 
 
+_RECEIPT_ID = {"type": "integer", "minimum": 1}
+_QTY_STR = {"type": "string", "pattern": r"^\d+(\.\d+)?$"}
+
+
+def _inbound_order_lines_schema() -> dict[str, Any]:
+    return {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "required": ["product_id", "expected_qty"],
+            "additionalProperties": False,
+            "properties": {
+                "product_id": _IDENTITY_ID,
+                "expected_qty": _QTY_STR,
+                "uom": {"type": "string", "minLength": 1, "maxLength": 16},
+                "lot_code": {"type": "string", "maxLength": 64},
+                "line_no": {"type": "integer", "minimum": 1},
+            },
+        },
+    }
+
+
+def _receipt_query_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "receipt_id": _RECEIPT_ID,
+            "inbound_order_id": _RECEIPT_ID,
+            "warehouse_id": _LOCATION_ID,
+        },
+    }
+
+
+def _variance_query_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"receipt_id": _RECEIPT_ID, "variance_id": _RECEIPT_ID},
+    }
+
+
 # ------------------------------------------------------------------ registry
 def build_registry(session_factory=None) -> CapabilityRegistry:
     """Build the registry of contracts that exist in this phase."""
@@ -282,6 +325,312 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ---------------------------------------------------------------- inbound
+    # Contracts exist only for behaviour that is really implemented (P0004.2-A
+    # §6). Every one below maps to `services.inbound_service`.
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-005",
+            name="Query inbound documents",
+            description=(
+                "Read one inbound order or one receipt with its lines, HU "
+                "allocations, variances and pending putaway demand. Read-only."
+            ),
+            input_schema=_receipt_query_schema(),
+            output_schema={
+                "type": "object",
+                "required": ["kind"],
+                "properties": {"kind": {"type": "string"}, "document": {"type": "object"}},
+            },
+            preconditions=("the document exists",),
+            permissions=("inbound.read",),
+            effects=("read:inbound",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-in-005-query-inbound.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-006",
+            name="Create inbound order (demand)",
+            description=(
+                "Create an inbound demand with lines. Creates it in `draft`; "
+                "dispatching is a separate, explicit decision. Never moves stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_no", "owner_id", "warehouse_id", "lines"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "owner_id": _IDENTITY_ID,
+                    "warehouse_id": _LOCATION_ID,
+                    "kind": {"type": "string", "maxLength": 16},
+                    "supplier_ref": {"type": "string", "maxLength": 120},
+                    "note": {"type": "string", "maxLength": 500},
+                    "dispatch": {"type": "boolean"},
+                    "lines": _inbound_order_lines_schema(),
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["inbound_order_id", "state"],
+                "properties": {
+                    "inbound_order_id": {"type": "integer"},
+                    "order_no": {"type": "string"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "integer"},
+                },
+            },
+            preconditions=("owner and warehouse exist", "order_no is not reused"),
+            permissions=("inbound.write",),
+            effects=("write:inbound_order",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by order_no (duplicate → CONFLICT)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("inbound_order.created", "inbound_order.dispatched"),
+            documentation_ref="help/capabilities/cap-in-006-create-inbound-order.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-007",
+            name="Register arrival",
+            description=(
+                "Open a receipt for an inbound order and register that the vehicle "
+                "has arrived at a receiving location. Records a fact; posts no stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["receipt_no", "inbound_order_id", "dock_location_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "receipt_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "inbound_order_id": _RECEIPT_ID,
+                    "dock_location_id": _LOCATION_ID,
+                    "supplier_ref": {"type": "string", "maxLength": 120},
+                    "note": {"type": "string", "maxLength": 500},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["receipt_id", "state"],
+                "properties": {
+                    "receipt_id": {"type": "integer"},
+                    "receipt_no": {"type": "string"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "integer"},
+                },
+            },
+            preconditions=(
+                "the inbound order is dispatched",
+                "the location is a receiving location of the same warehouse",
+            ),
+            permissions=("inbound.receive",),
+            effects=("write:receipt",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by receipt_no (duplicate → CONFLICT)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "INBOUND_STATE_INVALID",
+                         "RECEIPT_RULE_VIOLATION"),
+            audit_events=("receipt.created", "receipt.arrived"),
+            documentation_ref="help/capabilities/cap-in-007-register-arrival.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-008",
+            name="Confirm receipt line",
+            description=(
+                "Record a physical arrival on one receipt line and stock the part "
+                "that falls inside the demand remainder. Any excess becomes a "
+                "ReceiptVariance and is not stocked. Idempotent on command_ref."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["receipt_id", "line_no", "qty", "command_ref"],
+                "additionalProperties": False,
+                "properties": {
+                    "receipt_id": _RECEIPT_ID,
+                    "line_no": {"type": "integer", "minimum": 1},
+                    "qty": _QTY_STR,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "lot_code": {"type": "string", "maxLength": 64},
+                    "quality_status": {"type": "string", "maxLength": 16},
+                    "note": {"type": "string", "maxLength": 500},
+                    "hu_allocations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["qty"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "hu_id": {"type": ["integer", "null"], "minimum": 1},
+                                "qty": _QTY_STR,
+                                "lot_code": {"type": "string", "maxLength": 64},
+                                "quality_status": {"type": "string", "maxLength": 16},
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["receipt_line_id", "accepted_qty", "replayed"],
+                "properties": {
+                    "receipt_id": {"type": "integer"},
+                    "receipt_line_id": {"type": "integer"},
+                    "command_ref": {"type": "string"},
+                    "arrived_qty": {"type": "string"},
+                    "accepted_qty": {"type": "string"},
+                    "accepted_now": {"type": "string"},
+                    "over_qty": {"type": "string"},
+                    "variance_id": {"type": ["integer", "null"]},
+                    "replayed": {"type": "boolean"},
+                    "ledger_rows": {"type": "integer"},
+                    "line_state": {"type": "string"},
+                    "receipt_state": {"type": "string"},
+                },
+            },
+            preconditions=(
+                "the receipt is arrived/receiving/variance_pending",
+                "the receipt has a receiving location",
+                "batch-tracked products arrive with a lot",
+            ),
+            permissions=("inbound.receive",),
+            effects=("write:stock", "write:receipt"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by command_ref (replay returns the original result)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "STOCK_UOM_MISMATCH",
+                         "INBOUND_STATE_INVALID", "RECEIPT_RULE_VIOLATION"),
+            audit_events=("receipt.confirmed", "receipt.variance_raised"),
+            documentation_ref="help/capabilities/cap-in-008-confirm-receipt-line.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-009",
+            name="Query receipt variances",
+            description=(
+                "Read the difference records of a receipt (or one variance): kind, "
+                "quantity, decision state and the authorising grant id."
+            ),
+            input_schema=_variance_query_schema(),
+            output_schema={
+                "type": "object",
+                "required": ["variances"],
+                "properties": {"variances": {"type": "array"}},
+            },
+            preconditions=("optional: the receipt exists",),
+            permissions=("inbound.read",),
+            effects=("read:inbound",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-in-009-query-variances.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-010",
+            name="Decide a receipt variance",
+            description=(
+                "Close a difference without stocking it: refusing an over-receipt, "
+                "or closing a receipt short. Never increases on-hand stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["variance_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "variance_id": _RECEIPT_ID,
+                    "reason_code": {"type": "string", "maxLength": 64},
+                    "note": {"type": "string", "maxLength": 500},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["variance_id", "state"],
+                "properties": {
+                    "variance_id": {"type": "integer"},
+                    "kind": {"type": "string"},
+                    "qty": {"type": "string"},
+                    "state": {"type": "string"},
+                },
+            },
+            preconditions=("the variance is open",),
+            permissions=("inbound.decide",),
+            effects=("write:receipt_variance",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="not idempotent (a decided variance cannot be re-decided)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "INBOUND_STATE_INVALID"),
+            audit_events=("variance.reject",),
+            documentation_ref="help/capabilities/cap-in-010-decide-variance.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IN-011",
+            name="Accept over-receipt (authorised)",
+            description=(
+                "Stock the excess of an over-receipt. High risk: requires a verified "
+                "approval grant covering this variance, issued server-side. A caller "
+                "can never assert its own authority."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["variance_id", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "variance_id": _RECEIPT_ID,
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                    "note": {"type": "string", "maxLength": 500},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["variance_id", "state"],
+                "properties": {
+                    "variance_id": {"type": "integer"},
+                    "kind": {"type": "string"},
+                    "qty": {"type": "string"},
+                    "state": {"type": "string"},
+                    "approval_grant_id": {"type": "string"},
+                },
+            },
+            preconditions=(
+                "the variance is open and is an over-receipt",
+                "a verified approval grant covers it",
+            ),
+            permissions=("inbound.decide.over_receipt",),
+            effects=("write:stock", "write:receipt_variance"),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by variance id (a decided variance cannot be re-decided)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "INBOUND_STATE_INVALID",
+                         "RECEIPT_RULE_VIOLATION"),
+            audit_events=("variance.accept",),
+            documentation_ref="help/capabilities/cap-in-011-accept-over-receipt.md",
+        )
+    )
+
     return registry
 
 
@@ -336,6 +685,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
 
+
     def rebuild_dry(payload: dict) -> dict:
         from factoryflow.services import reservation_service
 
@@ -381,6 +731,186 @@ def make_handlers(session: Session) -> dict[str, callable]:
         session.flush()
         return report.as_dict()
 
+
+    def query_inbound(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+
+        if payload.get("receipt_id"):
+            return {
+                "kind": "receipt",
+                "document": inbound_service.receipt_view(session, payload["receipt_id"]),
+            }
+        if payload.get("inbound_order_id"):
+            from factoryflow.domain.inbound import InboundOrder
+
+            order = session.get(InboundOrder, payload["inbound_order_id"])
+            if order is None:
+                raise ValueError(f"unknown inbound order {payload['inbound_order_id']}")
+            return {
+                "kind": "inbound_order",
+                "document": {
+                    "id": order.id,
+                    "order_no": order.order_no,
+                    "state": order.state,
+                    "warehouse_id": order.warehouse_id,
+                    "owner_id": order.owner_id,
+                    "lines": [
+                        {
+                            "line_no": ln.line_no,
+                            "product_id": ln.product_id,
+                            "expected_qty": str(ln.expected_qty),
+                            "received_qty": str(ln.received_qty),
+                            "uom": ln.uom,
+                            "state": ln.state,
+                        }
+                        for ln in order.lines
+                    ],
+                },
+            }
+        if payload.get("warehouse_id"):
+            from factoryflow.services import inbound_service
+
+            return {
+                "kind": "pending_putaway",
+                "document": {
+                    "demands": inbound_service.pending_putaway(
+                        session, warehouse_id=payload["warehouse_id"]
+                    )
+                },
+            }
+        raise ValueError("give a receipt_id, an inbound_order_id or a warehouse_id")
+
+    def create_inbound_order(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+        from factoryflow.services.inbound_service import InboundLineInput
+
+        order = inbound_service.create_inbound_order(
+            session,
+            order_no=payload["order_no"],
+            owner_id=payload["owner_id"],
+            warehouse_id=payload["warehouse_id"],
+            kind=payload.get("kind", "supplier"),
+            supplier_ref=payload.get("supplier_ref"),
+            note=payload.get("note"),
+            lines=[
+                InboundLineInput(
+                    product_id=line["product_id"],
+                    expected_qty=Decimal(line["expected_qty"]),
+                    uom=line.get("uom"),
+                    lot_code=line.get("lot_code"),
+                    line_no=line.get("line_no"),
+                )
+                for line in payload["lines"]
+            ],
+        )
+        if payload.get("dispatch"):
+            inbound_service.dispatch_inbound_order(session, order.id)
+        session.flush()
+        return {
+            "inbound_order_id": order.id,
+            "order_no": order.order_no,
+            "state": order.state,
+            "lines": len(order.lines),
+        }
+
+    def register_arrival(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+
+        receipt = inbound_service.create_receipt(
+            session,
+            receipt_no=payload["receipt_no"],
+            inbound_order_id=payload["inbound_order_id"],
+            dock_location_id=payload["dock_location_id"],
+            supplier_ref=payload.get("supplier_ref"),
+            note=payload.get("note"),
+        )
+        inbound_service.register_arrival(session, receipt.id)
+        session.flush()
+        return {
+            "receipt_id": receipt.id,
+            "receipt_no": receipt.receipt_no,
+            "state": receipt.state,
+            "lines": len(receipt.lines),
+        }
+
+    def confirm_receipt_line(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+        from factoryflow.services.inbound_service import HuAllocationInput
+
+        allocations = [
+            HuAllocationInput(
+                hu_id=item.get("hu_id"),
+                qty=Decimal(item["qty"]),
+                lot_code=item.get("lot_code"),
+                quality_status=item.get("quality_status", "AVAILABLE"),
+            )
+            for item in payload.get("hu_allocations") or []
+        ]
+        result = inbound_service.confirm_receipt_line(
+            session,
+            receipt_id=payload["receipt_id"],
+            line_no=payload["line_no"],
+            qty=Decimal(payload["qty"]),
+            command_ref=payload["command_ref"],
+            hu_allocations=allocations or None,
+            lot_code=payload.get("lot_code"),
+            quality_status=payload.get("quality_status", "AVAILABLE"),
+            note=payload.get("note"),
+        )
+        session.flush()
+        return result.as_dict()
+
+    def query_variances(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+
+        return {
+            "variances": inbound_service.open_variances(
+                session, receipt_id=payload.get("receipt_id")
+            )
+        }
+
+    def decide_variance(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+
+        variance = inbound_service.adjudicate_variance(
+            session,
+            payload["variance_id"],
+            accept=False,
+            grant=None,
+            reason_code=payload.get("reason_code"),
+            note=payload.get("note"),
+        )
+        session.flush()
+        return {
+            "variance_id": variance.id,
+            "kind": variance.kind,
+            "qty": str(variance.qty),
+            "state": variance.state,
+        }
+
+    def accept_over_receipt(payload: dict) -> dict:
+        from factoryflow.services import inbound_service
+
+        grant = payload.get("_approval_grant")
+        variance = inbound_service.adjudicate_variance(
+            session,
+            payload["variance_id"],
+            accept=True,
+            # The verified grant object, injected by CapabilityClient. A payload
+            # string is never accepted as proof of authority.
+            grant=grant,
+            reason_code=payload.get("reason"),
+            note=payload.get("note"),
+        )
+        session.flush()
+        return {
+            "variance_id": variance.id,
+            "kind": variance.kind,
+            "qty": str(variance.qty),
+            "state": variance.state,
+            "approval_grant_id": variance.approval_grant_id or "",
+        }
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -388,4 +918,11 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-MD-008": create_zone,
         "CAP-INV-015": rebuild_dry,
         "CAP-INV-016": rebuild_apply,
+        "CAP-IN-005": query_inbound,
+        "CAP-IN-006": create_inbound_order,
+        "CAP-IN-007": register_arrival,
+        "CAP-IN-008": confirm_receipt_line,
+        "CAP-IN-009": query_variances,
+        "CAP-IN-010": decide_variance,
+        "CAP-IN-011": accept_over_receipt,
     }
