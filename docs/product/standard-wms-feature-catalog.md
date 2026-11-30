@@ -27,6 +27,15 @@
 | **F19 产品运维**<br>安装/配置/升级/备份/恢复/诊断 | 部分：健康检查、迁移链、`reconcile`、`acceptance` | 安装包/升级/备份（C-11） | Product | 迁移可回滚或明确阻断；不执行 M5 |
 | **F20 AI Copilot**<br>知识/查询/诊断/建议/受控调用/审计 | 部分：45 项 Capability Contract 为调用基础 | Copilot 能力域（C-12） | AI | 待 P0005-B 定义准入与安全边界 |
 
+## 追溯约定（与 capability-gap.md 互相可查）
+
+- 能力差距文档每行给出 **Primary F Domain（唯一）** 与 **Related F Domains**，
+  本目录每域列出的 CAP 与该表的 **Primary 归属**一一对应；跨域引用只出现在 Related 列，**不重复计数**。
+- 因此：`CAP-RES-004`（Carrier）只在 F03 计数，F07 仅作关联；
+  `CAP-RES-005/006/007` 只在 F04 计数，F08/F13 仅作关联；
+  `CAP-IE-001` 只在 F10 计数，F07/F08/F13 仅作关联；
+  `CAP-MD-002` 只在 F02 计数，F04 仅作关联。
+
 ## 说明
 
 1. 表中"已实现的 CAP"均指向 `standard-wms-capability-gap.md` 的逐项证据，不重复列出源码路径。

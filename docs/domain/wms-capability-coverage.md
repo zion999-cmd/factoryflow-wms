@@ -241,7 +241,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
 | CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | S-01 | 数量不变，归属改变 | **IMPLEMENTED** | **PASS** |
-| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | **PARTIAL** | PARTIAL（P0004.3-D 复核下调：HU 仅有自由文本 `hu_type`，**无混装策略校验**；多身份同托的记账已实现并验证，装载时的混装拒绝未实现） |
+| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | **PARTIAL** | PARTIAL — P0004.3-D 复核下调：HU 仅有自由文本 `hu_type`，**无混装策略校验**；多身份同托的记账已实现并验证，装载时的混装拒绝未实现 |
 | CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-005 | STANDARD | HU | 非标准载具（IBC/桶） | S-11 | 无 | DESIGNED | NOT_TESTED |
@@ -368,7 +368,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP ID | Scope | 域 | 能力 | 场景 | 实现 | 验收 |
 |--------|-------|----|------|------|------|------|
 | CAP-INT-001 | ADAPTER | 集成 | Adapter 契约（不写核心库） | — | PARTIAL | NOT_TESTED |
-| CAP-INT-002 | ADAPTER | 集成 | RCS 协议 Mock + 合同测试 | — | IMPLEMENTED（协议层） | PASS（仅协议） |
+| CAP-INT-002 | ADAPTER | 集成 | RCS 协议 Mock + 合同测试 | — | IMPLEMENTED | PASS（仅协议层，未含 HMAC 验签） |
 | CAP-INT-003 | ADAPTER | 集成 | 正式 RCS/SAP/MES Adapter | — | DESIGNED | NOT_TESTED |
 | CAP-INT-004 | ADAPTER | 集成 | 运输执行 ≠ 库存过账（契约约束） | — | DESIGNED | NOT_TESTED |
 
