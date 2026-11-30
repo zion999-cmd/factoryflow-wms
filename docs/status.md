@@ -38,7 +38,7 @@
 | P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md` |
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
-| P0004.2-A | 收货与入库（CAP-IN-001～011） | **DONE（待复审）** | PASSED（S-02 全绿；350 测试） | 见 `docs/handoffs/P0004.2-A.md` |
+| P0004.2-A | 收货与入库（CAP-IN-001～011） | **DONE（待复审）** | PASSED（S-02 全绿；351 测试） | 见 `docs/handoffs/P0004.2-A.md`；commit `616023f` |
 | P0004.2-B～F | 上架/任务、库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权；B 从 `putaway_demand` 承接 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -123,7 +123,7 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - 覆盖矩阵：STANDARD 25/82 IMPLEMENTED（30.5%）；**S-02 PASSED**，S-01/S-03 部分覆盖。
 - 复用：Q7 `Receipt/ReceiptLine` 与 `_confirm_receive`（ADAPTED_CODE, MIT），逐条差异记录在
   `docs/research/wms-reuse-provenance.md` §1.6。
-- 测试：backend **350 passed**（+38）、contract 83、capabilities 13、docs-check C1–C22 通过。
+- 测试：backend **351 passed**（+39）、contract 83、capabilities 13、docs-check C1–C22 通过。
 
 ## P0004.2 入库核对结论（上轮）
 
