@@ -44,11 +44,11 @@
 | P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
 | P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **REVIEWED** | **PASS** | 审核通过；见 `docs/handoffs/P0004.2-E.md` |
 | P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
-| P0004.3 | 跨流程 / 异常恢复 / 整体验收 | DOING | NOT_APPLICABLE | 见 `docs/proposals/P0004.3.md`；按 A→B→C→D 逐包推进 |
-| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 10 测试） | `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
-| P0004.3-B | 异常恢复与补偿验收 | **DONE（待复审）** | PASSED（16 项；502 测试） | 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
-| P0004.3-C | 并发 / 一致性 / 多维对账 | **DONE（待复审）** | PASSED（23 项；525 测试） | 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
-| P0004.3-D | 整体技术验收与能力缺口复核 | **DONE（待复审）** | PASSED（527 测试；15/19 场景） | 见 `docs/handoffs/P0004.3-D.md`；`CAP-HU-002` 下调为 PARTIAL |
+| P0004.3 | 跨流程 / 异常恢复 / 整体验收 | **REVIEWED** | **PASS** | 最终基线 `f7caa4506661ef455eb50be87178e60411ad768a` |
+| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **REVIEWED** | **PASS** \| `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
+| P0004.3-B | 异常恢复与补偿验收 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
+| P0004.3-C | 并发 / 一致性 / 多维对账 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
+| P0004.3-D | 整体技术验收与能力缺口复核 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-D.md`；`CAP-HU-002` 下调为 PARTIAL |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
 
@@ -56,10 +56,10 @@
 
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
-| 自动化测试 | backend **476** passed、contract **83** passed | 覆盖工程基座 + A～F 六个业务工作包；**测试数量不等于业务完成度** |
-| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **50/75**（+16 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **66.7%**（以 `wms-capability-coverage.md` §0.4 为准） |
+| 自动化测试 | backend **527** passed、contract **83** passed | 覆盖工程基座 + A～F 六个业务工作包；**测试数量不等于业务完成度** |
+| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **49/75**（+17 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **65.3%**（以 `wms-capability-coverage.md` §0.4 为准） |
 | 可执行契约 | **45** 个（与 STANDARD 分母分开统计，见矩阵 §0.5） | 契约是"可调用的操作"，不是能力项 |
-| 可重放业务场景 | **14 / 19**（S-01/02/04/05/06/08/09/10/12/15/16/17/18/19 通过） | 未通过：S-07、S-11、S-13、S-14（波次/补货/插件编排/适配器深水区） |
+| 可重放业务场景 | **15 / 19**（目录口径 15/19；业务场景口径 15/18，S-13 为独立工程基线） |（S-01/02/04/05/06/08/09/10/12/15/16/17/18/19 通过） | 未通过：S-07、S-11、S-13、S-14（波次/补货/插件编排/适配器深水区） |
 
 **历史基线（仅供追溯，不代表现状）**：
 
