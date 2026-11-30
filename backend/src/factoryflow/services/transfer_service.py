@@ -165,6 +165,9 @@ def create_transfer_order(
                 state="open",
             )
         )
+    _assert_whole_hu_coverage(
+        session, movements=_movements_from_order(order.lines), context="transfer order"
+    )
     session.flush()
     record_audit(
         session,
@@ -232,6 +235,9 @@ def create_transfer_task(
         line.state = "in_progress"
     order.state = "in_progress"
     session.flush()
+    _assert_whole_hu_coverage(
+        session, movements=_movements_from_task(session, task.lines), context="transfer task"
+    )
     record_audit(
         session,
         action="task.created",
@@ -458,6 +464,13 @@ def start_transfer_task(
             [bucket.id] + [ln.actual_to_location_id or ln.suggested_location_id for ln in task.lines],
         )
 
+    # Checked before anything is written, including the cross-warehouse path that
+    # posts into the in_transit bucket here (A-F5 §6): a wrong HU position must
+    # never be produced, let alone be detected later by I-B6.
+    _assert_whole_hu_coverage(
+        session, movements=_movements_from_task(session, task.lines), context="movement start"
+    )
+
     created: list[dict[str, Any]] = []
     for line in task.lines:
         if line.state != "pending":
@@ -673,6 +686,31 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         raise TaskStateError(f"task {task.task_no} has no confirmed line")
 
     acquire_scope_lock(session, task.warehouse_id)
+    _assert_whole_hu_coverage(
+        session,
+        movements=[
+            (
+                line.identity_id,
+                _dec(line.confirmed_qty),
+                # The transits know the real source (the bucket for IN_TRANSIT).
+                next(
+                    (
+                        t.from_location_id
+                        for t in session.scalars(
+                            select(TaskTransit).where(
+                                TaskTransit.task_line_id == line.id,
+                                TaskTransit.state == "PENDING",
+                            )
+                        ).all()
+                    ),
+                    line.from_location_id,
+                ),
+                line.actual_to_location_id or line.suggested_location_id,
+            )
+            for line in actionable
+        ],
+        context="movement posting",
+    )
     targets: list[int] = []
     for line in actionable:
         rows = session.scalars(
@@ -697,7 +735,6 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         target = session.get(Location, transit.to_location_id)
         qty = _dec(line.confirmed_qty)
         _validate_location_rules(session, line=line, identity=identity, target=target, qty=qty)
-        _refuse_partial_hu_split(session, line=line, identity=identity)
 
         # Reserved stock moves with its reservation: the allocation follows the
         # balance in the same transaction, otherwise the destination would show
@@ -811,33 +848,90 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
     return {"task_id": task.id, "task_state": task.state, "posted_lines": posted_lines}
 
 
-def _refuse_partial_hu_split(
-    session: Session, *, line: TaskLine, identity: InventoryIdentity
+def _assert_whole_hu_coverage(
+    session: Session,
+    *,
+    movements: list[tuple[int, Decimal, int, int]],
+    context: str,
 ) -> None:
-    """A pallet-bound identity cannot be moved partially (P0004.3-A finding).
+    """A pallet moves with **all** of its content, to one place (A-F5).
 
-    An HU has exactly one position, so moving part of its content would leave the
-    same pallet holding stock in two locations — the `I-B6-hu-position-mismatch`
-    defect. The supported path is `hu_service.split()` first, then move the new
-    pallet. Refusing here keeps the inventory facts correct instead of producing a
-    plausible-looking but physically impossible state.
+    `movements` are the (identity_id, qty, from_location_id, to_location_id) rows
+    the caller is about to perform. The unit of protection is the HU's complete
+    content across *every* identity it carries: moving one identity in full is
+    still a partial pallet move when the pallet holds another identity.
+
+    An HU has exactly one position, so a partial move would leave the same pallet
+    holding stock in two locations — the `I-B6-hu-position-mismatch` defect. This
+    check runs on the plan *before* any stock is touched; the supported path is
+    `hu_service.split()` / repack first, then move the resulting pallet.
     """
-    if identity.hu_id is None:
-        return
-    balance = session.scalar(
-        select(StockBalance).where(
-            StockBalance.location_id == line.from_location_id,
-            StockBalance.identity_id == identity.id,
-        )
-    )
-    on_hand = _dec(balance.on_hand) if balance else Decimal(0)
-    if _dec(line.confirmed_qty) < on_hand:
-        raise TransitError(
-            f"identity {identity.id} belongs to HU {identity.hu_id} and holds "
-            f"{on_hand} at the source; moving {line.confirmed_qty} would split one "
-            "pallet across two locations. Split the pallet first "
-            "(hu_service.split), then move the new one"
-        )
+    by_hu: dict[int, list[tuple[int, Decimal, int, int]]] = {}
+    for row in movements:
+        identity = session.get(InventoryIdentity, row[0])
+        if identity is None or identity.hu_id is None:
+            continue
+        by_hu.setdefault(identity.hu_id, []).append(row)
+
+    for hu_id, rows in by_hu.items():
+        hu = session.get(HandlingUnit, hu_id)
+        if hu is None:  # pragma: no cover - FK guarantees it
+            continue
+        content = session.execute(
+            select(StockBalance, InventoryIdentity)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(InventoryIdentity.hu_id == hu_id, StockBalance.on_hand > 0)
+        ).all()
+        if not content:
+            continue
+        content_locations = {balance.location_id for balance, _i in content}
+        content_total = sum((_dec(balance.on_hand) for balance, _i in content), Decimal(0))
+        covered = sum((_dec(row[1]) for row in rows), Decimal(0))
+        destinations = {row[3] for row in rows}
+        sources = {row[2] for row in rows}
+
+        if len(content_locations) > 1:
+            raise TransitError(
+                f"HU {hu.code} already holds stock in {len(content_locations)} "
+                f"locations {sorted(content_locations)}; reconcile it before moving"
+            )
+        if sources != content_locations:
+            raise TransitError(
+                f"HU {hu.code} is at location {sorted(content_locations)} but the "
+                f"{context} moves it from {sorted(sources)}"
+            )
+        if destinations and len(destinations) > 1:
+            raise TransitError(
+                f"HU {hu.code} is asked to go to {len(destinations)} locations "
+                f"{sorted(destinations)}; split or repack the pallet first — one "
+                "pallet has exactly one position"
+            )
+        if covered != content_total:
+            raise TransitError(
+                f"HU {hu.code} carries {content_total} across "
+                f"{len({_i.id for _b, _i in content})} identity(ies), but the {context} "
+                f"covers {covered}; moving part of a pallet would leave its stock in "
+                "two locations — split or repack it first (hu_service.split)"
+            )
+
+
+def _movements_from_task(session: Session, task_lines) -> list[tuple[int, Decimal, int, int]]:
+    rows: list[tuple[int, Decimal, int, int]] = []
+    for line in task_lines:
+        destination = line.actual_to_location_id or line.suggested_location_id
+        if destination is None:
+            continue
+        qty = _dec(line.confirmed_qty) if _dec(line.confirmed_qty) > 0 else _dec(line.qty)
+        rows.append((line.identity_id, qty, line.from_location_id, destination))
+    return rows
+
+
+def _movements_from_order(order_lines) -> list[tuple[int, Decimal, int, int]]:
+    return [
+        (line.identity_id, _dec(line.qty), line.from_location_id, line.to_location_id)
+        for line in order_lines
+        if line.state != "cancelled"
+    ]
 
 
 def _hu_empty_at(session: Session, hu_id: int, location_id: int) -> bool:

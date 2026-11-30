@@ -745,3 +745,251 @@ def test_a3_hu_move_and_hold_interaction_is_explicit(db, wh):
     assert on_hand_at(db, wh.bin_a.id) == D("100")
     assert on_hand_at(db, wh.bin_b.id) == D("0")
     assert all_invariant_violations(db) == []
+
+
+# ---------------------------------------------------------------------------
+# A-F5 — a pallet moves with all of its content, never partially
+# ---------------------------------------------------------------------------
+
+
+def _two_lot_pallet(db, wh, lot_a: int = 50, lot_b: int = 30):
+    """One HU carrying two identities (two lots) at BIN-A.
+
+    Two inbound lines with different lots, both received onto the same pallet:
+    that is the shape where "move one identity fully" is still a partial pallet.
+    """
+    order = inbound_service.create_inbound_order(
+        db, order_no=uniq("IN"), owner_id=wh.owner.id,
+        warehouse_id=wh.warehouse.id,
+        lines=[
+            InboundLineInput(product_id=wh.product.id, expected_qty=D(lot_a), lot_code="LOT-A"),
+            InboundLineInput(product_id=wh.product.id, expected_qty=D(lot_b), lot_code="LOT-B"),
+        ],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=uniq("RCV"), inbound_order_id=order.id,
+        dock_location_id=wh.dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    unit = hu_service.create_hu(
+        db, code=uniq("HU-2LOT"), owner_id=wh.owner.id, warehouse_id=wh.warehouse.id
+    )
+    db.flush()
+    for line_no, (lot, qty) in enumerate((("LOT-A", lot_a), ("LOT-B", lot_b)), start=1):
+        inbound_service.confirm_receipt_line(
+            db, receipt_id=receipt.id, line_no=line_no, qty=D(qty),
+            command_ref=uniq("c"), lot_code=lot,
+            hu_allocations=[HuAllocationInput(hu_id=unit.id, qty=D(qty), lot_code=lot)],
+        )
+    db.commit()
+    putaway_all(db, wh)
+    db.refresh(unit)
+    assert unit.location_id == wh.bin_a.id
+    identities = db.scalars(
+        select(InventoryIdentity).where(InventoryIdentity.hu_id == unit.id)
+    ).all()
+    return unit, identities
+
+
+def test_af5_partial_identity_from_multi_identity_hu_is_refused(db, wh):
+    """Moving one identity in full is a partial pallet move: refused (A-F5 §1–4)."""
+    unit, identities = _two_lot_pallet(db, wh, 50, 30)
+    assert len(identities) == 2
+    total = total_on_hand(db, wh)
+    rows_before = len(db.scalars(select(StockLedger)).all())
+
+    biggest = max(
+        identities,
+        key=lambda i: D(
+            db.scalar(
+                select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                    StockBalance.identity_id == i.id
+                )
+            )
+            or 0
+        ),
+    )
+    biggest_qty = D(
+        db.scalar(
+            select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                StockBalance.identity_id == biggest.id
+            )
+        )
+        or 0
+    )
+    # The identity's own full quantity *is* the whole of that identity — and still
+    # only part of the pallet.
+    with pytest.raises(Exception) as excinfo:
+        transfer_service.create_transfer_order(
+            db, order_no=uniq("TR"), warehouse_id=wh.warehouse.id,
+            lines=[{
+                "identity_id": biggest.id, "qty": biggest_qty,
+                "from_location_id": wh.bin_a.id, "to_location_id": wh.bin_b.id,
+            }],
+        )
+    assert "split or repack" in str(excinfo.value) or "covers" in str(excinfo.value)
+    db.rollback()
+
+    db.expire_all()
+    unit = db.get(HandlingUnit, unit.id)
+    assert unit.location_id == wh.bin_a.id, "HU position unchanged"
+    assert total_on_hand(db, wh) == total, "stock unchanged"
+    assert on_hand_at(db, wh.bin_b.id) == D("0")
+    assert len(db.scalars(select(StockLedger)).all()) == rows_before, "no ledger row"
+    assert all_invariant_violations(db) == []
+
+
+def test_af5_whole_pallet_move_is_allowed_and_consistent(db, wh):
+    """A plan covering the pallet's whole content moves it correctly (A-F5 §5)."""
+    unit, identities = _two_lot_pallet(db, wh, 50, 30)
+    total = total_on_hand(db, wh)
+    assert total == D("80")
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=wh.warehouse.id,
+        reason="whole pallet",
+        lines=[
+            {
+                "identity_id": identity.id,
+                "qty": D(
+                    db.scalar(
+                        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                            StockBalance.identity_id == identity.id
+                        )
+                    )
+                    or 0
+                ),
+                "from_location_id": wh.bin_a.id,
+                "to_location_id": wh.bin_b.id,
+            }
+            for identity in identities
+        ],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    task_service.assign_task(db, task.id, assignee="forklift-1")
+    transfer_service.start_transfer_task(db, task.id)
+    for line in task.lines:
+        transfer_service.confirm_transfer_line(db, task_id=task.id, line_no=line.line_no)
+    db.commit()
+    transfer_service.post_transfer_task(db, task.id)
+    db.commit()
+
+    db.expire_all()
+    unit = db.get(HandlingUnit, unit.id)
+    assert unit.location_id == wh.bin_b.id, "the pallet moved as one"
+    assert on_hand_at(db, wh.bin_a.id) == D("0")
+    assert on_hand_at(db, wh.bin_b.id) == D("80")
+    assert total_on_hand(db, wh) == total, "moving conserves"
+    # Both identities travelled, and only together.
+    at_bin_b = {
+        row.identity_id
+        for row in db.scalars(
+            select(StockBalance).where(
+                StockBalance.location_id == wh.bin_b.id, StockBalance.on_hand > 0
+            )
+        ).all()
+    }
+    assert at_bin_b == {i.id for i in identities}
+    assert all_invariant_violations(db) == []
+
+
+def test_af5_cross_warehouse_start_does_not_split_a_pallet(db, wh):
+    """The in_transit path must not post a partial pallet either (A-F5 §6)."""
+    unit, identities = _two_lot_pallet(db, wh, 50, 30)
+    other = Warehouse(code=uniq("WH2"), name="Second")
+    db.add(other)
+    db.flush()
+    bucket_zone = Zone(
+        warehouse_id=wh.warehouse.id, code=uniq("ZT"), name="Transit", kind="in_transit"
+    )
+    db.add(bucket_zone)
+    db.flush()
+    bucket = Location(
+        warehouse_id=wh.warehouse.id, code=uniq("INT"), name="In transit",
+        kind="bulk", zone_id=bucket_zone.id,
+    )
+    db.add(bucket)
+    db.commit()
+
+    biggest = max(
+        identities,
+        key=lambda i: D(
+            db.scalar(
+                select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                    StockBalance.identity_id == i.id
+                )
+            )
+            or 0
+        ),
+    )
+    with pytest.raises(Exception):
+        transfer_service.create_transfer_order(
+            db, order_no=uniq("TRX"), warehouse_id=wh.warehouse.id,
+            kind="cross_warehouse", to_warehouse_id=other.id,
+            lines=[{
+                "identity_id": biggest.id,
+                "qty": D(
+                    db.scalar(
+                        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                            StockBalance.identity_id == biggest.id
+                        )
+                    )
+                    or 0
+                ),
+                "from_location_id": wh.bin_a.id, "to_location_id": wh.bin_b.id,
+            }],
+        )
+    db.rollback()
+
+    db.expire_all()
+    unit = db.get(HandlingUnit, unit.id)
+    assert unit.location_id == wh.bin_a.id, "no premature HU position write"
+    assert total_on_hand(db, wh) == D("80")
+    assert on_hand_at(db, bucket.id) == D("0"), "nothing entered the bucket"
+    assert all_invariant_violations(db) == []
+
+
+def test_af5_partial_plan_is_refused_before_any_posting(db, wh):
+    """Even a task that bypasses the order check cannot post partially (A-F5 §4)."""
+    unit, identities = _two_lot_pallet(db, wh, 50, 30)
+    rows_before = len(db.scalars(select(StockLedger)).all())
+    # Build a whole-pallet order, then shrink it at the task level as an operator
+    # mistake would: the start must still refuse.
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=wh.warehouse.id,
+        lines=[
+            {
+                "identity_id": identity.id,
+                "qty": D(
+                    db.scalar(
+                        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                            StockBalance.identity_id == identity.id
+                        )
+                    )
+                    or 0
+                ),
+                "from_location_id": wh.bin_a.id,
+                "to_location_id": wh.bin_b.id,
+            }
+            for identity in identities
+        ],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    db.commit()
+    # Drop one line: the remaining one covers only part of the pallet.
+    dropped = task.lines[-1]
+    db.delete(dropped)
+    db.commit()
+
+    with pytest.raises(Exception, match="split or repack|covers"):
+        transfer_service.start_transfer_task(db, task.id)
+    db.rollback()
+    assert total_on_hand(db, wh) == D("80")
+    assert on_hand_at(db, wh.bin_b.id) == D("0")
+    db.expire_all()
+    unit_row = db.get(HandlingUnit, unit.id)
+    assert unit_row.location_id == wh.bin_a.id
+    assert all_invariant_violations(db) == []
