@@ -41,6 +41,7 @@ from factoryflow.errors import AppError  # noqa: E402
 from factoryflow.services import (  # noqa: E402,F401
     inbound_service,
     task_service,
+    count_service,
     outbound_service,
     transfer_service,
 )

@@ -736,15 +736,18 @@ def post_pick_task(session: Session, task_id: int, *, actor: str = "system") -> 
             lines=posting,
             conserving=True,
         )
+        if allocation is None or allocation.reservation_group_id is None:
+            raise OutboundError(
+                f"pick line {line.line_no} has no outbound allocation/reservation; "
+                "refusing to fall back to a global reservation search"
+            )
         moved_reserved = _move_reservation_slice(
             session,
             from_location_id=line.from_location_id,
             identity_id=identity.id,
             to_location_id=staging_id,
             qty=qty,
-            group_id=(
-                allocation.reservation_group_id if allocation is not None else None
-            ),
+            group_id=allocation.reservation_group_id,
         )
         if moved_reserved:
             # The claim follows the stock it protects: the picked quantity is
@@ -1000,8 +1003,12 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
             .order_by(ReservationAllocation.id)
             .with_for_update()
         )
-        if own_group_id is not None:
-            fulfil_stmt = fulfil_stmt.where(ReservationAllocation.group_id == own_group_id)
+        if own_group_id is None:
+            raise OutboundError(
+                f"staging binding {binding.id} has no reservation group; a shipment "
+                "must consume its own order's claim"
+            )
+        fulfil_stmt = fulfil_stmt.where(ReservationAllocation.group_id == own_group_id)
         for alloc in session.scalars(fulfil_stmt).all():
             if remaining <= 0:
                 break
@@ -1013,6 +1020,13 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
                 warehouse_id=shipment.warehouse_id,
             )
             remaining -= take
+        if remaining > 0:
+            # The order's own claim does not cover this shipment: refuse and let
+            # the whole transaction roll back rather than ship unclaimed stock.
+            raise OutboundError(
+                f"shipment line {line.line_no} needs {qty} of reserved stock but the "
+                f"order's reservation covers only {qty - remaining}"
+            )
 
         binding.shipped_qty = _dec(binding.shipped_qty) + qty
         binding.state = "fulfilled" if _dec(binding.shipped_qty) >= _dec(binding.qty) else "partially_shipped"
@@ -1152,6 +1166,11 @@ def cancel_outbound_order(
             lines=posting,
             conserving=True,
         )
+        if allocation.reservation_group_id is None:
+            raise OutboundError(
+                f"binding {binding.id} has no reservation group; refusing to return "
+                "stock against a global reservation search"
+            )
         _move_reservation_slice(
             session,
             from_location_id=binding.staging_location_id,

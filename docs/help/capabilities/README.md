@@ -37,5 +37,12 @@
 | 发运过账 | CAP-OUT-005 | write |
 | 取消出库单 | CAP-OUT-008 | write |
 | 查询出库单与暂存绑定 | CAP-OUT-009 | read |
+| 开立盘点计划（冻结） | CAP-CNT-001 | write |
+| 录入实盘结果 | CAP-CNT-002 | write |
+| 差异复核 | CAP-CNT-003 | write |
+| 审批通过调整 | CAP-CNT-009 | **high_risk** |
+| 调整过账 | CAP-CNT-010 | write |
+| 关闭/取消盘点计划 | CAP-CNT-011 | write |
+| 查询盘点与证据 | CAP-CNT-008 | read |
 
 文档结构与契约字段一一对应（用途 / 使用条件 / 步骤 / 结果 / 常见错误 / 权限 / 风险 / 版本）。

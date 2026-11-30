@@ -97,6 +97,14 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-OUT-005": ("write:stock", "write:staging_binding"),
     "CAP-OUT-008": ("write:stock", "write:outbound_order"),
     "CAP-OUT-009": ("read:outbound",),
+    # P0004.2-E counting surface.
+    "CAP-CNT-001": ("write:count_plan", "write:stock_held"),
+    "CAP-CNT-002": ("write:count_result",),
+    "CAP-CNT-003": ("write:count_variance",),
+    "CAP-CNT-009": ("write:count_adjustment",),
+    "CAP-CNT-010": ("write:stock", "write:count_adjustment"),
+    "CAP-CNT-011": ("write:count_plan", "write:stock_held"),
+    "CAP-CNT-008": ("read:count",),
 }
 
 

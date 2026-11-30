@@ -41,7 +41,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from factoryflow.db import Base
 
 #: Task kinds implemented so far.
-TASK_KINDS = ("putaway", "transfer", "pick")
+TASK_KINDS = ("putaway", "transfer", "pick", "count")
 
 #: `created → assigned → in_progress → confirmed → posted → closed`.
 #: `cancelled` is reachable from every state except `posted`/`closed`: once stock

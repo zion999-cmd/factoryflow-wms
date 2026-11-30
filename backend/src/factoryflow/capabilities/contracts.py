@@ -1495,6 +1495,309 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ------------------------------------------------------------ cycle counting
+    _PLAN_ID = {"type": "integer", "minimum": 1}
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-001",
+            name="Open count plan (freezes the area)",
+            description=(
+                "Open a counting plan for a set of locations and freeze what it "
+                "covers with stock holds. One active plan per location is enforced "
+                "by a database index; a second claim is refused."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_no", "warehouse_id", "locations"],
+                "additionalProperties": False,
+                "properties": {
+                    "plan_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "warehouse_id": _LOCATION_ID,
+                    "locations": {"type": "array", "items": _LOCATION_ID, "minItems": 1},
+                    "method": {
+                        "type": "string",
+                        "enum": ["full", "zone", "location", "identity"],
+                    },
+                    "review_threshold": _QTY_STR,
+                    "note": {"type": "string", "maxLength": 500},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan_id", "state"],
+                "properties": {
+                    "plan_id": {"type": "integer"},
+                    "plan_no": {"type": "string"},
+                    "state": {"type": "string"},
+                    "scopes": {"type": "integer"},
+                },
+            },
+            preconditions=(
+                "the locations belong to the warehouse",
+                "no location already has an active count plan",
+            ),
+            permissions=("count.write",),
+            effects=("write:count_plan", "write:stock_held"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by plan_no (duplicate → CONFLICT); scope claim is atomic",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "COUNT_RULE_VIOLATION",
+                         "STOCK_INSUFFICIENT"),
+            audit_events=("count.plan_created", "count.scope_frozen"),
+            documentation_ref="help/capabilities/cap-cnt-001-open-plan.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-002",
+            name="Record a count result",
+            description=(
+                "Record what the counter saw, with the book snapshot. Creates the "
+                "variance; changes no balance. A recount is a new round and "
+                "supersedes the earlier observation without deleting it."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id", "location_id", "identity_id", "counted_qty",
+                             "command_ref"],
+                "additionalProperties": False,
+                "properties": {
+                    "plan_id": _PLAN_ID,
+                    "location_id": _LOCATION_ID,
+                    "identity_id": _IDENTITY_ID,
+                    "counted_qty": _QTY_STR,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "counted_by": {"type": "string", "maxLength": 64},
+                    "evidence_ref": {"type": "string", "maxLength": 200},
+                    "recount": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["result_id", "book_qty", "counted_qty", "round"],
+                "properties": {
+                    "result_id": {"type": "integer"},
+                    "book_qty": {"type": "string"},
+                    "counted_qty": {"type": "string"},
+                    "delta": {"type": "string"},
+                    "round": {"type": "integer"},
+                },
+            },
+            preconditions=(
+                "the location is in scope for the plan",
+                "the plan is not posted/closed/cancelled",
+            ),
+            permissions=("count.execute",),
+            effects=("write:count_result",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by command_ref (a repeated scan is a replay)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "COUNT_RULE_VIOLATION",
+                         "TASK_STATE_INVALID"),
+            audit_events=("count.recorded",),
+            documentation_ref="help/capabilities/cap-cnt-002-record-count.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-003",
+            name="Review a variance",
+            description=(
+                "Record the reviewer's conclusion, reason and evidence. Accepting "
+                "makes the variance adjustable; rejecting closes it as a refusal. "
+                "No stock moves."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["variance_id", "reviewed_by"],
+                "additionalProperties": False,
+                "properties": {
+                    "variance_id": _PLAN_ID,
+                    "reviewed_by": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "reason_code": {"type": "string", "maxLength": 64},
+                    "evidence_ref": {"type": "string", "maxLength": 200},
+                    "accept": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["variance_id", "state"],
+                "properties": {
+                    "variance_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "delta": {"type": "string"},
+                },
+            },
+            preconditions=("the variance is open",),
+            permissions=("count.review",),
+            effects=("write:count_variance",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="state-guarded (a reviewed variance cannot be re-reviewed)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            audit_events=("count.variance_reviewed",),
+            documentation_ref="help/capabilities/cap-cnt-003-review.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-009",
+            name="Approve an adjustment (authorised)",
+            description=(
+                "Create the approved adjustment instruction for a reviewed "
+                "variance. High risk: requires a verified approval grant covering "
+                "this variance and delta. Approving does not post."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["variance_id", "command_ref", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "variance_id": _PLAN_ID,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["adjustment_id", "state"],
+                "properties": {
+                    "adjustment_id": {"type": "integer"},
+                    "variance_id": {"type": "integer"},
+                    "qty_delta": {"type": "string"},
+                    "state": {"type": "string"},
+                    "approval_grant_id": {"type": "string"},
+                },
+            },
+            preconditions=(
+                "the variance is reviewed and has a non-zero delta",
+                "a verified approval grant covers it",
+            ),
+            permissions=("count.approve",),
+            effects=("write:count_adjustment",),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="per variance (one adjustment per variance)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            audit_events=("count.adjustment_approved",),
+            approval_scope_fields=("variance_id",),
+            documentation_ref="help/capabilities/cap-cnt-009-approve.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-010",
+            name="Post a count adjustment",
+            description=(
+                "Apply an approved adjustment through the single posting engine: "
+                "one immutable ledger row with movement_type count_adjustment. "
+                "Replaying the same adjustment changes nothing."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["adjustment_id"],
+                "additionalProperties": False,
+                "properties": {"adjustment_id": _PLAN_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["adjustment_id", "state"],
+                "properties": {
+                    "adjustment_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "replayed": {"type": "boolean"},
+                    "delta": {"type": "string"},
+                },
+            },
+            preconditions=("the adjustment is approved and not yet posted",),
+            permissions=("count.post",),
+            effects=("write:stock", "write:count_adjustment"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by adjustment state and posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            audit_events=("count.adjustment_posted",),
+            documentation_ref="help/capabilities/cap-cnt-010-post.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-011",
+            name="Close or cancel a count plan",
+            description=(
+                "Finish the plan and release every freeze it took. Refuses while an "
+                "approved adjustment is still unposted, and never leaves an "
+                "untraceable hold behind on cancellation."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "plan_id": _PLAN_ID,
+                    "close": {"type": "boolean"},
+                    "reason": {"type": "string", "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan_id", "state"],
+                "properties": {
+                    "plan_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "released": {"type": "array"},
+                },
+            },
+            preconditions=("no approved-but-unposted adjustment remains",),
+            permissions=("count.write",),
+            effects=("write:count_plan", "write:stock_held"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="closing a closed plan returns it unchanged",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            audit_events=("count.plan_closed", "count.plan_cancelled"),
+            documentation_ref="help/capabilities/cap-cnt-011-close.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-008",
+            name="Query count plan and evidence",
+            description=(
+                "Read one plan with its scopes, results, variances and adjustments "
+                "(grants, approvers, timestamps). Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id"],
+                "additionalProperties": False,
+                "properties": {"plan_id": _PLAN_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan"],
+                "properties": {"plan": {"type": "object"}},
+            },
+            preconditions=("the plan exists",),
+            permissions=("count.read",),
+            effects=("read:count",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-cnt-008-query.md",
+        )
+    )
+
     return registry
 
 
@@ -1548,6 +1851,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             kind=payload["kind"],
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
+
 
 
 
@@ -2052,6 +2356,121 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
         return {"order": outbound_service.order_view(session, payload["order_id"])}
 
+
+    def open_count_plan(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        plan = count_service.create_count_plan(
+            session,
+            plan_no=payload["plan_no"],
+            warehouse_id=payload["warehouse_id"],
+            locations=[int(x) for x in payload["locations"]],
+            method=payload.get("method", "location"),
+            review_threshold=Decimal(payload.get("review_threshold") or "0"),
+            note=payload.get("note"),
+        )
+        session.flush()
+        return {
+            "plan_id": plan.id,
+            "plan_no": plan.plan_no,
+            "state": plan.state,
+            "scopes": len(plan.scopes),
+        }
+
+    def record_count_result(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        result = count_service.record_count(
+            session,
+            plan_id=payload["plan_id"],
+            location_id=payload["location_id"],
+            identity_id=payload["identity_id"],
+            counted_qty=Decimal(payload["counted_qty"]),
+            command_ref=payload["command_ref"],
+            uom=payload.get("uom"),
+            counted_by=payload.get("counted_by", "operator"),
+            evidence_ref=payload.get("evidence_ref"),
+            recount=bool(payload.get("recount")),
+        )
+        session.flush()
+        variance = session.scalar(
+            __import__("sqlalchemy").select(
+                __import__("factoryflow.domain.counting", fromlist=["CountVariance"]).CountVariance
+            ).where(
+                __import__("factoryflow.domain.counting", fromlist=["CountVariance"]).CountVariance.count_result_id
+                == result.id
+            )
+        )
+        return {
+            "result_id": result.id,
+            "book_qty": str(result.book_qty),
+            "counted_qty": str(result.counted_qty),
+            "delta": str(variance.delta) if variance else "0",
+            "round": result.round,
+        }
+
+    def review_count_variance(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        variance = count_service.review_variance(
+            session,
+            payload["variance_id"],
+            reviewed_by=payload["reviewed_by"],
+            reason_code=payload.get("reason_code"),
+            evidence_ref=payload.get("evidence_ref"),
+            accept=payload.get("accept", True),
+        )
+        session.flush()
+        return {
+            "variance_id": variance.id,
+            "state": variance.state,
+            "delta": str(variance.delta),
+        }
+
+    def approve_count_adjustment(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        adjustment = count_service.approve_adjustment(
+            session,
+            payload["variance_id"],
+            # The verified grant object; a payload string is never authority.
+            grant=payload.get("_approval_grant"),
+            command_ref=payload["command_ref"],
+            reason=payload.get("reason"),
+        )
+        session.flush()
+        return {
+            "adjustment_id": adjustment.id,
+            "variance_id": adjustment.variance_id,
+            "qty_delta": str(adjustment.qty_delta),
+            "state": adjustment.state,
+            "approval_grant_id": adjustment.approval_grant_id,
+        }
+
+    def post_count_adjustment(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        result = count_service.post_adjustment(session, payload["adjustment_id"])
+        session.flush()
+        return result
+
+    def close_count_plan(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        if payload.get("close", True):
+            result = count_service.close_plan(session, payload["plan_id"])
+        else:
+            result = count_service.cancel_plan(
+                session, payload["plan_id"], reason=payload.get("reason") or "cancelled"
+            )
+        session.flush()
+        return result
+
+    def query_count_plan(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        return {"plan": count_service.plan_view(session, payload["plan_id"])}
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -2085,4 +2504,11 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-OUT-005": ship_outbound,
         "CAP-OUT-008": cancel_outbound,
         "CAP-OUT-009": query_outbound,
+        "CAP-CNT-001": open_count_plan,
+        "CAP-CNT-002": record_count_result,
+        "CAP-CNT-003": review_count_variance,
+        "CAP-CNT-009": approve_count_adjustment,
+        "CAP-CNT-010": post_count_adjustment,
+        "CAP-CNT-011": close_count_plan,
+        "CAP-CNT-008": query_count_plan,
     }

@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-D 定点整改（F01/F02/F03）完成，等待差异复审
+- 当前阶段：P0004.2-E（盘点/差异复核/库存调整）已实施并自验通过，等待差异复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -42,7 +42,8 @@
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
 | P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
 | P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；440 测试） | `docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
-| P0004.2-E～F | 盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **DONE（待复审）** | PASSED（S-08/S-19；451 测试） | 见 `docs/handoffs/P0004.2-E.md` |
+| P0004.2-F | 逆向（退货/换货/发运撤销） | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -115,7 +116,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-D 定点整改（本轮）
+## P0004.2-E 交付摘要（本轮）
+
+- **D 包防御性校验**：`ship()` 校验本单预占覆盖发运量；拣货/回源/发运缺 `reservation_group_id` 一律拒绝。
+- 5 张表（迁移 `0015`）：`count_plan` / `count_scope` / `count_result` / `count_variance` /
+  `count_adjustment`；task kind 增加 `count`。
+- 五事实分离：冻结（StockHold）→ 实盘（不动余额）→ 差异（DB CHECK 保证 delta 派生）
+  → 审批（真实 ApprovalGrant）→ 过账（唯一引擎，流水不可变）。
+- S-19 并发：**PostgreSQL 部分唯一索引**保证同一库位仅一个有效盘点，无需"先查后建"。
+- 不变量 I-E1..I-E5（含"已关闭计划不得残留冻结"）。
+- 7 项契约 + 7 份帮助文档；契约 32 → **39**，`STANDARD` 分母仍 75。
+- 矩阵：`STANDARD` **46/75（61.3%）**；**场景 11/19**（S-08、S-19 通过）。
+- 测试：backend **451 passed**（+11）、contract 83、capabilities 39、docs-check C1–C23。
+
+## P0004.2-D 定点整改（上轮）
 
 - **F01 预占归属**：`_move_reservation_slice` 与 `ship()` 履约均按
   `OutboundAllocation.reservation_group_id` 限定，不再按（库位, 身份）扫全局。

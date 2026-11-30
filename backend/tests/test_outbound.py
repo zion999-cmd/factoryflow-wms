@@ -889,3 +889,67 @@ def test_f03_ship_rechecks_ownership(db, wh):
         outbound_service.ship(db, wrong.id)
     db.rollback()
     assert stock_at(db, wh.stage.id) == stage_before
+
+
+# ---------------------------------------------------------------------------
+# E §1 — defensive checks added to the D surface
+# ---------------------------------------------------------------------------
+
+
+def test_ship_requires_the_orders_own_claim_to_cover_it(db, wh):
+    """A binding whose claim no longer covers the shipment is refused."""
+    stock_into_bin(db, wh, 100)
+    order = make_order(db, wh, 40)
+    allocate(db, order)
+    reserve(db, order)
+    pick_and_post(db, order, wh)
+    binding = db.scalar(
+        select(StagingBinding).where(StagingBinding.outbound_line_id == order.lines[0].id)
+    )
+    shipment = outbound_service.create_shipment(
+        db, order_id=order.id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding.id, "qty": D(40)}],
+    )
+    db.commit()
+
+    # Simulate a claim that has been consumed elsewhere: the group no longer
+    # covers the staged stock.
+    from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+
+    group_id = db.scalar(
+        select(OutboundAllocation.reservation_group_id).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    )
+    for alloc in db.scalars(
+        select(ReservationAllocation).where(ReservationAllocation.group_id == group_id)
+    ).all():
+        alloc.fulfilled_qty = alloc.qty
+        alloc.state = "fulfilled"
+    db.flush()
+
+    stage_before = stock_at(db, wh.stage.id)
+    with pytest.raises(OutboundError, match="reservation covers only|own claim"):
+        outbound_service.ship(db, shipment.id)
+    db.rollback()
+    assert stock_at(db, wh.stage.id) == stage_before, "the whole transaction rolled back"
+
+
+def test_pick_without_a_reservation_is_refused(db, wh):
+    """No reservation_group_id → refuse, never search globally (E §1.2)."""
+    stock_into_bin(db, wh, 100)
+    order = make_order(db, wh, 40)
+    allocate(db, order)  # allocated, NOT reserved
+    task = outbound_service.create_pick_task(
+        db, order_id=order.id, staging_location_id=wh.stage.id
+    )
+    task_service.assign_task(db, task.id, assignee="picker-1")
+    outbound_service.confirm_pick_line(db, task_id=task.id, line_no=1)
+    db.commit()
+    bins_before = stock_at(db, wh.bin_a.id)
+
+    with pytest.raises(OutboundError, match="no outbound allocation/reservation"):
+        outbound_service.post_pick_task(db, task.id)
+    db.rollback()
+    assert stock_at(db, wh.bin_a.id) == bins_before
+    assert stock_at(db, wh.stage.id) == D("0")
