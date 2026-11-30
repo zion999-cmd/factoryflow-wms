@@ -23,8 +23,15 @@ from factoryflow.domain.models import (
     Product,
     StockBalance,
     StockLedger,
+    Warehouse,
 )
-from factoryflow.domain.outbound import OutboundLine, Shipment, ShipmentLine, StagingBinding
+from factoryflow.domain.outbound import (
+    OutboundLine,
+    OutboundOrder,
+    Shipment,
+    ShipmentLine,
+    StagingBinding,
+)
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.returns import (
     ReturnLine,
@@ -45,6 +52,25 @@ class ReturnError(DomainError):
     """A reverse-logistics rule refused the operation."""
 
     code = "RETURN_RULE_VIOLATION"
+
+
+def _request_digest(
+    *, return_order_id: int, location_id: int, lines: list[tuple[int, Decimal, str | None]]
+) -> str:
+    """Canonical digest of one receive request (F02)."""
+    import hashlib
+    import json
+
+    payload = {
+        "return_order_id": return_order_id,
+        "location_id": location_id,
+        "lines": sorted(
+            [[int(line_no), str(Decimal(str(qty)).normalize()), lot] for line_no, qty, lot in lines]
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def _dec(value) -> Decimal:
@@ -72,6 +98,7 @@ def create_return_order(
         raise ValidationError("order_no is required")
     if session.scalar(select(ReturnOrder).where(ReturnOrder.order_no == order_no)):
         raise ConflictError(f"return order {order_no!r} already exists")
+    shipment = None
     if shipment_id is not None:
         shipment = session.get(Shipment, shipment_id)
         if shipment is None:
@@ -81,6 +108,22 @@ def create_return_order(
                 f"shipment {shipment.shipment_no} is {shipment.state}; only a shipped "
                 "consignment can be returned"
             )
+        # F04: a return may not cross warehouses or owners through a document.
+        origin = session.get(OutboundOrder, shipment.outbound_order_id)
+        if origin is None:  # pragma: no cover - FK guarantees it
+            raise ReturnError("shipment has no outbound order")
+        if origin.warehouse_id != warehouse_id:
+            raise ReturnError(
+                f"shipment {shipment.shipment_no} was dispatched from warehouse "
+                f"{origin.warehouse_id}, not {warehouse_id}"
+            )
+        if origin.owner_id != owner_id:
+            raise ReturnError(
+                f"shipment {shipment.shipment_no} belongs to owner {origin.owner_id}, "
+                f"not {owner_id}"
+            )
+        # Serialise concurrent returns of the same consignment (F01).
+        acquire_scope_lock(session, warehouse_id)
     order = ReturnOrder(
         order_no=order_no,
         warehouse_id=warehouse_id,
@@ -104,6 +147,11 @@ def create_return_order(
             raise ValidationError("return quantity must be positive")
         shipment_line_id = item.get("shipment_line_id")
         if shipment_line_id is not None:
+            if shipment_id is None:
+                raise ReturnError(
+                    "a return line that references a shipment line must belong to a "
+                    "return order that names the shipment (F04)"
+                )
             _assert_returnable(
                 session, shipment_line_id=shipment_line_id, shipment_id=shipment_id,
                 product_id=item["product_id"], qty=qty, line_no=line_no,
@@ -141,8 +189,16 @@ def _assert_returnable(
     qty: Decimal,
     line_no: int,
 ) -> None:
-    """A return may not exceed what was actually shipped (S-12)."""
-    line = session.get(ShipmentLine, shipment_line_id)
+    """A return may not exceed what was actually shipped (S-12).
+
+    Called **inside** the lock taken by `create_return_order`: the remainder is
+    recomputed there, so two concurrent requests cannot both fit into the same
+    unreturned quantity (F01).
+    """
+    # The row lock serialises both the check and the eventual insert.
+    line = session.execute(
+        select(ShipmentLine).where(ShipmentLine.id == shipment_line_id).with_for_update()
+    ).scalar_one_or_none()
     if line is None:
         raise ValidationError(f"unknown shipment line {shipment_line_id}")
     shipment = session.get(Shipment, line.shipment_id)
@@ -162,10 +218,17 @@ def _assert_returnable(
             f"shipment line {shipment_line_id} shipped product {out_line.product_id}, "
             f"not {product_id}"
         )
+    # Every live return demand counts against the same budget; cancelled return
+    # orders release theirs explicitly (their lines are marked cancelled), so the
+    # rule is "sum of lines that are still a demand".
     already = _dec(
         session.scalar(
-            select(func.coalesce(func.sum(ReturnLine.expected_qty), 0)).where(
-                ReturnLine.shipment_line_id == shipment_line_id
+            select(func.coalesce(func.sum(ReturnLine.expected_qty), 0))
+            .join(ReturnOrder, ReturnOrder.id == ReturnLine.order_id)
+            .where(
+                ReturnLine.shipment_line_id == shipment_line_id,
+                ReturnLine.state != "cancelled",
+                ReturnOrder.state != "cancelled",
             )
         )
         or 0
@@ -202,10 +265,27 @@ def receive_return(
     if location.warehouse_id != order.warehouse_id:
         raise ReturnError("the return location is in another warehouse")
 
+    digest = _request_digest(
+        return_order_id=return_order_id,
+        location_id=location_id,
+        lines=[(item["line_no"], _dec(item["qty"]), item.get("lot_code")) for item in lines],
+    )
     existing = session.scalar(
         select(ReturnReceipt).where(ReturnReceipt.receipt_no == receipt_no)
     )
     if existing is not None:
+        # F02: a replay must be the same request. A different order, location,
+        # line numbers or quantities under one receipt number is a conflict.
+        if existing.request_digest is None:
+            raise ReturnError(
+                f"return receipt {receipt_no!r} predates request tracking; cannot verify "
+                "that this is the same request — use a new receipt_no"
+            )
+        if existing.request_digest != digest:
+            raise ReturnError(
+                f"return receipt {receipt_no!r} was already used with a different "
+                "request (order, location, lines or quantities)"
+            )
         return {"receipt_id": existing.id, "replayed": True, "lines": []}
 
     acquire_scope_lock(session, order.warehouse_id)
@@ -215,6 +295,7 @@ def receive_return(
         warehouse_id=order.warehouse_id,
         location_id=location_id,
         state="received",
+        request_digest=digest,
     )
     session.add(receipt)
     session.flush()
@@ -356,8 +437,14 @@ def release_quarantine(
     identity = session.get(InventoryIdentity, identity_id)
     if identity is None:
         raise ValidationError(f"unknown identity {identity_id}")
-    if identity.quality_status == "AVAILABLE" and approve:
-        raise ReturnError("identity is already available")
+    # F03: this transition exists for goods under inspection. It must not be used
+    # to move sellable stock around (AVAILABLE → anything) nor to launder a
+    # blocked item back into saleable stock through the inspection door.
+    if identity.quality_status != "QUARANTINE":
+        raise ReturnError(
+            f"quality decision only applies to QUARANTINE stock; identity "
+            f"{identity.id} is {identity.quality_status}"
+        )
     balance = session.scalar(
         select(StockBalance).where(
             StockBalance.location_id == location_id,
@@ -462,6 +549,9 @@ def create_reverse_document(
         raise ValidationError(f"unknown reverse kind {kind!r}")
     if session.scalar(select(ReverseDocument).where(ReverseDocument.doc_no == doc_no)):
         raise ConflictError(f"reverse document {doc_no!r} already exists")
+    warehouse = session.get(Warehouse, warehouse_id)
+    if warehouse is None:
+        raise ValidationError(f"unknown warehouse {warehouse_id}")
     document = ReverseDocument(
         doc_no=doc_no,
         kind=kind,
@@ -482,9 +572,18 @@ def create_reverse_document(
         qty = _dec(item["qty"])
         if qty <= 0:
             raise ValidationError("quantity must be positive")
+        location = session.get(Location, item["location_id"])
+        if location is None:
+            raise ValidationError(f"unknown location {item['location_id']}")
+        # F04: a reverse document may not reach into another warehouse.
+        if location.warehouse_id != warehouse_id:
+            raise ReturnError(
+                f"location {location.code} belongs to warehouse "
+                f"{location.warehouse_id}, not {warehouse_id}"
+            )
         balance = session.scalar(
             select(StockBalance).where(
-                StockBalance.location_id == item["location_id"],
+                StockBalance.location_id == location.id,
                 StockBalance.identity_id == identity.id,
             )
         )

@@ -364,3 +364,261 @@ def test_reverse_posting_requires_approval_first(db, wh):
         return_service.post_reverse_document(db, doc.id)
     db.rollback()
     assert on_hand(db, wh.bin_a.id, identity.id) == D("10")
+
+
+# ---------------------------------------------------------------------------
+# F01 — concurrency cap on returns per shipment line
+# ---------------------------------------------------------------------------
+
+
+def test_f01_two_sessions_cannot_over_return_one_shipment_line(engine, wh):
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    setup = OrmSession(engine)
+    scene = SimpleNamespace(
+        warehouse=setup.get(Warehouse, wh.warehouse.id),
+        owner=setup.get(Owner, wh.owner.id),
+        zone=setup.get(Zone, wh.zone.id),
+        dock=setup.get(Location, wh.dock.id),
+        bin_a=setup.get(Location, wh.bin_a.id),
+        stage=setup.get(Location, wh.stage.id),
+        quarantine=setup.get(Location, wh.quarantine.id),
+        product=setup.get(Product, wh.product.id),
+    )
+    shipment, _ = ship_out(setup, scene, 40)
+    shipment_id = shipment.id
+    shipment_line_id = shipment.lines[0].id
+    warehouse_id = scene.warehouse.id
+    owner_id = scene.owner.id
+    product_id = scene.product.id
+    setup.close()
+
+    barrier = threading.Barrier(2)
+    outcomes: dict[int, str] = {}
+    errors: list[str] = []
+
+    def worker(index: int) -> None:
+        session = OrmSession(engine)
+        try:
+            barrier.wait(timeout=10)
+            return_service.create_return_order(
+                session, order_no=uniq(f"RET{index}"), warehouse_id=warehouse_id,
+                owner_id=owner_id, shipment_id=shipment_id,
+                lines=[{"product_id": product_id, "qty": D(30),
+                        "shipment_line_id": shipment_line_id}],
+            )
+            session.commit()
+            outcomes[index] = "created"
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            outcomes[index] = "refused"
+            if "remains returnable" not in str(exc) and "exceeds" not in str(exc):
+                errors.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in (1, 2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not errors, errors
+    assert sorted(outcomes.values()) == ["created", "refused"], outcomes
+
+    check = OrmSession(engine)
+    total = check.scalar(
+        select(func.coalesce(func.sum(ReturnLine.expected_qty), 0)).where(
+            ReturnLine.shipment_line_id == shipment_line_id
+        )
+    )
+    assert D(total) == D("30"), f"returns must not exceed the shipped 40: {total}"
+    # The refused transaction left nothing behind.
+    assert check.scalar(
+        select(func.count()).select_from(ReturnOrder).where(
+            ReturnOrder.order_no.like("RET%"),
+            ReturnOrder.warehouse_id == warehouse_id,
+        )
+    ) == check.scalar(
+        select(func.count()).select_from(ReturnOrder).where(
+            ReturnOrder.shipment_id == shipment_id
+        )
+    )
+    orders = check.scalars(
+        select(ReturnOrder).where(ReturnOrder.shipment_id == shipment_id)
+    ).all()
+    assert len(orders) == 1
+    assert len(orders[0].lines) == 1
+    assert return_service.reverse_invariant_violations(check) == []
+    check.close()
+
+
+def test_f01_cancelled_return_releases_its_claim_on_the_quantity(db, wh):
+    shipment, _ = ship_out(db, wh, 40)
+    first = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(40),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+
+    # A cancelled return no longer holds the quantity.
+    first.state = "cancelled"
+    for line in first.lines:
+        line.state = "cancelled"
+    db.commit()
+
+    second = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(40),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+    assert second.lines[0].expected_qty == D("40")
+
+
+# ---------------------------------------------------------------------------
+# F02 — receipt idempotency includes the request payload
+# ---------------------------------------------------------------------------
+
+
+def test_f02_same_receipt_no_with_different_request_is_refused(db, wh):
+    shipment, _ = ship_out(db, wh, 40)
+    order = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(20),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+    receipt_no = uniq("RR")
+    return_service.receive_return(
+        db, return_order_id=order.id, receipt_no=receipt_no,
+        location_id=wh.quarantine.id, lines=[{"line_no": 1, "qty": D(10)}],
+        command_ref=uniq("c"))
+    db.commit()
+    identity = identity_for(db, wh, "QUARANTINE")
+    before = on_hand(db, wh.quarantine.id, identity.id)
+
+    with pytest.raises(ReturnError, match="different request"):
+        return_service.receive_return(
+            db, return_order_id=order.id, receipt_no=receipt_no,
+            location_id=wh.stage.id,  # different location
+            lines=[{"line_no": 1, "qty": D(10)}], command_ref=uniq("c2"))
+    db.rollback()
+
+    with pytest.raises(ReturnError, match="different request"):
+        return_service.receive_return(
+            db, return_order_id=order.id, receipt_no=receipt_no,
+            location_id=wh.quarantine.id,
+            lines=[{"line_no": 1, "qty": D(5)}], command_ref=uniq("c3"))
+    db.rollback()
+
+    # Facts unchanged: same balance, same ledger count.
+    assert on_hand(db, wh.quarantine.id, identity.id) == before
+    rows = db.scalars(select(StockLedger).where(
+        StockLedger.movement_type == "return_receipt",
+        StockLedger.identity_id == identity.id)).all()
+    assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# F03 — quality transition boundaries
+# ---------------------------------------------------------------------------
+
+
+def test_f03_blocked_stock_cannot_be_released_through_inspection(db, wh):
+    identity = stock_into_bin(db, wh, 50)
+    blocked = InventoryIdentity(
+        product_id=wh.product.id, owner_id=wh.owner.id, uom="EA",
+        quality_status="BLOCKED",
+    )
+    db.add(blocked)
+    db.flush()
+    from factoryflow.domain.models import StockBalance as _SB
+
+    db.add(_SB(location_id=wh.bin_a.id, identity_id=blocked.id,
+               warehouse_id=wh.warehouse.id, product_id=wh.product.id,
+               on_hand=D(10), uom="EA", reserved=D(0), held=D(0)))
+    db.commit()
+
+    rows_before = len(db.scalars(select(StockLedger)).all())
+    with pytest.raises(ReturnError, match="only applies to QUARANTINE"):
+        return_service.release_quarantine(
+            db, location_id=wh.bin_a.id, identity_id=blocked.id, qty=D(10),
+            command_ref=uniq("q"))
+    db.rollback()
+    assert on_hand(db, wh.bin_a.id, blocked.id) == D("10"), "identity untouched"
+    assert len(db.scalars(select(StockLedger)).all()) == rows_before, "no posting"
+
+
+def test_f03_available_stock_is_not_inspection_stock(db, wh):
+    identity = stock_into_bin(db, wh, 50)
+    rows_before = len(db.scalars(select(StockLedger)).all())
+    with pytest.raises(ReturnError, match="only applies to QUARANTINE"):
+        return_service.release_quarantine(
+            db, location_id=wh.bin_a.id, identity_id=identity.id, qty=D(5),
+            command_ref=uniq("q"))
+    db.rollback()
+    assert on_hand(db, wh.bin_a.id, identity.id) == D("50")
+    assert len(db.scalars(select(StockLedger)).all()) == rows_before
+
+
+# ---------------------------------------------------------------------------
+# F04 — warehouse / owner / source consistency
+# ---------------------------------------------------------------------------
+
+
+def test_f04_return_must_match_the_shipments_warehouse_and_owner(db, wh):
+    shipment, _ = ship_out(db, wh, 40)
+    other_owner = Owner(code=uniq("OW2"), name="Other")
+    db.add(other_owner)
+    db.commit()
+
+    with pytest.raises(ReturnError, match="belongs to owner"):
+        return_service.create_return_order(
+            db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id,
+            owner_id=other_owner.id, shipment_id=shipment.id,
+            lines=[{"product_id": wh.product.id, "qty": D(10),
+                    "shipment_line_id": shipment.lines[0].id}])
+    db.rollback()
+
+    other_wh = Warehouse(code=uniq("WH2"), name="Other")
+    db.add(other_wh)
+    db.commit()
+    with pytest.raises(ReturnError, match="dispatched from warehouse"):
+        return_service.create_return_order(
+            db, order_no=uniq("RET"), warehouse_id=other_wh.id,
+            owner_id=wh.owner.id, shipment_id=shipment.id,
+            lines=[{"product_id": wh.product.id, "qty": D(10),
+                    "shipment_line_id": shipment.lines[0].id}])
+    db.rollback()
+
+
+def test_f04_return_line_must_reference_its_own_shipment(db, wh):
+    shipment, _ = ship_out(db, wh, 40)
+    other_shipment, _ = ship_out(db, wh, 20)
+    with pytest.raises(ReturnError, match="another shipment"):
+        return_service.create_return_order(
+            db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+            shipment_id=shipment.id,
+            lines=[{"product_id": wh.product.id, "qty": D(5),
+                    "shipment_line_id": other_shipment.lines[0].id}])
+    db.rollback()
+
+
+def test_f04_reverse_document_location_must_be_in_its_warehouse(db, wh):
+    identity = stock_into_bin(db, wh, 50)
+    other_wh = Warehouse(code=uniq("WH3"), name="Other")
+    db.add(other_wh)
+    db.flush()
+    foreign = Location(warehouse_id=other_wh.id, code=uniq("BINF"), name="F", kind="bulk")
+    db.add(foreign)
+    db.commit()
+
+    with pytest.raises(ReturnError, match="belongs to warehouse"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=wh.warehouse.id,
+            lines=[{"identity_id": identity.id, "location_id": foreign.id, "qty": D(5)}])
+    db.rollback()
