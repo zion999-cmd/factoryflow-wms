@@ -270,8 +270,8 @@ def test_b0_1_report_fails_on_offsetting_drift(db, wh):
     assert dirty["balances"]["agrees"] is False, "a per-key drift must fail the report"
     assert dirty["ok"] is False
     assert dirty["balances"]["drift_count"] == 2
-    keys = {(row["location_id"], row["location_id"]) for row in dirty["balances"]["drift"]}
-    assert len(keys) == 2
+    keys = {(row["location_id"], row["identity_id"]) for row in dirty["balances"]["drift"]}
+    assert len(keys) == 2, "the drift is reported per (location_id, identity_id)"
     kinds = {row["kind"] for row in dirty["balances"]["drift"]}
     assert kinds == {"per_key_drift"}
     # The report names the offending keys, not just a count.
@@ -699,9 +699,10 @@ def test_b2_pre_commit_failure_rolls_back_every_fact(db, wh):
     before_rows = len(ledger_rows_for(db, identity.id))
     before_balance = on_hand(db, wh.bin_a.id, identity.id)
 
+    order_no = uniq("TR-ROLLBACK")
     with pytest.raises(Exception):
         order = transfer_service.create_transfer_order(
-            db, order_no=uniq("TR"), warehouse_id=wh.warehouse.id,
+            db, order_no=order_no, warehouse_id=wh.warehouse.id,
             lines=[{"identity_id": identity.id, "qty": D(50),
                     "from_location_id": wh.bin_a.id, "to_location_id": wh.bin_b.id}],
         )
@@ -724,12 +725,13 @@ def test_b2_pre_commit_failure_rolls_back_every_fact(db, wh):
     assert on_hand(db, wh.bin_a.id, identity.id) == before_balance
     assert on_hand(db, wh.bin_b.id, identity.id) == D("0")
     assert len(ledger_rows_for(db, identity.id)) == before_rows
+    # Verified by the unique business number, not by a widened filter: the failed
+    # transaction must leave no order, no task and no task line behind.
     assert db.scalar(
         select(func.count()).select_from(TransferOrder).where(
-            TransferOrder.warehouse_id == wh.warehouse.id,
-            TransferOrder.order_no.like("TR-%"),
+            TransferOrder.order_no == order_no
         )
-    ) >= 0  # the order may exist from other tests; the task must not linger
+    ) == 0, "the rolled-back transfer order must not exist"
     assert db.scalar(
         select(func.count()).select_from(WarehouseTask).where(
             WarehouseTask.state == "posted",
@@ -737,6 +739,15 @@ def test_b2_pre_commit_failure_rolls_back_every_fact(db, wh):
             WarehouseTask.warehouse_id == wh.warehouse.id,
         )
     ) == 0, "no posted transfer task survived the rollback"
+    orphan_lines = db.scalar(
+        select(func.count())
+        .select_from(TaskLine)
+        .where(
+            TaskLine.state == "posted",
+            TaskLine.from_location_id.in_((wh.bin_a.id, wh.bin_b.id)),
+        )
+    )
+    assert orphan_lines == 0, "no posted task line survived the rollback"
     assert violations_touching(
         db, identity_ids=[identity.id], location_ids=[wh.bin_a.id, wh.bin_b.id]
     ) == []

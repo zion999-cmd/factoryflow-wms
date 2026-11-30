@@ -30,7 +30,7 @@ from factoryflow.domain.models import (
     StockLedger,
     Warehouse,
 )
-from factoryflow.domain.outbound import StagingBinding
+from factoryflow.domain.outbound import OutboundAllocation, StagingBinding
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup, StockHold
 from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.domain.transfer import TaskTransit
@@ -338,17 +338,46 @@ def test_a1_full_forward_chain(db, wh):
     assert ledger_movement(db, wh, "shipment") == D("-60")
 
     # Reservation fully settled; nothing still promised.
-    open_reserved = db.scalar(
-        select(func.coalesce(func.sum(StockBalance.reserved), 0))
+    open_reserved = D(
+        db.scalar(
+            select(func.coalesce(func.sum(StockBalance.reserved), 0)).where(
+                StockBalance.identity_id == identity.id
+            )
+        )
+        or 0
     )
-    assert D(open_reserved) == D("0")
+    assert open_reserved == D("0"), "this order's claim is fully settled"
     active_groups = db.scalars(
-        select(ReservationGroup).where(ReservationGroup.state.in_(("open", "partially_fulfilled")))
+        select(ReservationGroup).where(
+            ReservationGroup.source_type == "outbound_allocation",
+            ReservationGroup.state.in_(("open", "partially_fulfilled")),
+            ReservationGroup.id.in_(
+                select(OutboundAllocation.reservation_group_id).where(
+                    OutboundAllocation.reservation_group_id.is_not(None),
+                    OutboundAllocation.order_line_id.in_(
+                        [ln.id for ln in out_order.lines]
+                    ),
+                )
+            ),
+        )
     ).all()
-    assert active_groups == []
+    assert active_groups == [], "this order's reservation groups are settled"
+    own_groups = {
+        group_id
+        for group_id in db.scalars(
+            select(OutboundAllocation.reservation_group_id).where(
+                OutboundAllocation.order_line_id.in_([ln.id for ln in out_order.lines])
+            )
+        ).all()
+        if group_id is not None
+    }
     still_open = [
         alloc
-        for alloc in db.scalars(select(ReservationAllocation)).all()
+        for alloc in db.scalars(
+            select(ReservationAllocation).where(
+                ReservationAllocation.group_id.in_(own_groups)
+            )
+        ).all()
         if alloc.remaining > 0
     ]
     assert still_open == [], "no partially fulfilled claim survives a shipment"
@@ -703,7 +732,10 @@ def test_a3_transit_protection_does_not_double_count_the_claim(db, wh):
     )
     assert reserved == D("40"), "the claim was not consumed by the protection"
     transit = db.scalars(
-        select(TaskTransit).where(TaskTransit.state == "PENDING")
+        select(TaskTransit).where(
+            TaskTransit.state == "PENDING",
+            TaskTransit.task_line_id.in_([ln.id for ln in task.lines]),
+        )
     ).all()
     sources = sorted((t.quantity_source, D(t.qty)) for t in transit)
     assert sources == [("FREE", D("20")), ("RESERVED", D("40"))], (

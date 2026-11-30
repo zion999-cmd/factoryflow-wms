@@ -438,6 +438,29 @@ def post_adjustment(
 
     plan = session.get(CountPlan, adjustment.plan_id)
     acquire_scope_lock(session, plan.warehouse_id)
+
+    # The freeze exists to stop movement *while counting*. Once the difference is
+    # approved and about to be booked, keeping a freeze sized for the old quantity
+    # makes the books self-contradictory (held > on_hand after a negative
+    # adjustment). Release this plan's own freezes on the scope first — by
+    # ownership, not by location+reason, so other plans/holds are untouched.
+    for scope in session.scalars(
+        select(CountScope).where(
+            CountScope.plan_id == plan.id,
+            CountScope.location_id == adjustment.location_id,
+            CountScope.state == "active",
+        )
+    ).all():
+        for hold in session.scalars(
+            select(StockHold).where(
+                StockHold.count_scope_id == scope.id, StockHold.state == "open"
+            )
+        ).all():
+            reservation_service.release_hold(session, hold_id=hold.id)
+        scope.state = "released"
+        scope.released_at = _now()
+    session.flush()
+
     identity = session.get(InventoryIdentity, adjustment.identity_id)
     lines = [
         PostingLine(
