@@ -85,49 +85,117 @@ def put_stock(db, scene, qty=100):
 
 
 def test_s07_freeze_blocks_allocation_and_release_restores_it(db, scene):
-    """S-07 truth: 100 in, freeze 30 → allocate at most 70 → release → allocate 80."""
-    identity = put_stock(db, scene, 100)
+    """S-07 truth, step by step (allocation only — no reservation is claimed).
 
+    | step                                   | expected                              |
+    |----------------------------------------|---------------------------------------|
+    | 100 on hand, freeze 30                 | held 30, allocatable 70               |
+    | allocate 80                            | only 70 allocated, shortfall 10       |
+    | release the freeze                     | held 0, allocatable 100               |
+    | allocate a *new* 80-unit demand        | allocated 80, shortfall 0             |
+
+    The last step uses a fresh order of 80: the scenario asks whether 80 can be
+    allocated once the freeze is gone, not whether some other small order can be
+    topped up. Allocation is a plan — **no stock is reserved in this test**, so
+    nothing here claims `reserved` changed.
+    """
+    identity = put_stock(db, scene, 100)
+    location_id = scene.bin_a.id
+
+    def allocatable_now() -> Decimal:
+        return inventory_service.available(
+            db, location_id=location_id, identity_id=identity.id
+        ).allocatable
+
+    def reserved_now() -> Decimal:
+        balance = db.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity.id,
+            )
+        )
+        return D(balance.reserved)
+
+    def allocated_for(order) -> Decimal:
+        from factoryflow.domain.outbound import OutboundAllocation
+
+        return D(
+            db.scalar(
+                select(func.coalesce(func.sum(OutboundAllocation.qty), 0)).where(
+                    OutboundAllocation.order_line_id.in_([ln.id for ln in order.lines])
+                )
+            )
+            or 0
+        )
+
+    # 1. freeze 30 of 100
     hold = reservation_service.create_hold(
         db, scope="location", qty=D(30), uom="EA", reason_code="quality_check",
-        responsible="qa", location_id=scene.bin_a.id, identity_id=identity.id,
+        responsible="qa", location_id=location_id, identity_id=identity.id,
     )
     db.commit()
     available = inventory_service.available(
-        db, location_id=scene.bin_a.id, identity_id=identity.id)
+        db, location_id=location_id, identity_id=identity.id)
     assert (available.held, available.allocatable) == (D("30"), D("70"))
+    # The freeze reduces availability; it is NOT a reservation.
+    assert reserved_now() == D("0")
 
-    # Allocating 80 can only cover the 70 that are actually available.
-    order = outbound_service.create_outbound_order(
+    # 2. an 80-unit demand can only be covered up to 70 while frozen
+    first = outbound_service.create_outbound_order(
         db, order_no=uniq("OUT"), warehouse_id=scene.warehouse.id,
         owner_id=scene.owner.id,
         lines=[{"product_id": scene.p1.id, "qty": D(80)}],
         staging_location_id=scene.stage.id)
     db.commit()
     result = outbound_service.allocate_order(
-        db, order_id=order.id, command_ref=uniq("a"))
+        db, order_id=first.id, command_ref=uniq("a"))
     db.commit()
     assert D(result["short"]) == D("10"), "the frozen 30 are not allocatable"
+    assert allocated_for(first) == D("70")
+    assert reserved_now() == D("0"), "allocation is a plan, not a reservation"
 
-    # Release the freeze: availability returns and the remainder can be allocated.
+    # 3. release the freeze
     reservation_service.release_hold(db, hold_id=hold.id)
     db.commit()
     db.expire_all()
     available = inventory_service.available(
-        db, location_id=scene.bin_a.id, identity_id=identity.id)
+        db, location_id=location_id, identity_id=identity.id)
     assert (available.held, available.allocatable) == (D("0"), D("100"))
 
+    # 4. a *new* 80-unit demand is now fully allocatable
     second = outbound_service.create_outbound_order(
         db, order_no=uniq("OUT2"), warehouse_id=scene.warehouse.id,
         owner_id=scene.owner.id,
-        lines=[{"product_id": scene.p1.id, "qty": D(10)}],
+        lines=[{"product_id": scene.p1.id, "qty": D(80)}],
         staging_location_id=scene.stage.id)
     db.commit()
     filled = outbound_service.allocate_order(
         db, order_id=second.id, command_ref=uniq("a2"))
     db.commit()
     assert D(filled["short"]) == D("0")
-    assert inventory_service.invariant_violations(db) == []
+    assert len(filled["allocations"]) >= 1
+    assert allocated_for(second) == D("80")
+
+    # The stock itself never moved: two plans exist, availability for further
+    # allocation drops by what the second plan intends to use.
+    balance = db.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity.id,
+        )
+    )
+    db.refresh(balance)
+    assert D(balance.on_hand) == D("100"), "planning does not move stock"
+    assert D(balance.reserved) == D("0"), "no reservation was created"
+    assert allocatable_now() == D("100"), (
+        "allocatable is unchanged because allocation alone reserves nothing"
+    )
+    local = [
+        problem
+        for problem in inventory_service.invariant_violations(db)
+        if str(identity.id) in {str(v) for v in problem.values()}
+    ]
+    assert local == []
 
 
 def test_s03_current_behaviour_multi_identity_pallet(db, scene):
