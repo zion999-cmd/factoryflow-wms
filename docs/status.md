@@ -142,8 +142,8 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 ## P0005-B AI Copilot 架构与 Capability 准入（上轮）
 
 - 新增 `docs/product/ai-capability-eligibility.md`：**45 项契约逐项审计**（脚本从注册表导出）。
-  **安全准入复审后修正**：`READ_ONLY_ELIGIBLE` 10（全部 **NOT_READY**）、`HUMAN_ONLY` 23、
-  `APPROVAL_REQUIRED` 12；**`READY = 0` / `NOT_READY = 45`**。
+  **安全准入复审后修正**：`READ_ONLY_ELIGIBLE` 10（全部 **NOT_READY**）、`APPROVAL_REQUIRED` 16、`HUMAN_ONLY` 19；
+  **`READY = 0` / `NOT_READY = 45`**（由规则逐行复算，`docs-check` C25 校验）。
 - 新增 `docs/product/ai-copilot-architecture.md`：执行链、10 项安全边界、知识/事实分离、
   Manifest→Tool 映射、12 个产品场景与路线依赖。
 - 未接模型/未部署 MCP/未写 UI/未改业务服务与契约；未新增 CAP、未改 75 分母。

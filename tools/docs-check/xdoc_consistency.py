@@ -43,6 +43,8 @@ Checks beyond CAP-ID existence:
       never counted as business capabilities
   C24 P0005 product docs: CAP ids resolve, audit status matches the matrix,
       primary domain in F01-F20, related domains exclude/duplicate the primary
+  C25 P0005-B eligibility: ids match the manifest, classes follow the stated rule,
+      summary counts equal the per-row counts, READY count equals per-row READY
 """
 import pathlib, re, sys, collections
 
@@ -471,7 +473,95 @@ if product_cat.exists():
     if dangling:
         fails.append(f"C24 feature catalogue references unregistered CAP ids: {sorted(dangling)}")
 
-print("=== C1..C24 结果 ===")
+
+# C25: P0005-B eligibility table must be internally consistent and match the manifest.
+elig = ROOT / "product" / "ai-capability-eligibility.md"
+manifest_path = ROOT / "contracts" / "capability-manifest.json"
+if elig.exists() and manifest_path.exists():
+    import json as _json
+
+    manifest = _json.loads(manifest_path.read_text())
+    items = manifest.get("capabilities", manifest) if isinstance(manifest, dict) else manifest
+    manifest_ids = {i["capability_id"] for i in items}
+    STOCK_EFF = {"write:stock", "write:stock_reserved"}
+
+    def expected_class(side, effects):
+        if side == "read":
+            return "READ_ONLY_ELIGIBLE"
+        if side == "high_risk":
+            return "APPROVAL_REQUIRED"
+        if set(effects) & STOCK_EFF:
+            return "APPROVAL_REQUIRED"
+        return "HUMAN_ONLY"
+
+    legality = _json.loads(
+        (ROOT / "product" / ".eligibility-rules.json").read_text()
+    ) if (ROOT / "product" / ".eligibility-rules.json").exists() else None
+    allowed_class = {"READ_ONLY_ELIGIBLE", "PROPOSAL_ONLY", "APPROVAL_REQUIRED",
+                     "HUMAN_ONLY", "NOT_EXPOSED"}
+    allowed_ready = {"READY", "PARTIAL", "NOT_READY", "NOT_APPLICABLE"}
+
+    side_by_id = {i["capability_id"]: i["side_effect_level"] for i in items}
+    eff_by_id = {i["capability_id"]: i.get("effects", []) for i in items}
+
+    rows = []
+    header_seen = False
+    for line in elig.read_text().splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() if False else c.strip() for c in line.strip().strip("|").split("|")]
+        if cells and cells[0] == "Contract":
+            header_seen = True
+            header_cols = len(cells)
+            continue
+        if cells and cells[0].startswith("`CAP-"):
+            rows.append(cells)
+
+    if not header_seen:
+        fails.append("C25 eligibility table header not found")
+    bad_struct = [(r[0], len(r)) for r in rows if len(r) != header_cols]
+    if bad_struct:
+        fails.append(f"C25 rows with wrong column count: {bad_struct[:5]}")
+
+    ids = [r[0].strip("`") for r in rows]
+    if len(set(ids)) != len(ids):
+        fails.append("C25 duplicate contract rows in eligibility table")
+    missing = manifest_ids - set(ids)
+    extra = set(ids) - manifest_ids
+    if missing or extra:
+        fails.append(f"C25 eligibility ids != manifest: missing={sorted(missing)} extra={sorted(extra)}")
+
+    counts = {}
+    ready_true = 0
+    for r in rows:
+        cid = r[0].strip("`")
+        cls, rd = r[7], r[8].replace("*", "").strip()
+        counts[cls] = counts.get(cls, 0) + 1
+        if cls not in allowed_class:
+            fails.append(f"C25 {cid}: illegal eligibility class {cls!r}")
+        if rd not in allowed_ready:
+            fails.append(f"C25 {cid}: illegal readiness {rd!r}")
+        if rd in ("READY", "PARTIAL"):
+            ready_true += 1
+        want = expected_class(side_by_id.get(cid), eff_by_id.get(cid, []))
+        if cls != want:
+            fails.append(f"C25 {cid}: class {cls} != rule result {want}")
+
+    text = elig.read_text()
+    for cls, n in counts.items():
+        pattern = rf"\| `{cls}` \| (\d+) \|"
+        m = re.search(pattern, text)
+        if not m:
+            fails.append(f"C25 summary row missing for {cls}")
+        elif int(m.group(1)) != n:
+            fails.append(f"C25 {cls}: summary {m.group(1)} != rows {n}")
+    m = re.search(r"\| READY \| (\d+) \|", text)
+    if not m:
+        fails.append("C25 summary READY row missing")
+    elif int(m.group(1)) != ready_true:
+        fails.append(f"C25 READY summary {m.group(1)} != rows {ready_true}")
+
+print("=== C1..C25 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))
