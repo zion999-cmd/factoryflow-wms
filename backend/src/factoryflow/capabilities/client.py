@@ -89,6 +89,14 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-TASK-004": ("write:task_execution",),
     "CAP-TASK-012": ("read:task",),
     "CAP-TASK-011": ("write:task_transit",),
+    # P0004.2-D outbound surface.
+    "CAP-OUT-001": ("write:outbound_order",),
+    "CAP-OUT-002": ("write:outbound_allocation",),
+    "CAP-OUT-003": ("write:stock_reserved",),
+    "CAP-OUT-004": ("write:stock", "write:staging_binding", "write:warehouse_task"),
+    "CAP-OUT-005": ("write:stock", "write:staging_binding"),
+    "CAP-OUT-008": ("write:stock", "write:outbound_order"),
+    "CAP-OUT-009": ("read:outbound",),
 }
 
 

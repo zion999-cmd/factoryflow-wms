@@ -1,0 +1,303 @@
+"""Outbound: demand → allocation → reservation → pick → staging → shipment (D).
+
+The five-step model fixed in R01, expressed as five different things:
+
+  ① demand        `outbound_order` / `outbound_line`      — what the customer wants
+  ② allocation    `outbound_allocation`                   — which stock we *intend* to use
+  ③ reservation   `ReservationGroup`/`ReservationAllocation` — the stock is now spoken for
+  ④ pick          `WarehouseTask(kind='pick')`             — a person/machine moves it
+  ⑤ staging       `staging_binding`                        — the picked stock belongs to a line
+  ⑥ shipment      `shipment` / `shipment_line`             — it left the building
+
+Steps ①②⑤⑥ are business records; only ④ (pick) and ⑥ (ship) touch stock, and both
+go through the single posting engine. That separation is the whole point: a
+business allocation is a plan, a reservation is a claim, a pick is a movement, and
+a shipment is a consumption.
+
+Two deliberate couplings:
+
+  * **A pick and its staging binding are one transaction.** Stock landing in STAGE
+    without a binding would be stock nobody can explain or ship — the classic
+    "orphan staging" defect, which `outbound_invariant_violations()` reports.
+  * **A reservation follows the stock it protects.** Picking moves the reservation
+    allocation from BIN to STAGE so `reserved` never sits on a location that no
+    longer holds the goods (S-15 semantics, reused rather than reimplemented).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from factoryflow.db import Base
+
+#: `partially_allocated` is a real state: some lines could not be covered.
+OUTBOUND_STATES = (
+    "draft",
+    "open",
+    "partially_allocated",
+    "allocated",
+    "picking",
+    "staged",
+    "partially_shipped",
+    "shipped",
+    "closed",
+    "cancelled",
+)
+OUTBOUND_TERMINAL = ("shipped", "closed", "cancelled")
+
+OUTBOUND_LINE_STATES = (
+    "open",
+    "partially_allocated",
+    "allocated",
+    "picking",
+    "staged",
+    "partially_shipped",
+    "shipped",
+    "cancelled",
+)
+
+ALLOCATION_STATES = ("allocated", "reserved", "picked", "shipped", "released")
+
+BINDING_STATES = ("bound", "partially_shipped", "fulfilled", "released")
+
+SHIPMENT_STATES = ("draft", "shipped", "cancelled")
+SHIPMENT_LINE_STATES = ("draft", "shipped", "cancelled")
+
+
+class OutboundOrder(Base):
+    __tablename__ = "outbound_order"
+    __table_args__ = (
+        UniqueConstraint("order_no", name="uq_outbound_order_no"),
+        CheckConstraint(
+            "state IN ('" + "','".join(OUTBOUND_STATES) + "')",
+            name="ck_outbound_order_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_no: Mapped[str] = mapped_column(String(64), index=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    customer_ref: Mapped[str | None] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(24), default="draft", index=True)
+    #: Where picked stock waits before shipping. Must be a staging location.
+    staging_location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    note: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list[OutboundLine]] = relationship(
+        back_populates="order", order_by="OutboundLine.line_no"
+    )
+
+
+class OutboundLine(Base):
+    __tablename__ = "outbound_line"
+    __table_args__ = (
+        UniqueConstraint("order_id", "line_no", name="uq_outbound_line_no"),
+        CheckConstraint("qty > 0", name="ck_outbound_line_qty"),
+        CheckConstraint("allocated_qty >= 0", name="ck_outbound_line_allocated"),
+        CheckConstraint("short_qty >= 0", name="ck_outbound_line_short"),
+        CheckConstraint("picked_qty >= 0", name="ck_outbound_line_picked"),
+        CheckConstraint("shipped_qty >= 0", name="ck_outbound_line_shipped"),
+        CheckConstraint(
+            "state IN ('" + "','".join(OUTBOUND_LINE_STATES) + "')",
+            name="ck_outbound_line_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_order.id", ondelete="CASCADE"), index=True
+    )
+    line_no: Mapped[int] = mapped_column(Integer)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    lot_code: Mapped[str | None] = mapped_column(String(64))
+    allocated_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    #: The uncovered remainder — a stored fact, never a silent rounding.
+    short_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    picked_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    state: Mapped[str] = mapped_column(String(24), default="open")
+
+    order: Mapped[OutboundOrder] = relationship(back_populates="lines")
+
+
+class OutboundAllocation(Base):
+    """Which stock this demand *intends* to use. Changes no balance."""
+
+    __tablename__ = "outbound_allocation"
+    __table_args__ = (
+        UniqueConstraint("command_ref", name="uq_outbound_allocation_cmd"),
+        CheckConstraint("qty > 0", name="ck_outbound_allocation_qty"),
+        CheckConstraint(
+            "state IN ('" + "','".join(ALLOCATION_STATES) + "')",
+            name="ck_outbound_allocation_state",
+        ),
+        Index("ix_outbound_allocation_line", "order_line_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_line_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_line.id", ondelete="CASCADE"), index=True
+    )
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"), index=True)
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(24), default="allocated", index=True)
+    #: The reservation that materialised this plan (step ③).
+    reservation_group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reservation_group.id")
+    )
+    picked_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    command_ref: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StagingBinding(Base):
+    """Picked stock that belongs to a specific outbound line (CAP-OUT-009).
+
+    Without this, STAGE would hold stock nobody can attribute: unsellable,
+    unshippable and impossible to reconcile. `shipped_qty` is what keeps a
+    partially shipped binding alive instead of silently becoming orphan stock.
+    """
+
+    __tablename__ = "staging_binding"
+    __table_args__ = (
+        CheckConstraint("qty > 0", name="ck_staging_binding_qty"),
+        CheckConstraint("shipped_qty >= 0", name="ck_staging_binding_shipped"),
+        CheckConstraint("shipped_qty <= qty", name="ck_staging_binding_ship_le_qty"),
+        CheckConstraint(
+            "state IN ('" + "','".join(BINDING_STATES) + "')",
+            name="ck_staging_binding_state",
+        ),
+        Index("ix_staging_binding_stage", "staging_location_id", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    outbound_line_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_line.id"), index=True
+    )
+    allocation_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_allocation.id"), index=True
+    )
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    packing_unit_id: Mapped[int | None] = mapped_column(
+        ForeignKey("packing_unit.id")
+    )
+    staging_location_id: Mapped[int] = mapped_column(
+        ForeignKey("location.id"), index=True
+    )
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
+    uom: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(24), default="bound", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def remaining(self) -> Decimal:
+        return self.qty - self.shipped_qty
+
+
+class Shipment(Base):
+    __tablename__ = "shipment"
+    __table_args__ = (
+        UniqueConstraint("shipment_no", name="uq_shipment_no"),
+        CheckConstraint(
+            "state IN ('" + "','".join(SHIPMENT_STATES) + "')",
+            name="ck_shipment_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shipment_no: Mapped[str] = mapped_column(String(64), index=True)
+    outbound_order_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_order.id"), index=True
+    )
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    carrier_ref: Mapped[str | None] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16), default="draft", index=True)
+    note: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list[ShipmentLine]] = relationship(
+        back_populates="shipment", order_by="ShipmentLine.line_no"
+    )
+
+
+class ShipmentLine(Base):
+    __tablename__ = "shipment_line"
+    __table_args__ = (
+        UniqueConstraint("shipment_id", "line_no", name="uq_shipment_line_no"),
+        CheckConstraint("qty > 0", name="ck_shipment_line_qty"),
+        CheckConstraint(
+            "state IN ('" + "','".join(SHIPMENT_LINE_STATES) + "')",
+            name="ck_shipment_line_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shipment_id: Mapped[int] = mapped_column(
+        ForeignKey("shipment.id", ondelete="CASCADE"), index=True
+    )
+    line_no: Mapped[int] = mapped_column(Integer)
+    binding_id: Mapped[int] = mapped_column(
+        ForeignKey("staging_binding.id"), index=True
+    )
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16), default="draft")
+
+    shipment: Mapped[Shipment] = relationship(back_populates="lines")
+
+
+class PackingUnit(Base):
+    """A shipping container (carton/pallet). Free-text code; site data."""
+
+    __tablename__ = "packing_unit"
+    __table_args__ = (UniqueConstraint("code", name="uq_packing_unit_code"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64))
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    shipment_id: Mapped[int | None] = mapped_column(ForeignKey("shipment.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

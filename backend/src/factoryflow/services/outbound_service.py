@@ -1,0 +1,1380 @@
+"""Outbound service: demand → allocation → reservation → pick → staging → ship.
+
+The rule this file exists to enforce is that **the five steps are five facts**,
+not one status: a plan (allocation), a claim (reservation), a movement (pick), an
+ownership record (staging binding) and a consumption (shipment). Each has its own
+table, its own state and its own failure mode, so "allocated but not reserved" or
+"picked but not attributable" is always observable.
+
+Guarantees the code is written against (P0004.2-D §三/§五):
+
+  * Allocation never changes a balance; only the reservation does (`reserved ↑`).
+  * A pick is a conserving BIN → STAGE posting, and the reservation slice moves
+    with it, so `reserved` never stays on a location that no longer holds stock.
+  * A pick and its `StagingBinding` are written in **one transaction**: stock in
+    STAGE without an owner is the defect (`outbound_invariant_violations` I-D6).
+  * A shipment may only take stock from STAGE, never more than the binding's
+    remaining quantity, and it fulfils the reservation as it goes.
+  * Cancelling before a pick releases the claim; cancelling after a pick moves the
+    stock back STAGE → BIN as a **movement**, and shipped quantity is never
+    treated as returnable.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Iterable
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.service import record_audit
+from factoryflow.domain.errors import ConflictError, DomainError, IdempotencyConflict, ValidationError
+from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.masterdata import Zone
+from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, StockLedger, Warehouse
+from factoryflow.domain.outbound import (
+    OutboundAllocation,
+    OutboundLine,
+    OutboundOrder,
+    Shipment,
+    ShipmentLine,
+    StagingBinding,
+)
+from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.services import hu_service, inventory_service, reservation_service
+from factoryflow.services.locks import acquire_scope_lock
+from factoryflow.services.task_service import TaskStateError, _now, _task
+
+
+class OutboundError(DomainError):
+    """An outbound rule refused the operation."""
+
+    code = "OUTBOUND_RULE_VIOLATION"
+
+
+def _dec(value) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
+# ---------------------------------------------------------------------------
+# ① demand
+# ---------------------------------------------------------------------------
+
+
+def create_outbound_order(
+    session: Session,
+    *,
+    order_no: str,
+    warehouse_id: int,
+    owner_id: int,
+    lines: Iterable[dict[str, Any]],
+    customer_ref: str | None = None,
+    staging_location_id: int | None = None,
+    note: str | None = None,
+    actor: str = "system",
+) -> OutboundOrder:
+    if not order_no or len(order_no) > 64:
+        raise ValidationError("order_no is required and must be ≤ 64 characters")
+    if session.get(Warehouse, warehouse_id) is None:
+        raise ValidationError(f"unknown warehouse {warehouse_id}")
+    if session.scalar(select(OutboundOrder).where(OutboundOrder.order_no == order_no)):
+        raise ConflictError(f"outbound order {order_no!r} already exists")
+    if staging_location_id is not None:
+        _assert_staging_location(session, staging_location_id, warehouse_id)
+
+    order = OutboundOrder(
+        order_no=order_no,
+        warehouse_id=warehouse_id,
+        owner_id=owner_id,
+        customer_ref=customer_ref,
+        staging_location_id=staging_location_id,
+        state="open",
+        note=note,
+    )
+    session.add(order)
+    session.flush()
+    seq = 0
+    for item in lines:
+        seq += 1
+        line_no = item.get("line_no") or seq
+        product = session.get(Product, item["product_id"])
+        if product is None:
+            raise ValidationError(f"unknown product {item['product_id']}")
+        qty = _dec(item["qty"])
+        if qty <= 0:
+            raise ValidationError(f"qty must be positive, got {qty}")
+        session.add(
+            OutboundLine(
+                order_id=order.id,
+                line_no=line_no,
+                product_id=item["product_id"],
+                qty=qty,
+                uom=item.get("uom") or product.uom,
+                lot_code=item.get("lot_code"),
+                state="open",
+            )
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="outbound.created",
+        entity_type="outbound_order",
+        entity_id=order.id,
+        actor_id=actor,
+        metadata={"order_no": order_no, "lines": seq},
+    )
+    return order
+
+
+def _assert_staging_location(session: Session, location_id: int, warehouse_id: int) -> Location:
+    location = session.get(Location, location_id)
+    if location is None:
+        raise ValidationError(f"unknown location {location_id}")
+    if location.warehouse_id != warehouse_id:
+        raise OutboundError(f"staging location {location.code} is in another warehouse")
+    kind = (location.kind or "").lower()
+    if kind not in ("staging", "dock"):
+        raise OutboundError(
+            f"location {location.code} is a {kind!r} location; picked stock waits in "
+            "a staging location"
+        )
+    zone = session.get(Zone, location.zone_id) if location.zone_id else None
+    if zone is not None and zone.promisable:
+        raise OutboundError(
+            f"staging location {location.code} belongs to a promisable zone; staged "
+            "stock must never be allocatable to another order (CAP-OUT-010)"
+        )
+    return location
+
+
+# ---------------------------------------------------------------------------
+# ② allocation — a plan, no stock change
+# ---------------------------------------------------------------------------
+
+
+def allocate_order(
+    session: Session,
+    *,
+    order_id: int,
+    command_ref: str,
+    lines: Iterable[int] | None = None,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Decide which stock this demand will use. Never touches a balance.
+
+    Allocation is idempotent per `command_ref` and per line: a line that already
+    has allocations is not allocated again, and a repeated command returns what
+    was already decided (CAP-OUT-007).
+    """
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    if order.state in ("shipped", "closed", "cancelled"):
+        raise TaskStateError(f"outbound order {order.order_no} is {order.state}")
+
+    existing = session.scalar(
+        select(OutboundAllocation).where(OutboundAllocation.command_ref == command_ref)
+    )
+    if existing is not None:
+        return {
+            "order_id": order.id,
+            "replayed": True,
+            "allocations": [
+                {
+                    "id": a.id,
+                    "order_line_id": a.order_line_id,
+                    "identity_id": a.identity_id,
+                    "location_id": a.location_id,
+                    "qty": str(a.qty),
+                    "state": a.state,
+                }
+                for a in session.scalars(
+                    select(OutboundAllocation).where(
+                        OutboundAllocation.command_ref == command_ref
+                    )
+                ).all()
+            ],
+            "short": "0",
+        }
+
+    acquire_scope_lock(session, order.warehouse_id)
+    wanted_lines = set(lines) if lines is not None else None
+    created: list[OutboundAllocation] = []
+    short_total = Decimal(0)
+
+    for line in order.lines:
+        if wanted_lines is not None and line.line_no not in wanted_lines:
+            continue
+        already = session.scalar(
+            select(func.coalesce(func.sum(OutboundAllocation.qty), 0)).where(
+                OutboundAllocation.order_line_id == line.id,
+                OutboundAllocation.state != "released",
+            )
+        )
+        if _dec(already) > 0:
+            continue  # already allocated: never allocate the same line twice
+        need = _dec(line.qty) - _dec(line.allocated_qty)
+        if need <= 0:
+            continue
+
+        candidates = inventory_service.candidates(
+            session,
+            warehouse_id=order.warehouse_id,
+            product_id=line.product_id,
+            qty=need,
+            owner_id=order.owner_id,
+            lot_code=line.lot_code,
+        )
+        for candidate in candidates:
+            if need <= 0:
+                break
+            take = min(candidate.allocatable, need)
+            if take <= 0:
+                continue
+            identity = session.get(InventoryIdentity, candidate.identity_id)
+            session.add(
+                OutboundAllocation(
+                    order_line_id=line.id,
+                    identity_id=candidate.identity_id,
+                    location_id=candidate.location_id,
+                    hu_id=identity.hu_id if identity else None,
+                    qty=take,
+                    uom=line.uom,
+                    state="allocated",
+                    command_ref=command_ref,
+                )
+            )
+            created.append(candidate)  # type: ignore[arg-type]
+            need -= take
+        allocated_now = _dec(line.qty) - _dec(line.allocated_qty) - need
+        line.allocated_qty = _dec(line.allocated_qty) + allocated_now
+        line.short_qty = need
+        short_total += need
+        line.state = "allocated" if need == 0 else "partially_allocated"
+
+    session.flush()
+    covered = any(_dec(ln.allocated_qty) > 0 for ln in order.lines)
+    fully = all(_dec(ln.short_qty) == 0 for ln in order.lines)
+    order.state = "allocated" if fully else ("partially_allocated" if covered else "open")
+
+    allocations = session.scalars(
+        select(OutboundAllocation).where(OutboundAllocation.command_ref == command_ref)
+    ).all()
+    record_audit(
+        session,
+        action="outbound.allocated",
+        entity_type="outbound_order",
+        entity_id=order.id,
+        actor_id=actor,
+        metadata={
+            "order_no": order.order_no,
+            "allocations": len(allocations),
+            "short": str(short_total),
+        },
+    )
+    return {
+        "order_id": order.id,
+        "state": order.state,
+        "short": str(short_total),
+        "replayed": False,
+        "allocations": [
+            {
+                "id": a.id,
+                "order_line_id": a.order_line_id,
+                "identity_id": a.identity_id,
+                "location_id": a.location_id,
+                "qty": str(a.qty),
+                "state": a.state,
+            }
+            for a in allocations
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# ③ reservation — the claim (reuses the existing engine, pinned to the plan)
+# ---------------------------------------------------------------------------
+
+
+def reserve_order(
+    session: Session,
+    *,
+    order_id: int,
+    command_ref: str,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Turn allocations into reservations, pinned to the allocated balance keys.
+
+    Pinning matters: `create_reservation` would otherwise pick stock by FEFO and
+    the business allocation would describe a different pallet than the one the
+    system reserved. One group per order, one allocation slice per plan row.
+    """
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+
+    pending = session.scalars(
+        select(OutboundAllocation).where(
+            OutboundAllocation.state == "allocated",
+            OutboundAllocation.order_line_id.in_(
+                select(OutboundLine.id).where(OutboundLine.order_id == order.id)
+            ),
+        )
+    ).all()
+    if not pending:
+        return {"order_id": order.id, "reserved": "0", "replayed": True, "groups": []}
+
+    acquire_scope_lock(session, order.warehouse_id)
+    groups: list[int] = []
+    reserved_total = Decimal(0)
+    for allocation in pending:
+        line = session.get(OutboundLine, allocation.order_line_id)
+        group = reservation_service.create_reservation(
+            session,
+            source_type="outbound_allocation",
+            source_id=str(allocation.id),
+            source_line=str(line.line_no),
+            product_id=line.product_id,
+            qty=_dec(allocation.qty),
+            uom=allocation.uom,
+            command_ref=f"{command_ref}:alloc{allocation.id}",
+            owner_id=order.owner_id,
+            warehouse_id=order.warehouse_id,
+            pins=[
+                (allocation.location_id, allocation.identity_id, _dec(allocation.qty))
+            ],
+        )
+        if _dec(group.allocated_qty) != _dec(allocation.qty):
+            raise OutboundError(
+                f"allocation {allocation.id} asked to reserve {allocation.qty} but only "
+                f"{group.allocated_qty} could be pinned; the planned stock is no longer "
+                "available"
+            )
+        allocation.reservation_group_id = group.id
+        allocation.state = "reserved"
+        reserved_total += _dec(allocation.qty)
+        groups.append(group.id)
+        record_audit(
+            session,
+            action="outbound.reserved",
+            entity_type="outbound_allocation",
+            entity_id=allocation.id,
+            actor_id=actor,
+            metadata={"group_id": group.id, "qty": str(allocation.qty)},
+        )
+
+    for line in order.lines:
+        if line.state in ("open", "partially_allocated", "allocated"):
+            if _dec(line.short_qty) > 0:
+                line.state = "partially_allocated"
+            else:
+                line.state = "allocated"
+    session.flush()
+    record_audit(
+        session,
+        action="outbound.reserved_all",
+        entity_type="outbound_order",
+        entity_id=order.id,
+        actor_id=actor,
+        metadata={"order_no": order.order_no, "qty": str(reserved_total), "groups": groups},
+    )
+    return {
+        "order_id": order.id,
+        "reserved": str(reserved_total),
+        "replayed": False,
+        "groups": groups,
+    }
+
+
+
+def _move_reservation_slice(
+    session: Session,
+    *,
+    from_location_id: int,
+    identity_id: int,
+    to_location_id: int,
+    qty: Decimal,
+) -> int:
+    """Move exactly `qty` of reserved stock between two locations.
+
+    `hu_service.relocate_reserved_with_stock` moves whole allocations, which is
+    right for a pallet move but wrong for picking: a short pick leaves part of
+    the claim behind. Here the affected allocation is **split** — the moved
+    quantity becomes a new row at the destination and the source row shrinks by
+    the same amount, so the group total (and therefore `allocated_qty`) is
+    unchanged while `reserved` follows the stock exactly.
+    """
+    if qty <= 0:
+        return 0
+    moved = 0
+    remaining = qty
+    rows = session.scalars(
+        select(ReservationAllocation)
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .where(
+            ReservationAllocation.location_id == from_location_id,
+            ReservationAllocation.identity_id == identity_id,
+            ReservationGroup.state.in_(("open", "partially_fulfilled")),
+        )
+        .order_by(ReservationAllocation.id)
+        .with_for_update()
+    ).all()
+    for alloc in rows:
+        if remaining <= 0:
+            break
+        take = min(_dec(alloc.remaining), remaining)
+        if take <= 0:
+            continue
+        source_balance = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == from_location_id,
+                StockBalance.identity_id == identity_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        target_balance = session.execute(
+            select(StockBalance)
+            .where(
+                StockBalance.location_id == to_location_id,
+                StockBalance.identity_id == identity_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if source_balance is None or _dec(source_balance.reserved) < take:
+            raise OutboundError(
+                f"cannot move {take} of reserved stock from location {from_location_id}: "
+                "the balance does not carry that reservation"
+            )
+        if target_balance is None:
+            raise OutboundError(
+                f"destination {to_location_id} has no balance row for identity {identity_id}"
+            )
+        source_balance.reserved = _dec(source_balance.reserved) - take
+        target_balance.reserved = _dec(target_balance.reserved) + take
+        if take == _dec(alloc.qty):
+            # The whole slice moves: relocate the row instead of splitting it,
+            # which would leave an empty row behind (qty > 0 is enforced).
+            alloc.location_id = to_location_id
+        else:
+            alloc.qty = _dec(alloc.qty) - take
+            session.add(
+                ReservationAllocation(
+                    group_id=alloc.group_id,
+                    location_id=to_location_id,
+                    identity_id=identity_id,
+                    qty=take,
+                    fulfilled_qty=Decimal(0),
+                    state="open",
+                )
+            )
+        moved += take
+        remaining -= take
+    session.flush()
+    return moved
+
+
+# ---------------------------------------------------------------------------
+# ④ pick — a conserving BIN → STAGE movement, with the binding in the same tx
+# ---------------------------------------------------------------------------
+
+
+def create_pick_task(
+    session: Session,
+    *,
+    order_id: int,
+    staging_location_id: int,
+    task_no: str | None = None,
+    actor: str = "system",
+) -> WarehouseTask:
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    _assert_staging_location(session, staging_location_id, order.warehouse_id)
+    allocations = session.scalars(
+        select(OutboundAllocation)
+        .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
+        .where(
+            OutboundLine.order_id == order.id,
+            OutboundAllocation.state.in_(("reserved", "allocated")),
+        )
+        .order_by(OutboundAllocation.id)
+    ).all()
+    if not allocations:
+        raise TaskStateError(f"order {order.order_no} has nothing to pick")
+    if order.staging_location_id is None:
+        order.staging_location_id = staging_location_id
+
+    task = WarehouseTask(
+        task_no=task_no or f"PICK-{order.order_no}",
+        kind="pick",
+        warehouse_id=order.warehouse_id,
+        state="created",
+        source_type="outbound_order",
+        source_id=str(order.id),
+        note=f"pick for {order.order_no}",
+    )
+    session.add(task)
+    session.flush()
+    for line_no, allocation in enumerate(allocations, start=1):
+        session.add(
+            TaskLine(
+                task_id=task.id,
+                line_no=line_no,
+                product_id=session.get(InventoryIdentity, allocation.identity_id).product_id,
+                identity_id=allocation.identity_id,
+                hu_id=allocation.hu_id,
+                qty=_dec(allocation.qty),
+                uom=allocation.uom,
+                from_location_id=allocation.location_id,
+                suggested_location_id=staging_location_id,
+                actual_to_location_id=staging_location_id,
+                state="pending",
+                confirmed_qty=Decimal(0),
+                posted_qty=Decimal(0),
+                outbound_allocation_id=allocation.id,
+            )
+        )
+        line = session.get(OutboundLine, allocation.order_line_id)
+        line.state = "picking"
+    order.state = "picking"
+    session.flush()
+    record_audit(
+        session,
+        action="task.created",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "kind": "pick", "lines": len(allocations)},
+    )
+    return task
+
+
+def confirm_pick_line(
+    session: Session,
+    *,
+    task_id: int,
+    line_no: int,
+    qty: Decimal | str | None = None,
+    evidence: Iterable[tuple[str, str]] = (),
+    actor: str = "system",
+    device: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Record the physical pick. Still no stock movement (CAP-TASK-003 rule)."""
+    from factoryflow.domain.task import TaskEvidence, TaskExecution
+
+    task = _task(session, task_id)
+    if task.kind != "pick":
+        raise TaskStateError(f"task {task.task_no} is a {task.kind} task")
+    if task.state in ("posted", "closed", "cancelled", "abandoned"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
+    line = session.scalar(
+        select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
+    )
+    if line is None:
+        raise ValidationError(f"task {task_id} has no line {line_no}")
+    if line.state in ("confirmed", "posted", "cancelled"):
+        raise TaskStateError(f"line {line_no} is {line.state}")
+
+    picked = _dec(qty) if qty is not None else _dec(line.qty)
+    if picked <= 0:
+        raise ValidationError("picked quantity must be positive")
+    if picked > _dec(line.qty):
+        raise OutboundError(
+            f"line {line_no} may pick at most {line.qty}; short picking is allowed, "
+            "over-picking needs a new allocation"
+        )
+
+    line.confirmed_qty = picked
+    line.confirmed_at = _now()
+    line.state = "confirmed"
+    execution = TaskExecution(
+        task_line_id=line.id,
+        kind="confirm",
+        actor=actor,
+        device=device,
+        qty=picked,
+        from_location_id=line.from_location_id,
+        to_location_id=line.actual_to_location_id,
+        note=note,
+    )
+    session.add(execution)
+    session.flush()
+    for kind, value in evidence:
+        session.add(TaskEvidence(execution_id=execution.id, kind=kind, value=value, actor=actor))
+    if all(ln.state in ("confirmed", "posted") for ln in task.lines):
+        task.state = "confirmed"
+        task.confirmed_at = task.confirmed_at or _now()
+    session.flush()
+    record_audit(
+        session,
+        action="task.line_confirmed",
+        entity_type="task_line",
+        entity_id=line.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "line_no": line_no, "qty": str(picked)},
+    )
+    return {
+        "task_id": task.id,
+        "task_state": task.state,
+        "line_no": line_no,
+        "line_state": line.state,
+        "confirmed_qty": str(picked),
+        "posted": False,
+    }
+
+
+def post_pick_task(session: Session, task_id: int, *, actor: str = "system") -> dict[str, Any]:
+    """Move picked stock BIN → STAGE and bind it to its outbound line.
+
+    One transaction: the conserving posting, the reservation relocation and the
+    `StagingBinding`. If any of the three fails, none of them exists.
+    """
+    task = _task(session, task_id)
+    if task.kind != "pick":
+        raise TaskStateError(f"task {task.task_no} is not a pick task")
+    actionable = [ln for ln in task.lines if ln.state == "confirmed"]
+    if not actionable:
+        raise TaskStateError(f"task {task.task_no} has no confirmed line")
+
+    acquire_scope_lock(session, task.warehouse_id)
+    posted: list[dict[str, Any]] = []
+    for line in actionable:
+        allocation = (
+            session.get(OutboundAllocation, line.outbound_allocation_id)
+            if line.outbound_allocation_id is not None
+            else None
+        )
+        qty = _dec(line.confirmed_qty)
+        identity = session.get(InventoryIdentity, line.identity_id)
+        staging_id = line.actual_to_location_id or line.suggested_location_id
+        if staging_id is None:
+            raise OutboundError(f"task {task.task_no} has no staging destination")
+        staging = session.get(Location, staging_id)
+        if staging is None:
+            raise ValidationError(f"unknown location {staging_id}")
+
+        common = dict(
+            product_id=identity.product_id,
+            uom=line.uom,
+            movement_type="pick",
+            actor=actor,
+            identity_id=identity.id,
+            hu_id=line.hu_id,
+            note=f"pick {task.task_no}",
+        )
+        posting = [
+            PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),
+            PostingLine(location_id=staging_id, qty_change=qty, **common),
+        ]
+        post(
+            session,
+            command_ref=f"pick:{task.task_no}:{line.line_no}",
+            payload_hash=compute_payload_hash(posting),
+            lines=posting,
+            conserving=True,
+        )
+        moved_reserved = _move_reservation_slice(
+            session,
+            from_location_id=line.from_location_id,
+            identity_id=identity.id,
+            to_location_id=staging_id,
+            qty=qty,
+        )
+        if moved_reserved:
+            # The claim follows the stock it protects: the picked quantity is
+            # reserved at STAGE, the unpicked remainder stays reserved at BIN.
+            record_audit(
+                session,
+                action="reservation.relocate",
+                entity_type="task_line",
+                entity_id=line.id,
+                actor_id=actor,
+                metadata={
+                    "qty": str(moved_reserved),
+                    "from_location_id": line.from_location_id,
+                    "to_location_id": staging_id,
+                },
+            )
+
+        binding = StagingBinding(
+            outbound_line_id=allocation.order_line_id,
+            allocation_id=allocation.id,
+            identity_id=identity.id,
+            hu_id=line.hu_id,
+            staging_location_id=staging_id,
+            qty=qty,
+            shipped_qty=Decimal(0),
+            uom=line.uom,
+            state="bound",
+        )
+        session.add(binding)
+        if allocation is not None:
+            allocation.picked_qty = _dec(allocation.picked_qty) + qty
+            allocation.state = "picked" if _dec(allocation.picked_qty) >= _dec(allocation.qty) else "reserved"
+            out_line = session.get(OutboundLine, allocation.order_line_id)
+            out_line.picked_qty = _dec(out_line.picked_qty) + qty
+            out_line.state = "staged"
+
+        line.posted_qty = qty
+        line.posted_at = _now()
+        line.state = "posted"
+        session.flush()
+        posted.append(
+            {
+                "line_no": line.line_no,
+                "qty": str(qty),
+                "from_location_id": line.from_location_id,
+                "to_location_id": staging_id,
+                "binding_id": binding.id,
+            }
+        )
+
+    if all(ln.state == "posted" for ln in task.lines):
+        task.state = "posted"
+        task.posted_at = _now()
+    else:
+        task.state = "partially_posted"
+    order = _order_for_task(session, task)
+    if order is not None and all(
+        ln.state in ("staged", "partially_shipped", "shipped") for ln in order.lines
+    ):
+        order.state = "staged"
+    session.flush()
+    record_audit(
+        session,
+        action="task.posted",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "kind": "pick", "lines": len(posted)},
+    )
+    return {"task_id": task.id, "task_state": task.state, "posted_lines": posted}
+
+
+def _order_for_task(session: Session, task: WarehouseTask) -> OutboundOrder | None:
+    if task.source_type != "outbound_order" or task.source_id is None:
+        return None
+    return session.get(OutboundOrder, int(task.source_id))
+
+
+# ---------------------------------------------------------------------------
+# ⑤ shipment — only from STAGE, only what is bound
+# ---------------------------------------------------------------------------
+
+
+def create_shipment(
+    session: Session,
+    *,
+    order_id: int,
+    shipment_no: str,
+    lines: Iterable[dict[str, Any]],
+    carrier_ref: str | None = None,
+    note: str | None = None,
+    actor: str = "system",
+) -> Shipment:
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    if session.scalar(select(Shipment).where(Shipment.shipment_no == shipment_no)):
+        raise ConflictError(f"shipment {shipment_no!r} already exists")
+
+    shipment = Shipment(
+        shipment_no=shipment_no,
+        outbound_order_id=order.id,
+        warehouse_id=order.warehouse_id,
+        carrier_ref=carrier_ref,
+        state="draft",
+        note=note,
+    )
+    session.add(shipment)
+    session.flush()
+    seq = 0
+    for item in lines:
+        seq += 1
+        binding = session.get(StagingBinding, item["binding_id"])
+        if binding is None:
+            raise ValidationError(f"unknown staging binding {item['binding_id']}")
+        qty = _dec(item["qty"])
+        if qty <= 0:
+            raise ValidationError("shipment qty must be positive")
+        if qty > binding.remaining:
+            raise OutboundError(
+                f"binding {binding.id} has {binding.remaining} left; cannot ship {qty}"
+            )
+        session.add(
+            ShipmentLine(
+                shipment_id=shipment.id,
+                line_no=seq,
+                binding_id=binding.id,
+                identity_id=binding.identity_id,
+                hu_id=binding.hu_id,
+                qty=qty,
+                uom=binding.uom,
+                state="draft",
+            )
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="shipment.created",
+        entity_type="shipment",
+        entity_id=shipment.id,
+        actor_id=actor,
+        metadata={"shipment_no": shipment_no, "lines": seq},
+    )
+    return shipment
+
+
+def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[str, Any]:
+    """Consume the staged stock. −q at STAGE only, never from a bin.
+
+    Idempotent: a shipment already `shipped` returns its result without touching
+    stock again, and the posting ref is per shipment line.
+    """
+    shipment = session.get(Shipment, shipment_id)
+    if shipment is None:
+        raise ValidationError(f"unknown shipment {shipment_id}")
+    if shipment.state == "shipped":
+        return {
+            "shipment_id": shipment.id,
+            "state": shipment.state,
+            "replayed": True,
+            "shipped_lines": [],
+        }
+    if shipment.state == "cancelled":
+        raise TaskStateError(f"shipment {shipment.shipment_no} is cancelled")
+
+    acquire_scope_lock(session, shipment.warehouse_id)
+    shipped: list[dict[str, Any]] = []
+    for line in shipment.lines:
+        binding = session.get(StagingBinding, line.binding_id)
+        if binding is None:
+            raise ValidationError(f"unknown staging binding {line.binding_id}")
+        qty = _dec(line.qty)
+        if qty > binding.remaining:
+            raise OutboundError(
+                f"binding {binding.id} has {binding.remaining} unshipped; cannot ship {qty}"
+            )
+        identity = session.get(InventoryIdentity, binding.identity_id)
+        common = dict(
+            product_id=identity.product_id,
+            uom=binding.uom,
+            movement_type="shipment",
+            actor=actor,
+            identity_id=identity.id,
+            hu_id=binding.hu_id,
+            note=f"ship {shipment.shipment_no}",
+        )
+        posting = [
+            PostingLine(location_id=binding.staging_location_id, qty_change=-qty, **common)
+        ]
+        post(
+            session,
+            command_ref=f"ship:{shipment.shipment_no}:{line.line_no}",
+            payload_hash=compute_payload_hash(posting),
+            lines=posting,
+        )
+
+        # Fulfil the reservation slice that the pick carried to STAGE.
+        remaining = qty
+        for alloc in session.scalars(
+            select(ReservationAllocation)
+            .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+            .where(
+                ReservationAllocation.location_id == binding.staging_location_id,
+                ReservationAllocation.identity_id == binding.identity_id,
+                ReservationGroup.state.in_(("open", "partially_fulfilled")),
+            )
+            .order_by(ReservationAllocation.id)
+            .with_for_update()
+        ).all():
+            if remaining <= 0:
+                break
+            take = min(_dec(alloc.remaining), remaining)
+            if take <= 0:
+                continue
+            reservation_service.fulfil(
+                session, allocation_id=alloc.id, qty=take,
+                warehouse_id=shipment.warehouse_id,
+            )
+            remaining -= take
+
+        binding.shipped_qty = _dec(binding.shipped_qty) + qty
+        binding.state = "fulfilled" if _dec(binding.shipped_qty) >= _dec(binding.qty) else "partially_shipped"
+        line.state = "shipped"
+        allocation = session.get(OutboundAllocation, binding.allocation_id)
+        if allocation is not None:
+            allocation.shipped_qty = _dec(allocation.shipped_qty) + qty
+            if _dec(allocation.shipped_qty) >= _dec(allocation.qty):
+                allocation.state = "shipped"
+        out_line = session.get(OutboundLine, binding.outbound_line_id)
+        out_line.shipped_qty = _dec(out_line.shipped_qty) + qty
+        out_line.state = (
+            "shipped"
+            if _dec(out_line.shipped_qty) >= _dec(out_line.picked_qty or 0)
+            else "partially_shipped"
+        )
+        shipped.append(
+            {
+                "line_no": line.line_no,
+                "binding_id": binding.id,
+                "qty": str(qty),
+                "staging_location_id": binding.staging_location_id,
+                "binding_state": binding.state,
+            }
+        )
+
+    shipment.state = "shipped"
+    shipment.shipped_at = _now()
+    order = session.get(OutboundOrder, shipment.outbound_order_id)
+    if order is not None:
+        if all(ln.state == "shipped" for ln in order.lines):
+            order.state = "shipped"
+        else:
+            order.state = "partially_shipped"
+    session.flush()
+    record_audit(
+        session,
+        action="shipment.shipped",
+        entity_type="shipment",
+        entity_id=shipment.id,
+        actor_id=actor,
+        metadata={"shipment_no": shipment.shipment_no, "lines": shipped},
+    )
+    return {
+        "shipment_id": shipment.id,
+        "state": shipment.state,
+        "replayed": False,
+        "shipped_lines": shipped,
+    }
+
+
+def close_outbound_order(session: Session, order_id: int, *, actor: str = "system") -> OutboundOrder:
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    if order.state not in ("shipped", "partially_shipped"):
+        raise TaskStateError(
+            f"order {order.order_no} is {order.state}; only shipped work can be closed"
+        )
+    order.state = "closed"
+    order.closed_at = _now()
+    session.flush()
+    record_audit(
+        session,
+        action="outbound.closed",
+        entity_type="outbound_order",
+        entity_id=order.id,
+        actor_id=actor,
+        metadata={"order_no": order.order_no},
+    )
+    return order
+
+
+# ---------------------------------------------------------------------------
+# ⑥ cancel / return to bin
+# ---------------------------------------------------------------------------
+
+
+def cancel_outbound_order(
+    session: Session,
+    order_id: int,
+    *,
+    reason: str,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Give up on the order, honestly separating the three cases.
+
+    * nothing picked → release the claims, no movement
+    * picked, not shipped → the stock really is in STAGE, so it goes back to the
+      bin with a conserving movement (never by editing history)
+    * anything shipped → refuse; that is package F's reversing business
+    """
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    if not reason:
+        raise ValidationError("a cancellation reason is required")
+    if order.state == "cancelled":
+        return {"order_id": order.id, "state": order.state, "replayed": True}
+    if any(_dec(ln.shipped_qty) > 0 for ln in order.lines):
+        raise OutboundError(
+            f"order {order.order_no} has shipped quantity; a shipment is never "
+            "cancelled back into stock — that is a reverse-logistics operation (F)"
+        )
+
+    acquire_scope_lock(session, order.warehouse_id)
+    released_groups: list[int] = []
+    returned: list[dict[str, Any]] = []
+
+    for binding in session.scalars(
+        select(StagingBinding)
+        .join(OutboundLine, OutboundLine.id == StagingBinding.outbound_line_id)
+        .where(OutboundLine.order_id == order.id, StagingBinding.state == "bound")
+    ).all():
+        allocation = session.get(OutboundAllocation, binding.allocation_id)
+        qty = _dec(binding.qty) - _dec(binding.shipped_qty)
+        identity = session.get(InventoryIdentity, binding.identity_id)
+        source = session.get(Location, binding.staging_location_id)
+        # Put it back where it came from, with a movement, not a bookkeeping edit.
+        common = dict(
+            product_id=identity.product_id,
+            uom=binding.uom,
+            movement_type="pick_reverse",
+            actor=actor,
+            identity_id=identity.id,
+            hu_id=binding.hu_id,
+            note=f"cancel {order.order_no}: {reason}",
+        )
+        posting = [
+            PostingLine(location_id=binding.staging_location_id, qty_change=-qty, **common),
+            PostingLine(location_id=allocation.location_id, qty_change=qty, **common),
+        ]
+        post(
+            session,
+            command_ref=f"pick-reverse:{order.order_no}:{binding.id}",
+            payload_hash=compute_payload_hash(posting),
+            lines=posting,
+            conserving=True,
+        )
+        _move_reservation_slice(
+            session,
+            from_location_id=binding.staging_location_id,
+            identity_id=binding.identity_id,
+            to_location_id=allocation.location_id,
+            qty=qty,
+        )
+        if allocation.reservation_group_id is not None:
+            group = session.get(ReservationGroup, allocation.reservation_group_id)
+            if group is not None and group.state in ("open", "partially_fulfilled"):
+                # The stock is back and nobody is waiting for it any more.
+                reservation_service.release(
+                    session,
+                    group_id=group.id,
+                    command_ref=f"outbound-cancel:{order.order_no}:binding{binding.id}",
+                )
+                released_groups.append(group.id)
+        binding.state = "released"
+        returned.append(
+            {
+                "binding_id": binding.id,
+                "qty": str(qty),
+                "from_location_id": binding.staging_location_id,
+                "to_location_id": allocation.location_id,
+                "source_location_code": source.code if source else None,
+            }
+        )
+
+    for allocation in session.scalars(
+        select(OutboundAllocation)
+        .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
+        .where(
+            OutboundLine.order_id == order.id,
+            OutboundAllocation.state.in_(("allocated", "reserved", "picking")),
+        )
+    ).all():
+        if allocation.reservation_group_id is not None:
+            group = session.get(ReservationGroup, allocation.reservation_group_id)
+            if group is not None and group.state in ("open", "partially_fulfilled"):
+                reservation_service.release(
+                    session,
+                    group_id=group.id,
+                    command_ref=f"outbound-cancel:{order.order_no}:{allocation.id}",
+                )
+                released_groups.append(group.id)
+        allocation.state = "released"
+
+    for line in order.lines:
+        if line.state != "shipped":
+            line.state = "cancelled"
+    order.state = "cancelled"
+    session.flush()
+    record_audit(
+        session,
+        action="outbound.cancelled",
+        entity_type="outbound_order",
+        entity_id=order.id,
+        actor_id=actor,
+        reason_code="outbound_cancelled",
+        metadata={
+            "order_no": order.order_no,
+            "reason": reason,
+            "returned": returned,
+            "released_groups": released_groups,
+        },
+    )
+    return {
+        "order_id": order.id,
+        "state": order.state,
+        "returned": returned,
+        "released_groups": released_groups,
+    }
+
+
+# ---------------------------------------------------------------------------
+# read side
+# ---------------------------------------------------------------------------
+
+
+def order_view(session: Session, order_id: int) -> dict[str, Any]:
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {order_id}")
+    lines = []
+    for line in order.lines:
+        allocations = session.scalars(
+            select(OutboundAllocation).where(OutboundAllocation.order_line_id == line.id)
+        ).all()
+        bindings = session.scalars(
+            select(StagingBinding).where(StagingBinding.outbound_line_id == line.id)
+        ).all()
+        lines.append(
+            {
+                "line_no": line.line_no,
+                "product_id": line.product_id,
+                "qty": str(line.qty),
+                "allocated_qty": str(line.allocated_qty),
+                "short_qty": str(line.short_qty),
+                "picked_qty": str(line.picked_qty),
+                "shipped_qty": str(line.shipped_qty),
+                "state": line.state,
+                "allocations": [
+                    {
+                        "id": a.id,
+                        "identity_id": a.identity_id,
+                        "location_id": a.location_id,
+                        "qty": str(a.qty),
+                        "state": a.state,
+                        "reservation_group_id": a.reservation_group_id,
+                    }
+                    for a in allocations
+                ],
+                "bindings": [
+                    {
+                        "id": b.id,
+                        "identity_id": b.identity_id,
+                        "staging_location_id": b.staging_location_id,
+                        "qty": str(b.qty),
+                        "shipped_qty": str(b.shipped_qty),
+                        "remaining": str(b.remaining),
+                        "state": b.state,
+                    }
+                    for b in bindings
+                ],
+            }
+        )
+    shipments = session.scalars(
+        select(Shipment).where(Shipment.outbound_order_id == order.id)
+    ).all()
+    return {
+        "id": order.id,
+        "order_no": order.order_no,
+        "state": order.state,
+        "warehouse_id": order.warehouse_id,
+        "staging_location_id": order.staging_location_id,
+        "lines": lines,
+        "shipments": [
+            {
+                "id": s.id,
+                "shipment_no": s.shipment_no,
+                "state": s.state,
+                "shipped_at": str(s.shipped_at) if s.shipped_at else None,
+            }
+            for s in shipments
+        ],
+    }
+
+
+def available_for_allocation(
+    session: Session, *, warehouse_id: int, product_id: int, owner_id: int | None = None
+) -> Decimal:
+    """Warehouse-wide allocatable quantity (semantic-oracle helper)."""
+    rows = inventory_service.candidates(
+        session,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        qty=Decimal("1e18"),
+        owner_id=owner_id,
+    )
+    return sum((row.allocatable for row in rows), Decimal(0))
+
+
+# ---------------------------------------------------------------------------
+# invariants
+# ---------------------------------------------------------------------------
+
+
+def outbound_invariant_violations(session: Session) -> list[dict[str, Any]]:
+    """Outbound invariants (I-D1..I-D7). Empty list = healthy."""
+    problems: list[dict[str, Any]] = []
+
+    # I-D1: allocation never exceeds the demand line, and the stored shortfall
+    # matches the arithmetic instead of being an opinion.
+    for line in session.scalars(select(OutboundLine)).all():
+        if line.state == "cancelled":
+            # A cancelled line released its plan on purpose; the arithmetic of
+            # "demand = allocated + short" only applies to live demand.
+            continue
+        allocated = Decimal(
+            session.scalar(
+                select(func.coalesce(func.sum(OutboundAllocation.qty), 0)).where(
+                    OutboundAllocation.order_line_id == line.id,
+                    OutboundAllocation.state != "released",
+                )
+            )
+            or 0
+        )
+        if allocated > _dec(line.qty):
+            problems.append(
+                {
+                    "invariant": "I-D1-allocation-exceeds-demand",
+                    "outbound_line_id": line.id,
+                    "demand": str(line.qty),
+                    "allocated": str(allocated),
+                }
+            )
+        if allocated + _dec(line.short_qty) != _dec(line.qty):
+            problems.append(
+                {
+                    "invariant": "I-D2-shortfall-does-not-add-up",
+                    "outbound_line_id": line.id,
+                    "demand": str(line.qty),
+                    "allocated": str(allocated),
+                    "short": str(line.short_qty),
+                }
+            )
+
+    # I-D3: a plan row must be backed by a reservation once it claims "reserved".
+    for allocation in session.scalars(select(OutboundAllocation)).all():
+        if allocation.state in ("reserved", "picked", "shipped") and allocation.reservation_group_id is None:
+            problems.append(
+                {
+                    "invariant": "I-D3-allocation-without-reservation",
+                    "outbound_allocation_id": allocation.id,
+                    "state": allocation.state,
+                }
+            )
+        if _dec(allocation.shipped_qty) > _dec(allocation.qty):
+            problems.append(
+                {
+                    "invariant": "I-D3-shipped-exceeds-allocation",
+                    "outbound_allocation_id": allocation.id,
+                }
+            )
+
+    # I-D4: a binding never ships more than it holds, and its state agrees.
+    for binding in session.scalars(select(StagingBinding)).all():
+        if _dec(binding.shipped_qty) > _dec(binding.qty):
+            problems.append(
+                {
+                    "invariant": "I-D4-binding-over-shipped",
+                    "staging_binding_id": binding.id,
+                }
+            )
+        expected = (
+            "fulfilled"
+            if _dec(binding.shipped_qty) >= _dec(binding.qty)
+            else ("partially_shipped" if _dec(binding.shipped_qty) > 0 else "bound")
+        )
+        if binding.state not in ("released",) and binding.state != expected:
+            problems.append(
+                {
+                    "invariant": "I-D4-binding-state-mismatch",
+                    "staging_binding_id": binding.id,
+                    "state": binding.state,
+                    "expected": expected,
+                }
+            )
+
+    # I-D5: outbound line quantities are monotonic and bounded.
+    for line in session.scalars(select(OutboundLine)).all():
+        if _dec(line.picked_qty) > _dec(line.allocated_qty):
+            problems.append(
+                {
+                    "invariant": "I-D5-picked-exceeds-allocated",
+                    "outbound_line_id": line.id,
+                }
+            )
+        if _dec(line.shipped_qty) > _dec(line.picked_qty):
+            problems.append(
+                {
+                    "invariant": "I-D5-shipped-exceeds-picked",
+                    "outbound_line_id": line.id,
+                }
+            )
+
+    # I-D6: no orphan stock in STAGE — every staged unit belongs to a binding.
+    binding_by_key: dict[tuple[int, int], Decimal] = {}
+    for binding in session.scalars(
+        select(StagingBinding).where(StagingBinding.state != "released")
+    ).all():
+        key = (binding.staging_location_id, binding.identity_id)
+        binding_by_key[key] = binding_by_key.get(key, Decimal(0)) + binding.remaining
+    for balance in session.scalars(
+        select(StockBalance).where(StockBalance.on_hand > 0)
+    ).all():
+        location = session.get(Location, balance.location_id)
+        if location is None or (location.kind or "").lower() not in ("staging", "dock"):
+            continue
+        if not _stage_is_outbound_only(session, location):
+            continue
+        bound = binding_by_key.get((balance.location_id, balance.identity_id), Decimal(0))
+        if _dec(balance.on_hand) > bound:
+            problems.append(
+                {
+                    "invariant": "I-D6-orphan-staging-stock",
+                    "location_id": balance.location_id,
+                    "identity_id": balance.identity_id,
+                    "on_hand": str(balance.on_hand),
+                    "bound": str(bound),
+                }
+            )
+
+    # I-D7: `reserved <= on_hand` on every balance outbound is responsible for.
+    # Scoped to identities this package allocated or staged: the global version of
+    # this rule is INV-A2 in `inventory_service.invariant_violations()`, and
+    # re-asserting it over unrelated modules would report their fixtures as ours.
+    outbound_identities = set(
+        session.scalars(select(OutboundAllocation.identity_id)).all()
+    ) | set(session.scalars(select(StagingBinding.identity_id)).all())
+    for balance in session.scalars(
+        select(StockBalance).where(
+            StockBalance.reserved > 0,
+            StockBalance.identity_id.in_(outbound_identities) if outbound_identities else False,
+        )
+    ).all():
+        if _dec(balance.reserved) > _dec(balance.on_hand):
+            problems.append(
+                {
+                    "invariant": "I-D7-reserved-exceeds-on-hand",
+                    "location_id": balance.location_id,
+                    "identity_id": balance.identity_id,
+                    "reserved": str(balance.reserved),
+                    "on_hand": str(balance.on_hand),
+                }
+            )
+    return problems
+
+
+def _stage_is_outbound_only(session: Session, location: Location) -> bool:
+    """Staging locations that must not hold unbound stock.
+
+    A receiving dock legitimately holds freshly received stock that has no
+    outbound binding yet, so the orphan check is limited to locations that are
+    used as an outbound staging point for at least one order.
+    """
+    return (
+        session.scalar(
+            select(func.count())
+            .select_from(OutboundOrder)
+            .where(OutboundOrder.staging_location_id == location.id)
+        )
+        or 0
+    ) > 0

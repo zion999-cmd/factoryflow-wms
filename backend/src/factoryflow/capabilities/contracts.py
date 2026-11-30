@@ -1166,6 +1166,335 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ------------------------------------------------------------------ outbound
+    # P0004.2-D. Each contract maps onto the capability row of the same id.
+
+    _OUT_QTY = {"type": "string", "pattern": r"^\d+(\.\d+)?$"}
+
+    def _outbound_line_schema() -> dict[str, Any]:
+        return {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "required": ["product_id", "qty"],
+                "additionalProperties": False,
+                "properties": {
+                    "product_id": _IDENTITY_ID,
+                    "qty": _OUT_QTY,
+                    "uom": {"type": "string", "maxLength": 16},
+                    "lot_code": {"type": "string", "maxLength": 64},
+                },
+            },
+        }
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-001",
+            name="Create outbound order",
+            description=(
+                "Register a customer demand with its lines. Creates the order in "
+                "`open`; allocates nothing and moves nothing."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_no", "warehouse_id", "owner_id", "lines"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "warehouse_id": _LOCATION_ID,
+                    "owner_id": _IDENTITY_ID,
+                    "customer_ref": {"type": "string", "maxLength": 120},
+                    "staging_location_id": _LOCATION_ID,
+                    "note": {"type": "string", "maxLength": 500},
+                    "lines": _outbound_line_schema(),
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["order_id", "state"],
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "order_no": {"type": "string"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "integer"},
+                },
+            },
+            preconditions=(
+                "the warehouse exists",
+                "a staging location, if given, is a non-promisable staging location",
+            ),
+            permissions=("outbound.write",),
+            effects=("write:outbound_order",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by order_no (duplicate → CONFLICT)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "OUTBOUND_RULE_VIOLATION"),
+            audit_events=("outbound.created",),
+            documentation_ref="help/capabilities/cap-out-001-create-order.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-002",
+            name="Allocate outbound demand",
+            description=(
+                "Decide which stock the demand will use, recording any shortfall. "
+                "Changes no balance and no reservation — allocation is a plan."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_id", "command_ref"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_id": _RECEIPT_ID,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "lines": {"type": "array", "items": {"type": "integer"}},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["order_id", "short", "allocations"],
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "short": {"type": "string"},
+                    "replayed": {"type": "boolean"},
+                    "allocations": {"type": "array"},
+                },
+            },
+            preconditions=("the order is not shipped/closed/cancelled",),
+            permissions=("outbound.allocate",),
+            effects=("write:outbound_allocation",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by command_ref and per line (an allocated line is never re-allocated)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
+            audit_events=("outbound.allocated",),
+            documentation_ref="help/capabilities/cap-out-002-allocate.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-003",
+            name="Reserve allocated stock",
+            description=(
+                "Turn the plan into a claim: reserve exactly the allocated balance "
+                "keys. Availability drops; stock does not move."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_id", "command_ref"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_id": _RECEIPT_ID,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["order_id", "reserved", "groups"],
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "reserved": {"type": "string"},
+                    "replayed": {"type": "boolean"},
+                    "groups": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the allocation's stock is still free",
+                "the order is not terminal",
+            ),
+            permissions=("outbound.reserve",),
+            effects=("write:stock_reserved",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by command_ref per allocation (a live group is returned, not duplicated)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "OUTBOUND_RULE_VIOLATION",
+                         "STOCK_INSUFFICIENT"),
+            audit_events=("outbound.reserved", "outbound.reserved_all"),
+            documentation_ref="help/capabilities/cap-out-003-reserve.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-004",
+            name="Confirm and post a pick",
+            description=(
+                "Record the physical pick (no stock change) and post it as a "
+                "conserving BIN → STAGE movement that creates the staging binding "
+                "in the same transaction. Short picks are recorded as picked."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "line_no": {"type": "integer", "minimum": 1},
+                    "qty": _OUT_QTY,
+                    "note": {"type": "string", "maxLength": 500},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "value"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "kind": {
+                                    "type": "string",
+                                    "enum": ["scan", "weight", "photo", "manual"],
+                                },
+                                "value": {"type": "string", "maxLength": 200},
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "task_state"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "line_state": {"type": "string"},
+                    "confirmed_qty": {"type": "string"},
+                    "posted": {"type": "boolean"},
+                    "posted_lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the task is a pick task with a confirmed or confirmable line",
+                "the staging destination is a staging location",
+            ),
+            permissions=("task.execute", "task.post"),
+            effects=("write:stock", "write:staging_binding", "write:warehouse_task"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="per line via the posting command ref (a re-scan does not re-pick)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "OUTBOUND_RULE_VIOLATION"),
+            audit_events=("task.line_confirmed", "task.posted", "reservation.relocate"),
+            documentation_ref="help/capabilities/cap-out-004-pick.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-005",
+            name="Ship staged stock",
+            description=(
+                "Consume the staged stock: −q at STAGE only, never more than the "
+                "binding's remaining quantity, fulfilling the reservation as it "
+                "goes. A repeated shipment command does not deduct twice."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["shipment_id"],
+                "additionalProperties": False,
+                "properties": {"shipment_id": _RECEIPT_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["shipment_id", "state"],
+                "properties": {
+                    "shipment_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "replayed": {"type": "boolean"},
+                    "shipped_lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the shipment is draft",
+                "every line is within its binding's remaining quantity",
+            ),
+            permissions=("outbound.ship",),
+            effects=("write:stock", "write:staging_binding"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by shipment state and per-line posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "OUTBOUND_RULE_VIOLATION"),
+            audit_events=("shipment.shipped",),
+            documentation_ref="help/capabilities/cap-out-005-ship.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-008",
+            name="Cancel outbound order",
+            description=(
+                "Give up on the order: release the claims if nothing was picked, "
+                "move staged stock back to its bin with a conserving movement, and "
+                "refuse outright if anything already shipped."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_id", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_id": _RECEIPT_ID,
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["order_id", "state"],
+                "properties": {
+                    "order_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "replayed": {"type": "boolean"},
+                    "returned": {"type": "array"},
+                    "released_groups": {"type": "array"},
+                },
+            },
+            preconditions=("nothing has been shipped",),
+            permissions=("outbound.cancel",),
+            effects=("write:stock", "write:outbound_order"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="cancelling a cancelled order returns it unchanged",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "OUTBOUND_RULE_VIOLATION"),
+            audit_events=("outbound.cancelled",),
+            documentation_ref="help/capabilities/cap-out-008-cancel.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-009",
+            name="Query outbound order and bindings",
+            description=(
+                "Read one order with its allocations, staging bindings and "
+                "shipments, including shipped and remaining quantities. Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_id"],
+                "additionalProperties": False,
+                "properties": {"order_id": _RECEIPT_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["order"],
+                "properties": {"order": {"type": "object"}},
+            },
+            preconditions=("the order exists",),
+            permissions=("outbound.read",),
+            effects=("read:outbound",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-out-009-query.md",
+        )
+    )
+
     return registry
 
 
@@ -1219,6 +1548,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             kind=payload["kind"],
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
+
 
 
 
@@ -1630,6 +1960,98 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
         return transfer_service.diagnose_stalled(session, payload["task_id"])
 
+
+    def create_outbound_order(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        order = outbound_service.create_outbound_order(
+            session,
+            order_no=payload["order_no"],
+            warehouse_id=payload["warehouse_id"],
+            owner_id=payload["owner_id"],
+            customer_ref=payload.get("customer_ref"),
+            staging_location_id=payload.get("staging_location_id"),
+            note=payload.get("note"),
+            lines=[
+                {
+                    "product_id": item["product_id"],
+                    "qty": Decimal(item["qty"]),
+                    "uom": item.get("uom"),
+                    "lot_code": item.get("lot_code"),
+                }
+                for item in payload["lines"]
+            ],
+        )
+        session.flush()
+        return {
+            "order_id": order.id,
+            "order_no": order.order_no,
+            "state": order.state,
+            "lines": len(order.lines),
+        }
+
+    def allocate_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        result = outbound_service.allocate_order(
+            session,
+            order_id=payload["order_id"],
+            command_ref=payload["command_ref"],
+            lines=payload.get("lines"),
+        )
+        session.flush()
+        return result
+
+    def reserve_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        result = outbound_service.reserve_order(
+            session, order_id=payload["order_id"], command_ref=payload["command_ref"]
+        )
+        session.flush()
+        return result
+
+    def pick_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        if payload.get("line_no") is not None:
+            result = outbound_service.confirm_pick_line(
+                session,
+                task_id=payload["task_id"],
+                line_no=payload["line_no"],
+                qty=payload.get("qty"),
+                note=payload.get("note"),
+                evidence=[
+                    (item["kind"], item["value"])
+                    for item in payload.get("evidence") or []
+                ],
+            )
+        else:
+            result = outbound_service.post_pick_task(session, payload["task_id"])
+        session.flush()
+        return result
+
+    def ship_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        result = outbound_service.ship(session, payload["shipment_id"])
+        session.flush()
+        return result
+
+    def cancel_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        result = outbound_service.cancel_outbound_order(
+            session, payload["order_id"], reason=payload["reason"]
+        )
+        session.flush()
+        return result
+
+    def query_outbound(payload: dict) -> dict:
+        from factoryflow.services import outbound_service
+
+        return {"order": outbound_service.order_view(session, payload["order_id"])}
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -1656,4 +2078,11 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-TASK-004": recover_task,
         "CAP-TASK-012": diagnose_movement,
         "CAP-TASK-011": start_movement,
+        "CAP-OUT-001": create_outbound_order,
+        "CAP-OUT-002": allocate_outbound,
+        "CAP-OUT-003": reserve_outbound,
+        "CAP-OUT-004": pick_outbound,
+        "CAP-OUT-005": ship_outbound,
+        "CAP-OUT-008": cancel_outbound,
+        "CAP-OUT-009": query_outbound,
     }

@@ -164,8 +164,15 @@ def create_reservation(
     owner_id: int | None = None,
     warehouse_id: int | None = None,
     lot_code: str | None = None,
+    pins: list[tuple[int, int, Decimal]] | None = None,
 ) -> ReservationGroup:
     """Allocate `qty` across as many balance keys as needed (F05 multi-balance).
+
+    ``pins`` (P0004.2-D) lets a caller reserve *specific* balance keys instead of
+    letting the FEFO scan choose. The outbound allocation already decided which
+    stock it wants, so reserving anything else would make the business allocation
+    and the reservation disagree. Each pin is validated under the row lock — a
+    pin that no longer has the quantity is refused, never silently substituted.
 
     The group is the demand line's attempt; allocations are the per-balance
     slices. `reserved` is increased on each balance in the same transaction.
@@ -237,9 +244,25 @@ def create_reservation(
     session.add(group)
     session.flush()
 
-    candidates = inventory_service.candidates(
-        session, warehouse_id=warehouse_id, product_id=product_id,
-        qty=wanted, owner_id=owner_id, lot_code=lot_code,
+    candidates = (
+        [
+            inventory_service.Available(
+                location_id=location_id,
+                identity_id=identity_id,
+                on_hand=Decimal(0),
+                reserved=Decimal(0),
+                held=Decimal(0),
+                protected_free=Decimal(0),
+                allocatable=qty,
+                reason="pinned",
+            )
+            for location_id, identity_id, qty in pins
+        ]
+        if pins is not None
+        else inventory_service.candidates(
+            session, warehouse_id=warehouse_id, product_id=product_id,
+            qty=wanted, owner_id=owner_id, lot_code=lot_code,
+        )
     )
 
     left = wanted
@@ -261,6 +284,11 @@ def create_reservation(
             (balance.on_hand or Decimal(0))
             - (balance.reserved or Decimal(0))
             - (balance.held or Decimal(0))
+            - inventory_service.protected_free_of(
+                session,
+                location_id=candidate.location_id,
+                identity_id=candidate.identity_id,
+            )
         )
         take = min(take, available_now)
         if take <= 0:

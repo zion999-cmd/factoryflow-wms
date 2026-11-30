@@ -40,8 +40,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factoryflow.db import Base
 
-#: Task kinds implemented so far. Picking arrives in package D.
-TASK_KINDS = ("putaway", "transfer")
+#: Task kinds implemented so far.
+TASK_KINDS = ("putaway", "transfer", "pick")
 
 #: `created → assigned → in_progress → confirmed → posted → closed`.
 #: `cancelled` is reachable from every state except `posted`/`closed`: once stock
@@ -171,6 +171,10 @@ class TaskLine(Base):
     #: The transfer demand this movement satisfies, when there is one.
     transfer_line_id: Mapped[int | None] = mapped_column(
         ForeignKey("transfer_line.id"), index=True
+    )
+    #: The outbound allocation (business plan) this pick line fulfils.
+    outbound_allocation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("outbound_allocation.id"), index=True
     )
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

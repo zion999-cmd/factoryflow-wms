@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：25 个**（`make capabilities` 输出，另见
+**当前可执行契约：32 个**（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -67,6 +67,13 @@
 | 移库补偿（撤销已过账，high_risk） | `CAP-MV-002` | CAP-MV-002 |
 | 暂停/恢复/异常/接管 | `CAP-TASK-004` | CAP-TASK-004 |
 | 在途停滞诊断 | `CAP-TASK-012` | CAP-TASK-007 |
+| 创建出库单 | `CAP-OUT-001` | CAP-OUT-001 |
+| 分配出库需求 | `CAP-OUT-002` | CAP-OUT-002 |
+| 预占已分配库存 | `CAP-OUT-003` | CAP-OUT-003 |
+| 拣货确认与过账 | `CAP-OUT-004` | CAP-OUT-004 |
+| 发运过账 | `CAP-OUT-005` | CAP-OUT-005 |
+| 取消出库单 | `CAP-OUT-008` | CAP-OUT-008 |
+| 查询出库单与暂存绑定 | `CAP-OUT-009` | CAP-OUT-009 |
 
 > 契约 ID 与能力组 ID 同前缀但语义不同：`CAP-IN-001` 是"入库通知→收货→待上架"
 > 这一**能力**，`CAP-IN-005`…`CAP-IN-011` 是它所包含的**操作**。
@@ -93,10 +100,10 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **28** | **15** | 32 | 100% | **37.3%** |
+| `STANDARD` | 75 | **39** | **15** | 21 | 100% | **52.0%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
-| **合计** | **94** | **41** | **17** | **36** | 100% | 43.6% |
+| **合计** | **94** | **52** | **17** | **25** | 100% | 55.3% |
 
 > **P0004.1 之前**：`STANDARD` 实现覆盖为 **0.0%**（0/75）。
 > **P0004.1 之后**：**20.0%**（15/75），另有 13 项 PARTIAL。
@@ -108,7 +115,7 @@
 > （单/行/收货/差异/待上架 + 7 项契约能力）。**仍未实现**：上架任务、出库五步、盘点、逆向、
 > `TaskTransit` 在途保护、堆叠服务、容量/混放校验。
 
-**场景验收**：**6 / 19**。
+**场景验收**：**9 / 19**。
 
 | 场景 | 状态 | 说明 |
 |------|------|------|
@@ -119,7 +126,10 @@
 | S-10 中断→接管→恢复→过账 | ✅ **PASSED** | 接管链可在 `task_execution` 复原 |
 | S-15 预占移位 | ✅ **PASSED** | 源 0/0、目标 100/40、全仓 allocatable 60 不变 |
 | S-16 在途中断 | ✅ **PASSED** | 保护 50、可用 0、超时不判到达/丢失 |
-| S-05~S-09、S-11~S-14、S-17~S-19 | ❌ 未开始 | 属 D~F 包 |
+| S-05 完整出库（分配→预占→拣货→发运） | ✅ **PASSED** | 100/0→100（预占后可用 60）→60/40→60/0，单据 closed |
+| S-06 异常与并发（短分配/幂等/竞争/暂存不可再分配） | ✅ **PASSED** | 缺口 50 独立记录；两次分配只产生一次预占；两单不超卖 |
+| S-18 部分发运 | ✅ **PASSED** | 发 25 后 STAGE 15、绑定余 15；重复指令不再扣减；余量续发 15 |
+| S-07~S-09、S-11~S-14、S-17、S-19 | ❌ 未开始 | 属 E/F 包 |
 
 > **S-02 的实施差异（须复审）**：设计写"接受超收 → 过账 +55 全额"。实现为
 > **分两笔**：到货时先按需求余量入库 40（`movement_type=receipt`），裁决接受后再入 15
@@ -269,17 +279,17 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-OUT-001 | STANDARD | 出库 | 出库需求单 | S-05 | 无 | DESIGNED | NOT_TESTED |
-| CAP-OUT-002 | STANDARD | 出库 | 分配 Allocation（**不改变现存**） | S-05 | 无过账 | DESIGNED | NOT_TESTED |
-| CAP-OUT-003 | STANDARD | 出库 | 预占 Reserve（来源作用域） | S-05, S-15 | 无过账，allocatable− | DESIGNED | NOT_TESTED |
-| CAP-OUT-004 | STANDARD | 出库 | 拣货确认（**守恒** BIN→STAGE） | S-05, S-18 | 守恒过账 | DESIGNED | NOT_TESTED |
-| CAP-OUT-005 | STANDARD | 出库 | 发运确认（**仅从 STAGE** 扣减） | S-05, S-18 | −q 全仓 | DESIGNED | NOT_TESTED |
-| CAP-OUT-006 | STANDARD | 出库 | 短拣显式记录 | S-06, S-18 | 按实拣 | DESIGNED | NOT_TESTED |
-| CAP-OUT-007 | STANDARD | 出库 | 重复分配/扫描幂等 | S-06b, S-06c | 不重复 | DESIGNED | NOT_TESTED |
-| CAP-OUT-008 | STANDARD | 出库 | 取消释放预占 | S-05, S-18 | 回源补偿 | DESIGNED | NOT_TESTED |
-| CAP-OUT-009 | STANDARD | 出库 | **StagingBinding**（暂存归属 + 不可再分配） | S-05, S-06g | 绑定 | DESIGNED | NOT_TESTED |
-| CAP-OUT-010 | STANDARD | 出库 | 暂存区不可分配（`Zone.promisable=false`，ADJ-7） | S-06g | 分配过滤 | DESIGNED | NOT_TESTED |
-| CAP-OUT-011 | STANDARD | 出库 | 部分发运收口（再发/回源/报废） | S-18 | 按路径 | DESIGNED | NOT_TESTED |
+| CAP-OUT-001 | STANDARD | 出库 | 出库需求单 | S-05 | 无 | IMPLEMENTED | PASSED（S-05） |
+| CAP-OUT-002 | STANDARD | 出库 | 分配 Allocation（**不改变现存**） | S-05 | 无过账 | IMPLEMENTED | PASSED（业务分配不改库存） |
+| CAP-OUT-003 | STANDARD | 出库 | 预占 Reserve（来源作用域） | S-05, S-15 | 无过账，allocatable− | IMPLEMENTED | PASSED（钉住预占，可用量 60） |
+| CAP-OUT-004 | STANDARD | 出库 | 拣货确认（**守恒** BIN→STAGE） | S-05, S-18 | 守恒过账 | IMPLEMENTED | PASSED（守恒 BIN→STAGE） |
+| CAP-OUT-005 | STANDARD | 出库 | 发运确认（**仅从 STAGE** 扣减） | S-05, S-18 | −q 全仓 | IMPLEMENTED | PASSED（仅从 STAGE 扣减） |
+| CAP-OUT-006 | STANDARD | 出库 | 短拣显式记录 | S-06, S-18 | 按实拣 | IMPLEMENTED | PASSED（短拣按实拣记录） |
+| CAP-OUT-007 | STANDARD | 出库 | 重复分配/扫描幂等 | S-06b, S-06c | 不重复 | IMPLEMENTED | PASSED（重复分配/扫描幂等） |
+| CAP-OUT-008 | STANDARD | 出库 | 取消释放预占 | S-05, S-18 | 回源补偿 | IMPLEMENTED | PASSED（取消/回源） |
+| CAP-OUT-009 | STANDARD | 出库 | **StagingBinding**（暂存归属 + 不可再分配） | S-05, S-06g | 绑定 | IMPLEMENTED | PASSED（绑定+余量） |
+| CAP-OUT-010 | STANDARD | 出库 | 暂存区不可分配（`Zone.promisable=false`，ADJ-7） | S-06g | 分配过滤 | IMPLEMENTED | PASSED（staging zone 不可承诺） |
+| CAP-OUT-011 | STANDARD | 出库 | 部分发运收口（再发/回源/报废） | S-18 | 按路径 | IMPLEMENTED | PASSED（部分发运保留余额） |
 
 ## 10. STANDARD — 盘点（7 项）
 

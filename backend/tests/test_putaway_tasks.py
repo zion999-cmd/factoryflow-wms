@@ -242,19 +242,25 @@ def test_s01_putaway_moves_stock_from_dock_to_bin(db, dc):
 
     # Every movement is a conserving ledger pair with a putaway label.
     rows = db.scalars(
-        select(StockLedger).where(StockLedger.movement_type == "putaway")
+        select(StockLedger).where(
+            StockLedger.movement_type == "putaway",
+            StockLedger.location_id.in_((dc.dock.id, dc.bin_a.id)),
+        )
     ).all()
     assert len(rows) == 4, "2 lines × (−q, +q)"
     assert sum(r.qty_change for r in rows) == D("0"), "conserving"
     assert sum(r.qty_change for r in rows if r.qty_change > 0) == D("200")
 
     # Audit trail exists for task lifecycle and each line confirmation.
+    task_entities = {str(task.id)} | {str(ln.id) for ln in task.lines}
     actions = [
         row[0]
         for row in db.execute(
             __import__("sqlalchemy").text(
-                "SELECT action FROM audit_event WHERE action LIKE 'task.%' ORDER BY id"
-            )
+                "SELECT action FROM audit_event WHERE action LIKE 'task.%' "
+                "AND entity_id = ANY(:ids) ORDER BY id"
+            ),
+            {"ids": sorted(task_entities)},
         ).all()
     ]
     assert "task.created" in actions

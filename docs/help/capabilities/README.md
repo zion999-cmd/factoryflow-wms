@@ -30,5 +30,12 @@
 | 移库补偿（撤销已过账） | CAP-MV-002 | **high_risk** |
 | 暂停/恢复/异常/接管 | CAP-TASK-004 | write |
 | 在途停滞诊断 | CAP-TASK-012 | read |
+| 创建出库单 | CAP-OUT-001 | write |
+| 分配出库需求 | CAP-OUT-002 | write |
+| 预占已分配库存 | CAP-OUT-003 | write |
+| 拣货确认与过账 | CAP-OUT-004 | write |
+| 发运过账 | CAP-OUT-005 | write |
+| 取消出库单 | CAP-OUT-008 | write |
+| 查询出库单与暂存绑定 | CAP-OUT-009 | read |
 
 文档结构与契约字段一一对应（用途 / 使用条件 / 步骤 / 结果 / 常见错误 / 权限 / 风险 / 版本）。

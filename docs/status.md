@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-C 定点修复（F01/F02）完成，等待差异复审后再决定是否进入 D
+- 当前阶段：P0004.2-D（出库分配/预占/拣货/暂存/发运）已实施并自验通过，等待差异复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -41,7 +41,8 @@
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
 | P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
-| P0004.2-D～F | 出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；434 测试） | 见 `docs/handoffs/P0004.2-D.md` |
+| P0004.2-E～F | 盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -114,7 +115,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-C 定点修复（本轮）
+## P0004.2-D 交付摘要（本轮）
+
+- 7 张表（迁移 `0013`）：`outbound_order` / `outbound_line` / `outbound_allocation` /
+  `staging_binding` / `shipment` / `shipment_line` / `packing_unit`；task kind 增加 `pick`。
+- 五步分离：需求 → **业务分配（不动库存）** → 预占（钉住分配键）→ 拣货（守恒 BIN→STAGE）
+  → 暂存绑定（与拣货同事务）→ 发运（仅 −q@STAGE）。
+- 预占钉住 `pins`；短拣时预占按量拆片搬迁（`_move_reservation_slice`），未拣量仍留在 BIN。
+- 不变量 I-D1..I-D7（含"STAGE 不得有无归属库存"）。
+- 7 项契约（`CAP-OUT-001/002/003/004/005/008/009`）+ 7 份帮助文档；契约 25 → 32。
+- 矩阵：`STANDARD` **39/75（52.0%）**；**场景 9/19**（S-05/S-06/S-18 通过）。
+- 测试：backend **434 passed**（+13）、contract 83、capabilities 32、docs-check C1–C23。
+
+## P0004.2-C 定点修复（上轮）
 
 - **F01 同余额不得重复保护**：新增 `executable_quantity()` 作为唯一计算入口——
   `free_available = on_hand − reserved − held − 其他任务已保护的 FREE`；

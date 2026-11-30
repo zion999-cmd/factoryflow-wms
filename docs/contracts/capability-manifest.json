@@ -1263,6 +1263,573 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-OUT-001",
+    "name": "Create outbound order",
+    "description": "Register a customer demand with its lines. Creates the order in `open`; allocates nothing and moves nothing.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_no",
+        "warehouse_id",
+        "owner_id",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "customer_ref": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "staging_location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "product_id",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "product_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d+)?$"
+              },
+              "uom": {
+                "type": "string",
+                "maxLength": 16
+              },
+              "lot_code": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "state"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "integer"
+        },
+        "order_no": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "integer"
+        }
+      }
+    },
+    "preconditions": [
+      "the warehouse exists",
+      "a staging location, if given, is a non-promisable staging location"
+    ],
+    "permissions": [
+      "outbound.write"
+    ],
+    "effects": [
+      "write:outbound_order"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by order_no (duplicate → CONFLICT)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "OUTBOUND_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "outbound.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-001-create-order.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-002",
+    "name": "Allocate outbound demand",
+    "description": "Decide which stock the demand will use, recording any shortfall. Changes no balance and no reservation — allocation is a plan.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "command_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "short",
+        "allocations"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "short": {
+          "type": "string"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "allocations": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the order is not shipped/closed/cancelled"
+    ],
+    "permissions": [
+      "outbound.allocate"
+    ],
+    "effects": [
+      "write:outbound_allocation"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by command_ref and per line (an allocated line is never re-allocated)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID"
+    ],
+    "audit_events": [
+      "outbound.allocated"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-002-allocate.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-003",
+    "name": "Reserve allocated stock",
+    "description": "Turn the plan into a claim: reserve exactly the allocated balance keys. Availability drops; stock does not move.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "command_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "reserved",
+        "groups"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "integer"
+        },
+        "reserved": {
+          "type": "string"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "groups": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the allocation's stock is still free",
+      "the order is not terminal"
+    ],
+    "permissions": [
+      "outbound.reserve"
+    ],
+    "effects": [
+      "write:stock_reserved"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by command_ref per allocation (a live group is returned, not duplicated)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "OUTBOUND_RULE_VIOLATION",
+      "STOCK_INSUFFICIENT"
+    ],
+    "audit_events": [
+      "outbound.reserved",
+      "outbound.reserved_all"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-003-reserve.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-004",
+    "name": "Confirm and post a pick",
+    "description": "Record the physical pick (no stock change) and post it as a conserving BIN → STAGE movement that creates the staging binding in the same transaction. Short picks are recorded as picked.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scan",
+                  "weight",
+                  "photo",
+                  "manual"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "task_state"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "integer"
+        },
+        "task_state": {
+          "type": "string"
+        },
+        "line_state": {
+          "type": "string"
+        },
+        "confirmed_qty": {
+          "type": "string"
+        },
+        "posted": {
+          "type": "boolean"
+        },
+        "posted_lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the task is a pick task with a confirmed or confirmable line",
+      "the staging destination is a staging location"
+    ],
+    "permissions": [
+      "task.execute",
+      "task.post"
+    ],
+    "effects": [
+      "write:stock",
+      "write:staging_binding",
+      "write:warehouse_task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "per line via the posting command ref (a re-scan does not re-pick)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "OUTBOUND_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "task.line_confirmed",
+      "task.posted",
+      "reservation.relocate"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-004-pick.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-005",
+    "name": "Ship staged stock",
+    "description": "Consume the staged stock: −q at STAGE only, never more than the binding's remaining quantity, fulfilling the reservation as it goes. A repeated shipment command does not deduct twice.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "shipment_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "shipment_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "shipment_id",
+        "state"
+      ],
+      "properties": {
+        "shipment_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "shipped_lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the shipment is draft",
+      "every line is within its binding's remaining quantity"
+    ],
+    "permissions": [
+      "outbound.ship"
+    ],
+    "effects": [
+      "write:stock",
+      "write:staging_binding"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by shipment state and per-line posting command ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "OUTBOUND_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "shipment.shipped"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-005-ship.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-008",
+    "name": "Cancel outbound order",
+    "description": "Give up on the order: release the claims if nothing was picked, move staged stock back to its bin with a conserving movement, and refuse outright if anything already shipped.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "state"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "returned": {
+          "type": "array"
+        },
+        "released_groups": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "nothing has been shipped"
+    ],
+    "permissions": [
+      "outbound.cancel"
+    ],
+    "effects": [
+      "write:stock",
+      "write:outbound_order"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "cancelling a cancelled order returns it unchanged",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "OUTBOUND_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "outbound.cancelled"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-008-cancel.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-009",
+    "name": "Query outbound order and bindings",
+    "description": "Read one order with its allocations, staging bindings and shipments, including shipped and remaining quantities. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "order"
+      ],
+      "properties": {
+        "order": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the order exists"
+    ],
+    "permissions": [
+      "outbound.read"
+    ],
+    "effects": [
+      "read:outbound"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-out-009-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-PA-004",
     "name": "Create putaway task from demand",
     "description": "Turn pending receiving demand into putaway work: one task per receipt, one line per demand piece, each with a suggested location. Claims the demand; moves no stock.",

@@ -85,3 +85,11 @@ __all__ = [
     "rebuild_balances",
     "rebuild_reserved",
 ]
+
+# Package B/C/D domain modules register their tables here so that a standalone
+# `from factoryflow.domain import X` cannot create a partially-mapped metadata
+# (task_line references transfer_line and outbound_allocation).
+from factoryflow.domain import inbound as inbound  # noqa: E402,F401
+from factoryflow.domain import outbound as outbound  # noqa: E402,F401
+from factoryflow.domain import task as task  # noqa: E402,F401
+from factoryflow.domain import transfer as transfer  # noqa: E402,F401
