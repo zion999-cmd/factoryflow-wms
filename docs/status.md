@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-F F02 最终幂等补充完成，**P0004.2 全部六个工作包收口**，等待最终技术复审
+- 当前阶段：**P0004.2 REVIEWED / PASS（技术结案）**；验收基线 `d7e21f3b98291493d50eb722dbe31fab1b16143e`。下一步候选 P0004.3（未授权）
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -37,22 +37,34 @@
 | P0004.1.1-R01.1 | 最终一致性修正（第二轮复审） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.1.md` |
 | P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md` |
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
-| P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
-| P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
-| P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
-| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
-| P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；440 测试） | `docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
-| P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **DONE（待复审）** | PASSED（S-08/S-19；451 测试） | 见 `docs/handoffs/P0004.2-E.md` |
-| P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **DONE（待复审）** | PASSED（S-09/12/17；476 测试） | `docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
+| P0004.2 | Standard WMS Business Implementation | **REVIEWED** | **PASS** | 技术结案（A～F 六包审核通过）；验收 SHA `d7e21f3b98291493d50eb722dbe31fab1b16143e`；见 `docs/handoffs/P0004.2-F.md` |
+| P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
+| P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
+| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
+| P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
+| P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **REVIEWED** | **PASS** | 审核通过；见 `docs/handoffs/P0004.2-E.md` |
+| P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
 
+**当前（P0004.2 技术结案，验收 SHA `d7e21f3`）**：
+
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
-| 自动化测试 | backend **312** passed、contract **83** passed | 证明工程基座、领域基础、加固项与 RCS 协议 Mock 可靠；**不含任何业务单据** |
-| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **15/75**（+13 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **20.0%**（P0004.1 前为 0.0%） |
-| 可重放业务场景 | **0 / 19**（S-01~S-19 均未实现）；另有领域基础场景 14/14 通过 | 业务闭环仍未交付 |
+| 自动化测试 | backend **476** passed、contract **83** passed | 覆盖工程基座 + A～F 六个业务工作包；**测试数量不等于业务完成度** |
+| 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **50/75**（+16 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **66.7%**（以 `wms-capability-coverage.md` §0.4 为准） |
+| 可执行契约 | **45** 个（与 STANDARD 分母分开统计，见矩阵 §0.5） | 契约是"可调用的操作"，不是能力项 |
+| 可重放业务场景 | **14 / 19**（S-01/02/04/05/06/08/09/10/12/15/16/17/18/19 通过） | 未通过：S-07、S-11、S-13、S-14（波次/补货/插件编排/适配器深水区） |
+
+**历史基线（仅供追溯，不代表现状）**：
+
+| 时点 | backend 测试 | STANDARD | 场景 | 说明 |
+|------|--------------|----------|------|------|
+| P0004.1 交付时 | 237 | 15/75 | 0/19 | 仅领域基础，无业务单据 |
+| P0004.1.1-R01.2-patch | 312 | 15/75 | 0/19 | 领域加固收口 |
+| P0004.2-A 之后 | 367 | 18/75 | 1/19 | 首个业务包 |
+| P0004.2-F 技术结案 | **476** | **50/75** | **14/19** | 当前有效数值 |
 
 > **不得**用测试通过数量推导业务完成百分比；业务完成度以
 > `docs/domain/wms-capability-coverage.md` §0.4 为准（P0004 §6.2）。
