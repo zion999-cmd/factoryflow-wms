@@ -206,13 +206,18 @@ def create_transfer_task(
     session.add(task)
     session.flush()
     for line_no, line in enumerate(open_lines, start=1):
+        identity = session.get(InventoryIdentity, line.identity_id)
         session.add(
             TaskLine(
                 task_id=task.id,
                 line_no=line_no,
                 product_id=line.product_id,
                 identity_id=line.identity_id,
-                hu_id=line.hu_id,
+                # The pallet that owns this identity travels with it, so the task
+                # line names it even when the order did not: otherwise a whole-HU
+                # move would post correctly while leaving the HU position behind
+                # (I-B6). Partial moves are refused separately.
+                hu_id=line.hu_id or (identity.hu_id if identity is not None else None),
                 qty=line.qty,
                 uom=line.uom,
                 from_location_id=line.from_location_id,
@@ -692,6 +697,7 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         target = session.get(Location, transit.to_location_id)
         qty = _dec(line.confirmed_qty)
         _validate_location_rules(session, line=line, identity=identity, target=target, qty=qty)
+        _refuse_partial_hu_split(session, line=line, identity=identity)
 
         # Reserved stock moves with its reservation: the allocation follows the
         # balance in the same transaction, otherwise the destination would show
@@ -803,6 +809,35 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         metadata={"task_no": task.task_no, "lines": len(posted_lines), "state": task.state},
     )
     return {"task_id": task.id, "task_state": task.state, "posted_lines": posted_lines}
+
+
+def _refuse_partial_hu_split(
+    session: Session, *, line: TaskLine, identity: InventoryIdentity
+) -> None:
+    """A pallet-bound identity cannot be moved partially (P0004.3-A finding).
+
+    An HU has exactly one position, so moving part of its content would leave the
+    same pallet holding stock in two locations — the `I-B6-hu-position-mismatch`
+    defect. The supported path is `hu_service.split()` first, then move the new
+    pallet. Refusing here keeps the inventory facts correct instead of producing a
+    plausible-looking but physically impossible state.
+    """
+    if identity.hu_id is None:
+        return
+    balance = session.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == line.from_location_id,
+            StockBalance.identity_id == identity.id,
+        )
+    )
+    on_hand = _dec(balance.on_hand) if balance else Decimal(0)
+    if _dec(line.confirmed_qty) < on_hand:
+        raise TransitError(
+            f"identity {identity.id} belongs to HU {identity.hu_id} and holds "
+            f"{on_hand} at the source; moving {line.confirmed_qty} would split one "
+            "pallet across two locations. Split the pallet first "
+            "(hu_service.split), then move the new one"
+        )
 
 
 def _hu_empty_at(session: Session, hu_id: int, location_id: int) -> bool:

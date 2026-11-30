@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：**P0004.2 REVIEWED / PASS（技术结案）**；验收基线 `d7e21f3b98291493d50eb722dbe31fab1b16143e`。下一步候选 P0004.3（未授权）
+- 当前阶段：**P0004.3-A（跨业务生命周期验收）已完成，待审查**；下一步 B 包需单独授权。P0004.2 已于 `d7e21f3` 技术结案
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -44,7 +44,9 @@
 | P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
 | P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **REVIEWED** | **PASS** | 审核通过；见 `docs/handoffs/P0004.2-E.md` |
 | P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
-| P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.3 | 跨流程 / 异常恢复 / 整体验收 | DOING | NOT_APPLICABLE | 见 `docs/proposals/P0004.3.md`；按 A→B→C→D 逐包推进 |
+| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 5 测试） | `docs/handoffs/P0004.3-A.md`；修 2 处跨流程缺陷 |
+| P0004.3-B～D | 异常恢复 / 并发对账 / 总体验收 | TODO | NOT_TESTED | 需授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
 
@@ -128,7 +130,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-F F02 最终幂等补充（本轮）
+## P0004.3-A 交付摘要（本轮）
+
+- 三个真实 PG 跨流程场景：A1 正向全链（200→140）、A2 正逆闭环（退货/质检/报废 →155）、
+  A3 三方竞争（预占/冻结/移库/出库）与在途保护不重复扣减。
+- **修两处跨流程缺陷**：部分整托移动会导致"同一托盘分处两地"（P0，改为受控拒绝 + 拆托路径）；
+  `I-B5` 误将移库/拣货任务报为缺流水（限定 `kind='putaway'`）。
+- 测试夹具改为真实过账（消除直接插 `stock_balance` 的 INV-A3 破坏）。
+- 新增统一验收入口 `make acceptance`（`tools/wms-ops/acceptance_report.py`）：
+  单据/任务/余额/流水/审计 + 六族不变量 + `ok` 结论，退出码即判定。
+- 测试：backend **481 passed**（+5）、contract 83、capabilities 45、docs-check C1–C23；
+  能力矩阵与场景口径未变（`STANDARD` 50/75、场景 14/19）。
+
+## P0004.2-F F02 最终幂等补充（上轮）
 
 - `receive_return()` 在入口**物化一次** `lines`，摘要与过账共用同一规范化输入
   （修复 generator 被消费两次的问题）。

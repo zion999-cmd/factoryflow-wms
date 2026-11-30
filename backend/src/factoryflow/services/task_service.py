@@ -1189,6 +1189,11 @@ def open_tasks(session: Session, *, warehouse_id: int) -> list[dict[str, Any]]:
     ]
 
 
+def _task_kind(session: Session, line: TaskLine) -> str | None:
+    task = session.get(WarehouseTask, line.task_id)
+    return task.kind if task is not None else None
+
+
 def task_invariant_violations(session: Session) -> list[dict[str, Any]]:
     """Task-layer invariants (I-B1..I-B4), evaluated over the whole database."""
     problems: list[dict[str, Any]] = []
@@ -1233,8 +1238,10 @@ def task_invariant_violations(session: Session) -> list[dict[str, Any]]:
                         "demand_state": demand.state,
                     }
                 )
-        # I-B5: posted lines must have a ledger trail at the destination.
-        if line.state == "posted":
+        # I-B5: a *putaway* line must have a putaway ledger trail. Transfer and
+        # pick tasks write their own movement types, so the check is scoped to the
+        # kind it describes rather than to every posted line.
+        if line.state == "posted" and _task_kind(session, line) == "putaway":
             posted_rows = session.scalar(
                 select(func.count())
                 .select_from(StockLedger)

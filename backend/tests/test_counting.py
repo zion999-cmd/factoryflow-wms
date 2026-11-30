@@ -496,11 +496,19 @@ def test_e2_release_only_touches_this_plans_holds(db, wh):
     )
     db.add(foreign_identity)
     db.flush()
-    from factoryflow.domain.models import StockBalance as _SB
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 
-    db.add(_SB(location_id=wh.bin_a.id, identity_id=foreign_identity.id,
-               warehouse_id=wh.warehouse.id, product_id=wh.product.id,
-               on_hand=D(5), uom="EA", reserved=D(0), held=D(0)))
+    # Real posting, not a hand-written balance row: INV-A3 (ledger sum ==
+    # balance) must hold for every fixture too.
+    stock_lines = [
+        PostingLine(
+            location_id=wh.bin_a.id, product_id=wh.product.id, qty_change=D(5),
+            uom="EA", movement_type="receipt", identity_id=foreign_identity.id,
+            owner_id=wh.owner.id, batch=None,
+        )
+    ]
+    post(db, command_ref=uniq("fx"), payload_hash=compute_payload_hash(stock_lines),
+         lines=stock_lines)
     db.commit()
     foreign = reservation_service.create_hold(
         db, scope="location", qty=D(5), uom="EA", reason_code="quality_investigation",

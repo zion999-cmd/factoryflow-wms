@@ -252,15 +252,26 @@ def test_s01_putaway_moves_stock_from_dock_to_bin(db, dc):
     assert sum(r.qty_change for r in rows if r.qty_change > 0) == D("200")
 
     # Audit trail exists for task lifecycle and each line confirmation.
+    db.expire_all()
+    task = db.get(WarehouseTask, task.id)
     task_entities = {str(task.id)} | {str(ln.id) for ln in task.lines}
     actions = [
         row[0]
         for row in db.execute(
             __import__("sqlalchemy").text(
+                # entity_id is shared across entity types, so the type must be
+                # part of the filter or another table's row with the same number
+                # would be counted.
                 "SELECT action FROM audit_event WHERE action LIKE 'task.%' "
-                "AND entity_id = ANY(:ids) ORDER BY id"
+                "AND ("
+                "  (entity_type = 'warehouse_task' AND entity_id = ANY(:task_ids)) OR "
+                "  (entity_type = 'task_line' AND entity_id = ANY(:line_ids))"
+                ") ORDER BY id"
             ),
-            {"ids": sorted(task_entities)},
+            {
+                "task_ids": [str(task.id)],
+                "line_ids": [str(ln.id) for ln in task.lines],
+            },
         ).all()
     ]
     assert "task.created" in actions

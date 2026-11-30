@@ -349,7 +349,9 @@ def test_scrap_requires_approval_and_reduces_stock(db, wh):
     db.commit()
     assert on_hand(db, wh.bin_a.id, identity.id) == D("45")
     scrape_rows = db.scalars(select(StockLedger).where(
-        StockLedger.movement_type == "scrap")).all()
+        StockLedger.movement_type == "scrap",
+        StockLedger.identity_id == identity.id,
+    )).all()
     assert len(scrape_rows) == 1 and scrape_rows[0].qty_change == D("-5")
     assert return_service.reverse_invariant_violations(db) == []
 
@@ -536,11 +538,18 @@ def test_f03_blocked_stock_cannot_be_released_through_inspection(db, wh):
     )
     db.add(blocked)
     db.flush()
-    from factoryflow.domain.models import StockBalance as _SB
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 
-    db.add(_SB(location_id=wh.bin_a.id, identity_id=blocked.id,
-               warehouse_id=wh.warehouse.id, product_id=wh.product.id,
-               on_hand=D(10), uom="EA", reserved=D(0), held=D(0)))
+    # Real posting keeps INV-A3 (ledger sum == balance) true for the fixture too.
+    stock_lines = [
+        PostingLine(
+            location_id=wh.bin_a.id, product_id=wh.product.id, qty_change=D(10),
+            uom="EA", movement_type="receipt", identity_id=blocked.id,
+            owner_id=wh.owner.id, batch=None,
+        )
+    ]
+    post(db, command_ref=uniq("fx"), payload_hash=compute_payload_hash(stock_lines),
+         lines=stock_lines)
     db.commit()
 
     rows_before = len(db.scalars(select(StockLedger)).all())
