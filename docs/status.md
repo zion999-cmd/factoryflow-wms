@@ -132,7 +132,15 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0005-A 产品能力基线与功能差距（进行中）
+## P0005-B AI Copilot 架构与 Capability 准入（本轮）
+
+- 新增 `docs/product/ai-capability-eligibility.md`：**45 项契约逐项审计**（脚本从注册表导出）——
+  `READ_ONLY_ELIGIBLE/READY` **10**、`PROPOSAL_ONLY/PARTIAL` **21**、`APPROVAL_REQUIRED/NOT_READY` **14**。
+- 新增 `docs/product/ai-copilot-architecture.md`：执行链、10 项安全边界、知识/事实分离、
+  Manifest→Tool 映射、12 个产品场景与路线依赖。
+- 未接模型/未部署 MCP/未写 UI/未改业务服务与契约；未新增 CAP、未改 75 分母。
+
+## P0005-A 产品能力基线与功能差距（上轮）
 
 - 新增 `docs/product/standard-wms-capability-gap.md`：75 项逐项审计（ID／状态／业务含义／源码／测试／缺口／F 域／证据等级）
   + 12 项新增候选能力登记（区分"已有 CAP 缺口补全"与"Core 新候选"）。
