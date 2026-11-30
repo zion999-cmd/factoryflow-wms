@@ -856,6 +856,17 @@ TaskTransit
 | 在途保护 | `task_transit(line, identity, quantity_source)`，唯一键含来源 |
 | 真实在途桶 | `Zone.kind='in_transit'` 下的活动库位；跨仓调拨在此过账，**不**施加保护 |
 
+**在途保护的真实可搬量**（P0004.2-C F01）：同一余额键只能被保护一次。
+
+```text
+free_available     = on_hand − reserved − held − Σ(other PENDING FREE protection)
+available_reserved = min(Σ unfulfilled reservation remainder, balance.reserved)
+```
+
+`RESERVED` 部分取**未履约剩余**（`qty − fulfilled_qty`），不用原始 `qty`；
+`FREE` 部分不得超过 `free_available`。超出即拒绝启动，整事务回滚。
+聚合校验 **I-C6**：`Σ PENDING 保护 ≤ on_hand` 且 `Σ FREE 保护 ≤ on_hand − reserved − held`。
+
 `quantity_source` 的三值与后果（ADJ-4）：
 
 | 值 | 何时 | `protected_free` | `reserved` |

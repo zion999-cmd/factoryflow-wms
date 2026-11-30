@@ -246,17 +246,82 @@ def create_transfer_task(
 def _reserved_at(
     session: Session, *, location_id: int, identity_id: int
 ) -> Decimal:
-    """Open reservation remainder sitting on this balance key."""
-    total = session.scalar(
-        select(func.coalesce(func.sum(ReservationAllocation.qty), 0))
+    """Unfulfilled reservation remainder on this balance key.
+
+    The *remaining* quantity, not the original `qty`: a group that is already
+    80% picked has only 20% left to protect, and using `qty` would claim stock
+    that has physically left the bin (P0004.2-C F01).
+    """
+    allocations = session.scalars(
+        select(ReservationAllocation)
         .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
         .where(
             ReservationAllocation.location_id == location_id,
             ReservationAllocation.identity_id == identity_id,
             ReservationGroup.state.in_(("open", "partially_fulfilled")),
         )
+    ).all()
+    return sum((_dec(a.remaining) for a in allocations if _dec(a.remaining) > 0), Decimal(0))
+
+
+def _protected_by_others(
+    session: Session, *, location_id: int, identity_id: int, exclude_line_id: int | None = None
+) -> Decimal:
+    """Free-stock quantities already protected by *other* live movements."""
+    stmt = select(func.coalesce(func.sum(TaskTransit.qty), 0)).where(
+        TaskTransit.from_location_id == location_id,
+        TaskTransit.identity_id == identity_id,
+        TaskTransit.state == "PENDING",
+        TaskTransit.quantity_source == "FREE",
     )
-    return _dec(total)
+    if exclude_line_id is not None:
+        stmt = stmt.where(TaskTransit.task_line_id != exclude_line_id)
+    return _dec(session.scalar(stmt) or 0)
+
+
+def executable_quantity(
+    session: Session,
+    *,
+    location_id: int,
+    identity_id: int,
+    exclude_line_id: int | None = None,
+) -> dict[str, Decimal]:
+    """How much of this balance key may still be *taken into carriage*.
+
+    A balance key can only be promised once: `on_hand` already includes units
+    that other in-flight movements are protecting, and `balance.reserved` covers
+    the reservations. Both must be subtracted before a second task is allowed to
+    start (P0004.2-C F01: "同一库存余额不得重复建立在途保护").
+    """
+    balance = session.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id,
+        )
+    )
+    on_hand = _dec(balance.on_hand) if balance else Decimal(0)
+    reserved = _dec(balance.reserved) if balance else Decimal(0)
+    held = _dec(balance.held) if balance else Decimal(0)
+    protected = _protected_by_others(
+        session, location_id=location_id, identity_id=identity_id,
+        exclude_line_id=exclude_line_id,
+    )
+    reserved_remaining = _reserved_at(
+        session, location_id=location_id, identity_id=identity_id
+    )
+    free_available = on_hand - reserved - held - protected
+    if free_available < 0:
+        free_available = Decimal(0)
+    return {
+        "on_hand": on_hand,
+        "reserved": reserved,
+        "held": held,
+        "protected_by_others": protected,
+        "reserved_remaining": reserved_remaining,
+        # What a new movement can actually take, per protection kind.
+        "available_free": free_available,
+        "available_reserved": min(reserved_remaining, reserved),
+    }
 
 
 def _transit_plan(
@@ -268,20 +333,42 @@ def _transit_plan(
     add protection; free stock must be protected or it could be promised twice
     while it is being carried (ADJ-4). A line that moves both gets two records —
     which is why `task_transit` is unique on (line, identity, source).
+
+    The plan never exceeds what is really available: reservations count by their
+    **unfulfilled remainder**, and free stock already protected by another live
+    movement is not available a second time (F01).
     """
     qty = _dec(line.qty)
     if order is not None and order.kind == "cross_warehouse":
         # Custody changes: the stock is posted into a real bucket, so the source
         # balance is zero and nothing may be protected on top of it.
         return [("IN_TRANSIT", qty)]
-    reserved = _reserved_at(
-        session, location_id=line.from_location_id, identity_id=line.identity_id
+
+    capacity = executable_quantity(
+        session,
+        location_id=line.from_location_id,
+        identity_id=line.identity_id,
+        exclude_line_id=line.id,
     )
-    if reserved >= qty:
-        return [("RESERVED", qty)]
-    if reserved > 0:
-        return [("RESERVED", reserved), ("FREE", qty - reserved)]
-    return [("FREE", qty)]
+    reserved_part = min(qty, capacity["available_reserved"])
+    free_part = qty - reserved_part
+    if free_part > capacity["available_free"]:
+        raise TransitError(
+            f"line {line.line_no} needs {free_part} free units at "
+            f"({line.from_location_id}, identity {line.identity_id}) but only "
+            f"{capacity['available_free']} are unprotected "
+            f"(on_hand {capacity['on_hand']}, reserved {capacity['reserved']}, "
+            f"held {capacity['held']}, protected by other movements "
+            f"{capacity['protected_by_others']})"
+        )
+    plan: list[tuple[str, Decimal]] = []
+    if reserved_part > 0:
+        plan.append(("RESERVED", reserved_part))
+    if free_part > 0:
+        plan.append(("FREE", free_part))
+    if not plan:  # pragma: no cover - qty > 0 is enforced by the schema
+        raise TransitError(f"line {line.line_no} has nothing to move")
+    return plan
 
 
 def _in_transit_location(session: Session, warehouse_id: int) -> Location:
@@ -890,6 +977,17 @@ def cancel_transfer_task(
             f"task {task.task_no} is {task.state}; reversing a posted movement is a "
             "compensation, not a cancellation"
         )
+    if task.state == "partially_posted":
+        # Part of the stock already moved. A plain cancel would leave that
+        # movement in place while pretending the work never happened, and the
+        # pending protections of the rest would vanish without an explanation
+        # (P0004.2-C F02).
+        raise TaskStateError(
+            f"task {task.task_no} is partially_posted: some lines already moved stock. "
+            "Cancel is refused — use compensation (CAP-MV-002) so the posted part is "
+            "reversed by a recorded movement and the remaining protection is released "
+            "with a reason"
+        )
     if task.state == "cancelled":
         return task
     if task.state == "abandoned":
@@ -1045,6 +1143,43 @@ def compensate_transfer_task(
             }
         )
 
+    # The rest of the work never landed: release its protection on purpose, so
+    # the quantity is traceable rather than silently dropped (F02).
+    released: list[dict[str, Any]] = []
+    for line in task.lines:
+        if line.state == "posted":
+            continue
+        pending = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ).all()
+        for transit in pending:
+            transit.state = "CANCELLED"
+            transit.close_reason = f"compensated: {reason}"
+            released.append(
+                {
+                    "line_no": line.line_no,
+                    "qty": str(transit.qty),
+                    "quantity_source": transit.quantity_source,
+                    "from_location_id": transit.from_location_id,
+                }
+            )
+        if line.state not in ("posted", "cancelled"):
+            line.state = "cancelled"
+        session.add(
+            TaskExecution(
+                task_line_id=line.id,
+                kind="cancel",
+                actor=actor,
+                note=f"protection released by compensation: {reason}",
+            )
+        )
+        if line.transfer_line_id is not None:
+            transfer_line = session.get(TransferLine, line.transfer_line_id)
+            if transfer_line is not None:
+                transfer_line.state = "cancelled"
+
     task.state = "abandoned"
     task.cancel_reason = reason
     task.cancelled_from_state = "posted" if task.posted_at else "partially_posted"
@@ -1056,9 +1191,19 @@ def compensate_transfer_task(
         entity_id=task.id,
         actor_id=actor,
         reason_code="compensated",
-        metadata={"task_no": task.task_no, "lines": compensated, "reason": reason},
+        metadata={
+            "task_no": task.task_no,
+            "lines": compensated,
+            "released_protections": released,
+            "reason": reason,
+        },
     )
-    return {"task_id": task.id, "task_state": task.state, "compensated_lines": compensated}
+    return {
+        "task_id": task.id,
+        "task_state": task.state,
+        "compensated_lines": compensated,
+        "released_protections": released,
+    }
 
 
 def mark_lost(
@@ -1300,6 +1445,59 @@ def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
                     }
                 )
 
+    # I-C6: total protection on one balance key never exceeds the stock, and the
+    # free part never exceeds the *unreserved* stock. This is the aggregate view
+    # of F01: two tasks could each be individually plausible and still promise
+    # 160 units out of a 100-unit balance.
+    for location_id, identity_id in session.execute(
+        select(TaskTransit.from_location_id, TaskTransit.identity_id)
+        .where(TaskTransit.state == "PENDING", TaskTransit.quantity_source != "IN_TRANSIT")
+        .distinct()
+    ).all():
+        rows = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.from_location_id == location_id,
+                TaskTransit.identity_id == identity_id,
+                TaskTransit.state == "PENDING",
+                TaskTransit.quantity_source != "IN_TRANSIT",
+            )
+        ).all()
+        balance = session.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity_id,
+            )
+        )
+        on_hand = _dec(balance.on_hand) if balance else Decimal(0)
+        reserved = _dec(balance.reserved) if balance else Decimal(0)
+        held = _dec(balance.held) if balance else Decimal(0)
+        free_protected = sum(
+            (_dec(t.qty) for t in rows if t.quantity_source == "FREE"), Decimal(0)
+        )
+        total_protected = sum((_dec(t.qty) for t in rows), Decimal(0))
+        if total_protected > on_hand:
+            problems.append(
+                {
+                    "invariant": "I-C6-protection-exceeds-stock",
+                    "location_id": location_id,
+                    "identity_id": identity_id,
+                    "protected_total": str(total_protected),
+                    "on_hand": str(on_hand),
+                }
+            )
+        if free_protected > on_hand - reserved - held:
+            problems.append(
+                {
+                    "invariant": "I-C6-free-protection-exceeds-unreserved",
+                    "location_id": location_id,
+                    "identity_id": identity_id,
+                    "free_protected": str(free_protected),
+                    "on_hand": str(on_hand),
+                    "reserved": str(reserved),
+                    "held": str(held),
+                }
+            )
+
     # I-C3: free-stock protection must never coexist with an equal reserved
     # deduction on the same key (that is the double-deduction defect).
     for key in session.execute(
@@ -1308,18 +1506,32 @@ def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
         ).distinct()
     ).all():
         location_id, identity_id = key
-        me = inventory_service.available(
+        balance = session.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity_id,
+            )
+        )
+        if balance is None:
+            continue
+        on_hand = _dec(balance.on_hand)
+        reserved = _dec(balance.reserved)
+        held = _dec(balance.held)
+        protected = inventory_service.protected_free_of(
             session, location_id=location_id, identity_id=identity_id
         )
-        if me.allocatable < 0:
+        raw = on_hand - reserved - held - protected
+        # Computed here rather than through `available()`: that function raises on
+        # a negative raw value, and this checker exists precisely to *report* it.
+        if raw < 0:
             problems.append(
                 {
                     "invariant": "I-C3-negative-allocatable",
                     "location_id": location_id,
                     "identity_id": identity_id,
-                    "allocatable": str(me.allocatable),
-                    "reserved": str(me.reserved),
-                    "protected_free": str(me.protected_free),
+                    "allocatable": str(raw),
+                    "reserved": str(reserved),
+                    "protected_free": str(protected),
                 }
             )
 

@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-C（库内移动/在途保护/执行恢复）已实施并自验通过，等待差异复审后再决定是否进入 D
+- 当前阶段：P0004.2-C 定点修复（F01/F02）完成，等待差异复审后再决定是否进入 D
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -40,7 +40,7 @@
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
-| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；411 测试） | 见 `docs/handoffs/P0004.2-C.md` |
+| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；417 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
 | P0004.2-D～F | 出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -114,7 +114,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-C 交付摘要（本轮）
+## P0004.2-C 定点修复（本轮）
+
+- **F01 同余额不得重复保护**：新增 `executable_quantity()` 作为唯一计算入口——
+  `free_available = on_hand − reserved − held − 其他任务已保护的 FREE`；
+  `RESERVED` 改用**未履约剩余**（`qty − fulfilled_qty`）。超出即拒绝启动并整事务回滚。
+  新增聚合不变量 **I-C6**（保护总量 ≤ 现货、FREE 保护 ≤ 未预占现货）。
+  反例：库存 100、A 保护 80 后 B 请求 80 → 拒绝；B 仍 `created`、0 保护、库存不动。
+- **F02 部分已过账禁止直接取消**：`partially_posted` 走普通取消被拒，必须走补偿；
+  补偿除反向过账外**显式释放未完成部分的保护**（`TaskTransit → CANCELLED` + `close_reason`
+  + 审计 `released_protections`）。反例：行1 过账 20、行2 待确认 → 取消失败且已过账库存不变。
+- 测试：backend **417 passed**（+6）、contract 83、capabilities 25、docs-check C1–C23；
+  两个不变量函数均为空、`reconcile --check all` exit 0。
+
+## P0004.2-C 交付摘要（上轮）
 
 - **开工定点修复**：混放规则改为对**整托全部身份**判断（两批次托盘不得进 `single_batch`）；
   整托覆盖改为**按身份逐一核对**（总量相等不再算数）。

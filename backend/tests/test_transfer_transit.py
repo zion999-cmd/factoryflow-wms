@@ -728,3 +728,285 @@ def test_cross_warehouse_without_a_bucket_is_refused(db, site):
         transfer_service.start_transfer_task(db, task.id)
     db.rollback()
     assert stock_at(db, site.source.id) == D("10")
+
+
+# ---------------------------------------------------------------------------
+# F01 — one balance key cannot be protected twice
+# ---------------------------------------------------------------------------
+
+
+def _second_transfer(db, scene, identity, qty, *, to=None):
+    """A second, independent transfer order (a second task, same balance key)."""
+    order = transfer_service.create_transfer_order(
+        db,
+        order_no=uniq("TR2"),
+        warehouse_id=scene.warehouse.id,
+        reason="second task",
+        lines=[
+            {
+                "identity_id": identity.id,
+                "qty": D(qty),
+                "from_location_id": scene.source.id,
+                "to_location_id": (to or scene.blocked).id,
+            }
+        ],
+    )
+    db.commit()
+    return order
+
+
+def test_f01_second_task_cannot_protect_the_same_stock(db, site):
+    """Stock 100; task A protects 80; task B asking for 80 must be refused."""
+    _receipt, identity = receive_stock(db, site, 100)
+
+    order_a = make_transfer(db, site, identity, 80)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+    assert inventory_service.protected_free(
+        db, location_id=site.source.id, identity_id=identity.id
+    ) == D("80")
+
+    order_b = _second_transfer(db, site, identity, 80)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    db.commit()
+
+    with pytest.raises(TransitError, match="only .* unprotected|are unprotected"):
+        transfer_service.start_transfer_task(db, task_b.id)
+    db.rollback()
+
+    # Nothing drifted: no protection for B, no state change, stock untouched.
+    db.expire_all()
+    task_b = db.get(WarehouseTask, task_b.id)
+    assert task_b.state == "created"
+    assert all(ln.state == "pending" for ln in task_b.lines)
+    assert db.scalar(
+        select(func.count()).select_from(TaskTransit).where(
+            TaskTransit.task_line_id.in_([ln.id for ln in task_b.lines])
+        )
+    ) == 0
+    assert inventory_service.protected_free(
+        db, location_id=site.source.id, identity_id=identity.id
+    ) == D("80"), "A's protection is unchanged"
+    assert stock_at(db, site.source.id) == D("100")
+    assert transfer_service.transit_invariant_violations(db) == []
+
+
+def test_f01_remaining_capacity_allows_a_smaller_second_task(db, site):
+    """The same key can still be used up to what is genuinely free."""
+    _receipt, identity = receive_stock(db, site, 100)
+    order_a = make_transfer(db, site, identity, 80)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+
+    order_b = _second_transfer(db, site, identity, 20)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    transfer_service.start_transfer_task(db, task_b.id)
+    db.commit()
+
+    assert inventory_service.protected_free(
+        db, location_id=site.source.id, identity_id=identity.id
+    ) == D("100")
+    me = inventory_service.available(
+        db, location_id=site.source.id, identity_id=identity.id
+    )
+    assert me.allocatable == D("0")
+
+    # And a third request has nothing left to claim.
+    order_c = _second_transfer(db, site, identity, 1)
+    task_c = transfer_service.create_transfer_task(db, order_id=order_c.id)
+    with pytest.raises(TransitError):
+        transfer_service.start_transfer_task(db, task_c.id)
+    db.rollback()
+    assert transfer_service.transit_invariant_violations(db) == []
+
+
+def test_f01_reserved_uses_the_unfulfilled_remainder(db, site):
+    """A half-picked reservation protects only what is left, not the original qty."""
+    _receipt, identity = receive_stock(db, site, 100)
+    group = reserve(db, site, identity, 40)
+    db.commit()
+
+    from factoryflow.domain.reservation import ReservationAllocation
+
+    allocation = db.scalar(
+        select(ReservationAllocation).where(
+            ReservationAllocation.identity_id == identity.id,
+            ReservationAllocation.location_id == site.source.id,
+        )
+    )
+    allocation.fulfilled_qty = D(30)  # 30 of the 40 already picked
+    db.commit()
+
+    order = make_transfer(db, site, identity, 50)
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    started = transfer_service.start_transfer_task(db, task.id)
+    db.commit()
+
+    # Only the 10 unfulfilled units are reserved; the other 40 are free stock.
+    plan = started["transits"][0]["quantity_sources"]
+    assert plan == ["RESERVED", "FREE"]
+    rows = db.scalars(
+        select(TaskTransit).where(TaskTransit.task_line_id == task.lines[0].id)
+    ).all()
+    by_source = {r.quantity_source: _dec_qty(r.qty) for r in rows}
+    assert by_source["RESERVED"] == D("10"), "must use remaining, not original qty"
+    assert by_source["FREE"] == D("40")
+    assert transfer_service.transit_invariant_violations(db) == []
+
+
+def _dec_qty(value) -> Decimal:
+    return Decimal(value)
+
+
+def test_f01_invariant_detects_double_protection(db, site):
+    """I-C6 reports two live protections promising more than the balance holds."""
+    _receipt, identity = receive_stock(db, site, 100)
+    order_a = make_transfer(db, site, identity, 80)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+
+    # Force a second protection row the way a buggy code path would: a second
+    # task's line with its own protection, bypassing `start_transfer_task`.
+    order_b = _second_transfer(db, site, identity, 80)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    db.commit()
+    line_b = db.scalar(select(TaskLine).where(TaskLine.task_id == task_b.id))
+    db.add(
+        TaskTransit(
+            task_line_id=line_b.id,
+            identity_id=identity.id,
+            qty=D("80"),
+            quantity_source="FREE",
+            from_location_id=site.source.id,
+            to_location_id=site.blocked.id,
+            state="PENDING",
+        )
+    )
+    db.flush()
+
+    problems = transfer_service.transit_invariant_violations(db)
+    assert any(p["invariant"] == "I-C6-protection-exceeds-stock" for p in problems), problems
+    db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# F02 — a partially posted task cannot be cancelled directly
+# ---------------------------------------------------------------------------
+
+
+def _partially_posted_task(db, scene, identity):
+    """Two lines: the first is posted, the second is still awaiting confirmation."""
+    order = transfer_service.create_transfer_order(
+        db,
+        order_no=uniq("TRP"),
+        warehouse_id=scene.warehouse.id,
+        lines=[
+            {
+                "identity_id": identity.id,
+                "qty": D(20),
+                "from_location_id": scene.source.id,
+                "to_location_id": scene.target.id,
+            },
+            {
+                "identity_id": identity.id,
+                "qty": D(30),
+                "from_location_id": scene.source.id,
+                "to_location_id": scene.blocked.id,
+            },
+        ],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    transfer_service.start_transfer_task(db, task.id)
+    transfer_service.confirm_transfer_line(db, task_id=task.id, line_no=1)
+    db.commit()
+
+    # Line 2 has protection but is not confirmed, so posting only line 1 leaves
+    # the task in the real "some of it moved" state.
+    line_two = db.scalar(
+        select(TaskLine).where(TaskLine.task_id == task.id, TaskLine.line_no == 2)
+    )
+    line_two.state = "in_progress"
+    db.commit()
+    result = transfer_service.post_transfer_task(db, task.id)
+    db.commit()
+    assert result["task_state"] == "partially_posted"
+    return task
+
+
+def test_f02_direct_cancel_of_partially_posted_is_refused(db, site):
+    _receipt, identity = receive_stock(db, site, 100)
+    task = _partially_posted_task(db, site, identity)
+    assert stock_at(db, site.target.id) == D("20")
+
+    with pytest.raises(TaskStateError, match="partially_posted"):
+        transfer_service.cancel_transfer_task(db, task.id, reason="give up")
+    db.rollback()
+
+    # The posted fact and the stock are untouched.
+    db.expire_all()
+    task = db.get(WarehouseTask, task.id)
+    assert task.state == "partially_posted"
+    assert stock_at(db, site.target.id) == D("20")
+    assert stock_at(db, site.source.id) == D("80"), "only line 1 moved"
+    line_ids = [ln.id for ln in task.lines]
+    pending = db.scalars(
+        select(TaskTransit).where(
+            TaskTransit.state == "PENDING", TaskTransit.task_line_id.in_(line_ids)
+        )
+    ).all()
+    assert len(pending) == 1, "the unfinished line keeps its protection"
+
+
+def test_f02_compensation_reverses_and_releases_traceably(db, site):
+    _receipt, identity = receive_stock(db, site, 100)
+    task = _partially_posted_task(db, site, identity)
+
+    result = transfer_service.compensate_transfer_task(
+        db, task.id, reason="wrong destination selected"
+    )
+    db.commit()
+
+    assert result["task_state"] == "abandoned"
+    assert len(result["compensated_lines"]) == 1
+    assert len(result["released_protections"]) == 1
+    released = result["released_protections"][0]
+    assert released["qty"] == "30.0000"
+    assert released["quantity_source"] == "FREE"
+
+    # Stock is back where it started; nothing is still protected.
+    assert stock_at(db, site.source.id) == D("100")
+    assert stock_at(db, site.target.id) == D("0")
+    assert inventory_service.protected_free(
+        db, location_id=site.source.id, identity_id=identity.id
+    ) == D("0")
+
+    # Traceability: the release is recorded on the transit row and in the audit.
+    line_ids = [ln.id for ln in task.lines]
+    cancelled = db.scalars(
+        select(TaskTransit).where(
+            TaskTransit.state == "CANCELLED", TaskTransit.task_line_id.in_(line_ids)
+        )
+    ).all()
+    assert cancelled and all("compensated" in (r.close_reason or "") for r in cancelled)
+    audit_meta = db.execute(
+        __import__("sqlalchemy").text(
+            "SELECT sanitized_metadata FROM audit_event WHERE action='move.compensate' "
+            "ORDER BY id DESC LIMIT 1"
+        )
+    ).scalar()
+    assert "released_protections" in str(audit_meta)
+
+    # Four rows for the two-row move, netting to zero; history is intact.
+    rows = db.scalars(
+        select(StockLedger).where(
+            StockLedger.identity_id == identity.id,
+            StockLedger.movement_type.in_(("transfer", "transfer_compensate")),
+        )
+    ).all()
+    assert len(rows) == 4
+    assert sum(r.qty_change for r in rows) == D("0")
+    assert transfer_service.transit_invariant_violations(db) == []
