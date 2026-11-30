@@ -141,12 +141,37 @@ class OutboundLine(Base):
     order: Mapped[OutboundOrder] = relationship(back_populates="lines")
 
 
+class OutboundAllocationCommand(Base):
+    """One allocation command and the payload it was issued with (F02).
+
+    Idempotency belongs to the *command*, not to a row: a single command creates
+    as many allocation rows as it needs. Replaying it with the same payload is a
+    no-op; reusing the reference with a different payload is a conflict.
+    """
+
+    __tablename__ = "outbound_allocation_command"
+    __table_args__ = (
+        UniqueConstraint("command_ref", name="uq_outbound_allocation_command"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    command_ref: Mapped[str] = mapped_column(String(64))
+    outbound_order_id: Mapped[int] = mapped_column(
+        ForeignKey("outbound_order.id"), index=True
+    )
+    #: Digest of the requested payload (order + which lines were asked for).
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    allocations: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class OutboundAllocation(Base):
     """Which stock this demand *intends* to use. Changes no balance."""
 
     __tablename__ = "outbound_allocation"
     __table_args__ = (
-        UniqueConstraint("command_ref", name="uq_outbound_allocation_cmd"),
         CheckConstraint("qty > 0", name="ck_outbound_allocation_qty"),
         CheckConstraint(
             "state IN ('" + "','".join(ALLOCATION_STATES) + "')",
@@ -173,7 +198,10 @@ class OutboundAllocation(Base):
     )
     picked_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
-    command_ref: Mapped[str] = mapped_column(String(64))
+    #: The command that produced this row. Not unique: one command legitimately
+    #: creates several allocations (60 from one bin + 40 from another). Command
+    #: idempotency is recorded in `outbound_allocation_command`.
+    command_ref: Mapped[str] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

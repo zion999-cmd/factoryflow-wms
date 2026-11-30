@@ -228,7 +228,11 @@ def test_s04a_normal_move_is_conserving(db, site):
     assert stock_at(db, site.target.id) == D("30")
 
     rows = db.scalars(
-        select(StockLedger).where(StockLedger.movement_type == "transfer")
+        select(StockLedger).where(
+            StockLedger.movement_type == "transfer",
+            StockLedger.identity_id == identity.id,
+            StockLedger.location_id.in_((site.source.id, site.target.id)),
+        )
     ).all()
     assert len(rows) == 2
     assert sum(r.qty_change for r in rows) == D("0"), "conserving"

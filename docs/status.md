@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-D（出库分配/预占/拣货/暂存/发运）已实施并自验通过，等待差异复审
+- 当前阶段：P0004.2-D 定点整改（F01/F02/F03）完成，等待差异复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -41,7 +41,7 @@
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
 | P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
-| P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；434 测试） | 见 `docs/handoffs/P0004.2-D.md` |
+| P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；440 测试） | `docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
 | P0004.2-E～F | 盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -115,7 +115,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-D 交付摘要（本轮）
+## P0004.2-D 定点整改（本轮）
+
+- **F01 预占归属**：`_move_reservation_slice` 与 `ship()` 履约均按
+  `OutboundAllocation.reservation_group_id` 限定，不再按（库位, 身份）扫全局。
+  反例：A 预占 30 / B 预占 20 同键，B 拣发 20 后 A 仍准确保留 30。
+- **F02 命令级幂等**：新增 `outbound_allocation_command`（迁移 `0014`），
+  `outbound_allocation.command_ref` 去唯一约束。一次命令可产生多条分配；
+  同载荷重放不新增、异载荷报 `IDEMPOTENCY_CONFLICT`；历史命令标记 `legacy:` 并拒绝重放。
+  反例：需求 60 由两库位 20+40 形成 2 条分配并成功预占。
+- **F03 发运归属**：`create_shipment`/`ship` 校验绑定→业务行→单据、身份与仓库。
+  反例：A 的发运引用 B 的绑定 → 拒绝，库存与单据不变。
+- 测试：backend **440 passed**（+6）、contract 83、capabilities 32、docs-check C1–C23；
+  不变量为空、`reconcile --check all` exit 0。
+
+## P0004.2-D 交付摘要（上轮）
 
 - 7 张表（迁移 `0013`）：`outbound_order` / `outbound_line` / `outbound_allocation` /
   `staging_binding` / `shipment` / `shipment_line` / `packing_unit`；task kind 增加 `pick`。

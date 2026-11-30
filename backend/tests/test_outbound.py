@@ -634,3 +634,258 @@ def test_short_pick_is_recorded(db, wh):
     # The unpicked remainder stays reserved: it is still promised to the order.
     assert allocatable(db, wh) == D("60")
     assert outbound_service.outbound_invariant_violations(db) == []
+
+
+# ---------------------------------------------------------------------------
+# F01 — a reservation belongs to its own order
+# ---------------------------------------------------------------------------
+
+
+def test_f01_pick_and_ship_of_one_order_does_not_consume_another(db, wh):
+    """A reserves 30, B reserves 20, same bin and identity; B ships its 20."""
+    stock_into_bin(db, wh, 100)
+    order_a = make_order(db, wh, 30)
+    order_b = make_order(db, wh, 20)
+
+    allocate(db, order_a)
+    allocate(db, order_b)
+    reserve(db, order_a)
+    reserve(db, order_b)
+    assert allocatable(db, wh) == D("50")
+
+    group_a = db.scalar(
+        select(OutboundAllocation.reservation_group_id).where(
+            OutboundAllocation.order_line_id == order_a.lines[0].id
+        )
+    )
+    group_b = db.scalar(
+        select(OutboundAllocation.reservation_group_id).where(
+            OutboundAllocation.order_line_id == order_b.lines[0].id
+        )
+    )
+    assert group_a and group_b and group_a != group_b
+
+    # B picks its 20 and ships it.
+    pick_and_post(db, order_b, wh)
+    binding_b = db.scalar(
+        select(StagingBinding).where(
+            StagingBinding.outbound_line_id == order_b.lines[0].id
+        )
+    )
+    shipment_b = outbound_service.create_shipment(
+        db, order_id=order_b.id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding_b.id, "qty": D(20)}],
+    )
+    db.commit()
+    outbound_service.ship(db, shipment_b.id)
+    db.commit()
+
+    # A's claim is untouched: 30 still reserved for A, at the bin.
+    def group_remaining(group_id: int) -> Decimal:
+        rows = db.scalars(
+            select(__import__("factoryflow.domain.reservation", fromlist=["ReservationAllocation"]).ReservationAllocation).where(
+                __import__("factoryflow.domain.reservation", fromlist=["ReservationAllocation"]).ReservationAllocation.group_id == group_id
+            )
+        ).all()
+        return sum((_dec_qty(r.remaining) for r in rows), D(0))
+
+    db.expire_all()
+    assert group_remaining(group_a) == D("30"), "another order's shipment ate A's claim"
+    assert group_remaining(group_b) == D("0"), "B's own claim is settled"
+
+    balances = db.scalars(
+        select(StockBalance).where(StockBalance.location_id == wh.bin_a.id)
+    ).all()
+    assert sum((D(b.reserved) for b in balances), D(0)) == D("30")
+    assert sum((D(b.on_hand) for b in balances), D(0)) == D("80")
+    assert stock_at(db, wh.stage.id) == D("0")
+    assert allocatable(db, wh) == D("50"), "80 on hand - 30 still reserved for A"
+    assert outbound_service.outbound_invariant_violations(db) == []
+
+
+def _dec_qty(value) -> Decimal:
+    return Decimal(value)
+
+
+def test_f01_pick_slice_is_limited_to_its_own_group(db, wh):
+    """Both orders reserve the same key; each pick moves only its own slice."""
+    stock_into_bin(db, wh, 100)
+    order_a = make_order(db, wh, 30)
+    order_b = make_order(db, wh, 20)
+    for order in (order_a, order_b):
+        allocate(db, order)
+        reserve(db, order)
+
+    pick_and_post(db, order_a, wh)
+    db.expire_all()
+    rows = db.scalars(
+        select(__import__("factoryflow.domain.reservation", fromlist=["ReservationAllocation"]).ReservationAllocation)
+    ).all()
+    staged = [r for r in rows if r.location_id == wh.stage.id and _dec_qty(r.remaining) > 0]
+    assert len(staged) == 1
+    assert sum((_dec_qty(r.remaining) for r in staged), D(0)) == D("30")
+    at_bin = [r for r in rows if r.location_id == wh.bin_a.id and _dec_qty(r.remaining) > 0]
+    assert sum((_dec_qty(r.remaining) for r in at_bin), D(0)) == D("20"), (
+        "B's claim must stay at the bin, not be dragged to staging by A's pick"
+    )
+    assert outbound_service.outbound_invariant_violations(db) == []
+
+
+# ---------------------------------------------------------------------------
+# F02 — one allocation command, several rows
+# ---------------------------------------------------------------------------
+
+
+def test_f02_one_command_allocates_from_two_locations(db, wh):
+    """Demand 100 = 60 from BIN-01 + 40 from BIN-02, under one command."""
+    # 60 in BIN-01, 40 in BIN-02, same identity.
+    stock_into_bin(db, wh, 60)
+    identity = db.scalar(
+        select(InventoryIdentity).where(InventoryIdentity.product_id == wh.product.id)
+    )
+    # Move 40 of them to BIN-02 through a real transfer.
+    from factoryflow.services import transfer_service
+
+    transfer = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=wh.warehouse.id,
+        lines=[{
+            "identity_id": identity.id, "qty": D(40),
+            "from_location_id": wh.bin_a.id, "to_location_id": wh.bin_b.id,
+        }],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=transfer.id)
+    transfer_service.start_transfer_task(db, task.id)
+    transfer_service.confirm_transfer_line(db, task_id=task.id, line_no=1)
+    transfer_service.post_transfer_task(db, task.id)
+    db.commit()
+    assert stock_at(db, wh.bin_a.id) == D("20")
+    assert stock_at(db, wh.bin_b.id) == D("40")
+
+    order = make_order(db, wh, 60)
+    ref = uniq("alloc")
+    result = allocate(db, order, ref=ref)
+    assert len(result["allocations"]) == 2, "one command, two allocation rows"
+    assert {a["location_id"] for a in result["allocations"]} == {wh.bin_a.id, wh.bin_b.id}
+    total = sum((D(a["qty"]) for a in result["allocations"]), D(0))
+    assert total == D("60")
+    assert D(result["short"]) == D("0")
+
+    # Same command and payload: replays, adds nothing.
+    replay = allocate(db, order, ref=ref)
+    assert replay["replayed"] is True
+    assert db.scalar(
+        select(func.count())
+        .select_from(OutboundAllocation)
+        .where(OutboundAllocation.order_line_id == order.lines[0].id)
+    ) == 2
+
+    reserved = reserve(db, order)
+    assert D(reserved["reserved"]) == D("60")
+    assert allocatable(db, wh) == D("0")
+    assert outbound_service.outbound_invariant_violations(db) == []
+
+
+def test_f02_changed_payload_under_same_command_conflicts(db, wh):
+    from factoryflow.domain.errors import IdempotencyConflict
+
+    stock_into_bin(db, wh, 100)
+    order = make_order(db, wh, 40)
+    ref = uniq("alloc")
+    allocate(db, order, ref=ref)
+
+    # Different payload (a line filter) under the same reference.
+    with pytest.raises(IdempotencyConflict):
+        outbound_service.allocate_order(
+            db, order_id=order.id, command_ref=ref, lines=[1]
+        )
+    db.rollback()
+
+    assert db.scalar(
+        select(func.count())
+        .select_from(OutboundAllocation)
+        .where(OutboundAllocation.order_line_id == order.lines[0].id)
+    ) == 1
+
+
+# ---------------------------------------------------------------------------
+# F03 — a shipment may only consume its own order's bindings
+# ---------------------------------------------------------------------------
+
+
+def test_f03_shipment_cannot_borrow_another_orders_binding(db, wh):
+    stock_into_bin(db, wh, 100)
+    order_a = make_order(db, wh, 30)
+    order_b = make_order(db, wh, 20)
+    for order in (order_a, order_b):
+        allocate(db, order)
+        reserve(db, order)
+        pick_and_post(db, order, wh)
+
+    binding_b = db.scalar(
+        select(StagingBinding).where(
+            StagingBinding.outbound_line_id == order_b.lines[0].id
+        )
+    )
+    stage_before = stock_at(db, wh.stage.id)
+
+    with pytest.raises(OutboundError, match="another outbound order|belongs to"):
+        outbound_service.create_shipment(
+            db, order_id=order_a.id, shipment_no=uniq("SHP"),
+            lines=[{"binding_id": binding_b.id, "qty": D(20)}],
+        )
+    db.rollback()
+
+    assert stock_at(db, wh.stage.id) == stage_before, "a refused shipment moves nothing"
+    db.refresh(binding_b)
+    assert binding_b.shipped_qty == D("0")
+    assert db.scalar(
+        select(func.count()).select_from(Shipment).where(
+            Shipment.outbound_order_id == order_a.id
+        )
+    ) == 0
+
+
+def test_f03_ship_rechecks_ownership(db, wh):
+    """Even if a wrong shipment was somehow created, `ship()` refuses it."""
+    stock_into_bin(db, wh, 100)
+    order_a = make_order(db, wh, 30)
+    order_b = make_order(db, wh, 20)
+    for order in (order_a, order_b):
+        allocate(db, order)
+        reserve(db, order)
+        pick_and_post(db, order, wh)
+
+    binding_b = db.scalar(
+        select(StagingBinding).where(
+            StagingBinding.outbound_line_id == order_b.lines[0].id
+        )
+    )
+    shipment = outbound_service.create_shipment(
+        db, order_id=order_a.id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding_b.id, "qty": D(20)}],
+    ) if False else None
+    assert shipment is None  # create_shipment already refuses; see the test above
+
+    # Build the foreign row behind the service to prove `ship()` re-checks.
+    from factoryflow.domain.outbound import ShipmentLine
+
+    wrong = Shipment(
+        shipment_no=uniq("SHP"), outbound_order_id=order_a.id,
+        warehouse_id=wh.warehouse.id, state="draft",
+    )
+    db.add(wrong)
+    db.flush()
+    db.add(
+        ShipmentLine(
+            shipment_id=wrong.id, line_no=1, binding_id=binding_b.id,
+            identity_id=binding_b.identity_id, qty=D(20), uom="EA", state="draft",
+        )
+    )
+    db.commit()
+    stage_before = stock_at(db, wh.stage.id)
+
+    with pytest.raises(OutboundError, match="another outbound order|belongs to"):
+        outbound_service.ship(db, wrong.id)
+    db.rollback()
+    assert stock_at(db, wh.stage.id) == stage_before

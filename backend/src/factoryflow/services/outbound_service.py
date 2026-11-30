@@ -37,6 +37,7 @@ from factoryflow.domain.masterdata import Zone
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.domain.outbound import (
     OutboundAllocation,
+    OutboundAllocationCommand,
     OutboundLine,
     OutboundOrder,
     Shipment,
@@ -55,6 +56,14 @@ class OutboundError(DomainError):
     """An outbound rule refused the operation."""
 
     code = "OUTBOUND_RULE_VIOLATION"
+
+
+def _allocation_digest(order_id: int, line_nos: list[int] | None) -> str:
+    """Canonical payload of one allocation command."""
+    import hashlib
+
+    payload = f"{order_id}|{'ALL' if line_nos is None else ','.join(map(str, line_nos))}"
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _dec(value) -> Decimal:
@@ -177,10 +186,27 @@ def allocate_order(
     if order.state in ("shipped", "closed", "cancelled"):
         raise TaskStateError(f"outbound order {order.order_no} is {order.state}")
 
-    existing = session.scalar(
-        select(OutboundAllocation).where(OutboundAllocation.command_ref == command_ref)
+    # Idempotency is a property of the *command*: one command may create several
+    # allocations (60 from one bin, 40 from another), so it cannot live on a row.
+    line_filter = sorted(set(lines)) if lines is not None else None
+    digest = _allocation_digest(order.id, line_filter)
+    command = session.scalar(
+        select(OutboundAllocationCommand).where(
+            OutboundAllocationCommand.command_ref == command_ref
+        )
     )
-    if existing is not None:
+    if command is not None:
+        if command.payload_hash.startswith("legacy:"):
+            raise IdempotencyConflict(
+                command_ref,
+                "this command predates payload tracking; issue a new command_ref "
+                "instead of replaying it",
+            )
+        if command.payload_hash != digest:
+            raise IdempotencyConflict(
+                command_ref,
+                "the same command_ref was already used with a different payload",
+            )
         return {
             "order_id": order.id,
             "replayed": True,
@@ -199,10 +225,20 @@ def allocate_order(
                     )
                 ).all()
             ],
-            "short": "0",
+            "short": str(
+                sum((_dec(ln.short_qty) for ln in order.lines), Decimal(0))
+            ),
         }
 
     acquire_scope_lock(session, order.warehouse_id)
+    session.add(
+        OutboundAllocationCommand(
+            command_ref=command_ref,
+            outbound_order_id=order.id,
+            payload_hash=digest,
+            allocations=0,
+        )
+    )
     wanted_lines = set(lines) if lines is not None else None
     created: list[OutboundAllocation] = []
     short_total = Decimal(0)
@@ -265,6 +301,13 @@ def allocate_order(
     allocations = session.scalars(
         select(OutboundAllocation).where(OutboundAllocation.command_ref == command_ref)
     ).all()
+    command = session.scalar(
+        select(OutboundAllocationCommand).where(
+            OutboundAllocationCommand.command_ref == command_ref
+        )
+    )
+    if command is not None:
+        command.allocations = len(allocations)
     record_audit(
         session,
         action="outbound.allocated",
@@ -399,6 +442,7 @@ def _move_reservation_slice(
     identity_id: int,
     to_location_id: int,
     qty: Decimal,
+    group_id: int | None = None,
 ) -> int:
     """Move exactly `qty` of reserved stock between two locations.
 
@@ -408,12 +452,16 @@ def _move_reservation_slice(
     quantity becomes a new row at the destination and the source row shrinks by
     the same amount, so the group total (and therefore `allocated_qty`) is
     unchanged while `reserved` follows the stock exactly.
+
+    `group_id` is **required in practice**: two orders may reserve the same
+    identity at the same location, and moving "whichever allocation comes first"
+    would let order B's pick consume order A's claim (F01).
     """
     if qty <= 0:
         return 0
     moved = 0
     remaining = qty
-    rows = session.scalars(
+    stmt = (
         select(ReservationAllocation)
         .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
         .where(
@@ -423,7 +471,10 @@ def _move_reservation_slice(
         )
         .order_by(ReservationAllocation.id)
         .with_for_update()
-    ).all()
+    )
+    if group_id is not None:
+        stmt = stmt.where(ReservationAllocation.group_id == group_id)
+    rows = session.scalars(stmt).all()
     for alloc in rows:
         if remaining <= 0:
             break
@@ -476,6 +527,11 @@ def _move_reservation_slice(
         moved += take
         remaining -= take
     session.flush()
+    if remaining > 0:
+        raise OutboundError(
+            f"cannot move {qty} of reserved stock from location {from_location_id}: "
+            f"the order's own reservation only covers {qty - remaining}"
+        )
     return moved
 
 
@@ -686,6 +742,9 @@ def post_pick_task(session: Session, task_id: int, *, actor: str = "system") -> 
             identity_id=identity.id,
             to_location_id=staging_id,
             qty=qty,
+            group_id=(
+                allocation.reservation_group_id if allocation is not None else None
+            ),
         )
         if moved_reserved:
             # The claim follows the stock it protects: the picked quantity is
@@ -801,6 +860,7 @@ def create_shipment(
         binding = session.get(StagingBinding, item["binding_id"])
         if binding is None:
             raise ValidationError(f"unknown staging binding {item['binding_id']}")
+        _assert_binding_belongs(session, binding=binding, order=order)
         qty = _dec(item["qty"])
         if qty <= 0:
             raise ValidationError("shipment qty must be positive")
@@ -832,6 +892,39 @@ def create_shipment(
     return shipment
 
 
+def _assert_binding_belongs(
+    session: Session,
+    *,
+    binding: StagingBinding,
+    order: OutboundOrder | None,
+    line: ShipmentLine | None = None,
+) -> None:
+    """A shipment may only consume bindings of its own outbound order (F03).
+
+    The binding → outbound line → order chain, the identity and the warehouse are
+    all checked: a shipment that names another order's staged pallet would
+    otherwise move stock that no document authorises.
+    """
+    if order is None:
+        raise ValidationError("unknown outbound order for this shipment")
+    out_line = session.get(OutboundLine, binding.outbound_line_id)
+    if out_line is None or out_line.order_id != order.id:
+        raise OutboundError(
+            f"staging binding {binding.id} belongs to another outbound order; "
+            "a shipment cannot consume it"
+        )
+    if line is not None and line.identity_id != binding.identity_id:
+        raise OutboundError(
+            f"shipment line {line.line_no} names identity {line.identity_id} but the "
+            f"binding holds {binding.identity_id}"
+        )
+    staging = session.get(Location, binding.staging_location_id)
+    if staging is None or staging.warehouse_id != order.warehouse_id:
+        raise OutboundError(
+            f"binding {binding.id} is staged in another warehouse"
+        )
+
+
 def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[str, Any]:
     """Consume the staged stock. −q at STAGE only, never from a bin.
 
@@ -857,6 +950,10 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
         binding = session.get(StagingBinding, line.binding_id)
         if binding is None:
             raise ValidationError(f"unknown staging binding {line.binding_id}")
+        order_of_shipment = session.get(OutboundOrder, shipment.outbound_order_id)
+        _assert_binding_belongs(
+            session, binding=binding, order=order_of_shipment, line=line
+        )
         qty = _dec(line.qty)
         if qty > binding.remaining:
             raise OutboundError(
@@ -882,9 +979,17 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
             lines=posting,
         )
 
-        # Fulfil the reservation slice that the pick carried to STAGE.
+        # Fulfil only this binding's own reservation (F01): another order may
+        # reserve the same identity at the same staging location, and consuming
+        # "whichever allocation is first" would settle the wrong order's claim.
+        allocation_of_binding = session.get(OutboundAllocation, binding.allocation_id)
+        own_group_id = (
+            allocation_of_binding.reservation_group_id
+            if allocation_of_binding is not None
+            else None
+        )
         remaining = qty
-        for alloc in session.scalars(
+        fulfil_stmt = (
             select(ReservationAllocation)
             .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
             .where(
@@ -894,7 +999,10 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
             )
             .order_by(ReservationAllocation.id)
             .with_for_update()
-        ).all():
+        )
+        if own_group_id is not None:
+            fulfil_stmt = fulfil_stmt.where(ReservationAllocation.group_id == own_group_id)
+        for alloc in session.scalars(fulfil_stmt).all():
             if remaining <= 0:
                 break
             take = min(_dec(alloc.remaining), remaining)
@@ -1050,6 +1158,7 @@ def cancel_outbound_order(
             identity_id=binding.identity_id,
             to_location_id=allocation.location_id,
             qty=qty,
+            group_id=allocation.reservation_group_id,
         )
         if allocation.reservation_group_id is not None:
             group = session.get(ReservationGroup, allocation.reservation_group_id)
