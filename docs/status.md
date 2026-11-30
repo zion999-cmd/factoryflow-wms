@@ -132,7 +132,14 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0005-B AI Copilot 架构与 Capability 准入（本轮）
+## 任务治理：Proposal 归档（本轮）
+
+- 正式编号任务统一流程：**对话下达 → Proposal 归档 → 实施 → Handoff → Push → 独立复审**。
+- 已归档：`docs/proposals/P0005-A.md`（已 REVIEWED/PASS，事后补归档）、
+  `docs/proposals/P0005-B.md`（已交付，补归档）。
+- 归档不改授权范围、不重复设计、不需单独批准。
+
+## P0005-B AI Copilot 架构与 Capability 准入（上轮）
 
 - 新增 `docs/product/ai-capability-eligibility.md`：**45 项契约逐项审计**（脚本从注册表导出）——
   `READ_ONLY_ELIGIBLE/READY` **10**、`PROPOSAL_ONLY/PARTIAL` **21**、`APPROVAL_REQUIRED/NOT_READY` **14**。
