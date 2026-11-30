@@ -52,7 +52,7 @@ from factoryflow.domain.task import (
     WarehouseTask,
 )
 from factoryflow.services import hu_service, masterdata_service
-from factoryflow.services.locks import acquire_write_lock
+from factoryflow.services.locks import acquire_scope_lock, acquire_write_lock
 
 #: Location kinds that can receive putaway stock. Docks/staging are sources, not
 #: destinations, and `in_transit` is a logical bucket, never a physical slot.
@@ -544,7 +544,26 @@ def _validate_placement(
     target: Location,
     qty: Decimal,
 ) -> None:
-    """Pure placement rules, evaluated before any stock moves."""
+    """All placement rules for one line, evaluated before any stock moves."""
+    _validate_location_rules(
+        session, line=line, identity=identity, target=target, qty=qty
+    )
+    _validate_identity_rules(session, line=line, identity=identity, qty=qty)
+
+
+def _validate_location_rules(
+    session: Session,
+    *,
+    line: TaskLine,
+    identity: InventoryIdentity,
+    target: Location,
+    qty: Decimal,
+) -> None:
+    """Rules about the destination itself — independent of which identity arrives.
+
+    `qty` is the **total** that will land there. Posting a pallet with two lots
+    must check capacity against the whole pallet, not against each line in turn.
+    """
     source_warehouse = (
         session.get(HandlingUnit, line.hu_id).warehouse_id
         if line.hu_id is not None
@@ -593,7 +612,16 @@ def _validate_placement(
         raise PlacementError(
             f"location {target.code} belongs to an inactive stack; it is not reachable"
         )
-    # The stock must actually be where the task says it is.
+
+
+def _validate_identity_rules(
+    session: Session,
+    *,
+    line: TaskLine,
+    identity: InventoryIdentity,
+    qty: Decimal,
+) -> None:
+    """Rules about the stock itself: it exists, and it is where we think it is."""
     balance = session.scalar(
         select(StockBalance).where(
             StockBalance.location_id == line.from_location_id,
@@ -607,8 +635,17 @@ def _validate_placement(
         )
     if line.hu_id is not None:
         hu = session.get(HandlingUnit, line.hu_id)
-        if hu.warehouse_id != target.warehouse_id:
-            raise PlacementError("HU and destination are in different warehouses")
+        if hu is None:
+            raise ValidationError(f"unknown handling unit {line.hu_id}")
+        if identity.hu_id != hu.id:
+            raise PlacementError(
+                f"identity {identity.id} is not owned by HU {hu.code}"
+            )
+        if hu.location_id is not None and hu.location_id != line.from_location_id:
+            raise PlacementError(
+                f"HU {hu.code} is at location {hu.location_id}, "
+                f"but the task says it is at {line.from_location_id}"
+            )
 
 
 def _warehouse_of_location(session: Session, location_id: int) -> int | None:
@@ -621,6 +658,120 @@ def _warehouse_of_location(session: Session, location_id: int) -> int | None:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class _HuGroup:
+    """All confirmed task lines that move one handling unit (F01)."""
+
+    hu: HandlingUnit
+    lines: list[TaskLine]
+    from_location_id: int
+    to_location_id: int
+    total_qty: Decimal
+
+
+def _hu_balances(session: Session, hu_id: int) -> list[tuple[StockBalance, InventoryIdentity]]:
+    """Every non-zero balance of every identity belonging to this HU."""
+    rows = session.execute(
+        select(StockBalance, InventoryIdentity)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.hu_id == hu_id, StockBalance.on_hand > 0)
+        .order_by(StockBalance.location_id, StockBalance.identity_id)
+    ).all()
+    return [(balance, identity) for balance, identity in rows]
+
+
+def _plan_hu_moves(
+    session: Session, actionable: list[TaskLine], *, task_no: str
+) -> dict[int, _HuGroup]:
+    """Decide which HUs move as a whole, and refuse half-moves (F01).
+
+    The unit of a whole-HU move is the HU's **complete content**, not one
+    identity's balance. If the task lines of an HU do not cover everything the
+    pallet holds, or disagree about where it goes, the correct answer is "split
+    or repack first" — never a partial move that strands the rest.
+    """
+    buckets: dict[int, list[TaskLine]] = {}
+    for line in actionable:
+        if line.hu_id is None:
+            continue
+        buckets.setdefault(line.hu_id, []).append(line)
+
+    groups: dict[int, _HuGroup] = {}
+    for hu_id, lines in buckets.items():
+        hu = session.get(HandlingUnit, hu_id)
+        if hu is None:  # pragma: no cover - FK guarantees it
+            raise ValidationError(f"unknown handling unit {hu_id}")
+        balances = _hu_balances(session, hu_id)
+        if not balances:
+            raise PlacementError(
+                f"HU {hu.code} has no stock to put away (task {task_no})"
+            )
+        locations = {balance.location_id for balance, _ in balances}
+        if len(locations) > 1:
+            raise PlacementError(
+                f"HU {hu.code} holds stock in {len(locations)} locations "
+                f"({sorted(locations)}); its content must be at one place before putaway"
+            )
+        source = locations.pop()
+
+        destinations = {
+            (line.actual_to_location_id or line.suggested_location_id) for line in lines
+        }
+        if None in destinations:  # pragma: no cover - confirm requires a target
+            raise PlacementError(f"HU {hu.code} has a line without a destination")
+        if len(destinations) > 1:
+            raise PlacementError(
+                f"HU {hu.code} is asked to go to {len(destinations)} different "
+                f"locations {sorted(destinations)}; split or repack the pallet first — "
+                "one pallet has exactly one position"
+            )
+        target = destinations.pop()
+
+        partial_lines = [
+            line for line in lines if _dec(line.confirmed_qty) != _dec(line.qty)
+        ]
+        if partial_lines:
+            raise PlacementError(
+                f"HU {hu.code} line {partial_lines[0].line_no} confirms only "
+                f"{partial_lines[0].confirmed_qty} of {partial_lines[0].qty}; "
+                "a pallet moves whole — split it first"
+            )
+
+        content_total = sum((_dec(balance.on_hand) for balance, _ in balances), Decimal(0))
+        line_total = sum((_dec(line.confirmed_qty) for line in lines), Decimal(0))
+        if line_total != content_total:
+            raise PlacementError(
+                f"HU {hu.code} holds {content_total} across "
+                f"{len(balances)} identity(ies) but the task lines cover {line_total}; "
+                "splitting a pallet is not a putaway — split it first"
+            )
+        groups[hu_id] = _HuGroup(
+            hu=hu,
+            lines=lines,
+            from_location_id=source,
+            to_location_id=target,
+            total_qty=content_total,
+        )
+    return groups
+
+
+def _lock_target_locations(session: Session, location_ids: Iterable[int]) -> None:
+    """Row-lock every destination in a stable order before re-checking rules (F02).
+
+    Capacity and mixing are read-then-decide rules. Two sessions posting into the
+    same empty bin would both read "0 used" and both pass. Holding the location
+    row makes the second one wait, and it then sees the first one's stock and is
+    refused. Ordered by id so two tasks touching the same pair of locations cannot
+    deadlock against each other.
+    """
+    ordered = sorted({int(loc) for loc in location_ids})
+    if not ordered:
+        return
+    session.execute(
+        select(Location.id).where(Location.id.in_(ordered)).order_by(Location.id).with_for_update()
+    )
+
+
 def post_task(
     session: Session, task_id: int, *, actor: str = "system", command_ref: str | None = None
 ) -> dict[str, Any]:
@@ -629,6 +780,15 @@ def post_task(
     Confirmed and posted are separate: this is the only step that writes stock,
     and it refuses to run on an unconfirmed line. Posting is idempotent per line
     through the posting command, so a retry after a crash cannot double-move.
+
+    Two guards live here rather than in the confirmation:
+
+    * **Whole-HU integrity (F01).** A pallet moves with everything on it, to one
+      place. Task lines that cover only part of it, or that disagree about the
+      destination, are refused with "split or repack first".
+    * **Capacity under concurrency (F02).** The warehouse scope lock serialises
+      posting, and each destination row is locked before the capacity/mixing
+      rules are re-evaluated, so two tasks cannot both fit into one free slot.
     """
     task = _task(session, task_id)
     if task.state not in ("confirmed", "in_progress", "created", "assigned"):
@@ -639,92 +799,106 @@ def post_task(
             f"task {task.task_no} has no confirmed line; confirm before posting"
         )
 
-    acquire_write_lock(session, task.warehouse_id)
+    # The exclusive (scope) level is used *instead of* the shared writer lock.
+    # Reason, measured rather than assumed: a whole-HU move delegates to
+    # `hu_service.move`, which takes the same advisory key exclusively. Holding
+    # it shared and then upgrading makes two posting sessions wait for each
+    # other → `DeadlockDetected`. Taking the strong level once avoids the upgrade
+    # entirely and also serialises the capacity decision per warehouse.
+    acquire_scope_lock(session, task.warehouse_id)
+
+    destinations = [
+        (line.actual_to_location_id or line.suggested_location_id) for line in actionable
+    ]
+    _lock_target_locations(session, destinations)
+
+    hu_groups = _plan_hu_moves(session, actionable, task_no=task.task_no)
     posted_lines: list[dict[str, Any]] = []
+    handled: set[int] = set()
+
+    for hu_id, group in hu_groups.items():
+        target = session.get(Location, group.to_location_id)
+        first = group.lines[0]
+        first_identity = session.get(InventoryIdentity, first.identity_id)
+        # Capacity and mixing are properties of the destination, so they are
+        # checked once against the whole pallet — not once per line, which would
+        # let a 2-lot pallet pass a bin that only fits one lot.
+        _validate_location_rules(
+            session,
+            line=first,
+            identity=first_identity,
+            target=target,
+            qty=group.total_qty,
+        )
+        # Every identity the pallet carries must really be there.
+        for line in group.lines:
+            _validate_identity_rules(
+                session,
+                line=line,
+                identity=session.get(InventoryIdentity, line.identity_id),
+                qty=_dec(line.confirmed_qty),
+            )
+        hu_service.move(
+            session,
+            hu=group.hu,
+            to_location_id=group.to_location_id,
+            command_ref=command_ref or f"putaway:{task.task_no}:hu{hu_id}",
+            actor=actor,
+            reason=f"putaway {task.task_no}",
+            movement_type="putaway",
+        )
+        for line in group.lines:
+            posted_lines.append(
+                _mark_line_posted(
+                    session,
+                    line,
+                    qty=_dec(line.confirmed_qty),
+                    to_location_id=group.to_location_id,
+                    actor=actor,
+                )
+            )
+        handled.add(hu_id)
+
     for line in actionable:
+        if line.hu_id is not None:
+            assert line.hu_id in handled
+            continue
         ref = command_ref or f"putaway:{task.task_no}:{line.line_no}"
         target_id = line.actual_to_location_id or line.suggested_location_id
-        if target_id is None:  # pragma: no cover - confirm requires it
-            raise PlacementError(f"line {line.line_no} has no destination")
         target = session.get(Location, target_id)
         identity = session.get(InventoryIdentity, line.identity_id)
         qty = _dec(line.confirmed_qty)
-
-        # Re-validate under the lock: another task may have filled the location
-        # between confirmation and posting.
         _validate_placement(
             session, line=line, identity=identity, target=target, qty=qty
         )
-
-        hu = session.get(HandlingUnit, line.hu_id) if line.hu_id is not None else None
-        whole_hu = (
-            hu is not None
-            and _dec(line.qty) == _dec(line.confirmed_qty)
-            and _hu_content(session, hu.id, identity.id, line.from_location_id) == qty
+        common = dict(
+            product_id=identity.product_id,
+            uom=line.uom,
+            movement_type="putaway",
+            actor=actor,
+            identity_id=identity.id,
+            note=f"putaway {task.task_no}",
         )
-        if whole_hu:
-            # Reuse the mature HU move: it posts conserving per identity, carries
-            # reservations and frozen quantity along, and updates the HU position.
-            hu_service.move(
-                session,
-                hu=hu,
-                to_location_id=target.id,
-                command_ref=ref,
-                actor=actor,
-                reason=f"putaway {task.task_no}",
-                movement_type="putaway",
-            )
-        else:
-            common = dict(
-                product_id=identity.product_id,
-                uom=line.uom,
-                movement_type="putaway",
-                actor=actor,
-                identity_id=identity.id,
-                note=f"putaway {task.task_no}",
-            )
-            lines = [
-                PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),
-                PostingLine(location_id=target.id, qty_change=qty, **common),
-            ]
-            post(
-                session,
-                command_ref=ref,
-                payload_hash=compute_payload_hash(lines),
-                lines=lines,
-                conserving=True,
-            )
-            if hu is not None:
-                remaining = _hu_content(session, hu.id, identity.id, line.from_location_id)
-                if remaining <= 0:
-                    hu.location_id = target.id
-
-        line.posted_qty = qty
-        line.posted_at = _now()
-        line.state = "posted"
-        session.add(
-            TaskExecution(
-                task_line_id=line.id,
-                kind="post",
-                actor=actor,
-                qty=qty,
-                from_location_id=line.from_location_id,
-                to_location_id=target.id,
-            )
+        lines = [
+            PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),
+            PostingLine(location_id=target.id, qty_change=qty, **common),
+        ]
+        post(
+            session,
+            command_ref=ref,
+            payload_hash=compute_payload_hash(lines),
+            lines=lines,
+            conserving=True,
         )
-        if line.putaway_demand_id is not None:
-            demand = session.get(PutawayDemand, line.putaway_demand_id)
-            if demand is not None:
-                demand.state = "done"
         posted_lines.append(
-            {
-                "line_no": line.line_no,
-                "qty": str(qty),
-                "from_location_id": line.from_location_id,
-                "to_location_id": target.id,
-                "hu_id": line.hu_id,
-                "whole_hu": whole_hu,
-            }
+            _mark_line_posted(
+                session,
+                line,
+                qty=qty,
+                to_location_id=target.id,
+                whole_hu=False,
+                actor=actor,
+            )
         )
 
     if all(ln.state == "posted" for ln in task.lines):
@@ -740,6 +914,7 @@ def post_task(
         metadata={
             "task_no": task.task_no,
             "lines": len(posted_lines),
+            "hu_moves": len(hu_groups),
             "state": task.state,
         },
     )
@@ -747,6 +922,43 @@ def post_task(
         "task_id": task.id,
         "task_state": task.state,
         "posted_lines": posted_lines,
+    }
+
+
+def _mark_line_posted(
+    session: Session,
+    line: TaskLine,
+    *,
+    qty: Decimal,
+    to_location_id: int,
+    whole_hu: bool = True,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Record the posting on the line and close its receiving demand."""
+    line.posted_qty = qty
+    line.posted_at = _now()
+    line.state = "posted"
+    session.add(
+        TaskExecution(
+            task_line_id=line.id,
+            kind="post",
+            actor=actor,
+            qty=qty,
+            from_location_id=line.from_location_id,
+            to_location_id=to_location_id,
+        )
+    )
+    if line.putaway_demand_id is not None:
+        demand = session.get(PutawayDemand, line.putaway_demand_id)
+        if demand is not None:
+            demand.state = "done"
+    return {
+        "line_no": line.line_no,
+        "qty": str(qty),
+        "from_location_id": line.from_location_id,
+        "to_location_id": to_location_id,
+        "hu_id": line.hu_id,
+        "whole_hu": whole_hu,
     }
 
 
@@ -1001,6 +1213,23 @@ def task_invariant_violations(session: Session) -> list[dict[str, Any]]:
                         "task_line_id": line.id,
                     }
                 )
+
+    # I-B7: no location exceeds its declared capacity. This is the invariant the
+    # concurrency guard protects; reporting it here means an over-placement from
+    # *any* code path is visible, not just a failed test assertion.
+    for location in session.scalars(
+        select(Location).where(Location.capacity.is_not(None))
+    ).all():
+        occupied = _location_occupancy(session, location.id)
+        if occupied > _dec(location.capacity):
+            problems.append(
+                {
+                    "invariant": "I-B7-capacity-exceeded",
+                    "location_id": location.id,
+                    "occupied": str(occupied),
+                    "capacity": str(location.capacity),
+                }
+            )
 
     # I-B6: HU position agrees with its content's balance location.
     for hu in session.scalars(

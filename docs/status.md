@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-B（上架与任务基础）已实施并自验通过，等待 ChatGPT 差异复审后再进入 C
+- 当前阶段：P0004.2-B 上架正确性定点修复（F01/F02）完成，等待 ChatGPT 差异复审后再决定是否进入 C
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -39,7 +39,7 @@
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
-| P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；389 测试） | 见 `docs/handoffs/P0004.2-B.md` |
+| P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
 | P0004.2-C～F | 库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -113,7 +113,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-B 交付摘要（本轮）
+## P0004.2-B 定点修复（本轮）
+
+- **F01 混装托盘整体搬运**：整 HU 判定改为以 **HU 完整内容**（所有身份余额之和）为准，
+  并要求同一 HU 的全部任务行指向**同一目的地**；不覆盖全量或目的地不一致一律拒绝
+  （提示先拆分/换装）。一次 `hu_service.move` 搬完整托，全部行同步 `posted`、需求同步 `done`。
+  容量按**整托总量**校验（避免"30 装得下 + 20 装得下 ⇒ 50 装得下"）。
+  反例：HU-001 = LOT-A 30 + LOT-B 20 → DOCK 0、BIN 50、两身份正确、HU 在 BIN。
+- **F02 并发容量保护**：过账改为 **仓库 scope 锁（exclusive）→ 按 id 升序的库位行锁 →
+  重新校验容量/混放 → 过账**。实测发现原实现"shared 仓库锁 + `hu_service.move` 内部
+  exclusive"构成 shared→exclusive 升级，**并发下会死锁**，本次一并消除（未改任何 timeout）。
+  反例：两会话同时向容量 100 的空位上架 60 → 恰好一笔成功，库位 60、被拒任务仍 `confirmed`。
+- 新增不变量 **I-B7 capacity-exceeded**（全库扫描，任何路径放超都会被报告）。
+- 测试：backend **395 passed**（+6）、contract 83、capabilities 19、docs-check C1–C23。
+
+## P0004.2-B 交付摘要（上轮）
 
 - **A 包遗留修复**：`receipt_hu_allocation` 唯一键加 `identity_id`（迁移 `0010`），
   同 HU 多批次不再合并；迁移先校验 allocation 与 ledger 一致，不一致即中止。

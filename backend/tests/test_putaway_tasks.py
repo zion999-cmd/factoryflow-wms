@@ -661,3 +661,342 @@ def test_task_invariants_detect_demand_regression(db, dc):
     problems = task_service.task_invariant_violations(db)
     assert any(p["invariant"] == "I-B4-demand-not-done" for p in problems)
     db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# F01 — a mixed pallet moves as one unit
+# ---------------------------------------------------------------------------
+
+
+def _mixed_pallet(db, dc, lots=(("LOT-A", 30), ("LOT-B", 20))):
+    """Receive several lots onto ONE handling unit at the dock."""
+    total = sum(qty for _lot, qty in lots)
+    order = inbound_service.create_inbound_order(
+        db,
+        order_no=uniq("IN"),
+        owner_id=dc.owner.id,
+        warehouse_id=dc.warehouse.id,
+        lines=[InboundLineInput(product_id=dc.product.id, expected_qty=D(total))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db,
+        receipt_no=uniq("RCV"),
+        inbound_order_id=order.id,
+        dock_location_id=dc.dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    hu = hu_service.create_hu(
+        db, code=uniq("HU-001"), owner_id=dc.owner.id, warehouse_id=dc.warehouse.id
+    )
+    db.flush()
+    for lot, qty in lots:
+        inbound_service.confirm_receipt_line(
+            db,
+            receipt_id=receipt.id,
+            line_no=1,
+            qty=D(qty),
+            command_ref=uniq("cmd"),
+            lot_code=lot,
+            hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(qty), lot_code=lot)],
+        )
+    db.commit()
+    return receipt, hu, total
+
+
+def test_f01_mixed_pallet_moves_whole(db, dc):
+    """HU-001 with LOT-A 30 + LOT-B 20 → one move → DOCK 0, BIN 50, both lots."""
+    receipt, hu, _total = _mixed_pallet(db, dc)
+    assert on_hand_at(db, dc.dock.id) == D("50")
+
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    assert len(task.lines) == 2
+    assert {ln.identity_id for ln in task.lines} == {
+        ln.identity_id for ln in task.lines
+    }
+    assert len({ln.identity_id for ln in task.lines}) == 2
+
+    task_service.assign_task(db, task.id, assignee="alice")
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=dc.bin_a.id
+        )
+    db.commit()
+
+    result = task_service.post_task(db, task.id)
+    db.commit()
+
+    # One HU move covering both identities, not two independent line moves.
+    assert len(result["posted_lines"]) == 2
+    assert all(item["whole_hu"] is True for item in result["posted_lines"])
+
+    assert on_hand_at(db, dc.dock.id) == D("0"), "DOCK must be empty"
+    assert on_hand_at(db, dc.bin_a.id) == D("50"), "BIN holds the whole pallet"
+    assert warehouse_total(db, dc) == D("50")
+
+    # Both identities are intact, at the bin, and still on the same HU.
+    balances = db.execute(
+        select(StockBalance, InventoryIdentity)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(StockBalance.location_id == dc.bin_a.id)
+    ).all()
+    assert len(balances) == 2
+    assert sorted(str(b.on_hand) for b, _i in balances) == ["20.0000", "30.0000"]
+    assert {i.hu_id for _b, i in balances} == {hu.id}
+
+    db.refresh(hu)
+    assert hu.location_id == dc.bin_a.id, "HU position is the pallet's real position"
+    assert hu_service.content_total(db, hu) == D("50")
+
+    # Every task line is posted — none left behind.
+    db.expire_all()
+    task = db.get(WarehouseTask, task.id)
+    assert task.state == "posted"
+    assert {ln.state for ln in task.lines} == {"posted"}
+    demands = db.scalars(
+        select(PutawayDemand).where(PutawayDemand.receipt_id == receipt.id)
+    ).all()
+    assert {d.state for d in demands} == {"done"}
+    assert task_service.task_invariant_violations(db) == []
+
+
+def test_f01_two_lines_of_one_hu_must_share_a_destination(db, dc):
+    """A pallet cannot be put in two places; refuse and ask for a split."""
+    _receipt, hu, _total = _mixed_pallet(db, dc)
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+
+    task_service.confirm_task_line(
+        db, task_id=task.id, line_no=1, to_location_id=dc.bin_a.id
+    )
+    task_service.confirm_task_line(
+        db, task_id=task.id, line_no=2, to_location_id=dc.bin_single.id
+    )
+    db.commit()
+
+    with pytest.raises(PlacementError, match="split or repack"):
+        task_service.post_task(db, task.id)
+    db.rollback()
+
+    # Nothing moved and nothing was marked posted.
+    assert on_hand_at(db, dc.dock.id) == D("50")
+    assert on_hand_at(db, dc.bin_a.id) == D("0")
+    db.expire_all()
+    task = db.get(WarehouseTask, task.id)
+    assert {ln.state for ln in task.lines} == {"confirmed"}
+
+
+def test_f01_partial_pallet_coverage_is_refused(db, dc):
+    """A task that only names part of the pallet must not move it."""
+    _receipt, hu, _total = _mixed_pallet(db, dc)
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+
+    # Drop one line, as if the work had been planned for only one lot.
+    dropped = task.lines[-1]
+    task_service.confirm_task_line(
+        db, task_id=task.id, line_no=task.lines[0].line_no, to_location_id=dc.bin_a.id
+    )
+    db.delete(dropped)
+    db.commit()
+
+    with pytest.raises(PlacementError, match="split it first|cover"):
+        task_service.post_task(db, task.id)
+    db.rollback()
+    assert on_hand_at(db, dc.dock.id) == D("50")
+
+
+def test_f01_hu_capacity_uses_the_whole_pallet(db, dc):
+    """A 2-lot pallet must not slip past a bin that fits only one lot."""
+    bin_tight = Location(
+        warehouse_id=dc.warehouse.id,
+        code=f"BIN-TIGHT-{uuid4().hex[:6]}",
+        name="Tight bin",
+        kind="shelf",
+        capacity=D(30),
+        capacity_uom="EA",
+        mixing="mixed",
+    )
+    db.add(bin_tight)
+    db.commit()
+
+    _receipt, hu, _total = _mixed_pallet(db, dc)
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=bin_tight.id
+        )
+    db.commit()
+
+    # 30 fits, 20 fits, 50 does not — the pallet is checked as a whole.
+    with pytest.raises(PlacementError, match="does not fit"):
+        task_service.post_task(db, task.id)
+    db.rollback()
+    assert on_hand_at(db, dc.dock.id) == D("50")
+
+
+# ---------------------------------------------------------------------------
+# F02 — capacity under two real sessions
+# ---------------------------------------------------------------------------
+
+
+def _single_hu_task(db, dc, qty: int) -> int:
+    """Receive `qty` on one HU at the dock and return the confirmed task id."""
+    order = inbound_service.create_inbound_order(
+        db,
+        order_no=uniq("IN"),
+        owner_id=dc.owner.id,
+        warehouse_id=dc.warehouse.id,
+        lines=[InboundLineInput(product_id=dc.product.id, expected_qty=D(qty))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=uniq("RCV"), inbound_order_id=order.id,
+        dock_location_id=dc.dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    hu = hu_service.create_hu(
+        db, code=uniq("HU"), owner_id=dc.owner.id, warehouse_id=dc.warehouse.id
+    )
+    db.flush()
+    inbound_service.confirm_receipt_line(
+        db,
+        receipt_id=receipt.id,
+        line_no=1,
+        qty=D(qty),
+        command_ref=uniq("cmd"),
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(qty))],
+    )
+    db.commit()
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+    task_service.confirm_task_line(
+        db, task_id=task.id, line_no=1, to_location_id=dc.bin_a.id
+    )
+    db.commit()
+    return task.id
+
+
+def test_f02_concurrent_posting_cannot_exceed_capacity(engine, dc):
+    """Two sessions posting 60 into a 100-capacity bin: at most one may win."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    setup = OrmSession(engine)
+    warehouse_id = dc.warehouse.id
+    dock_id = dc.dock.id
+    product_id = dc.product.id
+    owner_id = dc.owner.id
+    # A dedicated 100-capacity bin, empty, so the race is unambiguous.
+    tight = Location(
+        warehouse_id=warehouse_id,
+        code=f"RACE-{uuid4().hex[:6]}",
+        name="Race bin",
+        kind="bulk",
+        capacity=D(100),
+        capacity_uom="EA",
+        mixing="mixed",
+    )
+    setup.add(tight)
+    setup.flush()
+    tight_id = tight.id
+    setup.commit()
+    scene = SimpleNamespace(
+        warehouse=setup.get(Warehouse, warehouse_id),
+        owner=setup.get(Owner, owner_id),
+        dock=setup.get(Location, dock_id),
+        product=setup.get(Product, product_id),
+        bin_a=setup.get(Location, tight_id),
+    )
+    task_a = _single_hu_task(setup, scene, 60)
+    task_b = _single_hu_task(setup, scene, 60)
+    # Repoint both confirmations at the shared 100-capacity bin.
+    from factoryflow.domain.task import TaskLine as _TL
+
+    for task_id in (task_a, task_b):
+        line = setup.scalar(select(_TL).where(_TL.task_id == task_id))
+        line.actual_to_location_id = tight_id
+    setup.commit()
+    setup.close()
+
+    barrier = threading.Barrier(2)
+    outcomes: dict[int, str] = {}
+    errors: list[str] = []
+
+    def worker(task_id: int) -> None:
+        session = OrmSession(engine)
+        try:
+            barrier.wait(timeout=10)
+            task_service.post_task(session, task_id)
+            session.commit()
+            outcomes[task_id] = "posted"
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            outcomes[task_id] = "refused"
+            if "does not fit" not in str(exc):
+                errors.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=worker, args=(tid,)) for tid in (task_a, task_b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not errors, errors
+    assert sorted(outcomes.values()) == ["posted", "refused"], outcomes
+
+    check = OrmSession(engine)
+    # Exactly one 60 landed; capacity was never exceeded.
+    in_bin = check.scalar(
+        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+            StockBalance.location_id == tight_id
+        )
+    )
+    assert D(in_bin) == D("60"), f"capacity 100 exceeded: {in_bin}"
+    dock = check.scalar(
+        select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+            StockBalance.location_id == dock_id
+        )
+    )
+    assert D(dock) == D("60"), "the refused session must leave its stock on the dock"
+
+    # The refused task did not drift: still confirmed, nothing posted.
+    refused_id = next(t for t, o in outcomes.items() if o == "refused")
+    refused = check.get(WarehouseTask, refused_id)
+    check.refresh(refused)
+    assert refused.state == "confirmed"
+    assert all(ln.state == "confirmed" for ln in refused.lines)
+    assert all(ln.posted_qty == 0 for ln in refused.lines)
+    demands = check.scalars(
+        select(PutawayDemand).where(
+            PutawayDemand.id.in_([ln.putaway_demand_id for ln in refused.lines])
+        )
+    ).all()
+    assert {d.state for d in demands} == {"claimed"}
+    assert task_service.task_invariant_violations(check) == []
+    check.close()
+
+
+def test_f02_capacity_invariant_detects_an_overflow(db, dc):
+    """I-B7 reports an over-placed location even if it happened outside a task."""
+    task = _task_for(db, dc, 200)
+    task_service.confirm_task_line(
+        db, task_id=task.id, line_no=1, to_location_id=dc.bin_a.id
+    )
+    task_service.post_task(db, task.id)
+    db.commit()
+    assert task_service.task_invariant_violations(db) == []
+
+    bin_a = db.get(Location, dc.bin_a.id)
+    bin_a.capacity = D(50)  # someone shrinks the bin below what it holds
+    db.flush()
+    problems = task_service.task_invariant_violations(db)
+    assert any(
+        p["invariant"] == "I-B7-capacity-exceeded" and p["location_id"] == dc.bin_a.id
+        for p in problems
+    )
+    db.rollback()
