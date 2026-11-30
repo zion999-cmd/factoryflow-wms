@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.1.1-R01.2 审核补丁完成（F01 回填改为校验后中止、F02 release_hold 锁顺序），等待差异复审
+- 当前阶段：P0004.2 已入库并完成设计核对（未编写 A–F 业务代码），等待确认 D-1～D-5 差异规则后授权 P0004.2-A
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -37,7 +37,9 @@
 | P0004.1.1-R01.1 | 最终一致性修正（第二轮复审） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.1.md` |
 | P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md` |
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
-| P0004.2 | 标准仓储业务实施 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
+| P0004.2-A | 收货与入库（CAP-IN-001～004） | TODO | NOT_TESTED | 未授权；开工前待办 A-0 见 intake 文档 §四 |
+| P0004.2-B～F | 上架/任务、库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权，按包逐次审核推进 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -109,6 +111,14 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - AI-Ready 契约：6 项能力契约 + 校验器 + 确定性客户端 + 帮助文档 + manifest
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
+
+## P0004.2 入库核对结论（本轮）
+
+- Proposal 对基线（§2.1 复用能力、§2.3 遗留边界）的描述**与代码事实一致**（逐项实测）。
+- A–F 需要的 24 个业务对象**均不存在**；被引用的 **39 个能力 ID 全部在矩阵内**（0 悬空）。
+- 发现 5 项需在工作包内先修正的差异（D-1～D-5）与 3 项口径确认（D-6～D-8），
+  已给出拟采用规则与归属，详见 `docs/research/p0004.2-intake-design-fit.md`。
+- S-02 收货真值已核对一致，**A 包直接复用，不重新发明**。
 
 ## 待决策事项
 
