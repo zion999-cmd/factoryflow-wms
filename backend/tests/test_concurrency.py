@@ -234,10 +234,17 @@ def _engine(engine):
 
 
 def assert_overlap(result: dict) -> None:
-    """Both sessions were alive at the same time — not run one after another."""
-    assert len(result["pids"]) == 2, result
-    assert set(result["pids"]) <= result["observed_pids"] or len(result["observed_pids"]) >= 2, (
-        "both backends must be observable simultaneously"
+    """Both worker backends were alive at the same time — not run one after another.
+
+    The assertion is on the **workers' own PIDs**: observing two unrelated
+    connections would prove nothing about this test's transactions.
+    """
+    worker_pids = set(result["pids"])
+    assert len(worker_pids) == 2, f"two distinct worker backends: {result}"
+    missing = worker_pids - set(result["observed_pids"])
+    assert not missing, (
+        "both worker PIDs must be sampled from pg_stat_activity while running; "
+        f"missing={sorted(missing)} observed={sorted(result['observed_pids'])}"
     )
 
 

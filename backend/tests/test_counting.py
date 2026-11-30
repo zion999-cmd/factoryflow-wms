@@ -567,3 +567,188 @@ def test_e3_invariant_scopes_to_the_adjustments_own_posting(db, wh):
     assert count_service.count_invariant_violations(db) == [], (
         "each adjustment is matched against its own posting command"
     )
+
+
+# ---------------------------------------------------------------------------
+# C-F1 — the location scope outlives a single identity's adjustment
+# ---------------------------------------------------------------------------
+
+
+def _two_lot_scope(db, wh, first: int = 50, second: int = 30):
+    """One count scope covering two identities at one location."""
+    from factoryflow.services.inbound_service import HuAllocationInput  # noqa: F401
+
+    order = inbound_service.create_inbound_order(
+        db, order_no=uniq("IN"), owner_id=wh.owner.id,
+        warehouse_id=wh.warehouse.id,
+        lines=[
+            InboundLineInput(product_id=wh.product.id, expected_qty=D(first), lot_code="LOT-A"),
+            InboundLineInput(product_id=wh.product.id, expected_qty=D(second), lot_code="LOT-B"),
+        ],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=uniq("RCV"), inbound_order_id=order.id,
+        dock_location_id=wh.dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    for line_no, (lot, qty) in enumerate(
+        (("LOT-A", first), ("LOT-B", second)), start=1
+    ):
+        inbound_service.confirm_receipt_line(
+            db, receipt_id=receipt.id, line_no=line_no, qty=D(qty),
+            command_ref=uniq("c"), lot_code=lot,
+        )
+    db.commit()
+    task = task_service.create_putaway_tasks(db, warehouse_id=wh.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="clerk")
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=wh.bin_a.id
+        )
+    task_service.post_task(db, task.id)
+    db.commit()
+    identities = db.scalars(
+        select(InventoryIdentity).where(
+            InventoryIdentity.product_id == wh.product.id,
+            InventoryIdentity.owner_id == wh.owner.id,
+        ).order_by(InventoryIdentity.id)
+    ).all()
+    assert len(identities) == 2
+    plan = count_service.create_count_plan(
+        db, plan_no=uniq("CNT"), warehouse_id=wh.warehouse.id,
+        locations=[wh.bin_a.id],
+    )
+    db.commit()
+    return plan, identities
+
+
+def _count_and_approve(db, plan, identity, counted, *, location_id: int) -> int:
+    """Record, review and approve one identity's difference; returns the adjustment id."""
+    result = count_service.record_count(
+        db, plan_id=plan.id, location_id=location_id,
+        identity_id=identity.id, counted_qty=D(counted), command_ref=uniq("c"),
+    )
+    db.commit()
+    variance = db.scalar(
+        select(CountVariance).where(CountVariance.count_result_id == result.id)
+    )
+    count_service.review_variance(db, variance.id, reviewed_by="sup")
+    db.commit()
+    db.refresh(variance)
+    adjustment = count_service.approve_adjustment(
+        db, variance.id, grant=grant_for(variance), command_ref=uniq("adj")
+    )
+    db.commit()
+    return adjustment.id
+
+
+def wh_location(db, identity) -> int:
+    balance = db.scalar(
+        select(StockBalance).where(StockBalance.identity_id == identity.id)
+    )
+    return balance.location_id
+
+
+def test_cf1_scope_stays_active_until_the_plan_closes(db, wh):
+    """LOT-A −5 posted: LOT-B keeps its freeze and the scope stays occupied."""
+    plan, identities = _two_lot_scope(db, wh, 50, 30)
+    lot_a, lot_b = identities
+    location_id = wh.bin_a.id
+
+    def held_for(identity) -> Decimal:
+        balance = db.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity.id,
+            )
+        )
+        return D(balance.held) if balance else D(0)
+
+    assert (held_for(lot_a), held_for(lot_b)) == (D("50"), D("30"))
+
+    # First identity: approved and posted (−5).
+    adjustment_a = _count_and_approve(db, plan, lot_a, 45, location_id=location_id)
+    count_service.post_adjustment(db, adjustment_a)
+    db.commit()
+
+    db.expire_all()
+    scope = db.scalar(select(CountScope).where(CountScope.plan_id == plan.id))
+    assert scope.state == "active", "one identity's adjustment must not free the location"
+    assert on_hand(db, location_id, lot_a.id) == D("45")
+    assert on_hand(db, location_id, lot_b.id) == D("30")
+    assert held_for(lot_a) == D("0"), "this identity's freeze is settled"
+    assert held_for(lot_b) == D("30"), "the other identity keeps its freeze"
+
+    # Another plan cannot take the location while the scope is active.
+    with pytest.raises(Exception, match="active count plan"):
+        count_service.create_count_plan(
+            db, plan_no=uniq("CNT2"), warehouse_id=wh.warehouse.id,
+            locations=[location_id],
+        )
+    db.rollback()
+
+    # Second identity: approved and posted (−2).
+    adjustment_b = _count_and_approve(db, plan, lot_b, 28, location_id=location_id)
+    count_service.post_adjustment(db, adjustment_b)
+    db.commit()
+    db.expire_all()
+    assert on_hand(db, location_id, lot_a.id) == D("45")
+    assert on_hand(db, location_id, lot_b.id) == D("28")
+    assert held_for(lot_b) == D("0")
+
+    # Closing the plan releases whatever is left and frees the location.
+    closed = count_service.close_plan(db, plan.id)
+    db.commit()
+    assert closed["state"] == "closed"
+    db.expire_all()
+    scope = db.scalar(select(CountScope).where(CountScope.plan_id == plan.id))
+    assert scope.state == "released"
+    open_holds = db.scalar(
+        select(func.count()).select_from(StockHold).where(
+            StockHold.location_id == location_id, StockHold.state == "open"
+        )
+    )
+    assert open_holds == 0, "no orphan freeze after closing"
+    assert count_service.count_invariant_violations(db) == []
+    assert inbound_service.inbound_invariant_violations(db) == []
+
+
+def test_cf1_failed_posting_restores_the_freeze(db, wh):
+    """The release and the posting share one transaction (C-F1 §5)."""
+    plan, identities = _two_lot_scope(db, wh, 50, 30)
+    lot_a, lot_b = identities
+    location_id = wh.bin_a.id
+    adjustment_id = _count_and_approve(db, plan, lot_a, 45, location_id=location_id)
+
+    # Fail after the release, inside the same transaction: an invalid posting row.
+    with pytest.raises(Exception):
+        count_service.post_adjustment(db, adjustment_id)
+        # A duplicate balance key violates uq_stock_balance_identity — a genuine
+        # database-level failure after the freeze was released.
+        db.execute(
+            text(
+                "INSERT INTO stock_balance (warehouse_id, location_id, identity_id,"
+                " product_id, on_hand, reserved, held, uom, updated_at)"
+                " VALUES (:w, :l, :i, :p, 0, 0, 0, 'EA', now())"
+            ),
+            {"w": wh.warehouse.id, "l": location_id, "i": lot_a.id,
+             "p": wh.product.id},
+        )
+        db.flush()
+    db.rollback()
+
+    db.expire_all()
+    balance_a = db.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == lot_a.id,
+        )
+    )
+    assert D(balance_a.on_hand) == D("50"), "the adjustment rolled back"
+    assert D(balance_a.held) == D("50"), "and so did the freeze release"
+    scope = db.scalar(select(CountScope).where(CountScope.plan_id == plan.id))
+    assert scope.state == "active"
+    adjustment = db.get(CountAdjustment, adjustment_id)
+    assert adjustment.state == "approved", "still waiting to be posted"
+    assert count_service.count_invariant_violations(db) == []

@@ -439,11 +439,19 @@ def post_adjustment(
     plan = session.get(CountPlan, adjustment.plan_id)
     acquire_scope_lock(session, plan.warehouse_id)
 
-    # The freeze exists to stop movement *while counting*. Once the difference is
-    # approved and about to be booked, keeping a freeze sized for the old quantity
-    # makes the books self-contradictory (held > on_hand after a negative
-    # adjustment). Release this plan's own freezes on the scope first — by
-    # ownership, not by location+reason, so other plans/holds are untouched.
+    # The freeze exists to stop movement while the area is being counted. Once
+    # *this identity's* difference is approved and about to be booked, its own
+    # freeze no longer has a purpose — keeping it would leave `held > on_hand`
+    # after a negative adjustment.
+    #
+    # Two different things must not be confused here (P0004.3-C C-F1):
+    #   * `CountScope` is the *location-level* occupancy claim — it stays active
+    #     until the plan closes or is cancelled, so no second plan can take the
+    #     location while other identities are still being counted;
+    #   * `StockHold` is the *identity-level* freeze — only the hold belonging to
+    #     the identity of this adjustment is released.
+    # Releasing the hold and posting happen in the caller's transaction, so a
+    # posting failure restores the freeze as well.
     for scope in session.scalars(
         select(CountScope).where(
             CountScope.plan_id == plan.id,
@@ -453,12 +461,12 @@ def post_adjustment(
     ).all():
         for hold in session.scalars(
             select(StockHold).where(
-                StockHold.count_scope_id == scope.id, StockHold.state == "open"
+                StockHold.count_scope_id == scope.id,
+                StockHold.identity_id == adjustment.identity_id,
+                StockHold.state == "open",
             )
         ).all():
             reservation_service.release_hold(session, hold_id=hold.id)
-        scope.state = "released"
-        scope.released_at = _now()
     session.flush()
 
     identity = session.get(InventoryIdentity, adjustment.identity_id)

@@ -47,7 +47,7 @@
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | DOING | NOT_APPLICABLE | 见 `docs/proposals/P0004.3.md`；按 A→B→C→D 逐包推进 |
 | P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 10 测试） | `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
 | P0004.3-B | 异常恢复与补偿验收 | **DONE（待复审）** | PASSED（16 项；502 测试） | 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
-| P0004.3-C | 并发 / 一致性 / 多维对账 | **DONE（待复审）** | PASSED（21 项；523 测试） | 见 `docs/handoffs/P0004.3-C.md`；修 1 处 P1（盘点调整与冻结顺序） |
+| P0004.3-C | 并发 / 一致性 / 多维对账 | **DONE（待复审）** | PASSED（23 项；525 测试） | 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
 | P0004.3-D | 总体验收与能力缺口复核 | TODO | NOT_TESTED | 需授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -141,7 +141,9 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - **C2** 10 项跨业务一致性校验，每项均先证明干净数据为空、再注入故障证明能报出（逐键，不用总量替代）。
 - **C3** `rebuild_balances` / `rebuild_reserved` 的 dry-run、幂等、授权 apply、漂移修复、流水不被改写。
 - **修复 1 处 P1**：盘点负向调整过账前按归属释放本计划冻结，消除 `held > on_hand` 的合法序列矛盾。
-- 测试：backend **523 passed**（+21）、contract 83、capabilities 45、docs-check C1–C23；
+- **C-F1 定点整改（P1）**：`post_adjustment` 不再释放整个 CountScope，只按身份释放本次调整对应的
+  `StockHold`；scope 保持 active 直到计划关闭/取消；释放与过账同事务。并发重叠断言收紧为本测试 PID。
+- 测试：backend **525 passed**（+23）、contract 83、capabilities 45、docs-check C1–C23；
   `make acceptance` exit 0。能力矩阵口径未变（`STANDARD` 50/75、契约 45、场景 14/19）。
 
 ## P0004.3-B 交付摘要（上轮）
