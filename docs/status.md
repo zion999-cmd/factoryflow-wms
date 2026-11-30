@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：**P0004.3-A（跨业务生命周期验收）已完成，待审查**；下一步 B 包需单独授权。P0004.2 已于 `d7e21f3` 技术结案
+- 当前阶段：**P0004.3-D 整体技术验收完成，待独立复审**（技术验收建议 PASS；Core 49/75；**不具备正式发行条件**）
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -48,7 +48,7 @@
 | P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **DONE（待复审）** | PASSED（3 场景 + 10 测试） | `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
 | P0004.3-B | 异常恢复与补偿验收 | **DONE（待复审）** | PASSED（16 项；502 测试） | 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
 | P0004.3-C | 并发 / 一致性 / 多维对账 | **DONE（待复审）** | PASSED（23 项；525 测试） | 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
-| P0004.3-D | 总体验收与能力缺口复核 | TODO | NOT_TESTED | 需授权 |
+| P0004.3-D | 整体技术验收与能力缺口复核 | **DONE（待复审）** | PASSED（527 测试；15/19 场景） | 见 `docs/handoffs/P0004.3-D.md`；`CAP-HU-002` 下调为 PARTIAL |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
 
@@ -132,7 +132,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.3-C 交付摘要（本轮）
+## P0004.3-D 整体技术验收（本轮）
+
+- **D1 复核下调 1 项**：`CAP-HU-002`（混装策略）IMPLEMENTED → **PARTIAL** —— 代码中不存在
+  `HUType` 实体与 `mixing_policy` 校验，原 PASS 属过度声明。分母仍 75。
+  调整后 `STANDARD` **49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED（65.3%）**。
+- **D2 场景**：S-07 以真值验证转正（冻结 30 → 可用 70 → 分配仅得 70 → 解冻后 100）；
+  S-03/S-14 记为 PARTIAL（记账已通过，混装拒绝 / 装箱流程未实现）；S-13 明确为**工程基线**、
+  不计入业务场景。业务场景 **15/19**。
+- **D3 风险登记 13 项**并按 CORE-CORRECTNESS / CORE-FUNCTIONAL-GAP / PLUGIN / ADAPTER /
+  PRODUCTION-READINESS 分类；**无未修复 P0**。
+- **D5 执行**：`make ci` 527 passed / contract 83 / capabilities 45 / docs-check C1–C23；
+  `make acceptance` exit 0（逐键一致、六族不变量为空）；迁移 `0017 (head)`，未执行 M5。
+- 三个判断分离：技术验收（满足）、Core 完整度（49/75）、部署就绪（**不具备**）。
+
+## P0004.3-C 交付摘要（上轮）
 
 - **C0** 两处测试证据加固（差异键用 `(location, identity)`；回滚断言改按唯一单号核验，删除无效 `>=0`）。
 - **C1** 8 个真实多会话并发场景：同步屏障 + `pg_stat_activity` 采样证明事务重叠，
