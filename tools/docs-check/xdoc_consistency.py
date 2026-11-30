@@ -41,6 +41,8 @@ Checks beyond CAP-ID existence:
       ledger only; materialised view may be a cache)
   C23 executable contract count (§0.5) matches the registry, and contracts are
       never counted as business capabilities
+  C24 P0005 product docs: CAP ids resolve, audit status matches the matrix,
+      primary domain in F01-F20, related domains exclude/duplicate the primary
 """
 import pathlib, re, sys, collections
 
@@ -412,7 +414,64 @@ if registered:
         )
 
 
-print("=== C1..C23 结果 ===")
+
+# C24: the P0005 product documents must stay resolvable against the matrix.
+# Scoped to those two files on purpose: historical notes and candidate ids are
+# allowed elsewhere, and contracts (e.g. CAP-INV-016) are contracts, not ability rows.
+product_gap = ROOT / "product" / "standard-wms-capability-gap.md"
+product_cat = ROOT / "product" / "standard-wms-feature-catalog.md"
+if product_gap.exists():
+    text_gap = product_gap.read_text()
+    contract_ids = {"CAP-INV-015", "CAP-INV-016"}  # executable contracts, not ability rows
+    refs = set(re.findall(r"CAP-[A-Z]+-[0-9]{3}", text_gap))
+    dangling = refs - defined - contract_ids
+    if dangling:
+        fails.append(f"C24 gap doc references unregistered CAP ids: {sorted(dangling)}")
+
+    matrix_status = {}
+    for line in files["cov"].splitlines():
+        if not line.startswith("| CAP-"):
+            continue
+        cells = [c.strip().replace("*", "") for c in line.strip().strip("|").split("|")]
+        if cells[1] != "STANDARD":
+            continue
+        for cell in reversed(cells):
+            m = re.match(r"^(IMPLEMENTED|PARTIAL|DESIGNED|NOT_IMPLEMENTED)\b", cell)
+            if m:
+                matrix_status[cells[0]] = m.group(1)
+                break
+
+    seen = {}
+    for line in text_gap.splitlines():
+        if not re.match(r"^\| CAP-", line):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 10:
+            fails.append(f"C24 malformed audit row for {cells[0]}: {len(cells)} cells")
+            continue
+        cap_id, status, primary, related = cells[0], cells[1], cells[6], cells[7]
+        seen[cap_id] = status
+        if matrix_status.get(cap_id) != status:
+            fails.append(
+                f"C24 {cap_id}: audit status {status!r} != matrix {matrix_status.get(cap_id)!r}"
+            )
+        if not re.fullmatch(r"F(0[1-9]|1[0-9]|20)", primary):
+            fails.append(f"C24 {cap_id}: primary domain {primary!r} is not F01-F20")
+        rel = [x.strip() for x in related.split(",") if x.strip() and x.strip() != "—"]
+        if primary in rel:
+            fails.append(f"C24 {cap_id}: related domains must not repeat the primary {primary}")
+        if len(rel) != len(set(rel)):
+            fails.append(f"C24 {cap_id}: duplicate related domains {rel}")
+    if len(seen) != 75:
+        fails.append(f"C24 audit table has {len(seen)} rows, expected 75 STANDARD capabilities")
+
+if product_cat.exists():
+    cat_refs = set(re.findall(r"CAP-[A-Z]+-[0-9]{3}", product_cat.read_text()))
+    dangling = cat_refs - defined - {"CAP-INV-015", "CAP-INV-016"}
+    if dangling:
+        fails.append(f"C24 feature catalogue references unregistered CAP ids: {sorted(dangling)}")
+
+print("=== C1..C24 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))
