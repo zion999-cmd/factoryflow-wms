@@ -622,3 +622,110 @@ def test_f04_reverse_document_location_must_be_in_its_warehouse(db, wh):
             db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=wh.warehouse.id,
             lines=[{"identity_id": identity.id, "location_id": foreign.id, "qty": D(5)}])
     db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# F02 final — effective lot in the digest, and one-shot iterators
+# ---------------------------------------------------------------------------
+
+
+def test_f02_final_changed_effective_lot_conflicts(db, wh):
+    """Lot-A then Lot-B under one receipt number: refused, nothing moves."""
+    shipment, _ = ship_out(db, wh, 40)
+    order = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(20),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+    receipt_no = uniq("RR")
+    return_service.receive_return(
+        db, return_order_id=order.id, receipt_no=receipt_no,
+        location_id=wh.quarantine.id,
+        lines=[{"line_no": 1, "qty": D(10), "lot_code": "LOT-A"}],
+        command_ref=uniq("c"))
+    db.commit()
+
+    identity_a = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == wh.product.id,
+        InventoryIdentity.quality_status == "QUARANTINE",
+    ))
+    before_balance = on_hand(db, wh.quarantine.id, identity_a.id)
+    rows_before = db.scalars(select(StockLedger).where(
+        StockLedger.movement_type == "return_receipt")).all()
+
+    with pytest.raises(ReturnError, match="different request"):
+        return_service.receive_return(
+            db, return_order_id=order.id, receipt_no=receipt_no,
+            location_id=wh.quarantine.id,
+            lines=[{"line_no": 1, "qty": D(10), "lot_code": "LOT-B"}],
+            command_ref=uniq("c2"))
+    db.rollback()
+
+    assert on_hand(db, wh.quarantine.id, identity_a.id) == before_balance
+    assert len(db.scalars(select(StockLedger).where(
+        StockLedger.movement_type == "return_receipt")).all()) == len(rows_before)
+
+
+def test_f02_final_request_level_lot_is_the_effective_lot(db, wh):
+    """A request-level lot and a per-line lot describe the same request."""
+    shipment, _ = ship_out(db, wh, 40)
+    order = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(20),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+    receipt_no = uniq("RR")
+    return_service.receive_return(
+        db, return_order_id=order.id, receipt_no=receipt_no,
+        location_id=wh.quarantine.id, lot_code="LOT-A",
+        lines=[{"line_no": 1, "qty": D(5)}], command_ref=uniq("c"))
+    db.commit()
+
+    # Identical effective request (line inherits the request lot) replays.
+    replay = return_service.receive_return(
+        db, return_order_id=order.id, receipt_no=receipt_no,
+        location_id=wh.quarantine.id, lot_code="LOT-A",
+        lines=[{"line_no": 1, "qty": D(5)}], command_ref=uniq("c2"))
+    db.commit()
+    assert replay["replayed"] is True
+
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == wh.product.id,
+        InventoryIdentity.quality_status == "QUARANTINE",
+    ))
+    assert on_hand(db, wh.quarantine.id, identity.id) == D("5")
+
+
+def test_f02_final_one_shot_iterator_is_consumed_once(db, wh):
+    """A generator must produce exactly one receipt, not an empty one."""
+    shipment, _ = ship_out(db, wh, 40)
+    order = return_service.create_return_order(
+        db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+        shipment_id=shipment.id,
+        lines=[{"product_id": wh.product.id, "qty": D(20),
+                "shipment_line_id": shipment.lines[0].id}])
+    db.commit()
+
+    def once():
+        yield {"line_no": 1, "qty": D(8), "lot_code": "LOT-G"}
+
+    result = return_service.receive_return(
+        db, return_order_id=order.id, receipt_no=uniq("RR"),
+        location_id=wh.quarantine.id, lines=once(), command_ref=uniq("c"))
+    db.commit()
+    assert len(result["lines"]) == 1
+
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == wh.product.id,
+        InventoryIdentity.quality_status == "QUARANTINE",
+        InventoryIdentity.lot_id.is_not(None),
+    ))
+    assert identity is not None
+    assert on_hand(db, wh.quarantine.id, identity.id) == D("8")
+    rows = db.scalars(select(StockLedger).where(
+        StockLedger.movement_type == "return_receipt",
+        StockLedger.identity_id == identity.id)).all()
+    assert len(rows) == 1 and rows[0].qty_change == D("8")
+    assert return_service.reverse_invariant_violations(db) == []

@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-F 最终技术收口整改（F01–F04）完成，**P0004.2 全部六个工作包交付完毕**，等待最终技术复审
+- 当前阶段：P0004.2-F F02 最终幂等补充完成，**P0004.2 全部六个工作包收口**，等待最终技术复审
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -43,7 +43,7 @@
 | P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
 | P0004.2-D | 出库：分配/预占/拣货/暂存/发运（CAP-OUT-001~011） | **DONE（待复审）** | PASSED（S-05/06/18；440 测试） | `docs/handoffs/P0004.2-D.md` + `P0004.2-D-fix.md` |
 | P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **DONE（待复审）** | PASSED（S-08/S-19；451 测试） | 见 `docs/handoffs/P0004.2-E.md` |
-| P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **DONE（待复审）** | PASSED（S-09/12/17；473 测试） | `docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
+| P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **DONE（待复审）** | PASSED（S-09/12/17；476 测试） | `docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -116,7 +116,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-F 最终收口整改（本轮）
+## P0004.2-F F02 最终幂等补充（本轮）
+
+- `receive_return()` 在入口**物化一次** `lines`，摘要与过账共用同一规范化输入
+  （修复 generator 被消费两次的问题）。
+- 摘要使用**有效批次**（逐行批次优先，否则请求级 `lot_code`），与实际 Posting 一致。
+- 反例：`LOT-A` → `LOT-B` 同 `receipt_no` 被拒（余额/流水不变）；
+  generator 输入正常产生 1 条收货事实与 1 条流水；请求级批次重放保持幂等。
+- 测试：backend **476 passed**（+3）、contract 83、capabilities 45、docs-check C1–C23；
+  五族不变量为空、`reconcile --check all` exit 0。
+
+## P0004.2-F 最终收口整改（上轮）
 
 - **F01 退货并发上限**：仓库锁 + `ShipmentLine` 行锁内重算有效退货需求；取消的退货单明确释放额度。
   反例：发运 40、两会话各退 30 → 仅一个成功，无孤立单据。

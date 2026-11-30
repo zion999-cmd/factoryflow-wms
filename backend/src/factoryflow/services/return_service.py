@@ -253,7 +253,21 @@ def receive_return(
     lot_code: str | None = None,
     evidence_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Receive returned goods **into quarantine** — never straight to AVAILABLE."""
+    """Receive returned goods **into quarantine** — never straight to AVAILABLE.
+
+    `lines` is materialised exactly once: the same normalised list feeds the
+    idempotency digest and the posting loop. A one-shot iterator must behave
+    identically to a list, and the digest must describe what will actually be
+    posted — including the *effective* lot of each line (P0004.2-F F02 final).
+    """
+    items = [
+        {
+            "line_no": item["line_no"],
+            "qty": _dec(item["qty"]),
+            "lot_code": item.get("lot_code") or lot_code,
+        }
+        for item in lines
+    ]
     order = session.get(ReturnOrder, return_order_id)
     if order is None:
         raise ValidationError(f"unknown return order {return_order_id}")
@@ -268,7 +282,7 @@ def receive_return(
     digest = _request_digest(
         return_order_id=return_order_id,
         location_id=location_id,
-        lines=[(item["line_no"], _dec(item["qty"]), item.get("lot_code")) for item in lines],
+        lines=[(item["line_no"], item["qty"], item["lot_code"]) for item in items],
     )
     existing = session.scalar(
         select(ReturnReceipt).where(ReturnReceipt.receipt_no == receipt_no)
@@ -301,7 +315,7 @@ def receive_return(
     session.flush()
 
     posted: list[dict[str, Any]] = []
-    for item in lines:
+    for item in items:
         line = session.scalar(
             select(ReturnLine).where(
                 ReturnLine.order_id == order.id, ReturnLine.line_no == item["line_no"]
@@ -309,7 +323,7 @@ def receive_return(
         )
         if line is None:
             raise ValidationError(f"return order has no line {item['line_no']}")
-        qty = _dec(item["qty"])
+        qty = item["qty"]
         if qty <= 0:
             raise ValidationError("received quantity must be positive")
         remaining = _dec(line.expected_qty) - _dec(line.received_qty)
@@ -326,7 +340,7 @@ def receive_return(
                 uom=line.uom,
                 movement_type="return_receipt",
                 actor=actor,
-                batch=item.get("lot_code") or lot_code,
+                batch=item["lot_code"],
                 owner_id=order.owner_id,
                 # Returned goods are not sellable until someone says they are.
                 quality_status="QUARANTINE",
