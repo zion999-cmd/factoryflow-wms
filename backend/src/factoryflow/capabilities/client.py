@@ -105,6 +105,13 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-CNT-010": ("write:stock", "write:count_adjustment"),
     "CAP-CNT-011": ("write:count_plan", "write:stock_held"),
     "CAP-CNT-008": ("read:count",),
+    # P0004.2-F reverse-logistics surface.
+    "CAP-RET-001": ("write:return_order",),
+    "CAP-RET-002": ("write:stock", "write:reverse_document"),
+    "CAP-RET-003": ("write:stock", "write:return_receipt"),
+    "CAP-RET-004": ("write:stock", "write:reverse_document"),
+    "CAP-RET-005": ("write:stock",),
+    "CAP-RET-006": ("read:return",),
 }
 
 

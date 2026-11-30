@@ -443,3 +443,119 @@ def test_s19_disjoint_locations_can_be_counted_in_parallel(db, wh):
     db.commit()
     assert plan_a.state == "counting" and plan_b.state == "counting"
     assert [p for p in count_service.count_invariant_violations(db) if p["invariant"] == "I-E1-delta-mismatch"] == []
+
+
+# ---------------------------------------------------------------------------
+# E fixes (F package §1)
+# ---------------------------------------------------------------------------
+
+
+def test_e1_close_refuses_unresolved_variances(db, wh):
+    """A normal close cannot drop an undecided difference."""
+    identity = stock_into(db, wh, 50)
+    plan = count_service.create_count_plan(
+        db, plan_no=uniq("CNT"), warehouse_id=wh.warehouse.id, locations=[wh.bin_a.id]
+    )
+    db.commit()
+    count_service.record_count(
+        db, plan_id=plan.id, location_id=wh.bin_a.id, identity_id=identity.id,
+        counted_qty=D(47), command_ref=uniq("c"),
+    )
+    db.commit()
+
+    with pytest.raises(CountError, match="unfinished variance"):
+        count_service.close_plan(db, plan.id)
+    db.rollback()
+    db.refresh(plan)
+    assert plan.state == "counting"
+    assert held(db, wh.bin_a.id, identity.id) == D("50"), "freeze is kept while undecided"
+
+    # Cancelling is the explicit, audited way to give up on the difference.
+    result = count_service.cancel_plan(db, plan.id, reason="difference to be handled later")
+    db.commit()
+    assert result["state"] == "cancelled"
+    assert held(db, wh.bin_a.id, identity.id) == D("0")
+
+
+def test_e2_release_only_touches_this_plans_holds(db, wh):
+    """A plan must not release a freeze it does not own."""
+    identity = stock_into(db, wh, 50)
+    plan = count_service.create_count_plan(
+        db, plan_no=uniq("CNT"), warehouse_id=wh.warehouse.id, locations=[wh.bin_a.id]
+    )
+    db.commit()
+
+    # An unrelated quality hold placed *before* the count could take the rest.
+    # (Placed on a different identity at the same location: the point is that the
+    # count must not release someone else's freeze.)
+    from factoryflow.services import reservation_service
+
+    foreign_identity = InventoryIdentity(
+        product_id=wh.product.id, owner_id=wh.owner.id, uom="EA",
+        quality_status="BLOCKED",
+    )
+    db.add(foreign_identity)
+    db.flush()
+    from factoryflow.domain.models import StockBalance as _SB
+
+    db.add(_SB(location_id=wh.bin_a.id, identity_id=foreign_identity.id,
+               warehouse_id=wh.warehouse.id, product_id=wh.product.id,
+               on_hand=D(5), uom="EA", reserved=D(0), held=D(0)))
+    db.commit()
+    foreign = reservation_service.create_hold(
+        db, scope="location", qty=D(5), uom="EA", reason_code="quality_investigation",
+        responsible="qa-lead", location_id=wh.bin_a.id, identity_id=foreign_identity.id,
+    )
+    db.commit()
+    foreign_id = foreign.id
+
+    count_service.cancel_plan(db, plan.id, reason="wrong area")
+    db.commit()
+    db.expire_all()
+    from factoryflow.domain.reservation import StockHold
+
+    still_open = db.get(StockHold, foreign_id)
+    assert still_open.state == "open", "another team's hold must survive"
+    count_holds = db.scalars(
+        select(StockHold).where(StockHold.reason_code == "count_freeze",
+                                StockHold.location_id == wh.bin_a.id)
+    ).all()
+    assert all(h.state != "open" for h in count_holds)
+    assert count_service.count_invariant_violations(db) == []
+
+
+def test_e3_invariant_scopes_to_the_adjustments_own_posting(db, wh):
+    """Two counts adjusting the same identity do not create a false I-E3."""
+    identity = stock_into(db, wh, 50)
+
+    def run_count(counted: int) -> CountPlan:
+        plan = count_service.create_count_plan(
+            db, plan_no=uniq("CNT"), warehouse_id=wh.warehouse.id, locations=[wh.bin_a.id]
+        )
+        db.commit()
+        res = count_service.record_count(
+            db, plan_id=plan.id, location_id=wh.bin_a.id, identity_id=identity.id,
+            counted_qty=D(counted), command_ref=uniq("c"),
+        )
+        db.commit()
+        variance = db.scalar(select(CountVariance).where(CountVariance.count_result_id == res.id))
+        count_service.review_variance(db, variance.id, reviewed_by="sup")
+        db.commit()
+        db.refresh(variance)
+        adjustment = count_service.approve_adjustment(
+            db, variance.id, grant=grant_for(variance), command_ref=uniq("adj")
+        )
+        db.commit()
+        count_service.post_adjustment(db, adjustment.id)
+        db.commit()
+        count_service.close_plan(db, plan.id)
+        db.commit()
+        return plan
+
+    run_count(47)
+    assert on_hand(db, wh.bin_a.id, identity.id) == D("47")
+    run_count(45)
+    assert on_hand(db, wh.bin_a.id, identity.id) == D("45")
+    assert count_service.count_invariant_violations(db) == [], (
+        "each adjustment is matched against its own posting command"
+    )

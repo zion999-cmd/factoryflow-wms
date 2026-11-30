@@ -163,6 +163,7 @@ def add_count_scope(
             responsible=actor,
             location_id=location_id,
             identity_id=balance.identity_id,
+            count_scope_id=scope.id,
         )
         hold_ids.append(hold.id)
         frozen += qty
@@ -487,7 +488,12 @@ def post_adjustment(
 
 
 def close_plan(
-    session: Session, plan_id: int, *, actor: str = "system", reason: str | None = None
+    session: Session,
+    plan_id: int,
+    *,
+    actor: str = "system",
+    reason: str | None = None,
+    allow_open_variances: bool = False,
 ) -> dict[str, Any]:
     """Finish the plan, release its freezes, and prove the book is right."""
     plan = session.get(CountPlan, plan_id)
@@ -505,7 +511,25 @@ def close_plan(
         raise CountError(
             f"plan {plan.plan_no} has {unposted} approved adjustment(s) not yet posted"
         )
+    if not allow_open_variances:
+        # E-1: a normal close means the differences were dealt with. Undecided
+        # variances are not silently dropped — cancel explicitly instead.
+        pending = session.scalar(
+            select(func.count())
+            .select_from(CountVariance)
+            .where(
+                CountVariance.plan_id == plan.id,
+                CountVariance.state.in_(("open", "reviewed", "approved")),
+            )
+        )
+        if pending:
+            raise CountError(
+                f"plan {plan.plan_no} still has {pending} unfinished variance(es); "
+                "resolve them or cancel the plan explicitly"
+            )
 
+    # E-2: release only the freezes this plan opened. Another plan, or an
+    # unrelated quality hold at the same location, must survive.
     released: list[dict[str, Any]] = []
     for scope in session.scalars(
         select(CountScope).where(
@@ -514,9 +538,8 @@ def close_plan(
     ).all():
         for hold in session.scalars(
             select(StockHold).where(
-                StockHold.location_id == scope.location_id,
+                StockHold.count_scope_id == scope.id,
                 StockHold.state == "open",
-                StockHold.reason_code == "count_freeze",
             )
         ).all():
             reservation_service.release_hold(session, hold_id=hold.id)
@@ -549,7 +572,11 @@ def cancel_plan(
         raise ValidationError("a cancellation reason is required")
     if plan.state == "closed":
         raise CountError(f"plan {plan.plan_no} is already closed")
-    result = close_plan(session, plan_id, actor=actor, reason=reason)
+    # Cancelling is the explicit path for a plan whose differences will not be
+    # adjusted; it is audited with a reason, unlike a normal close.
+    result = close_plan(
+        session, plan_id, actor=actor, reason=reason, allow_open_variances=True
+    )
     plan.state = "cancelled"
     session.flush()
     record_audit(
@@ -681,10 +708,16 @@ def count_invariant_violations(session: Session) -> list[dict[str, Any]]:
     for adjustment in session.scalars(
         select(CountAdjustment).where(CountAdjustment.state == "posted")
     ).all():
+        # Scoped to this adjustment's own posting command: the same identity may
+        # be adjusted by several counts over time, and a location-wide sum would
+        # report a false mismatch (E-3).
+        from factoryflow.domain.models import PostingCommand
+
         moved = session.scalar(
-            select(func.coalesce(func.sum(StockLedger.qty_change), 0)).where(
-                StockLedger.identity_id == adjustment.identity_id,
-                StockLedger.location_id == adjustment.location_id,
+            select(func.coalesce(func.sum(StockLedger.qty_change), 0))
+            .join(PostingCommand, PostingCommand.id == StockLedger.command_id)
+            .where(
+                PostingCommand.command_ref == f"count-adjust:{adjustment.command_ref}",
                 StockLedger.movement_type == "count_adjustment",
             )
         )

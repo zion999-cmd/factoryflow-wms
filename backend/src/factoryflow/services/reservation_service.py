@@ -621,6 +621,7 @@ def create_hold(
     session: Session, *, scope: str, qty: Decimal | str, uom: str, reason_code: str,
     responsible: str, location_id: int | None = None, identity_id: int | None = None,
     scope_ref: str | None = None, expires_at: datetime | None = None,
+    count_scope_id: int | None = None,
 ) -> StockHold:
     """Freeze stock: allocate exactly, under the unified warehouse lock.
 
@@ -672,7 +673,7 @@ def create_hold(
         location_id=location_id, identity_id=identity_id,
         qty=amount, allocated_qty=Decimal(0), uom=uom,
         reason_code=reason_code, responsible=responsible,
-        expires_at=expires_at, state="open",
+        expires_at=expires_at, state="open", count_scope_id=count_scope_id,
     )
     session.add(hold)
     session.flush()

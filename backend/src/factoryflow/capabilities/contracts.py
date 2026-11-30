@@ -1798,6 +1798,327 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ---------------------------------------------------------- reverse logistics
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-001",
+            name="Create customer return (against a shipment)",
+            description=(
+                "Register a return that references the shipment line it reverses, "
+                "refusing anything beyond what was actually shipped. Creates the "
+                "document only; nothing is stocked yet."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_no", "warehouse_id", "owner_id", "lines"],
+                "additionalProperties": False,
+                "properties": {
+                    "order_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "warehouse_id": _LOCATION_ID,
+                    "owner_id": _IDENTITY_ID,
+                    "shipment_id": _RECEIPT_ID,
+                    "customer_ref": {"type": "string", "maxLength": 120},
+                    "note": {"type": "string", "maxLength": 500},
+                    "lines": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["product_id", "qty"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "product_id": _IDENTITY_ID,
+                                "qty": _QTY_STR,
+                                "uom": {"type": "string", "maxLength": 16},
+                                "shipment_line_id": _RECEIPT_ID,
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["return_order_id", "state"],
+                "properties": {
+                    "return_order_id": {"type": "integer"},
+                    "order_no": {"type": "string"},
+                    "state": {"type": "string"},
+                },
+            },
+            preconditions=(
+                "the referenced shipment is shipped",
+                "the returned quantity does not exceed the shipped quantity",
+            ),
+            permissions=("return.write",),
+            effects=("write:return_order",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by order_no (duplicate → CONFLICT)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
+            audit_events=("return.created",),
+            documentation_ref="help/capabilities/cap-ret-001-create-return.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-003",
+            name="Receive a customer return into quarantine",
+            description=(
+                "Post the returned goods into a location as QUARANTINE. They are not "
+                "available until a quality decision is made. A repeated receipt "
+                "number replays without stocking twice."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["return_order_id", "receipt_no", "location_id", "lines"],
+                "additionalProperties": False,
+                "properties": {
+                    "return_order_id": _RECEIPT_ID,
+                    "receipt_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "location_id": _LOCATION_ID,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "lot_code": {"type": "string", "maxLength": 64},
+                    "evidence_ref": {"type": "string", "maxLength": 200},
+                    "lines": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["line_no", "qty"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "line_no": {"type": "integer", "minimum": 1},
+                                "qty": _QTY_STR,
+                                "lot_code": {"type": "string", "maxLength": 64},
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["receipt_id", "replayed"],
+                "properties": {
+                    "receipt_id": {"type": "integer"},
+                    "replayed": {"type": "boolean"},
+                    "lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the return line still has quantity outstanding",
+                "the location belongs to the order's warehouse",
+            ),
+            permissions=("return.receive",),
+            effects=("write:stock", "write:return_receipt"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by receipt_no (a replay stocks nothing)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "RETURN_RULE_VIOLATION"),
+            audit_events=("return.received",),
+            documentation_ref="help/capabilities/cap-ret-003-receive-return.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-005",
+            name="Quality decision (quarantine → available/blocked)",
+            description=(
+                "Change the quality status of received stock as a conserving identity "
+                "transition: the old identity's history stays, a paired movement "
+                "creates the new one."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["location_id", "identity_id", "qty", "command_ref"],
+                "additionalProperties": False,
+                "properties": {
+                    "location_id": _LOCATION_ID,
+                    "identity_id": _IDENTITY_ID,
+                    "qty": _QTY_STR,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "approve": {"type": "boolean"},
+                    "reason": {"type": "string", "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["from_identity_id", "to_identity_id", "quality_status"],
+                "properties": {
+                    "from_identity_id": {"type": "integer"},
+                    "to_identity_id": {"type": ["integer", "null"]},
+                    "qty": {"type": "string"},
+                    "quality_status": {"type": "string"},
+                },
+            },
+            preconditions=(
+                "the identity holds at least the quantity at that location",
+                "no live reservation or freeze sits on it",
+            ),
+            permissions=("return.quality",),
+            effects=("write:stock",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="per posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "RETURN_RULE_VIOLATION", "STOCK_UOM_MISMATCH"),
+            audit_events=("return.quality_released", "return.quality_blocked"),
+            documentation_ref="help/capabilities/cap-ret-005-quality-decision.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-002",
+            name="Create and post a supplier return",
+            description=(
+                "Send stock back to a supplier against the receipt it came from. "
+                "Requires a verified approval grant; posting is a new negative "
+                "movement, never a deletion."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["doc_no", "warehouse_id", "lines", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "doc_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "warehouse_id": _LOCATION_ID,
+                    "receipt_id": _RECEIPT_ID,
+                    "source_ref": {"type": "string", "maxLength": 64},
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                    "post": {"type": "boolean"},
+                    "lines": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["identity_id", "location_id", "qty"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "identity_id": _IDENTITY_ID,
+                                "location_id": _LOCATION_ID,
+                                "qty": _QTY_STR,
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["document_id", "state"],
+                "properties": {
+                    "document_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the stock exists at the named locations",
+                "a verified approval grant covers this document",
+            ),
+            permissions=("return.supplier",),
+            effects=("write:stock", "write:reverse_document"),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by doc_no and per-line posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
+            audit_events=("reverse.created", "reverse.approved", "reverse.posted"),
+            approval_scope_fields=("document_id",),
+            documentation_ref="help/capabilities/cap-ret-002-supplier-return.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-004",
+            name="Scrap stock (authorised)",
+            description=(
+                "Destroy stock with a reason and an approval. Approval and posting "
+                "are separate steps; a refused approval leaves stock untouched."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["doc_no", "warehouse_id", "lines", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "doc_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "warehouse_id": _LOCATION_ID,
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                    "post": {"type": "boolean"},
+                    "lines": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["identity_id", "location_id", "qty"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "identity_id": _IDENTITY_ID,
+                                "location_id": _LOCATION_ID,
+                                "qty": _QTY_STR,
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["document_id", "state"],
+                "properties": {
+                    "document_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the stock exists at the named locations",
+                "a verified approval grant covering this scrap document",
+            ),
+            permissions=("return.scrap",),
+            effects=("write:stock", "write:reverse_document"),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by doc_no and per-line posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
+            audit_events=("reverse.created", "reverse.approved", "reverse.posted"),
+            approval_scope_fields=("document_id",),
+            documentation_ref="help/capabilities/cap-ret-004-scrap.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RET-006",
+            name="Query return and reverse documents",
+            description=(
+                "Read a return with its receipts and recorded variances, or a reverse "
+                "document with its approval and posting facts. Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "return_order_id": _RECEIPT_ID,
+                    "reverse_document_id": _RECEIPT_ID,
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["kind"],
+                "properties": {"kind": {"type": "string"}, "document": {"type": "object"}},
+            },
+            preconditions=("the document exists",),
+            permissions=("return.read",),
+            effects=("read:return",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-ret-006-query.md",
+        )
+    )
+
     return registry
 
 
@@ -1851,6 +2172,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             kind=payload["kind"],
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
+
 
 
 
@@ -2471,6 +2793,138 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
         return {"plan": count_service.plan_view(session, payload["plan_id"])}
 
+
+    def create_return(payload: dict) -> dict:
+        from factoryflow.services import return_service
+
+        order = return_service.create_return_order(
+            session,
+            order_no=payload["order_no"],
+            warehouse_id=payload["warehouse_id"],
+            owner_id=payload["owner_id"],
+            shipment_id=payload.get("shipment_id"),
+            customer_ref=payload.get("customer_ref"),
+            note=payload.get("note"),
+            lines=[
+                {
+                    "product_id": item["product_id"],
+                    "qty": Decimal(item["qty"]),
+                    "uom": item.get("uom"),
+                    "shipment_line_id": item.get("shipment_line_id"),
+                }
+                for item in payload["lines"]
+            ],
+        )
+        session.flush()
+        return {"return_order_id": order.id, "order_no": order.order_no, "state": order.state}
+
+    def receive_return(payload: dict) -> dict:
+        from factoryflow.services import return_service
+
+        result = return_service.receive_return(
+            session,
+            return_order_id=payload["return_order_id"],
+            receipt_no=payload["receipt_no"],
+            location_id=payload["location_id"],
+            command_ref=payload.get("command_ref") or f"return:{payload['receipt_no']}",
+            lot_code=payload.get("lot_code"),
+            evidence_ref=payload.get("evidence_ref"),
+            lines=[
+                {"line_no": item["line_no"], "qty": Decimal(item["qty"]),
+                 "lot_code": item.get("lot_code")}
+                for item in payload["lines"]
+            ],
+        )
+        session.flush()
+        return result
+
+    def quality_decision(payload: dict) -> dict:
+        from factoryflow.services import return_service
+
+        result = return_service.release_quarantine(
+            session,
+            location_id=payload["location_id"],
+            identity_id=payload["identity_id"],
+            qty=Decimal(payload["qty"]),
+            command_ref=payload["command_ref"],
+            approve=payload.get("approve", True),
+            reason=payload.get("reason"),
+        )
+        session.flush()
+        return result
+
+    def _reverse_document(payload: dict, kind: str, capability: str) -> dict:
+        from factoryflow.services import return_service
+
+        document = return_service.create_reverse_document(
+            session,
+            doc_no=payload["doc_no"],
+            kind=kind,
+            warehouse_id=payload["warehouse_id"],
+            receipt_id=payload.get("receipt_id"),
+            source_ref=payload.get("source_ref"),
+            reason=payload.get("reason"),
+            lines=[
+                {
+                    "identity_id": item["identity_id"],
+                    "location_id": item["location_id"],
+                    "qty": Decimal(item["qty"]),
+                }
+                for item in payload["lines"]
+            ],
+        )
+        grant = payload.get("_approval_grant")
+        if grant is None or not grant.covers(capability, {"document_id": document.id, "action": kind}):
+            raise ValueError(
+                f"{kind} needs a verified approval grant covering document {document.id}"
+            )
+        return_service.approve_reverse_document(session, document.id, grant=grant)
+        result: dict = {"document_id": document.id, "state": "approved", "lines": []}
+        if payload.get("post", True):
+            result = return_service.post_reverse_document(session, document.id)
+        session.flush()
+        return result
+
+    def supplier_return(payload: dict) -> dict:
+        return _reverse_document(payload, "supplier_return", "CAP-RET-002")
+
+    def scrap_stock(payload: dict) -> dict:
+        return _reverse_document(payload, "scrap", "CAP-RET-004")
+
+    def query_returns(payload: dict) -> dict:
+        from factoryflow.services import return_service
+
+        if payload.get("return_order_id"):
+            return {
+                "kind": "return_order",
+                "document": return_service.return_view(session, payload["return_order_id"]),
+            }
+        if payload.get("reverse_document_id"):
+            document = session.get(
+                __import__("factoryflow.domain.returns", fromlist=["ReverseDocument"]).ReverseDocument,
+                payload["reverse_document_id"],
+            )
+            if document is None:
+                raise ValueError("unknown reverse document")
+            return {
+                "kind": "reverse_document",
+                "document": {
+                    "id": document.id,
+                    "doc_no": document.doc_no,
+                    "kind": document.kind,
+                    "state": document.state,
+                    "approval_grant_id": document.approval_grant_id,
+                    "approved_by": document.approved_by,
+                    "receipt_id": document.receipt_id,
+                    "source_ref": document.source_ref,
+                    "lines": [
+                        {"line_no": ln.line_no, "qty": str(ln.qty), "state": ln.state}
+                        for ln in document.lines
+                    ],
+                },
+            }
+        raise ValueError("give a return_order_id or a reverse_document_id")
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -2510,5 +2964,11 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-CNT-009": approve_count_adjustment,
         "CAP-CNT-010": post_count_adjustment,
         "CAP-CNT-011": close_count_plan,
+        "CAP-RET-001": create_return,
+        "CAP-RET-002": supplier_return,
+        "CAP-RET-003": receive_return,
+        "CAP-RET-004": scrap_stock,
+        "CAP-RET-005": quality_decision,
+        "CAP-RET-006": query_returns,
         "CAP-CNT-008": query_count_plan,
     }

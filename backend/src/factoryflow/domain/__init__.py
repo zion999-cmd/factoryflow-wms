@@ -94,3 +94,5 @@ from factoryflow.domain import counting as counting  # noqa: E402,F401
 from factoryflow.domain import outbound as outbound  # noqa: E402,F401
 from factoryflow.domain import task as task  # noqa: E402,F401
 from factoryflow.domain import transfer as transfer  # noqa: E402,F401
+
+from factoryflow.domain import returns as returns  # noqa: E402,F401

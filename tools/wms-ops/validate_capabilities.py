@@ -43,6 +43,7 @@ from factoryflow.services import (  # noqa: E402,F401
     task_service,
     count_service,
     outbound_service,
+    return_service,
     transfer_service,
 )
 

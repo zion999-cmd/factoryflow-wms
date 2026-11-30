@@ -2552,6 +2552,604 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RET-001",
+    "name": "Create customer return (against a shipment)",
+    "description": "Register a return that references the shipment line it reverses, refusing anything beyond what was actually shipped. Creates the document only; nothing is stocked yet.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_no",
+        "warehouse_id",
+        "owner_id",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shipment_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "customer_ref": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "product_id",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "product_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d+)?$"
+              },
+              "uom": {
+                "type": "string",
+                "maxLength": 16
+              },
+              "shipment_line_id": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "return_order_id",
+        "state"
+      ],
+      "properties": {
+        "return_order_id": {
+          "type": "integer"
+        },
+        "order_no": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the referenced shipment is shipped",
+      "the returned quantity does not exceed the shipped quantity"
+    ],
+    "permissions": [
+      "return.write"
+    ],
+    "effects": [
+      "write:return_order"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by order_no (duplicate → CONFLICT)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "return.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-ret-001-create-return.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-002",
+    "name": "Create and post a supplier return",
+    "description": "Send stock back to a supplier against the receipt it came from. Requires a verified approval grant; posting is a new negative movement, never a deletion.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "doc_no",
+        "warehouse_id",
+        "lines",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "doc_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "post": {
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "identity_id",
+              "location_id",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "identity_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "location_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d+)?$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "document_id",
+        "state"
+      ],
+      "properties": {
+        "document_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the stock exists at the named locations",
+      "a verified approval grant covers this document"
+    ],
+    "permissions": [
+      "return.supplier"
+    ],
+    "effects": [
+      "write:stock",
+      "write:reverse_document"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "by doc_no and per-line posting command ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "reverse.created",
+      "reverse.approved",
+      "reverse.posted"
+    ],
+    "documentation_ref": "help/capabilities/cap-ret-002-supplier-return.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "document_id"
+    ]
+  },
+  {
+    "capability_id": "CAP-RET-003",
+    "name": "Receive a customer return into quarantine",
+    "description": "Post the returned goods into a location as QUARANTINE. They are not available until a quality decision is made. A repeated receipt number replays without stocking twice.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "return_order_id",
+        "receipt_no",
+        "location_id",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "return_order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "receipt_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "lot_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "evidence_ref": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "line_no",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "line_no": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d+)?$"
+              },
+              "lot_code": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "receipt_id",
+        "replayed"
+      ],
+      "properties": {
+        "receipt_id": {
+          "type": "integer"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the return line still has quantity outstanding",
+      "the location belongs to the order's warehouse"
+    ],
+    "permissions": [
+      "return.receive"
+    ],
+    "effects": [
+      "write:stock",
+      "write:return_receipt"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by receipt_no (a replay stocks nothing)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "return.received"
+    ],
+    "documentation_ref": "help/capabilities/cap-ret-003-receive-return.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-004",
+    "name": "Scrap stock (authorised)",
+    "description": "Destroy stock with a reason and an approval. Approval and posting are separate steps; a refused approval leaves stock untouched.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "doc_no",
+        "warehouse_id",
+        "lines",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "doc_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "post": {
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "identity_id",
+              "location_id",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "identity_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "location_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^\\d+(\\.\\d+)?$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "document_id",
+        "state"
+      ],
+      "properties": {
+        "document_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the stock exists at the named locations",
+      "a verified approval grant covering this scrap document"
+    ],
+    "permissions": [
+      "return.scrap"
+    ],
+    "effects": [
+      "write:stock",
+      "write:reverse_document"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "by doc_no and per-line posting command ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "reverse.created",
+      "reverse.approved",
+      "reverse.posted"
+    ],
+    "documentation_ref": "help/capabilities/cap-ret-004-scrap.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "document_id"
+    ]
+  },
+  {
+    "capability_id": "CAP-RET-005",
+    "name": "Quality decision (quarantine → available/blocked)",
+    "description": "Change the quality status of received stock as a conserving identity transition: the old identity's history stays, a paired movement creates the new one.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "location_id",
+        "identity_id",
+        "qty",
+        "command_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "identity_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "approve": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "from_identity_id",
+        "to_identity_id",
+        "quality_status"
+      ],
+      "properties": {
+        "from_identity_id": {
+          "type": "integer"
+        },
+        "to_identity_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "qty": {
+          "type": "string"
+        },
+        "quality_status": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the identity holds at least the quantity at that location",
+      "no live reservation or freeze sits on it"
+    ],
+    "permissions": [
+      "return.quality"
+    ],
+    "effects": [
+      "write:stock"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "per posting command ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION",
+      "STOCK_UOM_MISMATCH"
+    ],
+    "audit_events": [
+      "return.quality_released",
+      "return.quality_blocked"
+    ],
+    "documentation_ref": "help/capabilities/cap-ret-005-quality-decision.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-006",
+    "name": "Query return and reverse documents",
+    "description": "Read a return with its receipts and recorded variances, or a reverse document with its approval and posting facts. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "return_order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reverse_document_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "document": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the document exists"
+    ],
+    "permissions": [
+      "return.read"
+    ],
+    "effects": [
+      "read:return"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-ret-006-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-004",
     "name": "Pause / resume / exception / takeover",
     "description": "Manage interrupted work: pause, resume, mark an exception, or hand it to another executor with the chain recorded. None of these moves stock or claims an arrival.",

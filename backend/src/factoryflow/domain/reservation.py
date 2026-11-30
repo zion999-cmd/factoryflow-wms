@@ -167,6 +167,11 @@ class StockHold(Base):
         Numeric(20, 4), default=Decimal(0)
     )
     uom: Mapped[str] = mapped_column(String(16))
+    #: Set when this freeze belongs to a count scope (P0004.2-F E-2): a plan
+    #: releases only the holds it created, never "every freeze at this location".
+    count_scope_id: Mapped[int | None] = mapped_column(
+        ForeignKey("count_scope.id"), index=True
+    )
     reason_code: Mapped[str] = mapped_column(String(64))
     responsible: Mapped[str] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(16), default="open", index=True)
