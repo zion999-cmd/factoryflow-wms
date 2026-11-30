@@ -532,7 +532,9 @@ if elig.exists() and manifest_path.exists():
         fails.append(f"C25 eligibility ids != manifest: missing={sorted(missing)} extra={sorted(extra)}")
 
     counts = {}
-    ready_true = 0
+    # Readiness is counted per state — PARTIAL is progress, not readiness, so it
+    # must never be folded into READY (fixed after review).
+    ready_counts = {"READY": 0, "PARTIAL": 0, "NOT_READY": 0, "NOT_APPLICABLE": 0}
     for r in rows:
         cid = r[0].strip("`")
         cls, rd = r[7], r[8].replace("*", "").strip()
@@ -541,8 +543,8 @@ if elig.exists() and manifest_path.exists():
             fails.append(f"C25 {cid}: illegal eligibility class {cls!r}")
         if rd not in allowed_ready:
             fails.append(f"C25 {cid}: illegal readiness {rd!r}")
-        if rd in ("READY", "PARTIAL"):
-            ready_true += 1
+        if rd in ready_counts:
+            ready_counts[rd] += 1
         want = expected_class(side_by_id.get(cid), eff_by_id.get(cid, []))
         if cls != want:
             fails.append(f"C25 {cid}: class {cls} != rule result {want}")
@@ -555,11 +557,16 @@ if elig.exists() and manifest_path.exists():
             fails.append(f"C25 summary row missing for {cls}")
         elif int(m.group(1)) != n:
             fails.append(f"C25 {cls}: summary {m.group(1)} != rows {n}")
-    m = re.search(r"\| READY \| (\d+) \|", text)
-    if not m:
-        fails.append("C25 summary READY row missing")
-    elif int(m.group(1)) != ready_true:
-        fails.append(f"C25 READY summary {m.group(1)} != rows {ready_true}")
+    for state, n in ready_counts.items():
+        m = re.search(rf"\| {state} \| (\d+) \|", text)
+        if not m:
+            fails.append(f"C25 readiness summary row missing for {state}")
+        elif int(m.group(1)) != n:
+            fails.append(f"C25 {state}: summary {m.group(1)} != rows {n}")
+    if sum(ready_counts.values()) != len(rows):
+        fails.append(
+            f"C25 readiness rows {sum(ready_counts.values())} != contract rows {len(rows)}"
+        )
 
 print("=== C1..C25 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
