@@ -89,6 +89,7 @@ Receipt:      expected → arrived → receiving ⇄ → received → closed
 |------------------|------|
 | `received` 由「全部行达到需求」或「关闭收货」触发 | 部分收货期间订单只到 `partially_received` |
 | `close_receipt` 在**存在 open 差异**时拒绝关闭 | 未裁决差异不允许静默收口（§5 硬约束） |
+| **短收以"需求行余量"判定，而非单张收货单**（F01/F02） | 同一需求行可开多张收货单，关闭其中一张不等于整单短收；短收只在需求仍未满足时登记一次 |
 | **短收关闭需要授权**（`ApprovalGrant` 覆盖 CAP-IN-010） | S-02 的"审批短收关闭"落地为强制授权，而不是可选参数 |
 | 超收「接受」需 `ApprovalGrant` 覆盖 CAP-IN-011 | 不接受调用方在请求体里自称 `authorized_by` |
 | 差异类型当前仅实现 `over_receipt` / `short_receipt` | `wrong_item / damaged / quality_reject` 属 B/D 包（未实现，矩阵不标 IMPLEMENTED） |

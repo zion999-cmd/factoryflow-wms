@@ -11,7 +11,7 @@ PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate seed test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
+.PHONY: help venv install migrate seed evidence test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
@@ -57,6 +57,9 @@ invariants:
 
 seed:
 	cd $(BACKEND) && ../$(PYTHON) ../tools/wms-ops/seed_standard.py
+
+evidence:
+	@echo "用法: backend/.venv/bin/python tools/wms-ops/inbound_evidence.py <receipt_id>"
 
 reconcile:
 	cd backend && ../$(PYTHON) ../tools/wms-ops/reconcile.py

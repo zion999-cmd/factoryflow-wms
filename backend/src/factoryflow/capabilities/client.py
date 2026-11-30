@@ -228,6 +228,22 @@ class CapabilityClient:
                 "mismatch_count": payload.get("approved_mismatch_count"),
             }
         )
+        # A high-risk capability must bind the subject of its approval: a grant
+        # with an empty (or partial) scope would authorise "some" call rather
+        # than this one, so it is refused outright.
+        for field in contract.approval_scope_fields:
+            wanted = scope.get(field)
+            if wanted is None:
+                raise ApprovalError(
+                    f"{contract.capability_id}: approval must bind {field!r}, "
+                    "but the request does not carry it"
+                )
+            if grant.scope.get(field) != wanted:
+                raise ApprovalError(
+                    f"{contract.capability_id}: approval must bind {field}={wanted!r}; "
+                    f"grant binds {grant.scope.get(field)!r}"
+                )
+
         # The grant must cover this exact capability and these exact facts.
         expected_scope = {k: v for k, v in grant.scope.items() if v is not None}
         if expected_scope:

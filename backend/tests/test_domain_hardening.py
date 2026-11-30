@@ -504,7 +504,10 @@ def test_high_risk_forged_approval_scope_is_refused(db, structure):
         approver="qa-lead",
         scope={"run_id": "run-other", "digest": "b" * 64, "mismatch_count": 0},
     )
-    with pytest.raises(ApprovalError, match="does not cover"):
+    # The rejection now happens at the *binding* check (the grant must name the
+    # reviewed run), which is stricter and more explicit than a scope-comparison
+    # failure. Either message is a refusal; assert on the binding one.
+    with pytest.raises(ApprovalError, match="must bind"):
         client.invoke(
             "CAP-INV-016",
             {
@@ -1843,11 +1846,24 @@ def _scratch_db(prefix: str):
 
 
 def _drop_scratch(name: str, admin) -> None:
+    """Drop a scratch database without failing the test if it leaked a backend.
+
+    A leftover connection from an interrupted run can make DROP fail with
+    InsufficientPrivilege (TERMINATE needs pg_signal_backend). The test's verdict
+    must not depend on cleanup it cannot perform, so the failure is reported and
+    the database is left for the next run to sweep.
+    """
+    import warnings
+
     from sqlalchemy import text
 
-    with admin.connect() as conn:
-        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-    admin.dispose()
+    try:
+        with admin.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    except Exception as exc:  # noqa: BLE001
+        warnings.warn(f"scratch database {name} left behind: {exc}", stacklevel=1)
+    finally:
+        admin.dispose()
 
 
 def _alembic(url: str):

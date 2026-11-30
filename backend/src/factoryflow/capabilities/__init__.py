@@ -69,6 +69,10 @@ class CapabilityContract:
     documentation_ref: str
     contract_version: str = "1.0.0"
     owner_scope: str = "standard"
+    #: Fields an approval grant **must** bind for this capability to be callable.
+    #: Empty for everything except HIGH_RISK capabilities: an approval that names
+    #: no subject is not an approval of anything in particular.
+    approval_scope_fields: tuple[str, ...] = ()
     #: Callable used by the deterministic test client. Not part of the wire format.
     handler: Callable[..., Any] | None = field(default=None, compare=False, repr=False)
 
@@ -91,6 +95,7 @@ class CapabilityContract:
             "documentation_ref": self.documentation_ref,
             "contract_version": self.contract_version,
             "owner_scope": self.owner_scope,
+            "approval_scope_fields": list(self.approval_scope_fields),
         }
 
 

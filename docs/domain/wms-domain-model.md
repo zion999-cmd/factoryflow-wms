@@ -876,6 +876,14 @@ TaskTransit
 8. 收货只产生**收货库位库存 + 待上架需求**（`putaway_demand`），
    **不代表已上架**。上架是 B 包的任务，`putaway_demand` 只是它取用的需求队列。
 9. 收货库位限 `dock` / `staging` 类；直接收到存储位等于悄悄完成上架，A 包明确拒绝。
+10. **需求余量的唯一权威是 `inbound_line`**（F01/F02）：同一需求行可对应多张收货单，
+    可用余量 = `expected_qty − received_qty`，在行锁内计算；`receipt_line.accepted_qty`
+    只是本单的累计展示，不得作为额度来源。
+11. **超收必须可追溯身份**（F04）：`receipt_variance` 记录 `hu_id / identity_id /
+    lot_code / quality_status`；接受超收时按该身份过账并生成对应待上架需求，
+    不得无条件转为散货（无身份的差异拒绝接受）。
+12. **幂等以业务载荷为准**（F03）：同一 `command_ref` 携带不同 `qty`/HU/Lot/质量状态
+    时是另一个命令，必须报 `IDEMPOTENCY_CONFLICT`，不得当作重放。
 
 **差异记录**：`receipt_variance(kind, qty, state, reason_code, approval_grant_id)`。
 

@@ -321,6 +321,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("DATA_INTEGRITY_ERROR", "VALIDATION_ERROR"),
             audit_events=("stock.reservation_rebuild",),
+            # The approval must name the reviewed run: an approval of "some"
+            # rebuild authorises nothing in particular.
+            approval_scope_fields=("run_id", "digest", "mismatch_count"),
             documentation_ref="help/capabilities/cap-inv-016-rebuild-reserved-apply.md",
         )
     )
@@ -627,6 +630,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=("VALIDATION_ERROR", "INBOUND_STATE_INVALID",
                          "RECEIPT_RULE_VIOLATION"),
             audit_events=("variance.accept",),
+            # An approval that does not name the variance is not an approval of
+            # it (P0004.2-A review: "高风险授权 scope 必须有明确的必填绑定字段").
+            approval_scope_fields=("variance_id",),
             documentation_ref="help/capabilities/cap-in-011-accept-over-receipt.md",
         )
     )
@@ -842,7 +848,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
                 hu_id=item.get("hu_id"),
                 qty=Decimal(item["qty"]),
                 lot_code=item.get("lot_code"),
-                quality_status=item.get("quality_status", "AVAILABLE"),
+                quality_status=item.get("quality_status"),
             )
             for item in payload.get("hu_allocations") or []
         ]

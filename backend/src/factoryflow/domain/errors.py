@@ -53,11 +53,14 @@ class IdempotencyConflict(ConflictError):
     retryable = False
     default_message = "idempotency key reused with different content"
 
-    def __init__(self, command_ref: str):
+    def __init__(self, command_ref: str, reason: str | None = None):
         self.command_ref = command_ref
+        self.reason = reason
         super().__init__(
-            f"command {command_ref!r} was already processed with different content",
-            details={"command_ref": command_ref},
+            f"command {command_ref!r} was already processed with different content"
+            + (f": {reason}" if reason else ""),
+            details={"command_ref": command_ref, "reason": reason} if reason
+            else {"command_ref": command_ref},
         )
 
 

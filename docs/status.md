@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-A（收货与入库）已实施并自验通过，等待 ChatGPT 差异复审后再进入 B
+- 当前阶段：P0004.2-A 审核整改（F01–F05）完成，等待 ChatGPT 差异复审后决定是否进入 B
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -38,7 +38,7 @@
 | P0004.1.1-R01.2 | StockHold 精确分配与并发一致性 | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2.md` |
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
-| P0004.2-A | 收货与入库（CAP-IN-001～011） | **DONE（待复审）** | PASSED（S-02 全绿；351 测试） | 见 `docs/handoffs/P0004.2-A.md`；commit `616023f` |
+| P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B～F | 上架/任务、库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权；B 从 `putaway_demand` 承接 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -112,7 +112,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-A 交付摘要（本轮）
+## P0004.2-A 审核整改（本轮）
+
+- **F01/F02**：需求余量唯一权威改为 `inbound_line`（行锁内计算），多收货单共享额度；
+  真 PG 双会话并发验证"不会各自吃满"。
+- **F03**：`command_ref` 相同但载荷不同 → `IDEMPOTENCY_CONFLICT`；命令级 advisory lock
+  序列化并发重放，重放不重复过账/不重复加实到/不重复生成差异。
+- **F04**：超收差异保留原始 `hu_id/identity_id/lot/quality`，接受时按真实身份过账并生成
+  同身份待上架需求；无身份的差异拒绝接受（DB CHECK 兜底）。
+- **高风险绑定**：契约声明 `approval_scope_fields`，grant 未绑定被调对象即拒绝。
+- **F05**：能力覆盖率与可执行契约数量分开统计；矩阵分母恢复 75；新增 `docs-check` C23
+  防止"操作入口"再次抬高分母。
+- 新增五元组证据工具 `tools/wms-ops/inbound_evidence.py`（单据/任务/余额/流水/审计）。
+- 迁移 `0009`（差异身份字段 + 请求 digest + CHECK）。**未**触及 B～F。
+
+## P0004.2-A 交付摘要（上轮）
 
 - 新增 8 张表（迁移 `0008`）：`inbound_order` / `inbound_line` / `receipt` / `receipt_line` /
   `receipt_hu_allocation` / `receipt_confirmation` / `receipt_variance` / `putaway_demand`。
@@ -120,10 +134,10 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   短收必须授权关闭；接受超收需服务端核验的 `ApprovalGrant`；收货 ≠ 上架。
 - 新增 7 项能力契约（CAP-IN-005…011，其中 CAP-IN-011 为 **high_risk**）+ 7 份帮助文档。
 - 标准种子（`make seed`，幂等不覆盖）+ 冻结余额反向核对门槛（`reconcile.py --check all`）。
-- 覆盖矩阵：STANDARD 25/82 IMPLEMENTED（30.5%）；**S-02 PASSED**，S-01/S-03 部分覆盖。
+- 覆盖矩阵：STANDARD **18/75** IMPLEMENTED（24.0%，分母未变）；可执行契约 **13** 个单独统计；**S-02 PASSED**。
 - 复用：Q7 `Receipt/ReceiptLine` 与 `_confirm_receive`（ADAPTED_CODE, MIT），逐条差异记录在
   `docs/research/wms-reuse-provenance.md` §1.6。
-- 测试：backend **351 passed**（+39）、contract 83、capabilities 13、docs-check C1–C22 通过。
+- 测试：backend **367 passed**、contract 83、capabilities 13、docs-check C1–**C23** 通过。
 
 ## P0004.2 入库核对结论（上轮）
 

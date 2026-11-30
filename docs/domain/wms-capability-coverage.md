@@ -32,6 +32,34 @@
 | **实现覆盖率** | `IMPLEMENTED / 总数` | 代码是否已落地 |
 | **场景验收率** | `已通过场景 / 总场景` | 端到端业务是否可重放 |
 
+### 0.5 可执行 Capability Contract 数量（与业务能力分开统计）
+
+契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
+不得互相换算，也不得用契约数量抬高业务覆盖率。
+
+**当前可执行契约：13 个**（`make capabilities` 输出，另见
+`docs/contracts/capability-manifest.json`）。
+
+| 业务操作 | Capability Contract | 归属业务能力组 |
+|----------|--------------------|----------------|
+| 查询物料库存 | `CAP-MD-001` | CAP-MD-001 |
+| 查询可用量 | `CAP-INV-014` | CAP-INV-014 |
+| 查询 HU 内容 | `CAP-HU-007` | CAP-HU-007 |
+| 创建库区 | `CAP-MD-008` | CAP-MD-008 |
+| 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
+| 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |
+| 查询入库单据 | `CAP-IN-005` | CAP-IN-001 |
+| 创建入库单 | `CAP-IN-006` | CAP-IN-001 |
+| 到货登记 | `CAP-IN-007` | CAP-IN-001 |
+| 收货确认 | `CAP-IN-008` | CAP-IN-001 / CAP-IN-002 |
+| 差异查询 | `CAP-IN-009` | CAP-IN-003 |
+| 差异裁决（拒绝/关闭短收） | `CAP-IN-010` | CAP-IN-003 |
+| 超收接受（授权，high_risk） | `CAP-IN-011` | CAP-IN-003 |
+
+> 契约 ID 与能力组 ID 同前缀但语义不同：`CAP-IN-001` 是"入库通知→收货→待上架"
+> 这一**能力**，`CAP-IN-005`…`CAP-IN-011` 是它所包含的**操作**。
+> `docs-check` C23 会核对本表的契约数量与注册表一致。
+
 ### 0.4 权威统计（脚本逐行统计，非手工累加）
 
 统计脚本：按本文件全部 `| CAP-` 行解析 `Scope` 列与行内首个状态词，逐行累加。
@@ -39,21 +67,24 @@
 
 **P0004.2-A 交付后（脚本重算）**：
 
-> **能力总数 94 → 101 的口径变化（明示，不隐瞒）**：A 包在矩阵中**新增 7 项**
-> `CAP-IN-005 ~ CAP-IN-011`（业务查询 / 建单 / 到货 / 收货确认 / 差异查询 / 裁决 / 超收接受）。
-> 这些是 P0004.2 §六要求提供契约的**实际业务操作**，原先 4 项 `CAP-IN-001~004` 是能力组，
-> 无法一对一对应契约。分母因此从 75 变为 82；`S-02` 场景由 NOT_TESTED 变为 PASSED。
-> 该调整已登记在 `docs/handoffs/P0004.2-A.md`，**不是**为抬高比例而拆分。
+> **统计口径：业务能力 ≠ 可执行契约数量。**
+> P0004.2-A 新增了 7 个**可执行 Capability Contract**（每个都是一次具体业务操作），
+> 但它们是既有业务能力组 `CAP-IN-001 … CAP-IN-004` 的**操作入口**，不是新的业务能力项。
+> 因此 `STANDARD` 分母**保持 75 不变**，历史数字仍可比；契约数量单独在
+> §0.5 报告。此规则对后续所有工作包生效：新增操作入口不得修改业务能力分母。
+>
+> A 包真正改变的只有能力状态：`CAP-IN-001/002/003` 由 `DESIGNED` → `IMPLEMENTED`，
+> `CAP-IN-004` 由 `DESIGNED` → `PARTIAL`。
 
 **P0004.1 交付后（脚本重算，2026-11-30）**：
 
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 82 | **25** | **14** | 43 | 100% | **30.5%** |
+| `STANDARD` | 75 | **18** | **14** | 43 | 100% | **24.0%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
-| **合计** | **101** | **38** | **16** | **47** | 100% | 37.6% |
+| **合计** | **94** | **31** | **16** | **47** | 100% | 33.0% |
 
 > **P0004.1 之前**：`STANDARD` 实现覆盖为 **0.0%**（0/75）。
 > **P0004.1 之后**：**20.0%**（15/75），另有 13 项 PARTIAL。
@@ -197,13 +228,6 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-IN-002 | STANDARD | 入库 | 部分收货 | S-02 | 按实收、需求余量 | IMPLEMENTED | PASSED（S-02 案例 A/B） |
 | CAP-IN-003 | STANDARD | 入库 | 差异记录与裁决 | S-02 | 按裁决（超收接受需授权） | IMPLEMENTED | PASSED（案例 B/C/D） |
 | CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 收货按质量状态入库；待检→可用转换过账（P0004.1 基础） | PARTIAL | 收货侧 PASSED；转换未做场景化验证 |
-| CAP-IN-005 | STANDARD | 入库 | 查询入库单据（单/收货/待上架） | S-01 | 只读 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
-| CAP-IN-006 | STANDARD | 入库 | 创建入库单（需求） | S-01 | 建 `draft`，显式 dispatch | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
-| CAP-IN-007 | STANDARD | 入库 | 到货登记 | S-01 | 建收货单 + `arrived`，不过账 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
-| CAP-IN-008 | STANDARD | 入库 | 收货确认 | S-01, S-02, S-03 | 过账 + HU 数量关联 + 待上架需求 | IMPLEMENTED | PASSED（案例 A–E、性质测试 P1） |
-| CAP-IN-009 | STANDARD | 入库 | 差异查询 | S-02 | 只读 | IMPLEMENTED | PASSED（`test_inbound_capabilities.py`） |
-| CAP-IN-010 | STANDARD | 入库 | 差异裁决（拒绝/关闭短收） | S-02 | 不入库；短收关闭需授权 | IMPLEMENTED | PASSED（案例 B/D） |
-| CAP-IN-011 | STANDARD | 入库 | 超收接受（受控） | S-02 | high_risk；需 `ApprovalGrant` | IMPLEMENTED | PASSED（案例 C + 越权拒绝） |
 
 ## 7. STANDARD — 上架（3 项）
 

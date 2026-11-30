@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session
 
 #: Stable constant; never change without a data-level migration of in-flight work.
 RESERVATION_LOCK_NS = 0x5253  # 'RS'
+#: A second, independent namespace for per-command serialisation (P0004.2-A F03).
+COMMAND_LOCK_NS = 0x434D  # 'CM'
 
 
 def acquire_write_lock(session: Session, warehouse_id: int) -> None:
@@ -52,3 +54,21 @@ def assert_lock_held_for_warehouse(warehouse_id: int | None) -> int:
     if warehouse_id is None:
         raise ValueError("warehouse_id is required for stock-occupancy locking")
     return warehouse_id
+
+
+def acquire_command_lock(session: Session, command_ref: str) -> None:
+    """Serialise replays of one idempotent command (F03).
+
+    Two terminals retrying the same ``command_ref`` at the same time would both
+    observe "no previous confirmation" and both try to post. Serialising on the
+    command itself means the second one waits, then sees the first one's row and
+    either replays it (identical payload) or reports a conflict (different
+    payload). Deliberately a *different* namespace from the warehouse lock: it
+    must not interfere with the stock-occupancy protocol.
+    """
+    if not command_ref:
+        raise ValueError("command_ref is required for command locking")
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:ns, hashtext(:ref))"),
+        {"ns": COMMAND_LOCK_NS, "ref": command_ref},
+    )

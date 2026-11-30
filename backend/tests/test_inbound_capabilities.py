@@ -277,3 +277,54 @@ def test_refusing_a_variance_needs_no_approval(client_fixture):
 
     variances = client.invoke("CAP-IN-009", {"receipt_id": receipt.id})
     assert variances["variances"][0]["state"] == "rejected"
+
+
+def test_over_receipt_approval_must_bind_the_variance(client_fixture):
+    """A grant that names no variance is not an approval of any variance."""
+    db, yard = client_fixture
+    receipt, variance_id = _variance_setup(db, yard)
+
+    registry = InMemoryApprovalRegistry(secret=b"y" * 32, ttl=timedelta(minutes=5))
+    client = CapabilityClient(
+        db,
+        granted={"inbound.decide.over_receipt"},
+        registry=build_registry(),
+        approval_verifier=registry,
+    )
+
+    # scope omitted entirely
+    empty = registry.issue(capability_id="CAP-IN-011", approver="duty-manager")
+    with pytest.raises(Exception) as excinfo:
+        client.invoke(
+            "CAP-IN-011",
+            {"variance_id": variance_id, "reason": "supplier over-shipped"},
+            approval=ApprovalToken(token=empty.token, signature=empty.signature),
+        )
+    assert "bind" in str(excinfo.value).lower()
+
+    # scope bound to a different variance
+    other = registry.issue(
+        capability_id="CAP-IN-011", approver="duty-manager", scope={"variance_id": 999999}
+    )
+    with pytest.raises(Exception) as excinfo:
+        client.invoke(
+            "CAP-IN-011",
+            {"variance_id": variance_id, "reason": "supplier over-shipped"},
+            approval=ApprovalToken(token=other.token, signature=other.signature),
+        )
+    assert "bind" in str(excinfo.value).lower()
+
+    assert inbound_service.on_hand(
+        db, warehouse_id=yard.warehouse.id, product_id=yard.product.id
+    ) == D("100")
+
+
+def test_high_risk_contracts_declare_their_binding_fields():
+    registry = build_registry()
+    for capability_id in ("CAP-IN-011", "CAP-INV-016"):
+        contract = registry.get(capability_id)
+        assert contract.side_effect_level == SideEffect.HIGH_RISK
+        assert contract.approval_scope_fields, capability_id
+        assert capability_id not in contract.approval_scope_fields
+    for capability_id in ("CAP-IN-005", "CAP-IN-008", "CAP-IN-010"):
+        assert registry.get(capability_id).approval_scope_fields == ()

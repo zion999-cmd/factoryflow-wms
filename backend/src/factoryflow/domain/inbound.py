@@ -239,6 +239,9 @@ class ReceiptConfirmation(Base):
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     #: Stocked in this call (may be less when the excess is held as a variance).
     accepted_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    #: Digest of the *business request* (qty/allocations/lot/quality). A replay
+    #: must match it exactly, otherwise it is a different command (F03).
+    request_digest: Mapped[str | None] = mapped_column(String(64))
     actor: Mapped[str] = mapped_column(String(64), default="system")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -269,6 +272,17 @@ class ReceiptVariance(Base):
     uom: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(16), default="open", index=True)
     reason_code: Mapped[str] = mapped_column(String(64))
+    # --- original arrival identity (F04) --------------------------------
+    #: The excess is *this* stock: the HU, lot and quality it physically arrived
+    #: with. Accepting it must post that identity, never a generic loose row.
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    identity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("inventory_identity.id"), index=True
+    )
+    lot_code: Mapped[str | None] = mapped_column(String(64))
+    quality_status: Mapped[str] = mapped_column(
+        String(16), default="AVAILABLE", server_default="AVAILABLE"
+    )
     decided_by: Mapped[str | None] = mapped_column(String(64))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: The verified approval grant id that authorised an accepted over-receipt.

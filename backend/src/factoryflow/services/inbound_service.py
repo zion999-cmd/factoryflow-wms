@@ -32,6 +32,7 @@ from factoryflow.capabilities.approval import ApprovalGrant
 from factoryflow.domain.errors import (
     ConflictError,
     DomainError,
+    IdempotencyConflict,
     UomMismatch,
     ValidationError,
 )
@@ -50,7 +51,7 @@ from factoryflow.domain.inbound import (
 from factoryflow.domain.masterdata import Owner
 from factoryflow.domain.models import Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
-from factoryflow.services.locks import acquire_write_lock
+from factoryflow.services.locks import acquire_command_lock, acquire_write_lock
 
 #: Capability that authorises accepting an over-receipt (high risk).
 OVER_RECEIPT_CAPABILITY = "CAP-IN-011"
@@ -153,6 +154,7 @@ class ConfirmationResult:
     accepted_now: Decimal
     over_qty: Decimal
     variance_id: int | None
+    variance_ids: tuple[int, ...]
     replayed: bool
     ledger_rows: int
     line_state: str
@@ -168,6 +170,7 @@ class ConfirmationResult:
             "accepted_now": str(self.accepted_now),
             "over_qty": str(self.over_qty),
             "variance_id": self.variance_id,
+            "variance_ids": list(self.variance_ids),
             "replayed": self.replayed,
             "ledger_rows": self.ledger_rows,
             "line_state": self.line_state,
@@ -182,7 +185,9 @@ class HuAllocationInput:
     hu_id: int | None
     qty: Decimal
     lot_code: str | None = None
-    quality_status: str = "AVAILABLE"
+    #: None means "inherit the confirmation's quality status"; a HU-level value
+    #: overrides it (e.g. one pallet arrived damaged while the rest is fine).
+    quality_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +426,51 @@ def _check_dock(session: Session, location_id: int, warehouse_id: int) -> Locati
 # ---------------------------------------------------------------------------
 
 
+#: Field names that make two confirmations *different commands* (F03).
+BUSINESS_FIELDS = ("receipt_id", "line_no", "qty", "lot_code", "quality_status", "allocations")
+
+
+def _request_digest(
+    *,
+    receipt_id: int,
+    line_no: int,
+    qty: Decimal,
+    lot_code: str | None,
+    quality_status: str,
+    allocations: Iterable["HuAllocationInput"],
+) -> str:
+    """Canonical digest of the business request behind one command_ref.
+
+    Normalised so formatting differences (``55`` vs ``55.0000``, allocation
+    order) do not create false conflicts, while any real change to quantity, HU
+    split, lot or quality does.
+    """
+    import hashlib
+    import json
+
+    payload = {
+        "receipt_id": receipt_id,
+        "line_no": line_no,
+        "qty": str(_dec(qty).normalize()),
+        "lot_code": lot_code,
+        "quality_status": (quality_status or "AVAILABLE").upper(),
+        "allocations": sorted(
+            [
+                {
+                    "hu_id": a.hu_id,
+                    "qty": str(_dec(a.qty).normalize()),
+                    "lot_code": a.lot_code,
+                    "quality_status": (a.quality_status or "AVAILABLE").upper(),
+                }
+                for a in allocations
+            ],
+            key=lambda item: (item["hu_id"] is None, item["hu_id"] or 0, item["qty"]),
+        ),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def confirm_receipt_line(
     session: Session,
     *,
@@ -437,8 +487,14 @@ def confirm_receipt_line(
 ) -> ConfirmationResult:
     """Record a physical arrival and stock the acceptable part of it.
 
-    Idempotent on `command_ref`: a replay returns the original result and
-    posts nothing (R00 §五.3, P0003.1 invariant).
+    Two rules drive this function:
+
+    * **The demand remainder is the order line's, not this receipt's** (F01/F02).
+      Two receipts against one demand line share one budget; it is read under a
+      row lock so two terminals cannot each "see" a full remainder.
+    * **A replay must be the same command** (F03). ``command_ref`` is serialised
+      and its payload digest compared; a different quantity/HU/lot/quality under
+      the same ref is an `IdempotencyConflict`, never a silent replay.
     """
     if not command_ref or len(command_ref) > 64:
         raise ValidationError("command_ref is required and must be ≤ 64 characters")
@@ -459,32 +515,6 @@ def confirm_receipt_line(
     if line.state in ("closed", "cancelled"):
         raise InboundStateError(f"receipt line {line_no} is {line.state}")
 
-    # Idempotency: the same command must never stock twice.
-    previous = session.scalar(
-        select(ReceiptConfirmation).where(
-            ReceiptConfirmation.command_ref == command_ref
-        )
-    )
-    if previous is not None:
-        if previous.receipt_line_id != line.id:
-            raise ConflictError(
-                f"command_ref {command_ref!r} was already used on another receipt line"
-            )
-        return ConfirmationResult(
-            receipt_id=receipt.id,
-            receipt_line_id=line.id,
-            command_ref=command_ref,
-            arrived_qty=line.arrived_qty,
-            accepted_qty=line.accepted_qty,
-            accepted_now=Decimal(0),
-            over_qty=Decimal(0),
-            variance_id=None,
-            replayed=True,
-            ledger_rows=0,
-            line_state=line.state,
-            receipt_state=receipt.state,
-        )
-
     product = session.get(Product, line.product_id)
     if product is None:
         raise ValidationError(f"unknown product {line.product_id}")
@@ -501,28 +531,75 @@ def confirm_receipt_line(
             f"line {line_no} expects batch {line.lot_code}, not {lot_code}"
         )
 
-    # Quantity split: only the demand remainder can be stocked on arrival.
-    remainder = line.expected_qty - line.accepted_qty
-    if remainder < 0:
-        remainder = Decimal(0)
+    raw_allocations = list(hu_allocations or [])
+    digest = _request_digest(
+        receipt_id=receipt.id,
+        line_no=line_no,
+        qty=qty,
+        lot_code=lot,
+        quality_status=quality_status,
+        allocations=raw_allocations,
+    )
+
+    # F03: serialise this command_ref, so a concurrent retry cannot double-post
+    # and a changed payload is detected rather than replayed.
+    acquire_command_lock(session, command_ref)
+
+    previous = session.scalar(
+        select(ReceiptConfirmation).where(
+            ReceiptConfirmation.command_ref == command_ref
+        )
+    )
+    if previous is not None:
+        if previous.receipt_line_id != line.id:
+            raise ConflictError(
+                f"command_ref {command_ref!r} was already used on another receipt line"
+            )
+        if previous.request_digest and previous.request_digest != digest:
+            raise IdempotencyConflict(
+                command_ref,
+                "the same command_ref was already used with a different payload "
+                "(quantity, HU split, lot or quality)",
+            )
+        return ConfirmationResult(
+            receipt_id=receipt.id,
+            receipt_line_id=line.id,
+            command_ref=command_ref,
+            arrived_qty=line.arrived_qty,
+            accepted_qty=line.accepted_qty,
+            accepted_now=Decimal(0),
+            over_qty=Decimal(0),
+            variance_id=None,
+            variance_ids=(),
+            replayed=True,
+            ledger_rows=0,
+            line_state=line.state,
+            receipt_state=receipt.state,
+        )
+
+    # F01/F02: the budget belongs to the demand line and is read under its lock.
+    acquire_write_lock(session, receipt.warehouse_id)
+    demand_line = _locked_demand_line(session, line)
+    remainder = _demand_remainder(line, demand_line)
     accepted_now = qty if qty <= remainder else remainder
+    if accepted_now < 0:  # pragma: no cover - guarded by the clamp above
+        accepted_now = Decimal(0)
     over_now = qty - accepted_now
 
-    allocations = _normalise_allocations(
+    allocations, excess = _split_arrivals(
         session,
         receipt=receipt,
         line=line,
+        arrived=qty,
         accepted_now=accepted_now,
-        hu_allocations=hu_allocations,
+        hu_allocations=raw_allocations,
         lot_code=lot,
         quality_status=quality_status,
     )
 
-    acquire_write_lock(session, receipt.warehouse_id)
-
     ledger_rows = 0
     replayed = False
-    if accepted_now > 0:
+    if allocations:
         posting_lines = [
             PostingLine(
                 location_id=receipt.dock_location_id,
@@ -555,19 +632,26 @@ def confirm_receipt_line(
     line.accepted_qty = line.accepted_qty + accepted_now
     line.state = _line_state(line)
 
-    variance: ReceiptVariance | None = None
-    if over_now > 0:
+    variances: list[ReceiptVariance] = []
+    for piece in excess:
         variance = ReceiptVariance(
             receipt_id=receipt.id,
             receipt_line_id=line.id,
             kind="over_receipt",
-            qty=over_now,
+            qty=piece.qty,
             uom=line.uom,
             state="open",
             reason_code="over_receipt",
-            note=f"arrival exceeded the demand remainder by {over_now}",
+            # F04: the excess keeps the identity it physically arrived with.
+            hu_id=piece.hu_id,
+            identity_id=piece.identity_id,
+            lot_code=piece.lot_code,
+            quality_status=piece.quality_status,
+            note=f"arrival exceeded the demand remainder by {piece.qty}",
         )
         session.add(variance)
+        variances.append(variance)
+    if variances:
         session.flush()
         _transition(receipt, "variance_pending", _RECEIPT_TRANSITIONS, "receipt")
     elif receipt.state == "arrived":
@@ -604,6 +688,7 @@ def confirm_receipt_line(
                     )
                 ]
             ),
+            request_digest=digest,
             receipt_line_id=line.id,
             qty=qty,
             accepted_qty=accepted_now,
@@ -612,8 +697,7 @@ def confirm_receipt_line(
     )
     receipt.received_at = receipt.received_at or (at or _now())
 
-    # Roll the parent demand line and order forward.
-    _apply_to_order(session, receipt, line, accepted_now)
+    _apply_to_order(session, receipt, line, accepted_now, demand_line)
 
     session.flush()
     record_audit(
@@ -630,10 +714,12 @@ def confirm_receipt_line(
             "over": str(over_now),
             "lot": lot,
             "allocations": len(allocations),
+            "excess_pieces": len(excess),
             "command_ref": command_ref,
+            "demand_line_id": line.inbound_line_id,
         },
     )
-    if variance is not None:
+    for variance in variances:
         record_audit(
             session,
             action="receipt.variance_raised",
@@ -641,7 +727,13 @@ def confirm_receipt_line(
             entity_id=variance.id,
             actor_id=actor,
             reason_code="over_receipt",
-            metadata={"qty": str(over_now), "receipt_no": receipt.receipt_no},
+            metadata={
+                "qty": str(variance.qty),
+                "receipt_no": receipt.receipt_no,
+                "hu_id": variance.hu_id,
+                "lot": variance.lot_code,
+                "quality": variance.quality_status,
+            },
         )
 
     return ConfirmationResult(
@@ -652,12 +744,38 @@ def confirm_receipt_line(
         accepted_qty=line.accepted_qty,
         accepted_now=accepted_now,
         over_qty=over_now,
-        variance_id=variance.id if variance else None,
+        variance_id=variances[0].id if variances else None,
+        variance_ids=tuple(v.id for v in variances),
         replayed=replayed,
         ledger_rows=ledger_rows,
         line_state=line.state,
         receipt_state=receipt.state,
     )
+
+
+def _locked_demand_line(session: Session, line: ReceiptLine) -> InboundLine | None:
+    """Lock the demand line so its remainder cannot be spent twice (F01/F02)."""
+    if line.inbound_line_id is None:
+        return None
+    return session.scalar(
+        select(InboundLine)
+        .where(InboundLine.id == line.inbound_line_id)
+        .with_for_update()
+    )
+
+
+def _demand_remainder(line: ReceiptLine, demand_line: InboundLine | None) -> Decimal:
+    """How much may still be stocked against this demand.
+
+    The demand line is authoritative: every receipt opened against it shares one
+    budget. Only a line with no demand reference (not produced by this service)
+    falls back to its own copy, and that is reported as such in the audit trail.
+    """
+    if demand_line is None:
+        remainder = line.expected_qty - line.accepted_qty
+    else:
+        remainder = demand_line.expected_qty - demand_line.received_qty
+    return remainder if remainder > 0 else Decimal(0)
 
 
 def _line_state(line: ReceiptLine) -> str:
@@ -677,43 +795,41 @@ class _ResolvedAllocation:
     quality_status: str = "AVAILABLE"
 
 
-def _normalise_allocations(
+def _split_arrivals(
     session: Session,
     *,
     receipt: Receipt,
     line: ReceiptLine,
+    arrived: Decimal,
     accepted_now: Decimal,
     hu_allocations: Iterable[HuAllocationInput] | None,
     lot_code: str | None,
     quality_status: str,
-) -> list[_ResolvedAllocation]:
-    """Turn the caller's HU split into resolved identities that sum to `accepted_now`."""
-    if accepted_now == 0:
-        if hu_allocations:
-            provided = [_dec(a.qty) for a in hu_allocations]
-            if any(q != 0 for q in provided):
-                raise ReceiptRuleError(
-                    "nothing can be stocked on this line, so no HU quantity may be given"
-                )
-        return []
+) -> tuple[list[_ResolvedAllocation], list[_ResolvedAllocation]]:
+    """Split an arrival into the stocked part and the excess, per HU (F04).
 
+    The caller's HU split describes **what physically arrived** (`arrived`), not
+    what will be stocked. The accepted budget is consumed in the caller's order;
+    each allocation's remainder becomes an excess piece carrying that HU's
+    identity, lot and quality, so adjudicating it later posts the real stock
+    instead of a generic loose row.
+    """
     raw = list(hu_allocations or [])
     if not raw:
-        raw = [HuAllocationInput(hu_id=None, qty=accepted_now)]
+        raw = [HuAllocationInput(hu_id=None, qty=arrived)]
 
     total = sum((_positive(a.qty, "allocation qty") for a in raw), Decimal(0))
-    if total != accepted_now:
+    if total != arrived:
         raise ReceiptRuleError(
-            f"HU allocations total {total} {line.uom} but {accepted_now} is being stocked"
+            f"HU allocations total {total} {line.uom} but {arrived} arrived"
         )
 
     seen: set[int | None] = set()
-    out: list[_ResolvedAllocation] = []
+    resolved: list[_ResolvedAllocation] = []
     for item in raw:
         if item.hu_id in seen:
             raise ReceiptRuleError(f"HU {item.hu_id} appears twice in one confirmation")
         seen.add(item.hu_id)
-        hu = None
         if item.hu_id is not None:
             hu = session.get(HandlingUnit, item.hu_id)
             if hu is None:
@@ -732,30 +848,20 @@ def _normalise_allocations(
                 raise ReceiptRuleError(f"HU {hu.code} is retired")
         item_lot = item.lot_code if item.lot_code is not None else lot_code
         item_quality = (item.quality_status or quality_status).upper()
-        posting_line = PostingLine(
-            location_id=receipt.dock_location_id,
-            product_id=line.product_id,
-            qty_change=_dec(item.qty),
-            uom=line.uom,
-            movement_type="receipt",
-            batch=item_lot,
-            hu_id=item.hu_id,
-            owner_id=receipt.owner_id,
-            quality_status=item_quality,
-        )
         from factoryflow.domain.posting import resolve_identity
 
         identity = resolve_identity(
             session,
-            product_id=posting_line.product_id,
-            owner_id=posting_line.owner_id,
-            uom=posting_line.uom,
-            lot_code=posting_line.batch,
+            product_id=line.product_id,
+            owner_id=receipt.owner_id,
+            uom=line.uom,
+            lot_code=item_lot,
             serial_no=None,
-            quality_status=posting_line.quality_status,
-            hu_id=posting_line.hu_id,
+            quality_status=item_quality,
+            hu_id=item.hu_id,
         )
-        out.append(
+        session.flush()
+        resolved.append(
             _ResolvedAllocation(
                 hu_id=item.hu_id,
                 qty=_dec(item.qty),
@@ -764,8 +870,35 @@ def _normalise_allocations(
                 quality_status=item_quality,
             )
         )
-        session.flush()
-    return out
+
+    accepted: list[_ResolvedAllocation] = []
+    excess: list[_ResolvedAllocation] = []
+    budget = accepted_now
+    for alloc in resolved:
+        take = alloc.qty if alloc.qty <= budget else budget
+        if take > 0:
+            accepted.append(
+                _ResolvedAllocation(
+                    hu_id=alloc.hu_id,
+                    qty=take,
+                    identity_id=alloc.identity_id,
+                    lot_code=alloc.lot_code,
+                    quality_status=alloc.quality_status,
+                )
+            )
+            budget -= take
+        rest = alloc.qty - take
+        if rest > 0:
+            excess.append(
+                _ResolvedAllocation(
+                    hu_id=alloc.hu_id,
+                    qty=rest,
+                    identity_id=alloc.identity_id,
+                    lot_code=alloc.lot_code,
+                    quality_status=alloc.quality_status,
+                )
+            )
+    return accepted, excess
 
 
 def _record_allocation(
@@ -799,24 +932,36 @@ def _record_allocation(
 
 
 def _apply_to_order(
-    session: Session, receipt: Receipt, line: ReceiptLine, accepted_now: Decimal
+    session: Session,
+    receipt: Receipt,
+    line: ReceiptLine,
+    accepted_now: Decimal,
+    demand_line: InboundLine | None = None,
 ) -> None:
     order = session.get(InboundOrder, receipt.inbound_order_id)
     if order is None:  # pragma: no cover - FK guarantees it
         return
     if line.inbound_line_id is not None and accepted_now > 0:
-        order_line = session.get(InboundLine, line.inbound_line_id)
+        order_line = demand_line or session.get(InboundLine, line.inbound_line_id)
         if order_line is not None:
+            # F01: the demand line is the single authority for "how much has
+            # been accepted against this demand", whichever receipt it came from.
             order_line.received_qty = order_line.received_qty + accepted_now
             if order_line.received_qty >= order_line.expected_qty:
                 order_line.state = "received"
             elif order_line.received_qty > 0:
                 order_line.state = "partial"
-    done = all(
-        ln.received_qty >= ln.expected_qty for ln in order.lines if ln.state != "cancelled"
-    ) or all(ln.state in ("received", "closed", "cancelled") for ln in order.lines)
+    # The order only reaches `received` when every line is satisfied in full.
+    satisfied = all(
+        ln.received_qty >= ln.expected_qty
+        for ln in order.lines
+        if ln.state not in ("cancelled", "closed")
+    )
+    all_done = all(
+        ln.state in ("received", "closed", "cancelled") for ln in order.lines
+    )
     if order.state in ("open", "partially_received"):
-        target = "received" if done else "partially_received"
+        target = "received" if (satisfied or all_done) else "partially_received"
         if target != order.state:
             _transition(order, target, _ORDER_TRANSITIONS, "inbound order")
 
@@ -852,6 +997,11 @@ def adjudicate_variance(
 
     Authority is *not* taken from the caller's word: an acceptance needs an
     already-verified `ApprovalGrant` covering this variance and quantity.
+
+    F04: the accepted stock keeps the identity the excess arrived with
+    (`hu_id` / `identity_id` / lot / quality). A variance without that
+    provenance cannot be accepted — guessing "it is loose, available stock"
+    would silently rewrite what the dock actually counted.
     """
     variance = session.get(ReceiptVariance, variance_id)
     if variance is None:
@@ -882,6 +1032,11 @@ def adjudicate_variance(
             )
         if receipt.dock_location_id is None:
             raise ReceiptRuleError("receipt has no receiving location; cannot stock the excess")
+        if variance.identity_id is None:
+            raise ReceiptRuleError(
+                f"variance {variance.id} has no arrival identity; the excess cannot be "
+                "stocked without knowing which HU / lot / quality it was"
+            )
         acquire_write_lock(session, receipt.warehouse_id)
 
         posting_lines = [
@@ -892,9 +1047,10 @@ def adjudicate_variance(
                 uom=line.uom,
                 movement_type="receipt_over_accepted",
                 actor=actor,
-                batch=line.lot_code,
+                batch=variance.lot_code,
+                hu_id=variance.hu_id,
                 owner_id=receipt.owner_id,
-                quality_status="AVAILABLE",
+                quality_status=variance.quality_status,
                 note=note,
                 at=at,
                 received_at=at,
@@ -920,14 +1076,14 @@ def adjudicate_variance(
             order_line.received_qty = order_line.received_qty + variance.qty
             if order_line.received_qty >= order_line.expected_qty:
                 order_line.state = "received"
-        _apply_to_order(session, receipt, line, Decimal(0))
-        # The excess now has a home on an HU allocation? It was loose stock.
+        _apply_to_order(session, receipt, line, Decimal(0), order_line)
+        # The excess lives exactly where it arrived: same HU, same identity.
         alloc = _ResolvedAllocation(
-            hu_id=None,
+            hu_id=variance.hu_id,
             qty=variance.qty,
-            identity_id=posting_lines[0].identity_id,
-            lot_code=line.lot_code,
-            quality_status="AVAILABLE",
+            identity_id=variance.identity_id,
+            lot_code=variance.lot_code,
+            quality_status=variance.quality_status,
         )
         _record_allocation(session, line, alloc)
         session.add(
@@ -936,8 +1092,8 @@ def adjudicate_variance(
                 receipt_line_id=line.id,
                 warehouse_id=receipt.warehouse_id,
                 location_id=receipt.dock_location_id,
-                identity_id=alloc.identity_id,
-                hu_id=None,
+                identity_id=variance.identity_id,
+                hu_id=variance.hu_id,
                 qty=variance.qty,
                 uom=line.uom,
                 state="pending",
@@ -966,6 +1122,10 @@ def adjudicate_variance(
             "qty": str(variance.qty),
             "receipt_no": receipt.receipt_no,
             "grant": variance.approval_grant_id,
+            "hu_id": variance.hu_id,
+            "identity_id": variance.identity_id,
+            "lot": variance.lot_code,
+            "quality": variance.quality_status,
         },
     )
     return variance
@@ -987,7 +1147,10 @@ def close_receipt(
 ) -> Receipt:
     """Finish a receipt: register any shortfall, then close it.
 
-    A shortfall is a recorded difference, never a quantity invented into stock.
+    F01/F02: "short" is measured against the **demand line**, not against this
+    receipt's private copy of the expected quantity. With two receipts against
+    one demand, closing the one that merely delivered part of a satisfied demand
+    is not a shortfall at all — the demand was met across both.
     """
     receipt = _receipt(session, receipt_id)
     if receipt.state == "closed":
@@ -1009,37 +1172,33 @@ def close_receipt(
             "adjudicate them before closing"
         )
 
-    short_lines = [
-        ln for ln in receipt.lines if ln.state not in ("cancelled",) and ln.arrived_qty < ln.expected_qty
-    ]
-    if short_lines and not allow_short:
+    acquire_write_lock(session, receipt.warehouse_id)
+    shortfalls = _demand_shortfalls(session, receipt)
+    if shortfalls and not allow_short:
         raise ReceiptRuleError(
-            f"receipt {receipt.receipt_no} is short on {len(short_lines)} line(s)"
+            f"receipt {receipt.receipt_no} would leave the demand short by "
+            f"{sum(q for _, _, q in shortfalls)}"
         )
-    if short_lines:
-        # S-02: closing short is an adjudication, not a side effect of pressing
-        # "finish". Someone accountable must authorise giving up the remainder.
+    if shortfalls:
         if grant is None:
             raise ReceiptRuleError(
-                f"receipt {receipt.receipt_no} is short on {len(short_lines)} line(s); "
-                "closing it needs an approval grant"
+                f"receipt {receipt.receipt_no} would leave the demand short by "
+                f"{sum(q for _, _, q in shortfalls)}; closing it needs an approval grant"
             )
         scope = {"receipt_id": receipt.id, "action": "close_short"}
         if not grant.covers(SHORT_RECEIPT_CAPABILITY, scope):
             raise ReceiptRuleError(
                 f"approval grant {grant.grant_id} does not cover closing this short receipt"
             )
-    for ln in short_lines:
-        missing = ln.expected_qty - ln.arrived_qty
-        if missing <= 0:
-            continue
+
+    for line, demand_line, missing in shortfalls:
         session.add(
             ReceiptVariance(
                 receipt_id=receipt.id,
-                receipt_line_id=ln.id,
+                receipt_line_id=line.id,
                 kind="short_receipt",
                 qty=missing,
-                uom=ln.uom,
+                uom=line.uom,
                 state="closed",
                 reason_code="short_receipt",
                 decided_by=grant.approver if grant else actor,
@@ -1048,7 +1207,12 @@ def close_receipt(
                 note=note,
             )
         )
-        ln.state = "closed"
+        line.state = "closed"
+        if demand_line is not None:
+            # The shortfall is settled once, on the demand line it belongs to,
+            # so a later close of a sibling receipt does not report it again.
+            demand_line.state = "closed"
+
     if receipt.state in ("arrived", "receiving", "variance_pending"):
         _transition(receipt, "received", _RECEIPT_TRANSITIONS, "receipt")
     _transition(receipt, "closed", _RECEIPT_TRANSITIONS, "receipt")
@@ -1057,28 +1221,69 @@ def close_receipt(
 
     order = session.get(InboundOrder, receipt.inbound_order_id)
     if order is not None and order.state not in ("closed", "cancelled"):
-        for order_line in order.lines:
-            if order_line.state not in ("received", "closed", "cancelled"):
-                order_line.state = "closed"
-        if order.state in ("open", "partially_received"):
-            _transition(order, "received", _ORDER_TRANSITIONS, "inbound order")
-        _transition(order, "closed", _ORDER_TRANSITIONS, "inbound order")
-        order.closed_at = _now()
+        siblings_open = session.scalar(
+            select(func.count())
+            .select_from(Receipt)
+            .where(
+                Receipt.inbound_order_id == order.id,
+                Receipt.id != receipt.id,
+                Receipt.state.notin_(("closed", "cancelled")),
+            )
+        )
+        if not siblings_open:
+            for order_line in order.lines:
+                if order_line.state not in ("received", "closed", "cancelled"):
+                    order_line.state = "closed"
+            if order.state != "received":
+                _transition(order, "received", _ORDER_TRANSITIONS, "inbound order")
+            _transition(order, "closed", _ORDER_TRANSITIONS, "inbound order")
+            order.closed_at = _now()
     record_audit(
         session,
         action="receipt.closed",
         entity_type="receipt",
         entity_id=receipt.id,
         actor_id=actor,
-        reason_code="short_receipt" if short_lines else None,
+        reason_code="short_receipt" if shortfalls else None,
         metadata={
             "receipt_no": receipt.receipt_no,
-            "short_lines": len(short_lines),
+            "short_lines": len(shortfalls),
+            "short_total": str(sum((q for _, _, q in shortfalls), Decimal(0))),
             "grant": grant.grant_id if grant else None,
         },
     )
     session.flush()
     return receipt
+
+
+def _demand_shortfalls(
+    session: Session, receipt: Receipt
+) -> list[tuple[ReceiptLine, InboundLine | None, Decimal]]:
+    """Quantities this receipt leaves outstanding on its demand lines."""
+    out: list[tuple[ReceiptLine, InboundLine | None, Decimal]] = []
+    for line in receipt.lines:
+        if line.state in ("cancelled",):
+            continue
+        demand_line = (
+            session.scalar(
+                select(InboundLine)
+                .where(InboundLine.id == line.inbound_line_id)
+                .with_for_update()
+            )
+            if line.inbound_line_id is not None
+            else None
+        )
+        if demand_line is None:
+            missing = line.expected_qty - line.arrived_qty
+            if missing > 0:
+                out.append((line, None, missing))
+            continue
+        if demand_line.state in ("closed", "cancelled"):
+            continue
+        missing = demand_line.expected_qty - demand_line.received_qty
+        if missing > 0:
+            out.append((line, demand_line, missing))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1285,6 +1490,33 @@ def inbound_invariant_violations(session: Session) -> list[dict[str, Any]]:
                     "accepted": str(line.accepted_qty),
                 }
             )
+
+    # I-A6: an accepted over-receipt must be attributable to a real identity.
+    for variance in session.scalars(select(ReceiptVariance)).all():
+        if variance.state == "accepted" and variance.identity_id is None:
+            problems.append(
+                {
+                    "invariant": "I-A6-accepted-variance-without-identity",
+                    "receipt_variance_id": variance.id,
+                    "qty": str(variance.qty),
+                }
+            )
+        if variance.kind == "over_receipt" and variance.state in ("open", "rejected"):
+            # The excess is physically present, so it must still name its stock.
+            if variance.qty <= 0:
+                problems.append(
+                    {
+                        "invariant": "I-A6-non-positive-variance",
+                        "receipt_variance_id": variance.id,
+                        "qty": str(variance.qty),
+                    }
+                )
+
+    # Note: there is deliberately **no** "demand is never over-satisfied" check.
+    # Accepting an over-receipt under authority (CAP-IN-011) legitimately stocks
+    # more than the demand; the guarantee we do enforce is that the *remainder*
+    # is spent once (F01/F02 — single locked authority, see `_demand_remainder`),
+    # and that every accepted unit is attributable (I-A5/I-A6).
 
     # I-A5: the demand line totals what the receipts accepted against it.
     for order_line in session.scalars(select(InboundLine)).all():

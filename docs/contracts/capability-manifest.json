@@ -47,7 +47,8 @@
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-hu-007-query-hu-contents.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-005",
@@ -103,7 +104,8 @@
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-in-005-query-inbound.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-006",
@@ -228,7 +230,8 @@
     ],
     "documentation_ref": "help/capabilities/cap-in-006-create-inbound-order.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-007",
@@ -312,7 +315,8 @@
     ],
     "documentation_ref": "help/capabilities/cap-in-007-register-arrival.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-008",
@@ -468,7 +472,8 @@
     ],
     "documentation_ref": "help/capabilities/cap-in-008-confirm-receipt-line.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-009",
@@ -517,7 +522,8 @@
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-in-009-query-variances.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-010",
@@ -586,7 +592,8 @@
     ],
     "documentation_ref": "help/capabilities/cap-in-010-decide-variance.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-IN-011",
@@ -663,7 +670,10 @@
     ],
     "documentation_ref": "help/capabilities/cap-in-011-accept-over-receipt.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "variance_id"
+    ]
   },
   {
     "capability_id": "CAP-INV-014",
@@ -744,7 +754,8 @@
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-inv-014-query-available.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-INV-015",
@@ -819,7 +830,8 @@
     ],
     "documentation_ref": "help/capabilities/cap-inv-015-rebuild-reserved-dry-run.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-INV-016",
@@ -909,7 +921,12 @@
     ],
     "documentation_ref": "help/capabilities/cap-inv-016-rebuild-reserved-apply.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "run_id",
+      "digest",
+      "mismatch_count"
+    ]
   },
   {
     "capability_id": "CAP-MD-001",
@@ -961,7 +978,8 @@
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-md-001-query-product-stock.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-MD-008",
@@ -1039,6 +1057,7 @@
     ],
     "documentation_ref": "help/capabilities/cap-md-008-create-zone.md",
     "contract_version": "1.0.0",
-    "owner_scope": "standard"
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   }
 ]

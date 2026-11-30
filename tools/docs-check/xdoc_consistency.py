@@ -39,6 +39,8 @@ Checks beyond CAP-ID existence:
       threshold semantics and post-rollback persistence of abort evidence
   C22 no authoritative HU content table in ANY current design doc (derived from
       ledger only; materialised view may be a cache)
+  C23 executable contract count (§0.5) matches the registry, and contracts are
+      never counted as business capabilities
 """
 import pathlib, re, sys, collections
 
@@ -58,6 +60,13 @@ files = {
 fails, notes = [], []
 
 # C1
+# Two namespaces exist since P0004.2-A: **business capabilities** (the coverage
+# matrix's unit) and **executable contracts** (one callable operation each).
+# A reference to a contract is legitimate even though the matrix has no row for
+# it, so contract ids are read from §0.5 and excluded from the dangling check.
+contract_ids = set(
+    re.findall(r"\| *`?(CAP-[A-Z]+-[0-9]{3})`? *\| *CAP-", files["cov"])
+)
 referenced = set()
 for k in ("cap", "model", "life", "scen", "road"):
     referenced |= set(re.findall(r"CAP-[A-Z]+-[0-9]{3}", files[k]))
@@ -65,7 +74,7 @@ defined = set()
 for line in files["cov"].splitlines():
     if line.startswith("| CAP-"):
         defined.add(line.split("|")[1].strip())
-dangling = referenced - defined
+dangling = referenced - defined - contract_ids
 orphan = defined - referenced
 if dangling:
     fails.append(f"C1 dangling CAP ids (referenced, not defined): {sorted(dangling)}")
@@ -99,14 +108,14 @@ for (sc, st), n in stat.items():
 # one-to-one contracts), so the STANDARD denominator moved 75 → 82. The change
 # is recorded in docs/handoffs/P0004.2-A.md; the constant is pinned here so a
 # silent scope change still fails the check.
-expected = {"BASELINE": 12, "STANDARD": 82, "PLUGIN": 3, "ADAPTER": 4}
+expected = {"BASELINE": 12, "STANDARD": 75, "PLUGIN": 3, "ADAPTER": 4}
 if dict(totals) != expected:
     fails.append(f"C3 scope totals {dict(totals)} != documented {expected}")
 std_impl = stat[("STANDARD", "IMPLEMENTED")]
 std_partial = stat[("STANDARD", "PARTIAL")]
 std_designed = stat[("STANDARD", "DESIGNED")]
 expected_row = (
-    f"| `STANDARD` | 82 | **{std_impl}** | **{std_partial}** | {std_designed} |"
+    f"| `STANDARD` | 75 | **{std_impl}** | **{std_partial}** | {std_designed} |"
 )
 if expected_row not in files["cov"]:
     fails.append(
@@ -351,7 +360,59 @@ must("不建 `hu_content` 权威表" in files["road"] or "不建 `hu_content`" i
      "C22 roadmap: hu_content authoritative table not explicitly rejected")
 must("mv_hu_content" in files["model"], "C22 model: materialised-view-as-cache note missing")
 
-print("=== C1..C22 结果 ===")
+# C23: the contract count reported in §0.5 must match the registered contracts,
+# and contracts must never be counted as business capabilities (P0004.2-A review).
+declared_contracts = set(
+    re.findall(r"\| *`(CAP-[A-Z]+-[0-9]{3})` *\| *CAP-", files["cov"])
+)
+try:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "backend" / "src"))
+    from factoryflow.capabilities.contracts import build_registry
+
+    registered = {c.capability_id for c in build_registry().all()}
+except Exception as exc:  # noqa: BLE001
+    fails.append(f"C23 cannot load the capability registry: {exc}")
+    registered = set()
+if registered:
+    if registered != declared_contracts:
+        fails.append(
+            "C23 §0.5 contract list != registered contracts: "
+            f"documented-only={sorted(declared_contracts - registered)}, "
+            f"registry-only={sorted(registered - declared_contracts)}"
+        )
+    # A contract may share an id with a capability only when it maps to itself
+    # (a one-operation capability, e.g. CAP-MD-001). A contract that appears as a
+    # matrix row while mapping to a *different* capability group is the mistake
+    # this check exists to prevent: an operation entry inflating the denominator.
+    mapping = dict(
+        re.findall(
+            r"\| *[^|]+? *\| *`(CAP-[A-Z]+-[0-9]{3})` *\| *([^|]+?) *\|", files["cov"]
+        )
+    )
+    offenders = []
+    for contract_id in registered & defined:
+        groups = {
+            g.strip().strip("`")
+            for g in re.split(r"[/,]", mapping.get(contract_id, contract_id))
+            if g.strip()
+        }
+        if groups != {contract_id}:
+            offenders.append((contract_id, sorted(groups)))
+    if offenders:
+        fails.append(
+            "C23 contracts counted as business capabilities (an operation entry "
+            f"must not add a capability row): {offenders}"
+        )
+    m = re.search(r"\*\*当前可执行契约：(\d+) 个\*\*", files["cov"])
+    if not m:
+        fails.append("C23 §0.5 does not state the executable contract count")
+    elif int(m.group(1)) != len(registered):
+        fails.append(
+            f"C23 §0.5 says {m.group(1)} contracts, registry has {len(registered)}"
+        )
+
+
+print("=== C1..C23 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

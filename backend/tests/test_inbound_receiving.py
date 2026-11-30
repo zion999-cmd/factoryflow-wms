@@ -17,6 +17,7 @@ wrong UOM, duplicate receipt, rollback, unauthorised acceptance, conservation.
 
 from __future__ import annotations
 
+import warnings
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -35,7 +36,13 @@ from factoryflow.domain.inbound import (
     ReceiptLine,
     ReceiptVariance,
 )
-from factoryflow.domain.models import Location, Product, StockBalance, StockLedger
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+)
 from factoryflow.domain.masterdata import Owner, Site, Zone
 from factoryflow.domain.models import Warehouse
 from factoryflow.services import (
@@ -936,7 +943,7 @@ def test_downgrade_refuses_to_drop_decided_variances():
             conn.execute(
                 text(
                     "INSERT INTO receipt_variance (receipt_id, receipt_line_id, kind, qty, uom, "
-                    "state, reason_code) VALUES (1,1,'over_receipt',15,'EA','accepted','over_receipt')"
+                    "state, reason_code) VALUES (1,1,'over_receipt',15,'EA','open','over_receipt')"
                 )
             )
         engine.dispose()
@@ -956,6 +963,530 @@ def test_downgrade_refuses_to_drop_decided_variances():
         else:
             os.environ["FFWMS_DATABASE_URL"] = previous
         admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-        with admin.connect() as conn:
-            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
+        try:
+            with admin.connect() as conn:
+                conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        except Exception as exc:  # noqa: BLE001
+            warnings.warn(f"scratch database {name} left behind: {exc}", stacklevel=1)
+        finally:
+            admin.dispose()
+
+
+# ---------------------------------------------------------------------------
+# F01/F02 — the demand remainder belongs to the order line, not the receipt
+# ---------------------------------------------------------------------------
+
+
+def test_two_receipts_share_one_demand_budget(db, yard):
+    """Two receipts against one demand line cannot each consume the full demand."""
+    order = make_order(db, yard, 100)
+    first = make_receipt(db, order, yard)
+    second = make_receipt(db, order, yard)
+
+    a = confirm(db, first, 60)
+    assert a.accepted_now == D("60")
+    assert a.over_qty == D("0")
+
+    b = confirm(db, second, 60)
+    assert b.accepted_now == D("40"), "the remainder is 40, not this receipt's 100"
+    assert b.over_qty == D("20")
+    assert b.receipt_state == "variance_pending"
+
+    # Stock is 100 even though 120 physically arrived.
+    assert on_hand(db, yard) == D("100")
+    assert ledger_sum(db, yard) == D("100")
+
+    order_line = db.scalar(
+        select(inbound_service.InboundLine).where(
+            inbound_service.InboundLine.order_id == order.id
+        )
+    )
+    db.refresh(order_line)
+    assert order_line.received_qty == D("100")
+    db.refresh(order)
+    assert order.state == "received"
+    assert inbound_service.inbound_invariant_violations(db) == []
+
+
+def test_closing_one_receipt_keeps_order_state_correct(db, yard):
+    """Closing a receipt must judge the order by the demand line, not by itself."""
+    order = make_order(db, yard, 100)
+    first = make_receipt(db, order, yard)
+    second = make_receipt(db, order, yard)
+    confirm(db, first, 60)
+    confirm(db, second, 40)
+
+    inbound_service.close_receipt(db, first.id)
+    db.commit()
+    db.refresh(order)
+    assert order.state == "received", "the demand is satisfied across both receipts"
+
+    inbound_service.close_receipt(db, second.id)
+    db.commit()
+    db.refresh(order)
+    assert order.state == "closed"
+    assert on_hand(db, yard) == D("100")
+
+
+def test_closing_a_partially_received_receipt_leaves_order_open(db, yard):
+    order = make_order(db, yard, 100)
+    first = make_receipt(db, order, yard)
+    second = make_receipt(db, order, yard)
+    confirm(db, first, 40)
+    confirm(db, second, 30)
+
+    short_grant = ApprovalGrant(
+        grant_id=uniq("g"),
+        capability_id="CAP-IN-010",
+        approver="duty-manager",
+        scope={"receipt_id": second.id, "action": "close_short"},
+    )
+    inbound_service.close_receipt(db, second.id, grant=short_grant)
+    db.commit()
+    db.refresh(order)
+    assert order.state == "partially_received", "70/100 received is not done"
+    assert on_hand(db, yard) == D("70")
+
+
+def test_two_terminals_cannot_both_spend_the_remainder(engine, yard):
+    """Real PostgreSQL: two sessions race for the same demand remainder."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    setup = OrmSession(engine)
+    order = make_order(setup, yard, 100)
+    first = make_receipt(setup, order, yard)
+    second = make_receipt(setup, order, yard)
+    order_id = order.id
+    ids = (first.id, second.id)
+    setup.close()
+
+    barrier = threading.Barrier(2)
+    results: dict[int, object] = {}
+    errors: list[str] = []
+
+    def worker(index: int, receipt_id: int) -> None:
+        session = OrmSession(engine)
+        try:
+            barrier.wait(timeout=10)
+            out = inbound_service.confirm_receipt_line(
+                session,
+                receipt_id=receipt_id,
+                line_no=1,
+                qty=D("60"),
+                command_ref=uniq("cmd"),
+            )
+            session.commit()
+            results[index] = out
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            errors.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            session.close()
+
+    threads = [
+        threading.Thread(target=worker, args=(i, rid)) for i, rid in enumerate(ids)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not errors, errors
+    accepted = sum(out.accepted_now for out in results.values())
+    excess = sum(out.over_qty for out in results.values())
+    assert accepted == D("100"), f"the demand remainder was spent {accepted} times"
+    assert excess == D("20")
+
+    check = OrmSession(engine)
+    assert inbound_service.on_hand(
+        check, warehouse_id=yard.warehouse.id, product_id=yard.product.id
+    ) == D("100")
+    order_line = check.scalar(
+        select(inbound_service.InboundLine).where(
+            inbound_service.InboundLine.order_id == order_id
+        )
+    )
+    check.refresh(order_line)
+    assert order_line.received_qty == D("100")
+    check.close()
+
+
+# ---------------------------------------------------------------------------
+# F03 — a replay must be the same business command
+# ---------------------------------------------------------------------------
+
+
+def test_replay_with_changed_quantity_is_a_conflict(db, yard):
+    from factoryflow.domain.errors import IdempotencyConflict
+
+    order = make_order(db, yard, 100)
+    receipt = make_receipt(db, order, yard)
+    ref = uniq("cmd")
+    confirm(db, receipt, 60, ref=ref)
+
+    with pytest.raises(IdempotencyConflict):
+        confirm(db, receipt, 40, ref=ref)
+    db.rollback()
+
+    db.expire_all()
+    assert on_hand(db, yard) == D("60"), "a conflicting replay must not stock"
+    assert ledger_sum(db, yard) == D("60")
+
+
+def test_replay_with_changed_hu_lot_or_quality_is_a_conflict(db, yard):
+    from factoryflow.domain.errors import IdempotencyConflict
+
+    hu1 = make_hu(db, yard)
+    hu2 = make_hu(db, yard)
+    order = make_order(db, yard, 200, product=yard.batch_product, lot="LOT-A")
+    receipt = make_receipt(db, order, yard)
+    ref = uniq("cmd")
+
+    confirm(
+        db,
+        receipt,
+        100,
+        ref=ref,
+        lot_code="LOT-A",
+        hu_allocations=[HuAllocationInput(hu_id=hu1.id, qty=D(100))],
+    )
+
+    # different HU
+    with pytest.raises(IdempotencyConflict):
+        confirm(
+            db,
+            receipt,
+            100,
+            ref=ref,
+            lot_code="LOT-A",
+            hu_allocations=[HuAllocationInput(hu_id=hu2.id, qty=D(100))],
+        )
+    db.rollback()
+
+    # different quality
+    with pytest.raises(IdempotencyConflict):
+        confirm(
+            db,
+            receipt,
+            100,
+            ref=ref,
+            lot_code="LOT-A",
+            quality_status="QUARANTINE",
+            hu_allocations=[HuAllocationInput(hu_id=hu1.id, qty=D(100))],
+        )
+    db.rollback()
+
+    db.expire_all()
+    assert on_hand(db, yard, yard.batch_product) == D("100")
+
+
+def test_replay_identical_payload_is_idempotent(db, yard):
+    order = make_order(db, yard, 100)
+    receipt = make_receipt(db, order, yard)
+    ref = uniq("cmd")
+    confirm(db, receipt, 60, ref=ref)
+    again = confirm(db, receipt, 60, ref=ref)
+    assert again.replayed is True
+    assert again.arrived_qty == D("60"), "arrived must not be added twice"
+    assert db.scalar(
+        select(func.count())
+        .select_from(ReceiptVariance)
+        .where(ReceiptVariance.receipt_id == receipt.id)
+    ) == 0
+    db.expire_all()
+    assert on_hand(db, yard) == D("60")
+
+
+def test_concurrent_replay_posts_once(engine, yard):
+    """Two terminals retry the same command_ref at the same time."""
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    setup = OrmSession(engine)
+    order = make_order(setup, yard, 100)
+    receipt = make_receipt(setup, order, yard)
+    receipt_id = receipt.id
+    setup.close()
+
+    ref = uniq("cmd")
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+    errors: list[str] = []
+
+    def worker() -> None:
+        session = OrmSession(engine)
+        try:
+            barrier.wait(timeout=10)
+            out = inbound_service.confirm_receipt_line(
+                session, receipt_id=receipt_id, line_no=1, qty=D("60"), command_ref=ref
+            )
+            session.commit()
+            outcomes.append("replay" if out.replayed else "posted")
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            errors.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert not errors, errors
+    assert sorted(outcomes) == ["posted", "replay"], outcomes
+
+    check = OrmSession(engine)
+    assert inbound_service.on_hand(
+        check, warehouse_id=yard.warehouse.id, product_id=yard.product.id
+    ) == D("60"), "the command must stock exactly once"
+    line = check.scalar(
+        select(ReceiptLine).where(ReceiptLine.receipt_id == receipt_id)
+    )
+    check.refresh(line)
+    assert line.arrived_qty == D("60")
+    check.close()
+
+
+# ---------------------------------------------------------------------------
+# F04 — an accepted over-receipt keeps the identity it arrived with
+# ---------------------------------------------------------------------------
+
+
+def test_variance_carries_the_arrival_identity(db, yard):
+    hu = make_hu(db, yard)
+    order = make_order(db, yard, 100, product=yard.batch_product, lot="LOT-A")
+    receipt = make_receipt(db, order, yard)
+    confirm(
+        db,
+        receipt,
+        80,
+        lot_code="LOT-A",
+        quality_status="QUARANTINE",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(80))],
+    )
+    result = confirm(
+        db,
+        receipt,
+        40,
+        lot_code="LOT-A",
+        quality_status="QUARANTINE",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(40))],
+    )
+    assert result.accepted_now == D("20")
+    assert result.over_qty == D("20")
+
+    variance = db.get(ReceiptVariance, result.variance_id)
+    assert variance.hu_id == hu.id
+    assert variance.identity_id is not None
+    assert variance.lot_code == "LOT-A"
+    assert variance.quality_status == "QUARANTINE"
+
+
+def test_accepting_over_receipt_posts_the_real_identity(db, yard):
+    hu = make_hu(db, yard)
+    order = make_order(db, yard, 100, product=yard.batch_product, lot="LOT-A")
+    receipt = make_receipt(db, order, yard)
+    confirm(
+        db,
+        receipt,
+        100,
+        lot_code="LOT-A",
+        quality_status="QUARANTINE",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(100))],
+    )
+    result = confirm(
+        db,
+        receipt,
+        20,
+        lot_code="LOT-A",
+        quality_status="QUARANTINE",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(20))],
+    )
+    variance = db.get(ReceiptVariance, result.variance_id)
+    expected_identity = variance.identity_id
+
+    inbound_service.adjudicate_variance(
+        db, variance.id, accept=True, grant=grant_for(variance)
+    )
+    db.commit()
+
+    rows = db.scalars(
+        select(StockLedger).where(
+            StockLedger.product_id == yard.batch_product.id,
+            StockLedger.movement_type == "receipt_over_accepted",
+        )
+    ).all()
+    assert len(rows) == 1
+    accepted_row = rows[0]
+    assert accepted_row.hu_id == hu.id, "accepted excess must stay on its HU"
+    assert accepted_row.batch == "LOT-A"
+    assert accepted_row.identity_id == expected_identity
+    assert accepted_row.qty_change == D("20")
+
+    identity = db.get(InventoryIdentity, expected_identity)
+    assert identity.quality_status == "QUARANTINE", "quality must not be rewritten"
+
+    demand = db.scalars(
+        select(PutawayDemand).where(PutawayDemand.receipt_line_id == variance.receipt_line_id)
+    ).all()
+    assert any(d.identity_id == expected_identity and d.hu_id == hu.id for d in demand)
+    assert inbound_service.inbound_invariant_violations(db) == []
+
+
+def test_excess_spread_over_two_hus_keeps_each_identity(db, yard):
+    """The excess is split per HU, so adjudicating one does not move the other."""
+    hu1 = make_hu(db, yard)
+    hu2 = make_hu(db, yard)
+    order = make_order(db, yard, 100)
+    receipt = make_receipt(db, order, yard)
+
+    result = confirm(
+        db,
+        receipt,
+        160,
+        hu_allocations=[
+            HuAllocationInput(hu_id=hu1.id, qty=D(60)),
+            HuAllocationInput(hu_id=hu2.id, qty=D(100)),
+        ],
+    )
+    assert result.accepted_now == D("100")
+    assert result.over_qty == D("60")
+    # hu1's 60 fills the demand; hu2's 100 is split into 40 accepted + 60 excess,
+    # so exactly one piece carries an identity.
+    assert len(result.variance_ids) == 1
+
+    pieces = {
+        v.hu_id: v for v in db.scalars(
+            select(ReceiptVariance).where(ReceiptVariance.receipt_id == receipt.id)
+        ).all()
+    }
+    assert set(pieces) == {hu2.id}
+    assert pieces[hu2.id].qty == D("60")
+
+    inbound_service.adjudicate_variance(
+        db, pieces[hu2.id].id, accept=True, grant=grant_for(pieces[hu2.id])
+    )
+    db.commit()
+
+    row = db.scalar(
+        select(StockLedger).where(
+            StockLedger.product_id == yard.product.id,
+            StockLedger.movement_type == "receipt_over_accepted",
+        )
+    )
+    assert row.hu_id == hu2.id
+    assert on_hand(db, yard) == D("160")
+    assert inbound_service.inbound_invariant_violations(db) == []
+
+
+def test_variance_without_identity_cannot_be_accepted(db, yard):
+    """Legacy rows (pre-0009) have no provenance: refuse instead of guessing."""
+    order = make_order(db, yard, 100)
+    receipt = make_receipt(db, order, yard)
+    confirm(db, receipt, 100)
+    result = confirm(db, receipt, 10)
+    db.execute(
+        text("UPDATE receipt_variance SET identity_id = NULL WHERE id = :i"),
+        {"i": result.variance_id},
+    )
+    db.flush()
+    variance = db.get(ReceiptVariance, result.variance_id)
+    db.refresh(variance)
+
+    with pytest.raises(ReceiptRuleError, match="no arrival identity"):
+        inbound_service.adjudicate_variance(
+            db, variance.id, accept=True, grant=grant_for(variance)
+        )
+    db.rollback()
+
+
+def test_allocations_describe_the_arrival_not_the_accepted_quantity(db, yard):
+    """The HU split is what turned up; the service decides how much is stocked."""
+    hu1 = make_hu(db, yard)
+    order = make_order(db, yard, 100)
+    receipt = make_receipt(db, order, yard)
+
+    with pytest.raises(ReceiptRuleError, match="arrived"):
+        confirm(db, receipt, 100, hu_allocations=[HuAllocationInput(hu_id=hu1.id, qty=D(60))])
+    db.rollback()
+    assert on_hand(db, yard) == D("0")
+
+
+# ---------------------------------------------------------------------------
+# five-part evidence (document / task / balance / ledger / audit)
+# ---------------------------------------------------------------------------
+
+
+def test_five_part_evidence_agrees_after_over_receipt(db, yard):
+    """The five views of one receipt must tell the same story."""
+    import importlib.util
+    from pathlib import Path
+
+    tool = Path(__file__).resolve().parents[2] / "tools" / "wms-ops" / "inbound_evidence.py"
+    spec = importlib.util.spec_from_file_location("inbound_evidence", tool)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    hu = make_hu(db, yard)
+    order = make_order(db, yard, 100, product=yard.batch_product, lot="LOT-E")
+    receipt = make_receipt(db, order, yard)
+    confirm(
+        db,
+        receipt,
+        100,
+        lot_code="LOT-E",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(100))],
+    )
+    result = confirm(
+        db,
+        receipt,
+        20,
+        lot_code="LOT-E",
+        hu_allocations=[HuAllocationInput(hu_id=hu.id, qty=D(20))],
+    )
+    variance = db.get(ReceiptVariance, result.variance_id)
+    inbound_service.adjudicate_variance(
+        db, variance.id, accept=True, grant=grant_for(variance)
+    )
+    db.commit()
+
+    report = module.collect(db, receipt.id)
+    assert report["agrees"]["accepted"] == "120.0000"
+    assert report["agrees"]["accepted_equals_ledger_net"] is True
+    assert report["agrees"]["allocations_equal_accepted"] is True
+    assert report["agrees"]["putaway_total"] == "120.0000"
+
+    # document
+    assert report["document"]["state"] == "variance_pending"
+    line = report["document"]["lines"][0]
+    assert line["arrived_qty"] == "120.0000"
+    assert line["accepted_qty"] == "120.0000"
+
+    # task (pending putaway, both pieces on the same HU)
+    assert len(report["task"]) == 2
+    assert {t["hu_id"] for t in report["task"]} == {hu.id}
+    assert {t["state"] for t in report["task"]} == {"pending"}
+
+    # ledger: the demand-filling receipt, then the authorised excess. The second
+    # arrival stocked nothing (the demand was already met), so it has no row.
+    assert [r["movement_type"] for r in report["ledger"]] == [
+        "receipt",
+        "receipt_over_accepted",
+    ]
+    assert all(r["hu_id"] == hu.id for r in report["ledger"])
+    assert all(r["batch"] == "LOT-E" for r in report["ledger"])
+
+    # balance
+    assert sum(D(b["on_hand"]) for b in report["balance"]) == D("120")
+
+    # audit
+    actions = [a["action"] for a in report["audit"]]
+    assert actions.count("receipt.confirmed") == 2
+    assert "receipt.variance_raised" in actions
+    assert "variance.accept" in [a["action"] for a in report["audit"]]
+    assert any(a["reason_code"] == "over_receipt" for a in report["audit"])
