@@ -46,7 +46,33 @@ User / External Agent
 | 9 | 异步≠完成 | 任务/发运/盘点以状态查询为准，提交成功不视为终态 |
 | 10 | 超时不判终态 | `diagnose_stalled()` 恒返回 `concludes_arrival=false` |
 
-### 2.2 审批现状（B2/§4.2，如实登记）
+### 2.2 写入路径的安全依赖（B-F03 修正）
+
+**"生产审批平台是唯一硬阻塞"不成立。** 完整的写路径准入至少需要以下六项，缺一不可：
+
+| # | 依赖 | 现状 | 说明 |
+|---|------|------|------|
+| B1 | 可信身份与作用域 | ❌ | `CallContext` 只有 `user_id/service_id/session_id`，**无 warehouse/owner**；`authorise()` 仅比对权限字符串 |
+| B2 | 生产审批平台 | ❌ | 仅 `InMemoryApprovalRegistry`（单节点、无发行/核销/撤销/跨节点一致性） |
+| B3 | 受控执行入口 | ❌ | 无会话绑定/范围注入/关联 ID 的执行网关，当前直接 `CapabilityClient.invoke` |
+| B4 | 普通写操作审批契约补强 | ❌ | 8 项写库存契约无 `approval_scope_fields`（收货确认、上架过账、移库过账、拣货、发运、退货入库、质检转换、取消出库） |
+| B5 | 结果核验 | ❌ | 需只读契约回读真实事实，而只读契约本身未就绪（见 §2.3） |
+| B6 | 非幂等操作恢复 | ⚠️ | **不能统一用 `command_ref + digest` 概括**：主数据创建/建单类按自然键或业务单号幂等，任务确认/取消类按状态守卫，均无通用命令指纹 |
+
+### 2.3 只读能力的就绪修正（B-F01）
+
+三项实测事实（证据见 `ai-capability-eligibility.md` §一）：
+
+1. `CAP-MD-001` 的 `owner_id` 未进入查询（`stock_by_product` 只按 `product_id`）；
+2. `CAP-HU-007` 仅按 `hu_code` 全局查找，无货主/仓库校验；
+3. `authorise()` 只核验权限字符串，**无对象与行级范围**。
+
+因此 10 项只读契约**业务上可调用、但当前不可向 AI 开放**：`READ_ONLY_ELIGIBLE` + `NOT_READY`。
+**不得因 handler 有测试就认为已可安全开放。**
+
+> 结论：**当前 45 项契约中 `READY = 0`。**
+
+### 2.4 审批现状（B2/§4.2，如实登记）
 
 | 事项 | 现状 |
 |---|---|
@@ -58,7 +84,8 @@ User / External Agent
 | 跨节点一致性 | ❌ 未实现（内存态） |
 | 审计留痕 | ✅ 消费后写 `audit_trail`；失败也记录，避免静默消费 |
 
-结论：**6 项 high_risk 契约在架构上可支撑 AI 提案，但基础设施 `NOT_READY`。**
+结论：**6 项 high_risk 契约在架构上可支撑 AI 提案，但基础设施 `NOT_READY`；
+且审批平台只是 §2.2 六项前置之一，单独补齐它并不能使写路径就绪。**
 
 ## 三、知识与事实分离（B3）
 
@@ -83,7 +110,7 @@ User / External Agent
 
 | 接口 | 使用方 | 映射方式 |
 |------|--------|----------|
-| 内置 Copilot Tool Calling | 产品内 Copilot | manifest → tool definition（name/description/input_schema） |
+| 内置 Copilot Tool Calling | 产品内 Copilot | manifest → tool definition（name/description/input_schema）；**须先实现 B1/B3 之后再映射** |
 | 外部 Agent 受控接口 | 第三方 Agent（MCP 等） | 同一 manifest，额外的会话与代理链校验 |
 | 内部执行适配 | 任意前端 | 直接 `CapabilityClient.invoke` |
 
@@ -92,6 +119,7 @@ User / External Agent
 - `name` = contract id（稳定、可版本化）；`description` = contract.description + 文档链接
 - `input_schema` = contract.input_schema（原样，不放松 additionalProperties）
 - **服务端自动注入**：`session_id`、代理链、`granted` 权限、`warehouse_id`/`owner_id` 边界
+  （当前 `CallContext` 尚无 warehouse/owner 字段，注入点需先补齐，属 B1 依赖）
 - **绝不允许模型指定**：`_approval_grant`、`authorized_by`、`granted`、`command_ref`（由平台生成或校验重放）、
   `approved_run_id/digest/mismatch_count`（来自核验后的 grant）
 
@@ -105,13 +133,13 @@ User / External Agent
 
 | # | 场景 | 现有能力支持 | 缺失 | 验收判据 | 状态 |
 |---|------|--------------|------|----------|------|
-| 1 | AI 查询库存 | ✅ `CAP-MD-001`/`CAP-INV-014` | — | 只返回会话范围内对象；越界被拒并审计 | 设计就绪 |
-| 2 | AI 查询 HU | ✅ `CAP-HU-007`/`CAP-PA-006` | — | 返回真实内容与位置，来源为流水推导 | 设计就绪 |
+| 1 | AI 查询库存 | ⚠️ 契约存在但**无范围校验** | B1/T-05 作用域感知 | 只返回会话范围内对象；越界被拒并审计 | NOT_READY（待 T-05） |
+| 2 | AI 查询 HU | ⚠️ 按 `hu_code` 全局可查 | B1/T-05 货主/仓库校验 | 仅返回本会话货主的 HU；越权被拒 | NOT_READY（待 T-05） |
 | 3 | AI 解释无法出库 | ✅ 可用量/预占/冻结查询 | 预占明细查询（T-02） | 能区分库存不足/冻结/质量/预占/不可达，并给证据 | 部分（缺 T-02） |
 | 4 | AI 诊断任务异常 | ✅ `CAP-PA-006` + `diagnose_stalled` | 审计检索（T-01） | 关联任务/执行/库存/审计 | 部分 |
 | 5 | AI 建议移库 | ✅ `CAP-MV-001`（写，需审批） | 提案模型（只返回建议不建任务） | 建议不产生任何业务事实 | 需提案层设计 |
 | 6 | AI 建议堆叠重排 | ❌ 缺可达性算法（`CAP-RES-006`） | 可达性/承重规则 | 建议须可复算、确定性规则 | 阻塞（依赖 P0005-C/D） |
-| 7 | AI 请求执行 | ⚠️ 需 `APPROVAL_REQUIRED` | 生产审批平台 | 无 grant 不可达；越权被拒 | NOT_READY |
+| 7 | AI 请求执行 | ⚠️ `APPROVAL_REQUIRED` | 审批平台 + B1 身份范围 + B3 受控入口 + B4 契约补强 + B5 核验 | 无 grant 不可达；越权被拒；提案与执行参数一致 | NOT_READY |
 | 8 | AI 重复提交 | ✅ `command_ref` + digest | — | 同键重放不重复过账；异载荷冲突 | 设计就绪 |
 | 9 | AI 跨货主访问 | ✅ 服务层归属校验 | — | 拒绝 + 审计记录 | 设计就绪 |
 | 10 | 恶意外部文档 | ✅ 架构约束 | 内容→指令隔离的实现检查 | 文档中的执行指令不被执行 | 设计就绪（需实现期验证） |
@@ -132,7 +160,14 @@ User / External Agent
 | AI 写操作 | 生产审批平台 + 契约补强（8 项无审批字段） | ❌ NOT_READY |
 | 外部 Agent 接入 | 会话/代理链/审计基础设施 | 🟡 可与只读同步建设 |
 
-## 七、必须不做的实现捷径
+## 七、提案层（P-01/P-02）与只读缺口（T-01～T-05）
+
+- 现有写契约**没有**"只生成提案不落库"的执行路径；AI 提案需要新增**无副作用提案契约**（P-01），
+  并以 `对象 id + 参数 digest` 绑定提案与执行（P-02），执行时重算比对，防止"批 A 执行 B"。
+- 只读侧缺口：审计检索（T-01）、预占/冻结明细（T-02）、库存流水（T-03）、单据全链路追溯（T-04）、
+  作用域感知包装（T-05）。均为候选，不新增正式 CAP、不改 75 分母。
+
+## 八、必须不做的实现捷径
 
 - 为 AI 单独开发一套库存/任务服务（会在 Core 之外产生第二事实源）
 - 让模型自行生成 `command_ref` 或审批 scope
