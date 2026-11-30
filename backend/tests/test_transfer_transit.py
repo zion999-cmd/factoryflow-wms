@@ -1010,3 +1010,184 @@ def test_f02_compensation_reverses_and_releases_traceably(db, site):
     assert len(rows) == 4
     assert sum(r.qty_change for r in rows) == D("0")
     assert transfer_service.transit_invariant_violations(db) == []
+
+
+def test_f01_second_task_cannot_protect_the_same_reservation(db, site):
+    """Stock 100 with 40 reserved: the reservation can be carried only once.
+
+    The other 60 units are frozen for an investigation, so the reservation is the
+    only movable stock. Task A takes it into carriage; task B asking for the same
+    40 must be refused — the reserved budget is spent, and there is no free stock
+    to fall back on.
+    """
+    _receipt, identity = receive_stock(db, site, 100)
+    reserve(db, site, identity, 40)
+    reservation_service.create_hold(
+        db,
+        scope="location",
+        qty=D(60),
+        uom="EA",
+        reason_code="quality_investigation",
+        responsible="qa-lead",
+        location_id=site.source.id,
+        identity_id=identity.id,
+    )
+    db.commit()
+
+    order_a = make_transfer(db, site, identity, 40)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    started_a = transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+    assert started_a["transits"][0]["quantity_sources"] == ["RESERVED"]
+
+    capacity = transfer_service.executable_quantity(
+        db, location_id=site.source.id, identity_id=identity.id
+    )
+    assert capacity["reserved_remaining"] == D("40"), "the reservation is still on the books"
+    assert capacity["protected_reserved_by_others"] == D("40")
+    assert capacity["available_reserved"] == D("0"), (
+        "the reservation is already carried by task A and must not be offered again"
+    )
+    assert capacity["available_free"] == D("0"), "the other 60 units are frozen"
+
+    order_b = _second_transfer(db, site, identity, 40)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    db.commit()
+    with pytest.raises(TransitError, match="unprotected"):
+        transfer_service.start_transfer_task(db, task_b.id)
+    db.rollback()
+
+    # No drift: B has no protection, A keeps its own, stock untouched.
+    db.expire_all()
+    task_b = db.get(WarehouseTask, task_b.id)
+    assert task_b.state == "created"
+    assert db.scalar(
+        select(func.count())
+        .select_from(TaskTransit)
+        .where(TaskTransit.task_line_id.in_([ln.id for ln in task_b.lines]))
+    ) == 0
+    task_a_line = db.scalar(select(TaskLine).where(TaskLine.task_id == task_a.id))
+    assert db.scalar(
+        select(func.count())
+        .select_from(TaskTransit)
+        .where(
+            TaskTransit.task_line_id == task_a_line.id,
+            TaskTransit.quantity_source == "RESERVED",
+            TaskTransit.state == "PENDING",
+        )
+    ) == 1, "exactly one RESERVED protection exists for this reservation"
+    assert stock_at(db, site.source.id) == D("100")
+    assert transfer_service.transit_invariant_violations(db) == []
+
+
+def test_f01_second_task_may_only_use_free_stock(db, site):
+    """Boundary stated explicitly: the reservation is spent, the free stock is not."""
+    _receipt, identity = receive_stock(db, site, 100)
+    reserve(db, site, identity, 40)
+    db.commit()
+
+    order_a = make_transfer(db, site, identity, 40)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+
+    order_b = _second_transfer(db, site, identity, 40)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    started_b = transfer_service.start_transfer_task(db, task_b.id)
+    db.commit()
+
+    # The 40 free units are legitimately movable; what must never happen is a
+    # second RESERVED protection for the same reservation.
+    assert started_b["transits"][0]["quantity_sources"] == ["FREE"]
+    reserved_rows = db.scalars(
+        select(TaskTransit).where(
+            TaskTransit.from_location_id == site.source.id,
+            TaskTransit.identity_id == identity.id,
+            TaskTransit.quantity_source == "RESERVED",
+            TaskTransit.state == "PENDING",
+        )
+    ).all()
+    assert len(reserved_rows) == 1
+    assert sum((_dec_qty(r.qty) for r in reserved_rows), D(0)) == D("40")
+    assert transfer_service.transit_invariant_violations(db) == []
+
+
+def test_f01_reserved_protection_cannot_double_in_two_tasks(db, site):
+    """I-C6 catches two RESERVED protections for one reservation."""
+    _receipt, identity = receive_stock(db, site, 100)
+    reserve(db, site, identity, 40)
+    db.commit()
+
+    order_a = make_transfer(db, site, identity, 40)
+    task_a = transfer_service.create_transfer_task(db, order_id=order_a.id)
+    transfer_service.start_transfer_task(db, task_a.id)
+    db.commit()
+
+    # A buggy path that skipped `executable_quantity` would land here.
+    order_b = _second_transfer(db, site, identity, 40)
+    task_b = transfer_service.create_transfer_task(db, order_id=order_b.id)
+    db.commit()
+    line_b = db.scalar(select(TaskLine).where(TaskLine.task_id == task_b.id))
+    db.add(
+        TaskTransit(
+            task_line_id=line_b.id,
+            identity_id=identity.id,
+            qty=D("40"),
+            quantity_source="RESERVED",
+            from_location_id=site.source.id,
+            to_location_id=site.blocked.id,
+            state="PENDING",
+        )
+    )
+    db.flush()
+
+    problems = transfer_service.transit_invariant_violations(db)
+    assert any(
+        p["invariant"] == "I-C6-reserved-protection-exceeds-reservation"
+        for p in problems
+    ), problems
+    db.rollback()
+
+
+def test_f01_mixed_reserved_and_free_still_works(db, site):
+    """S-15 must keep working: 40 reserved + 60 free on one line."""
+    _receipt, identity = receive_stock(db, site, 100)
+    reserve(db, site, identity, 40)
+    db.commit()
+
+    order = make_transfer(db, site, identity, 100)
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    started = transfer_service.start_transfer_task(db, task.id)
+    db.commit()
+    assert started["transits"][0]["quantity_sources"] == ["RESERVED", "FREE"]
+
+    rows = db.scalars(
+        select(TaskTransit).where(TaskTransit.task_line_id == task.lines[0].id)
+    ).all()
+    by_source = {r.quantity_source: _dec_qty(r.qty) for r in rows}
+    assert by_source == {"RESERVED": D("40"), "FREE": D("60")}
+
+    transfer_service.confirm_transfer_line(db, task_id=task.id, line_no=1)
+    transfer_service.post_transfer_task(db, task.id)
+    db.commit()
+
+    source = db.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == site.source.id,
+            StockBalance.identity_id == identity.id,
+        )
+    )
+    target = db.scalar(
+        select(StockBalance).where(
+            StockBalance.location_id == site.target.id,
+            StockBalance.identity_id == identity.id,
+        )
+    )
+    db.refresh(source)
+    db.refresh(target)
+    assert (source.on_hand, source.reserved) == (D("0"), D("0"))
+    assert (target.on_hand, target.reserved) == (D("100"), D("40"))
+    assert inventory_service.available(
+        db, location_id=site.target.id, identity_id=identity.id
+    ).allocatable == D("60")
+    assert transfer_service.transit_invariant_violations(db) == []

@@ -213,6 +213,7 @@ created → assigned → in_progress → confirmed → posted → closed
 | **`partially_posted` 也不可取消**（C 修复） | 部分库存已移动；直接取消会留下无法解释的已过账事实与凭空消失的保护，必须走补偿 |
 | 补偿同时释放未完成部分的保护 | 残余 `TaskTransit` → `CANCELLED` 并写 `close_reason`，审计 `move.compensate.released_protections` 可追溯 |
 | 同余额键保护不得叠加 | 启动时按 `free_available`/`available_reserved` 计算真实可搬量（I-C6 聚合校验） |
+| 同一预占只能被搬走一次 | `available_reserved` 扣除其他任务已建立的 RESERVED 保护；残余只能用自由库存（若存在） |
 | 超时不判到达/丢失 | `diagnose_stalled` 恒返回 `concludes_arrival=false`，只建议暂停与核实 |
 | 丢失必须人工 + 审批 + 冻结 | `mark_lost` 需要 `ApprovalGrant` 并对源库位建 `StockHold` |
 | 跨仓调拨用真实 `in_transit` 桶 | 过账进桶（源归零），到货从桶出；不得同时施加保护 |

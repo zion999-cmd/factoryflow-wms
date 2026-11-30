@@ -265,14 +265,24 @@ def _reserved_at(
 
 
 def _protected_by_others(
-    session: Session, *, location_id: int, identity_id: int, exclude_line_id: int | None = None
+    session: Session,
+    *,
+    location_id: int,
+    identity_id: int,
+    quantity_source: str = "FREE",
+    exclude_line_id: int | None = None,
 ) -> Decimal:
-    """Free-stock quantities already protected by *other* live movements."""
+    """Quantities already protected by *other* live movements.
+
+    Applies to both kinds: free stock protected by another task is not available
+    again, and neither is a reservation another movement already took into
+    carriage (P0004.2-C F01).
+    """
     stmt = select(func.coalesce(func.sum(TaskTransit.qty), 0)).where(
         TaskTransit.from_location_id == location_id,
         TaskTransit.identity_id == identity_id,
         TaskTransit.state == "PENDING",
-        TaskTransit.quantity_source == "FREE",
+        TaskTransit.quantity_source == quantity_source,
     )
     if exclude_line_id is not None:
         stmt = stmt.where(TaskTransit.task_line_id != exclude_line_id)
@@ -288,10 +298,16 @@ def executable_quantity(
 ) -> dict[str, Decimal]:
     """How much of this balance key may still be *taken into carriage*.
 
-    A balance key can only be promised once: `on_hand` already includes units
-    that other in-flight movements are protecting, and `balance.reserved` covers
-    the reservations. Both must be subtracted before a second task is allowed to
-    start (P0004.2-C F01: "同一库存余额不得重复建立在途保护").
+    A balance key can only be promised once. Two separate budgets exist and each
+    is consumed by the movements already under way:
+
+      * **free units** — `on_hand − reserved − held − FREE already protected`
+      * **reserved units** — the unfulfilled reservation remainder **minus the
+        RESERVED quantity another task has already taken into carriage**
+
+    The second subtraction is what stops two tasks from both claiming the same
+    reservation: the reservation covers the stock once, so it may only be
+    protected once (P0004.2-C F01).
     """
     balance = session.scalar(
         select(StockBalance).where(
@@ -302,25 +318,39 @@ def executable_quantity(
     on_hand = _dec(balance.on_hand) if balance else Decimal(0)
     reserved = _dec(balance.reserved) if balance else Decimal(0)
     held = _dec(balance.held) if balance else Decimal(0)
-    protected = _protected_by_others(
-        session, location_id=location_id, identity_id=identity_id,
+    protected_free = _protected_by_others(
+        session,
+        location_id=location_id,
+        identity_id=identity_id,
+        quantity_source="FREE",
+        exclude_line_id=exclude_line_id,
+    )
+    protected_reserved = _protected_by_others(
+        session,
+        location_id=location_id,
+        identity_id=identity_id,
+        quantity_source="RESERVED",
         exclude_line_id=exclude_line_id,
     )
     reserved_remaining = _reserved_at(
         session, location_id=location_id, identity_id=identity_id
     )
-    free_available = on_hand - reserved - held - protected
+    free_available = on_hand - reserved - held - protected_free
     if free_available < 0:
         free_available = Decimal(0)
+    reserved_available = min(reserved_remaining, reserved) - protected_reserved
+    if reserved_available < 0:
+        reserved_available = Decimal(0)
     return {
         "on_hand": on_hand,
         "reserved": reserved,
         "held": held,
-        "protected_by_others": protected,
+        "protected_by_others": protected_free,
+        "protected_reserved_by_others": protected_reserved,
         "reserved_remaining": reserved_remaining,
         # What a new movement can actually take, per protection kind.
         "available_free": free_available,
-        "available_reserved": min(reserved_remaining, reserved),
+        "available_reserved": reserved_available,
     }
 
 
@@ -350,6 +380,8 @@ def _transit_plan(
         identity_id=line.identity_id,
         exclude_line_id=line.id,
     )
+    # `available_reserved` already excludes what another movement took into
+    # carriage, so a second task cannot protect the same reservation.
     reserved_part = min(qty, capacity["available_reserved"])
     free_part = qty - reserved_part
     if free_part > capacity["available_free"]:
@@ -358,7 +390,7 @@ def _transit_plan(
             f"({line.from_location_id}, identity {line.identity_id}) but only "
             f"{capacity['available_free']} are unprotected "
             f"(on_hand {capacity['on_hand']}, reserved {capacity['reserved']}, "
-            f"held {capacity['held']}, protected by other movements "
+            f"held {capacity['held']}, free protected by other movements "
             f"{capacity['protected_by_others']})"
         )
     plan: list[tuple[str, Decimal]] = []
@@ -1485,6 +1517,25 @@ def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
                     "on_hand": str(on_hand),
                 }
             )
+        reserved_protected = sum(
+            (_dec(t.qty) for t in rows if t.quantity_source == "RESERVED"), Decimal(0)
+        )
+        if reserved_protected > 0:
+            # A reservation covers a quantity once. Protecting it in two tasks
+            # means the same units were promised twice (F01).
+            still_reserved = _reserved_at(
+                session, location_id=location_id, identity_id=identity_id
+            )
+            if reserved_protected > still_reserved:
+                problems.append(
+                    {
+                        "invariant": "I-C6-reserved-protection-exceeds-reservation",
+                        "location_id": location_id,
+                        "identity_id": identity_id,
+                        "reserved_protected": str(reserved_protected),
+                        "reservation_remaining": str(still_reserved),
+                    }
+                )
         if free_protected > on_hand - reserved - held:
             problems.append(
                 {

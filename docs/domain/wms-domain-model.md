@@ -861,11 +861,13 @@ TaskTransit
 ```text
 free_available     = on_hand − reserved − held − Σ(other PENDING FREE protection)
 available_reserved = min(Σ unfulfilled reservation remainder, balance.reserved)
+                     − Σ(other PENDING RESERVED protection)
 ```
 
 `RESERVED` 部分取**未履约剩余**（`qty − fulfilled_qty`），不用原始 `qty`；
 `FREE` 部分不得超过 `free_available`。超出即拒绝启动，整事务回滚。
-聚合校验 **I-C6**：`Σ PENDING 保护 ≤ on_hand` 且 `Σ FREE 保护 ≤ on_hand − reserved − held`。
+聚合校验 **I-C6**：`Σ PENDING 保护 ≤ on_hand`、`Σ FREE 保护 ≤ on_hand − reserved − held`、
+`Σ RESERVED 保护 ≤ 当前有效预占剩余量`（同一预占只能被搬走一次）。
 
 `quantity_source` 的三值与后果（ADJ-4）：
 

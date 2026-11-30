@@ -40,7 +40,7 @@
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
-| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；417 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
+| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；421 测试） | `docs/handoffs/P0004.2-C.md` + `P0004.2-C-fix.md` |
 | P0004.2-D～F | 出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
@@ -124,7 +124,9 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - **F02 部分已过账禁止直接取消**：`partially_posted` 走普通取消被拒，必须走补偿；
   补偿除反向过账外**显式释放未完成部分的保护**（`TaskTransit → CANCELLED` + `close_reason`
   + 审计 `released_protections`）。反例：行1 过账 20、行2 待确认 → 取消失败且已过账库存不变。
-- 测试：backend **417 passed**（+6）、contract 83、capabilities 25、docs-check C1–C23；
+- **F01 补充（RESERVED 维度）**：`available_reserved` 扣除其他任务已建立的 RESERVED 保护；
+  I-C6 增加 `RESERVED 保护 ≤ 有效预占剩余` 约束；反例：A 建立 RESERVED 40 后 B 请求同一 40 被拒。
+- 测试：backend **421 passed**（+10）、contract 83、capabilities 25、docs-check C1–C23；
   两个不变量函数均为空、`reconcile --check all` exit 0。
 
 ## P0004.2-C 交付摘要（上轮）
