@@ -82,6 +82,13 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-TASK-008": ("write:warehouse_task",),
     "CAP-TASK-009": ("write:warehouse_task",),
     "CAP-TASK-010": ("write:task_execution",),
+    # P0004.2-C movement / transit surface.
+    "CAP-MV-001": ("write:stock", "write:warehouse_task"),
+    "CAP-MV-002": ("write:stock", "write:warehouse_task"),
+    "CAP-MV-003": ("write:warehouse_task",),
+    "CAP-TASK-004": ("write:task_execution",),
+    "CAP-TASK-012": ("read:task",),
+    "CAP-TASK-011": ("write:task_transit",),
 }
 
 

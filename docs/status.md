@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-B 上架正确性定点修复（F01/F02）完成，等待 ChatGPT 差异复审后再决定是否进入 C
+- 当前阶段：P0004.2-C（库内移动/在途保护/执行恢复）已实施并自验通过，等待差异复审后再决定是否进入 D
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -40,7 +40,8 @@
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
 | P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；395 测试） | `docs/handoffs/P0004.2-B.md` + `P0004.2-B-fix.md` |
-| P0004.2-C～F | 库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
+| P0004.2-C | 库内移动 + 在途保护 + 执行恢复（CAP-MV-001~003、CAP-TASK-004~007） | **DONE（待复审）** | PASSED（S-04/10/15/16；411 测试） | 见 `docs/handoffs/P0004.2-C.md` |
+| P0004.2-D～F | 出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -113,7 +114,23 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-B 定点修复（本轮）
+## P0004.2-C 交付摘要（本轮）
+
+- **开工定点修复**：混放规则改为对**整托全部身份**判断（两批次托盘不得进 `single_batch`）；
+  整托覆盖改为**按身份逐一核对**（总量相等不再算数）。
+- **移库单据与任务**：`transfer_order` / `transfer_line` / `task_transit`（迁移 `0012`）；
+  任务状态新增 `paused / exception / partially_posted / abandoned`。
+- **在途保护三来源**：`FREE` 加保护、`RESERVED` 不重复扣减、`IN_TRANSIT` 过账进真实桶；
+  一行可拆两条记录（唯一键含 `quantity_source`，修正 §6.4 的不可表达情形）。
+- **执行 ≠ 到达**：开始位移即保护；中断不释放；超时 `concludes_arrival=false`；
+  丢失需审批 + `StockHold`；已过账只能 `compensate`（4 条流水净零）。
+- **预占随库存迁移**（S-15）：源 `0/0` → 目标 `100/40`，全仓可用 60 不变。
+- 6 项契约（`CAP-MV-001/002/003`、`CAP-TASK-004/011/012`）+ 6 份帮助文档；
+  契约 19 → **25**，`STANDARD` 分母仍 75。
+- 覆盖矩阵：STANDARD **28/75 IMPLEMENTED（37.3%）**；**场景验收 6/19**（S-01/02/04/10/15/16）。
+- 测试：backend **411 passed**（+16）、contract 83、capabilities 25、docs-check C1–C23。
+
+## P0004.2-B 定点修复（上轮）
 
 - **F01 混装托盘整体搬运**：整 HU 判定改为以 **HU 完整内容**（所有身份余额之和）为准，
   并要求同一 HU 的全部任务行指向**同一目的地**；不覆盖全量或目的地不一致一律拒绝

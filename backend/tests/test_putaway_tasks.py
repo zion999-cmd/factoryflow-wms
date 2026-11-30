@@ -1000,3 +1000,89 @@ def test_f02_capacity_invariant_detects_an_overflow(db, dc):
         for p in problems
     )
     db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# C §0 — the mixing rule judges the whole pallet, not one of its lots
+# ---------------------------------------------------------------------------
+
+
+def test_mixed_pallet_rejected_by_single_batch_bin(db, dc):
+    """LOT-A 30 + LOT-B 20 is two lots: a single_batch bin must refuse it."""
+    bin_batch = Location(
+        warehouse_id=dc.warehouse.id,
+        code=f"BIN-1LOT-{uuid4().hex[:6]}",
+        name="Single lot bin",
+        kind="shelf",
+        capacity=D(500),
+        capacity_uom="EA",
+        mixing="single_batch",
+    )
+    db.add(bin_batch)
+    db.commit()
+
+    _receipt, hu, _total = _mixed_pallet(db, dc)
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+
+    # Confirming is allowed (each line is one lot and the bin is empty); the
+    # pallet-level rule fires when the whole pallet is actually moved.
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=bin_batch.id
+        )
+    db.commit()
+
+    with pytest.raises(PlacementError, match="single_batch|may not be mixed"):
+        task_service.post_task(db, task.id)
+    db.rollback()
+    assert on_hand_at(db, bin_batch.id) == D("0"), "no part of the pallet may land"
+    assert on_hand_at(db, dc.dock.id) == D("50")
+
+
+def test_mixed_pallet_accepted_by_mixed_bin(db, dc):
+    """The same pallet is fine where the policy allows it."""
+    _receipt, hu, _total = _mixed_pallet(db, dc)
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=dc.bin_a.id
+        )
+    task_service.post_task(db, task.id)
+    db.commit()
+    assert on_hand_at(db, dc.bin_a.id) == D("50")
+    assert on_hand_at(db, dc.dock.id) == D("0")
+
+
+def test_pallet_coverage_must_match_each_identity(db, dc):
+    """Matching totals with mismatched identities must be refused."""
+    _receipt, hu, _total = _mixed_pallet(db, dc)  # LOT-A 30 + LOT-B 20
+    task = task_service.create_putaway_tasks(db, warehouse_id=dc.warehouse.id)[0]
+    task_service.assign_task(db, task.id, assignee="alice")
+    for line in task.lines:
+        task_service.confirm_task_line(
+            db, task_id=task.id, line_no=line.line_no, to_location_id=dc.bin_a.id
+        )
+
+    # Point both lines at LOT-A's identity and keep the arithmetic equal (50),
+    # which is exactly the mistake a total-only check would wave through.
+    line_a, line_b = task.lines
+    identity_a = db.get(inventory_models().InventoryIdentity, line_a.identity_id)
+    line_b.identity_id = identity_a.id
+    line_b.confirmed_qty = D(30) if line_a.confirmed_qty == D(30) else D(20)
+    line_a.confirmed_qty = D(50) - line_b.confirmed_qty
+    line_a.qty = line_a.confirmed_qty
+    line_b.qty = line_b.confirmed_qty
+    db.flush()
+
+    with pytest.raises(PlacementError, match="identities|exactly"):
+        task_service.post_task(db, task.id)
+    db.rollback()
+    assert on_hand_at(db, dc.dock.id) == D("50")
+
+
+def inventory_models():
+    from factoryflow.domain import models as m
+
+    return m

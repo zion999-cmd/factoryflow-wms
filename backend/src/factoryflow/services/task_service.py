@@ -124,12 +124,32 @@ def _location_occupancy(session: Session, location_id: int) -> Decimal:
 
 
 def _mixing_allows(
-    session: Session, *, location: Location, identity: InventoryIdentity, hu_id: int | None
+    session: Session,
+    *,
+    location: Location,
+    identities: InventoryIdentity | Iterable[InventoryIdentity],
+    hu_id: int | None = None,
 ) -> bool:
-    """Does this location's mixing policy allow the arriving identity?"""
+    """Does this location's mixing policy allow the arriving stock?
+
+    `identities` is the **whole set** that arrives together. A pallet carrying
+    LOT-A and LOT-B is two identities, so it must satisfy `single_batch` on its
+    own — otherwise a two-lot pallet would be accepted into a single-lot bin just
+    because the line being validated happened to be one lot (P0004.2-C §0).
+    """
+    incoming = [identities] if isinstance(identities, InventoryIdentity) else list(identities)
+    if not incoming:
+        return True
     policy = (location.mixing or "mixed").lower()
+
+    # The arriving set is internally consistent only if the policy tolerates it.
+    if policy == "single_sku" and len({i.product_id for i in incoming}) > 1:
+        return False
+    if policy == "single_batch" and len({i.lot_id for i in incoming}) > 1:
+        return False
     if policy == "mixed":
         return True
+
     rows = session.execute(
         select(StockBalance, InventoryIdentity)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
@@ -140,22 +160,14 @@ def _mixing_allows(
     ).all()
     if not rows:
         return True
-    existing = [(balance, ident) for balance, ident in rows]
-    # Stock of the same identity is never a mixing violation, and re-stacking the
-    # same HU is not "another pallet".
-    if all(ident.id == identity.id for _, ident in existing):
-        return True
-    for _balance, ident in existing:
-        if policy == "single_sku" and ident.product_id != identity.product_id:
-            return False
-        if policy == "single_batch" and ident.lot_id != identity.lot_id:
-            return False
-        if policy == "single_sku" and ident.product_id == identity.product_id:
-            # same SKU but a different identity (lot/quality/owner/HU): allowed
-            # for single_sku, refused for single_batch above.
-            continue
+    existing = [ident for _balance, ident in rows]
+
+    if policy == "single_sku":
+        products = {i.product_id for i in existing} | {i.product_id for i in incoming}
+        return len(products) <= 1
     if policy == "single_batch":
-        return all(ident.lot_id == identity.lot_id for _, ident in existing)
+        lots = {i.lot_id for i in existing} | {i.lot_id for i in incoming}
+        return len(lots) <= 1
     return True
 
 
@@ -205,7 +217,7 @@ def suggest_placement(
             continue
         if not masterdata_service.location_is_allocatable(session, location):
             continue
-        if not _mixing_allows(session, location=location, identity=identity, hu_id=None):
+        if not _mixing_allows(session, location=location, identities=identity):
             continue
         ok, _ = _capacity_allows(session, location=location, qty=qty)
         if not ok:
@@ -558,11 +570,14 @@ def _validate_location_rules(
     identity: InventoryIdentity,
     target: Location,
     qty: Decimal,
+    identities: Iterable[InventoryIdentity] | None = None,
 ) -> None:
     """Rules about the destination itself — independent of which identity arrives.
 
-    `qty` is the **total** that will land there. Posting a pallet with two lots
-    must check capacity against the whole pallet, not against each line in turn.
+    `qty` is the **total** that will land there and `identities` the **whole set**
+    arriving together. Posting a pallet with two lots must check both capacity and
+    mixing against the pallet, not line by line: two lots that each fit do not
+    imply the pallet fits, and a two-lot pallet never fits a single-batch bin.
     """
     source_warehouse = (
         session.get(HandlingUnit, line.hu_id).warehouse_id
@@ -594,13 +609,13 @@ def _validate_location_rules(
     ok, reason = _capacity_allows(session, location=target, qty=qty)
     if not ok:
         raise PlacementError(reason)
-    if not _mixing_allows(
-        session, location=target, identity=identity, hu_id=line.hu_id
-    ):
+    arriving = list(identities) if identities else [identity]
+    if not _mixing_allows(session, location=target, identities=arriving):
+        lots = sorted({str(i.lot_id) for i in arriving})
+        products = sorted({i.product_id for i in arriving})
         raise PlacementError(
-            f"location {target.code} is {target.mixing}; "
-            f"identity {identity.id} (product {identity.product_id}, lot {identity.lot_id}, "
-            f"quality {identity.quality_status}) may not be mixed there"
+            f"location {target.code} is {target.mixing}; the arriving stock "
+            f"(products {products}, lots {lots}) may not be mixed there"
         )
     # Stack reachability: an inactive stack is frozen — nothing may be added to
     # it, because the top layer cannot be reached without dismantling the stack
@@ -737,20 +752,39 @@ def _plan_hu_moves(
                 "a pallet moves whole — split it first"
             )
 
-        content_total = sum((_dec(balance.on_hand) for balance, _ in balances), Decimal(0))
-        line_total = sum((_dec(line.confirmed_qty) for line in lines), Decimal(0))
-        if line_total != content_total:
+        # Per-identity coverage, not just a matching total: 50 units of LOT-A
+        # covering a pallet of LOT-A 30 + LOT-B 20 would have the right sum and
+        # the wrong stock (P0004.2-C §0).
+        by_identity: dict[int, Decimal] = {}
+        for line in lines:
+            by_identity[line.identity_id] = by_identity.get(line.identity_id, Decimal(0)) + _dec(
+                line.confirmed_qty
+            )
+        content_by_identity = {
+            identity.id: _dec(balance.on_hand) for balance, identity in balances
+        }
+        if set(by_identity) != set(content_by_identity):
             raise PlacementError(
-                f"HU {hu.code} holds {content_total} across "
-                f"{len(balances)} identity(ies) but the task lines cover {line_total}; "
-                "splitting a pallet is not a putaway — split it first"
+                f"HU {hu.code} carries identities {sorted(content_by_identity)} but the "
+                f"task lines name {sorted(by_identity)}; one pallet moves with all of "
+                "its stock — split it first"
+            )
+        mismatched = {
+            identity_id: (str(content_by_identity[identity_id]), str(covered))
+            for identity_id, covered in by_identity.items()
+            if covered != content_by_identity[identity_id]
+        }
+        if mismatched:
+            raise PlacementError(
+                f"HU {hu.code} task lines do not cover each identity exactly "
+                f"(identity: (on pallet, covered)) {mismatched}; split it first"
             )
         groups[hu_id] = _HuGroup(
             hu=hu,
             lines=lines,
             from_location_id=source,
             to_location_id=target,
-            total_qty=content_total,
+            total_qty=sum(content_by_identity.values(), Decimal(0)),
         )
     return groups
 
@@ -823,12 +857,16 @@ def post_task(
         # Capacity and mixing are properties of the destination, so they are
         # checked once against the whole pallet — not once per line, which would
         # let a 2-lot pallet pass a bin that only fits one lot.
+        pallet_identities = [
+            session.get(InventoryIdentity, line.identity_id) for line in group.lines
+        ]
         _validate_location_rules(
             session,
             line=first,
             identity=first_identity,
             target=target,
             qty=group.total_qty,
+            identities=pallet_identities,
         )
         # Every identity the pallet carries must really be there.
         for line in group.lines:

@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：19 个**（`make capabilities` 输出，另见
+**当前可执行契约：25 个**（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -60,7 +60,13 @@
 | 确认任务行（现场事实） | `CAP-TASK-010` | CAP-TASK-010 |
 | 上架过账（守恒移库） | `CAP-PA-005` | CAP-PA-004 |
 | 取消任务 | `CAP-TASK-009` | CAP-TASK-009 |
-| 查询任务与上架状态 | `CAP-PA-006` | CAP-PA-005 |
+| 查询任务与上架状态 | `CAP-PA-006` | CAP-TASK-001 |
+| 创建移库任务 | `CAP-MV-003` | CAP-MV-001 |
+| 开始位移（在途保护） | `CAP-TASK-011` | CAP-TASK-006 |
+| 移库过账（守恒） | `CAP-MV-001` | CAP-MV-001 |
+| 移库补偿（撤销已过账，high_risk） | `CAP-MV-002` | CAP-MV-002 |
+| 暂停/恢复/异常/接管 | `CAP-TASK-004` | CAP-TASK-004 |
+| 在途停滞诊断 | `CAP-TASK-012` | CAP-TASK-007 |
 
 > 契约 ID 与能力组 ID 同前缀但语义不同：`CAP-IN-001` 是"入库通知→收货→待上架"
 > 这一**能力**，`CAP-IN-005`…`CAP-IN-011` 是它所包含的**操作**。
@@ -87,10 +93,10 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **23** | **15** | 37 | 100% | **30.7%** |
+| `STANDARD` | 75 | **28** | **15** | 32 | 100% | **37.3%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
-| **合计** | **94** | **36** | **17** | **41** | 100% | 38.3% |
+| **合计** | **94** | **41** | **17** | **36** | 100% | 43.6% |
 
 > **P0004.1 之前**：`STANDARD` 实现覆盖为 **0.0%**（0/75）。
 > **P0004.1 之后**：**20.0%**（15/75），另有 13 项 PARTIAL。
@@ -102,14 +108,18 @@
 > （单/行/收货/差异/待上架 + 7 项契约能力）。**仍未实现**：上架任务、出库五步、盘点、逆向、
 > `TaskTransit` 在途保护、堆叠服务、容量/混放校验。
 
-**场景验收**：**2 / 19**。
+**场景验收**：**6 / 19**。
 
 | 场景 | 状态 | 说明 |
 |------|------|------|
 | S-02 部分收货/超收/短收/差异关闭 | ✅ **PASSED** | 案例 A–E + 性质测试；全部业务结果与设计真值一致 |
 | S-01 收货入库（含上架） | ✅ **PASSED** | 收货（A 包）+ 上架（B 包）全链路：需求 200 → 两个 HU 各 100 → DOCK 归零、BIN 200、全仓守恒 200、HU 在 BIN、任务 `posted` |
 | S-03 混装/多 HU | 🟡 部分 | 一行多 HU 数量关联已实现（案例 E）；混放校验未实现 |
-| S-04~S-19 | ❌ 未开始 | 属 B~F 包 |
+| S-04 库内移动（正常/取消/部分/异常/补偿） | ✅ **PASSED** | 5 个子场景全部实测 |
+| S-10 中断→接管→恢复→过账 | ✅ **PASSED** | 接管链可在 `task_execution` 复原 |
+| S-15 预占移位 | ✅ **PASSED** | 源 0/0、目标 100/40、全仓 allocatable 60 不变 |
+| S-16 在途中断 | ✅ **PASSED** | 保护 50、可用 0、超时不判到达/丢失 |
+| S-05~S-09、S-11~S-14、S-17~S-19 | ❌ 未开始 | 属 D~F 包 |
 
 > **S-02 的实施差异（须复审）**：设计写"接受超收 → 过账 +55 全额"。实现为
 > **分两笔**：到货时先按需求余量入库 40（`movement_type=receipt`），裁决接受后再入 15
@@ -247,8 +257,8 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-MV-001 | STANDARD | 库内 | 移库守恒（同 command） | S-04, S-15 | 守恒过账 | PARTIAL | PARTIAL |
-| CAP-MV-002 | STANDARD | 库内 | 执行中取消不产生流水 | S-04b | 无 | DESIGNED | NOT_TESTED |
+| CAP-MV-001 | STANDARD | 库内 | 移库守恒（同 command）+ 预占携带 | S-04, S-15 | 守恒过账 + 预占迁移 | IMPLEMENTED | PASSED（S-04a/c、S-15） |
+| CAP-MV-002 | STANDARD | 库内 | 取消/补偿/部分完成 | S-04b/c/e | 补偿过账（不删改历史） | IMPLEMENTED | PASSED（S-04b/c/e） |
 | CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
 | CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | DESIGNED | NOT_TESTED |
 | CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | DESIGNED | NOT_TESTED |
@@ -298,10 +308,10 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-TASK-001 | STANDARD | 任务 | 执行中立的任务模型 | S-01, S-05 | 无 | IMPLEMENTED | PASSED（人/AGV 同一任务） |
 | CAP-TASK-002 | STANDARD | 任务 | 任务状态与单据状态分离 | S-04, S-05 | 无 | PARTIAL | 取消（未过账）已 PASSED；单据侧联动待 D/C |
 | CAP-TASK-003 | STANDARD | 任务 | `confirmed` ≠ `posted` | S-04 | 两状态 | IMPLEMENTED | PASSED（确认后库存未动） |
-| CAP-TASK-004 | STANDARD | 任务 | 暂停/异常/人工接管/恢复 | S-10, S-16 | 无 | DESIGNED | NOT_TESTED |
-| CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | DESIGNED | NOT_TESTED |
-| CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_free`，仅 FREE 来源） | S-16 | 派生 | DESIGNED | NOT_TESTED |
-| CAP-TASK-007 | STANDARD | 任务 | 超时不判完成/丢失 | S-16 | 无 | DESIGNED | NOT_TESTED |
+| CAP-TASK-004 | STANDARD | 任务 | 暂停/异常/人工接管/恢复 | S-10, S-16 | 无（不动库存） | IMPLEMENTED | PASSED（S-10、S-16） |
+| CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | PARTIAL | 接管留痕与证据已 PASSED；S-09 取证流程未做 |
+| CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_free`，仅 FREE 来源） | S-16 | 派生（TaskTransit） | IMPLEMENTED | PASSED（S-16；RESERVED 不重复扣减） |
+| CAP-TASK-007 | STANDARD | 任务 | 超时不判完成/丢失 | S-16 | 无 | IMPLEMENTED | PASSED（`concludes_arrival=false`） |
 
 ## 13. STANDARD — 业务审计（4 项）
 

@@ -29,6 +29,7 @@ The authoritative reuse analysis is `docs/research/wms-reuse-gap-matrix.md`,
 | `backend/src/factoryflow/services/inbound_service.py` | `api/wms/services/tasks.py` (`_confirm_receive`) | Adapted: mandatory receiving location, batch match/tracking rules, mixing check, over-tolerance needs authority, cumulative quantity, event emission (P0004.2-A) |
 | `backend/src/factoryflow/domain/task.py` | `api/wms/models/documents.py` (`Task`/`TaskLine`) | Adapted: task/line shape and cumulative confirmation; extended with separate suggested/actual locations and explicit confirmed/posted timestamps (P0004.2-B) |
 | `backend/src/factoryflow/services/task_service.py` | `api/wms/services/tasks.py` (`_confirm_putaway`) | Adapted: mandatory destination, capacity and mixing checks; confirmation deliberately does not post (P0004.2-B) |
+| `backend/src/factoryflow/services/transfer_service.py` | `api/wms/services/transfers.py`, `api/wms/services/reservations.py` | Adapted: two-leg cross-warehouse transfer through a real in-transit bucket; reservations relocated with the stock (P0004.2-C) |
 
 ### What was deliberately **not** taken
 

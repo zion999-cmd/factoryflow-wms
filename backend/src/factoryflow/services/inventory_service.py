@@ -128,6 +128,29 @@ def _as_decimal(value) -> Decimal:
     return Decimal(0) if value is None else Decimal(value)
 
 
+def protected_free_of(
+    session: Session, *, location_id: int, identity_id: int
+) -> Decimal:
+    """Derived in-transit protection for one balance key (CAP-TASK-006).
+
+    Only ``quantity_source = FREE`` movements protect free stock: reserved stock
+    is already deducted through `reserved`, and cross-warehouse stock has left
+    the source balance entirely. Adding either would deduct the same units twice
+    (ADJ-4), which is why the source is part of the query and not an option.
+    """
+    from factoryflow.domain.transfer import TaskTransit
+
+    total = session.scalar(
+        select(func.coalesce(func.sum(TaskTransit.qty), 0)).where(
+            TaskTransit.from_location_id == location_id,
+            TaskTransit.identity_id == identity_id,
+            TaskTransit.state == "PENDING",
+            TaskTransit.quantity_source == "FREE",
+        )
+    )
+    return _as_decimal(total)
+
+
 def available(
     session: Session,
     *,
@@ -153,7 +176,11 @@ def available(
     on_hand = _as_decimal(balance.on_hand)
     reserved = _as_decimal(balance.reserved)
     held = _as_decimal(balance.held)
-    protected = _as_decimal(protected_free)
+    protected = (
+        protected_free_of(session, location_id=location_id, identity_id=identity_id)
+        if protected_free is None
+        else _as_decimal(protected_free)
+    )
 
     # Gate 1: quality status (does not participate in the subtraction).
     if identity is not None and identity.quality_status != "AVAILABLE":
@@ -574,3 +601,7 @@ def total_on_hand(session: Session, *, product_id: int) -> Decimal:
             )
         ).scalar()
     )
+
+
+#: Public alias — the derived in-transit protection of one balance key.
+protected_free = protected_free_of

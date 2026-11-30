@@ -192,6 +192,29 @@ confirmed → in_progress   （退回重做，未过账）
 
 ## 5. 移库任务生命周期（TransferTask）
 
+### 5.0 P0004.2-C 实施后的实际状态机（C 包唯一口径）
+
+`WarehouseTask` 在 B 包基础上扩展了中断/异常/部分完成/放弃四态，
+转移表以 `task_service._TRANSITIONS` 与 `transfer_service` 为准：
+
+```
+created → assigned → in_progress → confirmed → posted → closed
+                          ↕ paused / exception          ↘ partially_posted → posted
+                          ↘ cancelled（未过账）           ↘ abandoned（补偿或放弃）
+```
+
+| 规则 | 说明 |
+|------|------|
+| 开始位移即建 `TaskTransit`（保护） | 执行中 ≠ 已移动：余额仍在源库位，`allocatable` 下降 |
+| `quantity_source` 必填 | `FREE` 加保护；`RESERVED` 不加（已由 reserved 扣过）；`IN_TRANSIT` 已入桶、不加保护 |
+| 一行可同时含 FREE 与 RESERVED | 生成两条保护记录（唯一键含 `quantity_source`），避免重复扣减 |
+| 部分完成是状态而非错误 | `partially_posted`：已确认行过账，未确认行原样保留 |
+| 已过账不可取消 | 只能 `compensate`：追加反向守恒流水 + `abandoned`，历史不改 |
+| 超时不判到达/丢失 | `diagnose_stalled` 恒返回 `concludes_arrival=false`，只建议暂停与核实 |
+| 丢失必须人工 + 审批 + 冻结 | `mark_lost` 需要 `ApprovalGrant` 并对源库位建 `StockHold` |
+| 跨仓调拨用真实 `in_transit` 桶 | 过账进桶（源归零），到货从桶出；不得同时施加保护 |
+
+
 | 状态 | 含义 |
 |------|------|
 | `pending` | 待指派 |

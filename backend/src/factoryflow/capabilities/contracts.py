@@ -910,6 +910,262 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ------------------------------------------------------ movement / transit
+    # P0004.2-C: internal movement, in-transit protection, recovery.
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MV-003",
+            name="Create transfer task",
+            description=(
+                "Turn a transfer order into warehouse work. Moves no stock and "
+                "creates no protection — starting the movement does that."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["order_id"],
+                "additionalProperties": False,
+                "properties": {"order_id": _RECEIPT_ID, "task_no": {"type": "string"}},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "state"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_no": {"type": "string"},
+                    "state": {"type": "string"},
+                    "lines": {"type": "integer"},
+                },
+            },
+            preconditions=("the transfer order is open and has open lines",),
+            permissions=("task.write",),
+            effects=("write:warehouse_task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="not idempotent (creating a task twice creates two tasks)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
+            audit_events=("task.created",),
+            documentation_ref="help/capabilities/cap-mv-003-create-transfer-task.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-011",
+            name="Start movement (in-transit protection)",
+            description=(
+                "Begin the movement and protect the stock while it is carried: "
+                "FREE adds protected_free, RESERVED does not (already deducted), "
+                "and a cross-warehouse move posts into the real in_transit bucket "
+                "instead of protecting anything."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "device": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "task_state", "transits"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "transits": {"type": "array"},
+                    "in_transit_location_id": {"type": ["integer", "null"]},
+                },
+            },
+            preconditions=(
+                "the task is created/assigned and not already started",
+                "for cross-warehouse: an active in_transit location exists",
+            ),
+            permissions=("task.execute",),
+            effects=("write:task_transit",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="not idempotent (a started movement already has protection)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID", "TRANSIT_RULE_VIOLATION"),
+            audit_events=("task.started",),
+            documentation_ref="help/capabilities/cap-task-011-start-movement.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MV-001",
+            name="Post transfer (conserving movement)",
+            description=(
+                "Move the stock for confirmed transfer lines: one conserving pair "
+                "per line, reservations relocated with the stock, arrival recorded "
+                "on the in-transit rows. Partial posting is a real state."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": False,
+                "properties": {"task_id": _RECEIPT_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "task_state", "posted_lines"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "posted_lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "at least one line is confirmed",
+                "every line still holds a pending in-transit record",
+                "the destination still passes placement rules",
+            ),
+            permissions=("task.post",),
+            effects=("write:stock", "write:warehouse_task"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="per line via the posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "PLACEMENT_VIOLATION", "TRANSIT_RULE_VIOLATION"),
+            audit_events=("transfer.post", "reservation.relocate"),
+            documentation_ref="help/capabilities/cap-mv-001-post-transfer.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MV-002",
+            name="Compensate a posted movement",
+            description=(
+                "Undo a posted movement by moving the stock back. The original "
+                "ledger rows stay; a reversing conserving pair is added per line "
+                "and the task is abandoned with the reason. High risk."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "task_state", "compensated_lines"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "compensated_lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "the task is posted or partially posted",
+                "every compensated line has a confirmed arrival",
+            ),
+            permissions=("task.compensate",),
+            effects=("write:stock", "write:warehouse_task"),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by line command ref (a second compensation cannot double-reverse)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "TRANSIT_RULE_VIOLATION"),
+            audit_events=("move.compensate",),
+            approval_scope_fields=("task_id",),
+            documentation_ref="help/capabilities/cap-mv-002-compensate.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-004",
+            name="Pause / resume / exception / takeover",
+            description=(
+                "Manage interrupted work: pause, resume, mark an exception, or hand "
+                "it to another executor with the chain recorded. None of these "
+                "moves stock or claims an arrival."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id", "action"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "action": {
+                        "type": "string",
+                        "enum": ["pause", "resume", "exception", "takeover"],
+                    },
+                    "reason": {"type": "string", "maxLength": 200},
+                    "reason_code": {"type": "string", "maxLength": 64},
+                    "from_actor": {"type": "string", "maxLength": 64},
+                    "to_actor": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "state"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "assigned_to": {"type": ["string", "null"]},
+                },
+            },
+            preconditions=("the task is not posted/closed/cancelled/abandoned",),
+            permissions=("task.execute",),
+            effects=("write:task_execution",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="state-guarded (an already-paused task cannot be paused again)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
+            audit_events=("task.paused", "task.resumed", "task.exception",
+                          "task.manual_override"),
+            documentation_ref="help/capabilities/cap-task-004-recovery.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-012",
+            name="Diagnose a stalled movement",
+            description=(
+                "Report what is unknown about a movement that has not arrived: age, "
+                "protected quantity, book position. Never concludes arrival or loss; "
+                "only recommends pause, reconcile and on-site verification."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": False,
+                "properties": {"task_id": _RECEIPT_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "diagnosis", "concludes_arrival"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "diagnosis": {"type": "string"},
+                    "stalled_transits": {"type": "array"},
+                    "book_positions": {"type": "object"},
+                    "concludes_arrival": {"type": "boolean"},
+                    "concludes_loss": {"type": "boolean"},
+                    "recommended_actions": {"type": "array"},
+                },
+            },
+            preconditions=("the task exists",),
+            permissions=("task.read",),
+            effects=("read:task",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-task-012-diagnose.md",
+        )
+    )
+
     return registry
 
 
@@ -925,9 +1181,9 @@ def make_handlers(session: Session) -> dict[str, callable]:
             session,
             location_id=payload["location_id"],
             identity_id=payload["identity_id"],
-            protected_free=(
-                Decimal(payload["protected_free"]) if payload.get("protected_free") else None
-            ),
+            # Derived from live TaskTransit records; a caller may not assert its
+            # own protection amount (that would let it hide in-transit stock).
+            protected_free=None,
         )
         return {
             "on_hand": str(result.on_hand),
@@ -963,6 +1219,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             kind=payload["kind"],
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
+
 
 
 
@@ -1291,6 +1548,88 @@ def make_handlers(session: Session) -> dict[str, callable]:
             }
         raise ValueError("give a task_id or a warehouse_id")
 
+
+    def create_transfer_task(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        task = transfer_service.create_transfer_task(
+            session, order_id=payload["order_id"], task_no=payload.get("task_no")
+        )
+        session.flush()
+        return {
+            "task_id": task.id,
+            "task_no": task.task_no,
+            "state": task.state,
+            "lines": len(task.lines),
+        }
+
+    def start_movement(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        result = transfer_service.start_transfer_task(
+            session, payload["task_id"], device=payload.get("device")
+        )
+        session.flush()
+        return result
+
+    def post_transfer(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        result = transfer_service.post_transfer_task(session, payload["task_id"])
+        session.flush()
+        return result
+
+    def compensate_movement(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        result = transfer_service.compensate_transfer_task(
+            session, payload["task_id"], reason=payload["reason"]
+        )
+        session.flush()
+        return result
+
+    def recover_task(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        action = payload["action"]
+        task_id = payload["task_id"]
+        if action == "pause":
+            task = transfer_service.pause_task(
+                session, task_id, reason=payload.get("reason") or "paused"
+            )
+        elif action == "resume":
+            task = transfer_service.resume_task(
+                session, task_id, reason=payload.get("reason")
+            )
+        elif action == "exception":
+            task = transfer_service.mark_exception(
+                session,
+                task_id,
+                reason_code=payload.get("reason_code") or "task_exception",
+                note=payload.get("reason"),
+            )
+        elif action == "takeover":
+            task = transfer_service.takeover_task(
+                session,
+                task_id,
+                from_actor=payload.get("from_actor") or "unknown",
+                to_actor=payload.get("to_actor") or "unassigned",
+                reason=payload.get("reason") or "manual takeover",
+            )
+        else:  # pragma: no cover - schema restricts the enum
+            raise ValueError(f"unknown recovery action {action!r}")
+        session.flush()
+        return {
+            "task_id": task.id,
+            "state": task.state,
+            "assigned_to": task.assigned_to,
+        }
+
+    def diagnose_movement(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        return transfer_service.diagnose_stalled(session, payload["task_id"])
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -1311,4 +1650,10 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-TASK-008": assign_task,
         "CAP-TASK-009": cancel_task,
         "CAP-TASK-010": confirm_task_line,
+        "CAP-MV-001": post_transfer,
+        "CAP-MV-002": compensate_movement,
+        "CAP-MV-003": create_transfer_task,
+        "CAP-TASK-004": recover_task,
+        "CAP-TASK-012": diagnose_movement,
+        "CAP-TASK-011": start_movement,
     }

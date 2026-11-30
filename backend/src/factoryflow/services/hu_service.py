@@ -257,7 +257,7 @@ def move_held_with_stock(
     return moved
 
 
-def _move_reserved_with_stock(
+def relocate_reserved_with_stock(
     session: Session,
     *,
     allocations: list[ReservationAllocation],
@@ -520,6 +520,10 @@ def content_total(session: Session, hu: HandlingUnit, *, include_nested: bool = 
 
 
 # ------------------------------------------------------------------ move
+#: Historical private name; kept as an alias so existing call sites keep working.
+_move_reserved_with_stock = relocate_reserved_with_stock
+
+
 def move(
     session: Session,
     *,
@@ -583,7 +587,7 @@ def move(
     if not items:
         for member in family:
             member.location_id = to_location_id
-        _move_reserved_with_stock(
+        relocate_reserved_with_stock(
             session, allocations=pinned_allocations or [], to_location_id=to_location_id
         )
         move_held_with_stock(
@@ -618,7 +622,7 @@ def move(
     # Reserved stock follows the HU in the same transaction. Use the allocations
     # captured by the guard *before* the posting: after it they still point at
     # the old balance key, so a fresh lookup would find nothing to move.
-    _move_reserved_with_stock(
+    relocate_reserved_with_stock(
         session, allocations=pinned_allocations or [], to_location_id=to_location_id
     )
     # Frozen quantity follows the stock too, or it is left behind as an orphan.

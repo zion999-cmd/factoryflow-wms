@@ -87,6 +87,21 @@
 **明确否决**：Q7 的"任务确认即过账"（会破坏 `confirmed ≠ posted` 的审计分界）；
 Q7 的 `actor.supervisor` 布尔自证（沿用 P0004.1.1 §四 的核验式授权）。
 
+## 1.8 P0004.2-C 库内移动与在途（C 包新增）
+
+复用审查对象：Q7 `api/wms/services/transfers.py`（跨仓调拨的真实在途桶）与
+`reservations.py`（预占随库存移动）。
+
+| 本仓库模块 | 来源 | 类别 | 许可证 | 复用了什么 / 改变了什么 |
+|-----------|------|------|--------|--------------------------|
+| `services/transfer_service.py` 跨仓桶 | Q7 `transfers.py`（into_transit / out_of_transit 两段过账） | **ADAPTED_CODE** | MIT | 用真实 `in_transit` 位置桶表达跨仓在途的思路与两段式过账。**改变**：桶按 `Zone.kind='in_transit'` 解析且必须存在；同一事务内不施加 `protected_free`（ADJ-4 明确禁止双计）。 |
+| `services/transfer_service.py` 预占迁移 | Q7 `reservations.relocate` + 本仓库 `hu_service.relocate_reserved_with_stock` | **ADAPTED_CODE** | MIT | "预占随库存走"的实现：`ReservationAllocation.location_id` 改位置、两端 `stock_balance.reserved` 同步。 |
+| `services/transfer_service.py` 在途保护 | 本仓库 §6.4 设计（Q7 无对应） | **EQUIVALENT_DESIGN** | 自有 | 仓库内位移不建桶、改用 `TaskTransit` 保护，避免短移产生大量空桶。 |
+| 恢复动词（pause/resume/exception/takeover/compensate） | 本仓库 S-10/S-04e 设计 | **EQUIVALENT_DESIGN** | 自有 | 中断不影响库存事实；已过账只能补偿。 |
+
+**明确否决**：Q7 的"调拨即过账进桶"用于**仓库内**短移（会产生滞留空桶）；
+Q7 无"在途保护"概念，故其 `transfers.py` 不用于内部移动。
+
 ## 2. 仅实现等价设计（EQUIVALENT_DESIGN）
 
 > **没有任何代码被复制**。以下均为 P0004 设计层的语义借鉴，实现须独立编写。

@@ -24,5 +24,11 @@
 | 上架过账（守恒移库） | CAP-PA-005 | write |
 | 取消任务 | CAP-TASK-009 | write |
 | 查询任务与上架状态 | CAP-PA-006 | read |
+| 创建移库任务 | CAP-MV-003 | write |
+| 开始位移（在途保护） | CAP-TASK-011 | write |
+| 移库过账（守恒） | CAP-MV-001 | write |
+| 移库补偿（撤销已过账） | CAP-MV-002 | **high_risk** |
+| 暂停/恢复/异常/接管 | CAP-TASK-004 | write |
+| 在途停滞诊断 | CAP-TASK-012 | read |
 
 文档结构与契约字段一一对应（用途 / 使用条件 / 步骤 / 结果 / 常见错误 / 权限 / 风险 / 版本）。

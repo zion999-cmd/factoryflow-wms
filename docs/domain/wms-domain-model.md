@@ -102,7 +102,7 @@
 | ReservationGroup / ReservationAllocation | 实体 | ✅ | 预占组 + 组内分配（两层，D0007 口径） |
 | InboundOrder / Receipt / ReceiptVariance | 实体 | ✅ | 入库需求 / 收货事实 / 差异（P0004.2-A 已实施，见 §6.6） |
 | PutawayOrder | 实体 | ⏳ | 上架需求（A 以 `putaway_demand` 承载待上架，B 建任务） |
-| TransferOrder | 实体 | ✅ | 移库/补库需求 |
+| TransferOrder / TransferLine / TaskTransit | 实体 | ✅ | 移库需求 / 行 / 在途保护（P0004.2-C） |
 | OutboundOrder / `outbound_allocation` / Shipment | 实体 | ⏳ | 出库需求 / 分配 / 发运（D 包） |
 | CountPlan / CountAdjustment | 实体 | ✅ | 盘点计划 / 调整 |
 | ReturnOrder | 实体 | ✅ | 退货 |
@@ -846,6 +846,30 @@ TaskTransit
 - `execution_completed` / `TASK_COMPLETE` **不等于**库存过账（见
   `docs/contracts/transport-execution.md` §5.1）。
 - `transport_request_id` / `vendor_task_code` **不得**进入 `InventoryIdentity` 或 `StockLedger` 键。
+
+### 6.5a 库内移动与在途保护（P0004.2-C，已实施）
+
+| 概念 | 实现 |
+|------|------|
+| 移库需求 | `transfer_order` / `transfer_line`（kind: internal / replenish / cross_warehouse） |
+| 作业 | `warehouse_task(kind='transfer')` + `task_line(transfer_line_id)` |
+| 在途保护 | `task_transit(line, identity, quantity_source)`，唯一键含来源 |
+| 真实在途桶 | `Zone.kind='in_transit'` 下的活动库位；跨仓调拨在此过账，**不**施加保护 |
+
+`quantity_source` 的三值与后果（ADJ-4）：
+
+| 值 | 何时 | `protected_free` | `reserved` |
+|----|------|------------------|------------|
+| `FREE` | 搬自由库存 | `+q` | 不变 |
+| `RESERVED` | 搬已预占库存 | `+0` | 位置随库存迁移 |
+| `IN_TRANSIT` | 跨仓（已入桶） | `+0`（源已归零） | 不变 |
+
+> **与 §6.4 原始表述的差异（须复审）**：§6.4 写 `UNIQUE(task_line_id, identity_id)`，
+> 即一行只能有一个来源。S-15 的场景（100 件中 40 已预占、全部搬走）在该约束下无解：
+> 若整行标 `FREE` 则 100 保护 + 40 预占 = 可用 −40（重复扣减）；若标 `RESERVED`
+> 则 60 自由库存失去保护。实现改为**唯一键含 `quantity_source`**，一行可拆成
+> `RESERVED 40 + FREE 60` 两条记录，两条语义各自精确，可用量在途期间归零、
+> 到达后恢复 60。这是对既有设计的收窄性修正，已记入 Handoff。
 
 ### 6.5b 任务层与上架（P0004.2-B，已实施）
 

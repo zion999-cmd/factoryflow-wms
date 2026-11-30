@@ -1,0 +1,1374 @@
+"""Internal movement: transfer tasks, in-transit protection and recovery (C).
+
+The five rules this module is written against (P0004.2-C, domain-model §6.4/§6.5):
+
+1. **Stock movement is conserving.** Every posting is a `-q @src / +q @dst` pair
+   with the same command reference; nothing here writes a one-sided row.
+2. **Executing is not arriving.** Starting a movement creates a `TaskTransit`
+   protection record; only an explicit confirmation/posting claims arrival.
+3. **FREE protection never duplicates RESERVED.** `quantity_source` decides the
+   arithmetic once, when the movement starts.
+4. **A timeout proves nothing.** `diagnose_stalled()` reports what is unknown; it
+   never concludes "arrived", "lost" or "completed". Loss needs a human decision
+   plus a stock hold.
+5. **Undoing a posted movement is a compensation, never an edit.** The original
+   ledger rows stay; a reversing conserving movement is added and audited as
+   `move.compensate`.
+
+The four recovery verbs (`pause`, `resume`, `mark_exception`, `takeover`) exist
+because a warehouse does not stop when a device does. None of them moves stock.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Iterable
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.service import record_audit
+from factoryflow.domain.errors import ConflictError, DomainError, UomMismatch, ValidationError
+from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.inbound import PutawayDemand  # noqa: F401  (symmetry with putaway)
+from factoryflow.domain.masterdata import Owner, Zone
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+    Warehouse,
+)
+from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
+from factoryflow.domain.transfer import (
+    TaskTransit,
+    TransferLine,
+    TransferOrder,
+)
+from factoryflow.services import hu_service, inventory_service, masterdata_service
+from factoryflow.services.locks import acquire_scope_lock
+from factoryflow.services.task_service import (
+    PlacementError,
+    TaskStateError,
+    _lock_target_locations,
+    _now,
+    _task,
+    _validate_location_rules,
+)
+
+#: A movement older than this without arrival evidence is *suspicious*, not lost.
+STALL_THRESHOLD = timedelta(minutes=30)
+
+
+class TransitError(DomainError):
+    """The in-transit bookkeeping refuses this operation."""
+
+    code = "TRANSIT_RULE_VIOLATION"
+
+
+def _dec(value) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
+# ---------------------------------------------------------------------------
+# transfer documents
+# ---------------------------------------------------------------------------
+
+
+def create_transfer_order(
+    session: Session,
+    *,
+    order_no: str,
+    warehouse_id: int,
+    lines: Iterable[dict[str, Any]],
+    kind: str = "internal",
+    to_warehouse_id: int | None = None,
+    reason: str | None = None,
+    note: str | None = None,
+    actor: str = "system",
+) -> TransferOrder:
+    if not order_no or len(order_no) > 64:
+        raise ValidationError("order_no is required and must be ≤ 64 characters")
+    warehouse = session.get(Warehouse, warehouse_id)
+    if warehouse is None:
+        raise ValidationError(f"unknown warehouse {warehouse_id}")
+    if kind == "cross_warehouse":
+        if to_warehouse_id is None:
+            raise ValidationError("a cross-warehouse transfer must name the destination warehouse")
+        if session.get(Warehouse, to_warehouse_id) is None:
+            raise ValidationError(f"unknown warehouse {to_warehouse_id}")
+        if to_warehouse_id == warehouse_id:
+            raise ValidationError("cross-warehouse transfer needs a different warehouse")
+    elif to_warehouse_id is not None:
+        raise ValidationError(
+            "to_warehouse_id is only meaningful for kind='cross_warehouse'; "
+            "an internal movement keeps custody"
+        )
+    if session.scalar(select(TransferOrder).where(TransferOrder.order_no == order_no)):
+        raise ConflictError(f"transfer order {order_no!r} already exists")
+
+    order = TransferOrder(
+        order_no=order_no,
+        warehouse_id=warehouse_id,
+        to_warehouse_id=to_warehouse_id,
+        kind=kind,
+        state="open",
+        reason=reason,
+        note=note,
+    )
+    session.add(order)
+    session.flush()
+
+    seen: set[int] = set()
+    seq = 0
+    for item in lines:
+        seq += 1
+        line_no = item.get("line_no") or seq
+        if line_no in seen:
+            raise ValidationError(f"duplicate line_no {line_no}")
+        seen.add(line_no)
+        identity = session.get(InventoryIdentity, item["identity_id"])
+        if identity is None:
+            raise ValidationError(f"unknown inventory identity {item['identity_id']}")
+        source = session.get(Location, item["from_location_id"])
+        target = session.get(Location, item["to_location_id"])
+        if source is None or target is None:
+            raise ValidationError("unknown source or destination location")
+        if source.warehouse_id != warehouse_id:
+            raise ValidationError(
+                f"source location {source.code} is not in warehouse {warehouse_id}"
+            )
+        if target.id == source.id:
+            raise ValidationError("source and destination are the same location")
+        qty = _dec(item["qty"])
+        if qty <= 0:
+            raise ValidationError(f"qty must be positive, got {qty}")
+        product = session.get(Product, identity.product_id)
+        if product is not None and product.uom != identity.uom:
+            raise UomMismatch(identity.product_id, product.uom, identity.uom)
+        session.add(
+            TransferLine(
+                order_id=order.id,
+                line_no=line_no,
+                product_id=identity.product_id,
+                identity_id=identity.id,
+                hu_id=item.get("hu_id"),
+                qty=qty,
+                uom=identity.uom,
+                from_location_id=source.id,
+                to_location_id=target.id,
+                state="open",
+            )
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="transfer.created",
+        entity_type="transfer_order",
+        entity_id=order.id,
+        actor_id=actor,
+        metadata={"order_no": order_no, "kind": kind, "lines": seq},
+    )
+    return order
+
+
+def create_transfer_task(
+    session: Session,
+    *,
+    order_id: int,
+    task_no: str | None = None,
+    actor: str = "system",
+) -> WarehouseTask:
+    """Turn transfer demand into a task (one line per transfer line)."""
+    order = session.get(TransferOrder, order_id)
+    if order is None:
+        raise ValidationError(f"unknown transfer order {order_id}")
+    if order.state in ("completed", "cancelled"):
+        raise TaskStateError(f"transfer order {order.order_no} is {order.state}")
+    open_lines = [ln for ln in order.lines if ln.state == "open"]
+    if not open_lines:
+        raise TaskStateError(f"transfer order {order.order_no} has no open line")
+
+    task = WarehouseTask(
+        task_no=task_no or f"MV-{order.order_no}",
+        kind="transfer",
+        warehouse_id=order.warehouse_id,
+        state="created",
+        source_type="transfer_order",
+        source_id=str(order.id),
+        note=order.reason or f"transfer {order.order_no}",
+    )
+    session.add(task)
+    session.flush()
+    for line_no, line in enumerate(open_lines, start=1):
+        session.add(
+            TaskLine(
+                task_id=task.id,
+                line_no=line_no,
+                product_id=line.product_id,
+                identity_id=line.identity_id,
+                hu_id=line.hu_id,
+                qty=line.qty,
+                uom=line.uom,
+                from_location_id=line.from_location_id,
+                suggested_location_id=line.to_location_id,
+                actual_to_location_id=line.to_location_id,
+                state="pending",
+                confirmed_qty=Decimal(0),
+                posted_qty=Decimal(0),
+                transfer_line_id=line.id,
+            )
+        )
+        line.state = "in_progress"
+    order.state = "in_progress"
+    session.flush()
+    record_audit(
+        session,
+        action="task.created",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "kind": "transfer", "lines": len(open_lines)},
+    )
+    return task
+
+
+# ---------------------------------------------------------------------------
+# starting: in-transit protection
+# ---------------------------------------------------------------------------
+
+
+def _reserved_at(
+    session: Session, *, location_id: int, identity_id: int
+) -> Decimal:
+    """Open reservation remainder sitting on this balance key."""
+    total = session.scalar(
+        select(func.coalesce(func.sum(ReservationAllocation.qty), 0))
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .where(
+            ReservationAllocation.location_id == location_id,
+            ReservationAllocation.identity_id == identity_id,
+            ReservationGroup.state.in_(("open", "partially_fulfilled")),
+        )
+    )
+    return _dec(total)
+
+
+def _transit_plan(
+    session: Session, line: TaskLine, *, order: TransferOrder | None
+) -> list[tuple[str, Decimal]]:
+    """Split one line into the protection each part of its stock needs.
+
+    Reserved stock is already deducted from availability, so moving it must not
+    add protection; free stock must be protected or it could be promised twice
+    while it is being carried (ADJ-4). A line that moves both gets two records —
+    which is why `task_transit` is unique on (line, identity, source).
+    """
+    qty = _dec(line.qty)
+    if order is not None and order.kind == "cross_warehouse":
+        # Custody changes: the stock is posted into a real bucket, so the source
+        # balance is zero and nothing may be protected on top of it.
+        return [("IN_TRANSIT", qty)]
+    reserved = _reserved_at(
+        session, location_id=line.from_location_id, identity_id=line.identity_id
+    )
+    if reserved >= qty:
+        return [("RESERVED", qty)]
+    if reserved > 0:
+        return [("RESERVED", reserved), ("FREE", qty - reserved)]
+    return [("FREE", qty)]
+
+
+def _in_transit_location(session: Session, warehouse_id: int) -> Location:
+    """The real bucket a cross-warehouse transfer posts into (§6.4)."""
+    location = session.scalar(
+        select(Location)
+        .join(Zone, Zone.id == Location.zone_id)
+        .where(
+            Location.warehouse_id == warehouse_id,
+            Zone.kind == "in_transit",
+            Location.active.is_(True),
+        )
+        .order_by(Location.code)
+    )
+    if location is None:
+        raise TransitError(
+            f"warehouse {warehouse_id} has no active in_transit location; a "
+            "cross-warehouse transfer must be able to show where the stock is, so "
+            "configure an in_transit zone/location (and it must never be promisable)"
+        )
+    return location
+
+
+def start_transfer_task(
+    session: Session, task_id: int, *, actor: str = "system", device: str | None = None
+) -> dict[str, Any]:
+    """Begin the movement and create its protection records.
+
+    Cross-warehouse movements post the stock **into the in_transit bucket** here,
+    because custody has changed and the goods must be countable. Internal
+    movements keep the stock where it is and protect it instead.
+    """
+    task = _task(session, task_id)
+    if task.kind != "transfer":
+        raise TaskStateError(f"task {task.task_no} is a {task.kind} task, not a transfer")
+    if task.state not in ("created", "assigned", "in_progress"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot start")
+
+    order = _order_for_task(session, task)
+    acquire_scope_lock(session, task.warehouse_id)
+
+    bucket = (
+        _in_transit_location(session, task.warehouse_id)
+        if order is not None and order.kind == "cross_warehouse"
+        else None
+    )
+    if bucket is not None:
+        _lock_target_locations(
+            session,
+            [bucket.id] + [ln.actual_to_location_id or ln.suggested_location_id for ln in task.lines],
+        )
+
+    created: list[dict[str, Any]] = []
+    for line in task.lines:
+        if line.state != "pending":
+            continue
+        plan = (
+            [("IN_TRANSIT", _dec(line.qty))]
+            if bucket
+            else _transit_plan(session, line, order=order)
+        )
+        for source, portion in plan:
+            session.add(
+                TaskTransit(
+                    task_line_id=line.id,
+                    identity_id=line.identity_id,
+                    qty=portion,
+                    quantity_source=source,
+                    # Always the business source. For IN_TRANSIT the stock has
+                    # physically moved to the bucket, and that is exactly what
+                    # I-C2 verifies: the source must be empty, never protected.
+                    from_location_id=line.from_location_id,
+                    to_location_id=line.actual_to_location_id or line.suggested_location_id,
+                    from_hu_id=line.hu_id,
+                    to_hu_id=line.hu_id,
+                    state="PENDING",
+                    evidence_ref=device,
+                )
+            )
+        line.state = "in_progress"
+        if bucket is not None:
+            # Custody changes: the stock leaves the source and becomes visible in
+            # the bucket. From here `reserved`/`protected` must not also apply.
+            identity = session.get(InventoryIdentity, line.identity_id)
+            common = dict(
+                product_id=identity.product_id,
+                uom=line.uom,
+                movement_type="transfer_out",
+                actor=actor,
+                identity_id=identity.id,
+                hu_id=line.hu_id,
+                note=f"transfer {task.task_no} to warehouse {order.to_warehouse_id}",
+            )
+            posting = [
+                PostingLine(location_id=line.from_location_id, qty_change=-_dec(line.qty), **common),
+                PostingLine(location_id=bucket.id, qty_change=_dec(line.qty), **common),
+            ]
+            post(
+                session,
+                command_ref=f"transfer-out:{task.task_no}:{line.line_no}",
+                payload_hash=compute_payload_hash(posting),
+                lines=posting,
+                conserving=True,
+            )
+            if line.hu_id is not None:
+                hu = session.get(HandlingUnit, line.hu_id)
+                if hu is not None:
+                    hu.location_id = bucket.id
+        created.append(
+            {
+                "line_no": line.line_no,
+                "quantity_sources": [source for source, _ in plan],
+                "qty": str(line.qty),
+                "from_location_id": line.from_location_id,
+                "to_location_id": line.actual_to_location_id or line.suggested_location_id,
+            }
+        )
+
+    task.state = "in_progress"
+    task.started_at = task.started_at or _now()
+    for line in task.lines:
+        session.add(
+            TaskExecution(task_line_id=line.id, kind="start", actor=actor, device=device)
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="task.started",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={
+            "task_no": task.task_no,
+            "transits": len(created),
+            "in_transit_bucket": bucket.id if bucket else None,
+        },
+    )
+    return {
+        "task_id": task.id,
+        "task_state": task.state,
+        "transits": created,
+        "in_transit_location_id": bucket.id if bucket else None,
+    }
+
+
+def _order_for_task(session: Session, task: WarehouseTask) -> TransferOrder | None:
+    if task.source_type != "transfer_order" or task.source_id is None:
+        return None
+    return session.get(TransferOrder, int(task.source_id))
+
+
+# ---------------------------------------------------------------------------
+# confirm / post
+# ---------------------------------------------------------------------------
+
+
+def confirm_transfer_line(
+    session: Session,
+    *,
+    task_id: int,
+    line_no: int,
+    qty: Decimal | str | None = None,
+    evidence: Iterable[tuple[str, str]] = (),
+    actor: str = "system",
+    device: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Record that the goods are physically at the destination — still no stock."""
+    task = _task(session, task_id)
+    if task.state not in ("in_progress", "paused", "exception"):
+        raise TaskStateError(
+            f"task {task.task_no} is {task.state}; confirm needs in_progress/paused/exception"
+        )
+    line = session.scalar(
+        select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
+    )
+    if line is None:
+        raise ValidationError(f"task {task_id} has no line {line_no}")
+    if line.state != "in_progress":
+        raise TaskStateError(f"line {line_no} is {line.state}; cannot confirm")
+    pending_rows = session.scalars(
+        select(TaskTransit).where(
+            TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+        )
+    ).all()
+    if not pending_rows:
+        raise TransitError(
+            f"line {line_no} has no pending in-transit record; start the movement first"
+        )
+    protecting = sum((_dec(t.qty) for t in pending_rows), Decimal(0))
+
+    confirmed = _dec(qty) if qty is not None else _dec(line.qty)
+    if confirmed != protecting:
+        raise TransitError(
+            f"line {line_no} is protecting {protecting} but {confirmed} was confirmed; "
+            "a partial arrival is a discrepancy, not a confirmation"
+        )
+
+    identity = session.get(InventoryIdentity, line.identity_id)
+    destination_id = pending_rows[0].to_location_id
+    target = session.get(Location, destination_id)
+    if target is None:
+        raise ValidationError(f"unknown location {destination_id}")
+    _validate_location_rules(
+        session, line=line, identity=identity, target=target, qty=confirmed
+    )
+
+    line.confirmed_qty = confirmed
+    line.confirmed_at = _now()
+    line.state = "confirmed"
+    execution = TaskExecution(
+        task_line_id=line.id,
+        kind="confirm",
+        actor=actor,
+        device=device,
+        qty=confirmed,
+        from_location_id=pending_rows[0].from_location_id,
+        to_location_id=target.id,
+        note=note,
+    )
+    session.add(execution)
+    session.flush()
+    from factoryflow.domain.task import TaskEvidence
+
+    for kind, value in evidence:
+        session.add(TaskEvidence(execution_id=execution.id, kind=kind, value=value, actor=actor))
+    for row in pending_rows:
+        row.evidence_ref = row.evidence_ref or (evidence and dict(evidence).get("scan"))
+    if all(ln.state in ("confirmed", "posted") for ln in task.lines):
+        task.state = "confirmed"
+        task.confirmed_at = task.confirmed_at or _now()
+    session.flush()
+    record_audit(
+        session,
+        action="task.line_confirmed",
+        entity_type="task_line",
+        entity_id=line.id,
+        actor_id=actor,
+        metadata={
+            "task_no": task.task_no,
+            "line_no": line_no,
+            "qty": str(confirmed),
+            "quantity_sources": [t.quantity_source for t in pending_rows],
+        },
+    )
+    return {
+        "task_id": task.id,
+        "task_state": task.state,
+        "line_no": line_no,
+        "line_state": line.state,
+        "confirmed_qty": str(confirmed),
+        "posted": False,
+    }
+
+
+def post_transfer_task(session: Session, task_id: int, *, actor: str = "system") -> dict[str, Any]:
+    """Move the stock for confirmed lines, conserving, and close the protection."""
+    task = _task(session, task_id)
+    if task.kind != "transfer":
+        raise TaskStateError(f"task {task.task_no} is not a transfer")
+    if task.state in ("closed", "cancelled", "abandoned"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; nothing to post")
+    actionable = [ln for ln in task.lines if ln.state == "confirmed"]
+    if not actionable:
+        raise TaskStateError(f"task {task.task_no} has no confirmed line")
+
+    acquire_scope_lock(session, task.warehouse_id)
+    targets: list[int] = []
+    for line in actionable:
+        rows = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ).all()
+        if not rows:
+            raise TransitError(f"line {line.line_no} lost its in-transit record")
+        targets.append(rows[0].to_location_id)
+    _lock_target_locations(session, targets)
+
+    posted_lines: list[dict[str, Any]] = []
+    for line in actionable:
+        transit_rows = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ).all()
+        transit = transit_rows[0]
+        identity = session.get(InventoryIdentity, line.identity_id)
+        target = session.get(Location, transit.to_location_id)
+        qty = _dec(line.confirmed_qty)
+        _validate_location_rules(session, line=line, identity=identity, target=target, qty=qty)
+
+        # Reserved stock moves with its reservation: the allocation follows the
+        # balance in the same transaction, otherwise the destination would show
+        # stock with no reservation and the source would show reserved without
+        # stock (S-15).
+        pinned = session.scalars(
+            select(ReservationAllocation)
+            .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+            .where(
+                ReservationAllocation.location_id == transit.from_location_id,
+                ReservationAllocation.identity_id == identity.id,
+                ReservationGroup.state.in_(("open", "partially_fulfilled")),
+            )
+            .with_for_update()
+        ).all()
+
+        common = dict(
+            product_id=identity.product_id,
+            uom=line.uom,
+            movement_type="transfer",
+            actor=actor,
+            identity_id=identity.id,
+            hu_id=line.hu_id,
+            note=f"transfer {task.task_no}",
+        )
+        leaving = (
+            _in_transit_location(session, line.task_id and task.warehouse_id)
+            if any(r.quantity_source == "IN_TRANSIT" for r in transit_rows)
+            else transit.from_location_id
+        )
+        posting = [
+            PostingLine(location_id=leaving, qty_change=-qty, **common),
+            PostingLine(location_id=target.id, qty_change=qty, **common),
+        ]
+        post(
+            session,
+            command_ref=f"transfer:{task.task_no}:{line.line_no}",
+            payload_hash=compute_payload_hash(posting),
+            lines=posting,
+            conserving=True,
+        )
+        if pinned:
+            hu_service.relocate_reserved_with_stock(
+                session, allocations=list(pinned), to_location_id=target.id
+            )
+            record_audit(
+                session,
+                action="reservation.relocate",
+                entity_type="task_line",
+                entity_id=line.id,
+                actor_id=actor,
+                metadata={
+                    "allocations": [a.id for a in pinned],
+                    "from_location_id": transit.from_location_id,
+                    "to_location_id": target.id,
+                },
+            )
+        if line.hu_id is not None:
+            hu = session.get(HandlingUnit, line.hu_id)
+            if hu is not None and _hu_empty_at(session, hu.id, transit.from_location_id):
+                hu.location_id = target.id
+
+        for row in transit_rows:
+            row.state = "CONFIRMED_ARRIVAL"
+            row.confirmed_at = _now()
+        line.posted_qty = qty
+        line.posted_at = _now()
+        line.state = "posted"
+        session.add(
+            TaskExecution(
+                task_line_id=line.id,
+                kind="post",
+                actor=actor,
+                qty=qty,
+                from_location_id=transit.from_location_id,
+                to_location_id=target.id,
+            )
+        )
+        if line.transfer_line_id is not None:
+            transfer_line = session.get(TransferLine, line.transfer_line_id)
+            if transfer_line is not None:
+                transfer_line.state = "completed"
+        posted_lines.append(
+            {
+                "line_no": line.line_no,
+                "qty": str(qty),
+                "from_location_id": leaving,
+                "to_location_id": target.id,
+                "quantity_sources": [r.quantity_source for r in transit_rows],
+            }
+        )
+
+    posted = [ln for ln in task.lines if ln.state == "posted"]
+    if len(posted) == len(task.lines):
+        task.state = "posted"
+        task.posted_at = _now()
+        _complete_order(session, task)
+    else:
+        # S-04c: some lines are done, some are not. That is a real state, not an
+        # error — and the stock reflects exactly what was posted.
+        task.state = "partially_posted"
+    session.flush()
+    record_audit(
+        session,
+        action="transfer.post",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "lines": len(posted_lines), "state": task.state},
+    )
+    return {"task_id": task.id, "task_state": task.state, "posted_lines": posted_lines}
+
+
+def _hu_empty_at(session: Session, hu_id: int, location_id: int) -> bool:
+    remaining = session.scalar(
+        select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(
+            InventoryIdentity.hu_id == hu_id,
+            StockBalance.location_id == location_id,
+            StockBalance.on_hand > 0,
+        )
+    )
+    return _dec(remaining) == 0
+
+
+def _complete_order(session: Session, task: WarehouseTask) -> None:
+    order = _order_for_task(session, task)
+    if order is None:
+        return
+    if all(ln.state in ("completed", "cancelled") for ln in order.lines):
+        order.state = "completed"
+        order.closed_at = _now()
+
+
+# ---------------------------------------------------------------------------
+# recovery: pause / exception / resume / takeover
+# ---------------------------------------------------------------------------
+
+
+def pause_task(
+    session: Session, task_id: int, *, reason: str, actor: str = "system"
+) -> WarehouseTask:
+    """Stop the work. Stock and protection are untouched."""
+    task = _task(session, task_id)
+    if task.state not in ("in_progress", "assigned", "exception"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot pause")
+    if not reason:
+        raise ValidationError("a pause reason is required")
+    previous = task.state
+    task.state = "paused"
+    for line in task.lines:
+        session.add(
+            TaskExecution(task_line_id=line.id, kind="retry", actor=actor, note=f"pause: {reason}")
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="task.paused",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        reason_code="task_paused",
+        metadata={"task_no": task.task_no, "from_state": previous, "reason": reason},
+    )
+    return task
+
+
+def resume_task(
+    session: Session, task_id: int, *, reason: str | None = None, actor: str = "system"
+) -> WarehouseTask:
+    task = _task(session, task_id)
+    if task.state not in ("paused", "exception"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot resume")
+    previous = task.state
+    task.state = "in_progress"
+    for line in task.lines:
+        session.add(
+            TaskExecution(
+                task_line_id=line.id,
+                kind="retry",
+                actor=actor,
+                note=f"resume from {previous}" + (f": {reason}" if reason else ""),
+            )
+        )
+    session.flush()
+    record_audit(
+        session,
+        action="task.resumed",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        metadata={"task_no": task.task_no, "from_state": previous},
+    )
+    return task
+
+
+def mark_exception(
+    session: Session,
+    task_id: int,
+    *,
+    reason_code: str,
+    note: str | None = None,
+    actor: str = "system",
+) -> WarehouseTask:
+    """Something went wrong on the floor. No arrival may be claimed from here."""
+    task = _task(session, task_id)
+    if task.state in ("posted", "closed", "cancelled", "abandoned"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot mark exception")
+    if not reason_code:
+        raise ValidationError("a reason_code is required")
+    task.state = "exception"
+    for line in task.lines:
+        if line.state in ("pending", "in_progress"):
+            session.add(
+                TaskExecution(
+                    task_line_id=line.id,
+                    kind="retry",
+                    actor=actor,
+                    note=f"exception: {reason_code}",
+                )
+            )
+    session.flush()
+    record_audit(
+        session,
+        action="task.exception",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        outcome="failure",
+        reason_code=reason_code,
+        metadata={"task_no": task.task_no, "note": note},
+    )
+    return task
+
+
+def takeover_task(
+    session: Session,
+    task_id: int,
+    *,
+    from_actor: str,
+    to_actor: str,
+    evidence: Iterable[tuple[str, str]] = (),
+    reason: str,
+    actor: str = "system",
+) -> WarehouseTask:
+    """Hand the work to a human (or a different executor), with the chain recorded.
+
+    The task keeps its stock state: a takeover changes *who*, never *what
+    happened*. Every takeover leaves an execution row and audit entry naming both
+    sides, so the chain can be reconstructed during a dispute.
+    """
+    from factoryflow.domain.task import TaskEvidence
+
+    task = _task(session, task_id)
+    if task.state in ("posted", "closed", "cancelled", "abandoned"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot take over")
+    if not from_actor or not to_actor:
+        raise ValidationError("from_actor and to_actor are required")
+    if from_actor == to_actor:
+        raise ValidationError("a takeover must change the executor")
+
+    task.assigned_to = to_actor
+    if task.state in ("exception", "paused"):
+        task.state = "in_progress"
+    for line in task.lines:
+        execution = TaskExecution(
+            task_line_id=line.id,
+            kind="retry",
+            actor=actor,
+            note=f"manual_override {from_actor} → {to_actor}: {reason}",
+        )
+        session.add(execution)
+        session.flush()
+        for kind, value in evidence:
+            session.add(
+                TaskEvidence(execution_id=execution.id, kind=kind, value=value, actor=actor)
+            )
+    session.flush()
+    record_audit(
+        session,
+        action="task.manual_override",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        reason_code="manual_override",
+        metadata={
+            "task_no": task.task_no,
+            "from_actor": from_actor,
+            "to_actor": to_actor,
+            "reason": reason,
+            "evidence": [dict([item]) for item in evidence],
+        },
+    )
+    return task
+
+
+# ---------------------------------------------------------------------------
+# cancellation / abandonment / compensation
+# ---------------------------------------------------------------------------
+
+
+def cancel_transfer_task(
+    session: Session, task_id: int, *, reason: str, actor: str = "system"
+) -> WarehouseTask:
+    """Cancel before anything is posted: release protection, post nothing.
+
+    For a cross-warehouse transfer started already, the stock sits in the
+    in_transit bucket, so cancelling posts it back (`transfer_in`) — that is a
+    real movement, not a bookkeeping undo.
+    """
+    task = _task(session, task_id)
+    if task.state in ("posted", "closed"):
+        raise TaskStateError(
+            f"task {task.task_no} is {task.state}; reversing a posted movement is a "
+            "compensation, not a cancellation"
+        )
+    if task.state == "cancelled":
+        return task
+    if task.state == "abandoned":
+        raise TaskStateError(f"task {task.task_no} is already abandoned")
+    if not reason:
+        raise ValidationError("a cancellation reason is required")
+
+    acquire_scope_lock(session, task.warehouse_id)
+    for line in task.lines:
+        cancel_rows = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ).all()
+        for transit in cancel_rows:
+            if transit.quantity_source == "IN_TRANSIT":
+                identity = session.get(InventoryIdentity, line.identity_id)
+                bucket = _in_transit_location(session, task.warehouse_id)
+                common = dict(
+                    product_id=identity.product_id,
+                    uom=line.uom,
+                    movement_type="transfer_in",
+                    actor=actor,
+                    identity_id=identity.id,
+                    hu_id=line.hu_id,
+                    note=f"cancel {task.task_no}: {reason}",
+                )
+                posting = [
+                    PostingLine(
+                        location_id=bucket.id, qty_change=-_dec(transit.qty), **common
+                    ),
+                    PostingLine(
+                        location_id=line.from_location_id, qty_change=_dec(transit.qty), **common
+                    ),
+                ]
+                post(
+                    session,
+                    command_ref=f"transfer-cancel:{task.task_no}:{line.line_no}",
+                    payload_hash=compute_payload_hash(posting),
+                    lines=posting,
+                    conserving=True,
+                )
+                if line.hu_id is not None:
+                    hu = session.get(HandlingUnit, line.hu_id)
+                    if hu is not None:
+                        hu.location_id = line.from_location_id
+            transit.state = "CANCELLED"
+            transit.close_reason = reason
+        if line.state != "posted":
+            line.state = "cancelled"
+        session.add(TaskExecution(task_line_id=line.id, kind="cancel", actor=actor, note=reason))
+        if line.transfer_line_id is not None:
+            transfer_line = session.get(TransferLine, line.transfer_line_id)
+            if transfer_line is not None:
+                transfer_line.state = "cancelled"
+
+    task.cancelled_from_state = task.state
+    task.state = "cancelled"
+    task.cancelled_at = _now()
+    task.cancel_reason = reason
+    session.flush()
+    record_audit(
+        session,
+        action="task.cancelled",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        reason_code="task_cancelled",
+        metadata={"task_no": task.task_no, "from_state": task.cancelled_from_state, "reason": reason},
+    )
+    return task
+
+
+def compensate_transfer_task(
+    session: Session,
+    task_id: int,
+    *,
+    reason: str,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Undo posted movements by moving the stock back — never by editing history.
+
+    S-04e: the original ledger rows stay; a reversing conserving pair is posted
+    per line with movement_type `transfer_compensate`, and the task is marked
+    abandoned with the reason. Four rows for a two-row move, netting to zero.
+    """
+    task = _task(session, task_id)
+    if task.state not in ("posted", "partially_posted"):
+        raise TaskStateError(
+            f"task {task.task_no} is {task.state}; only posted work can be compensated"
+        )
+    if not reason:
+        raise ValidationError("a compensation reason is required")
+    posted = [ln for ln in task.lines if ln.state == "posted"]
+    if not posted:
+        raise TaskStateError(f"task {task.task_no} has no posted line to compensate")
+
+    acquire_scope_lock(session, task.warehouse_id)
+    compensated: list[dict[str, Any]] = []
+    for line in posted:
+        transit = session.scalar(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id,
+                TaskTransit.state == "CONFIRMED_ARRIVAL",
+            )
+        )
+        if transit is None:
+            raise TransitError(f"line {line.line_no} has no confirmed arrival to reverse")
+        identity = session.get(InventoryIdentity, line.identity_id)
+        common = dict(
+            product_id=identity.product_id,
+            uom=line.uom,
+            movement_type="transfer_compensate",
+            actor=actor,
+            identity_id=identity.id,
+            hu_id=line.hu_id,
+            note=f"compensate {task.task_no}: {reason}",
+        )
+        posting = [
+            PostingLine(location_id=transit.to_location_id, qty_change=-_dec(line.posted_qty), **common),
+            PostingLine(
+                location_id=transit.from_location_id, qty_change=_dec(line.posted_qty), **common
+            ),
+        ]
+        post(
+            session,
+            command_ref=f"transfer-compensate:{task.task_no}:{line.line_no}",
+            payload_hash=compute_payload_hash(posting),
+            lines=posting,
+            conserving=True,
+        )
+        if line.hu_id is not None:
+            hu = session.get(HandlingUnit, line.hu_id)
+            if hu is not None:
+                hu.location_id = transit.from_location_id
+        session.add(
+            TaskExecution(
+                task_line_id=line.id,
+                kind="retry",
+                actor=actor,
+                qty=_dec(line.posted_qty),
+                from_location_id=transit.to_location_id,
+                to_location_id=transit.from_location_id,
+                note=f"compensate: {reason}",
+            )
+        )
+        compensated.append(
+            {
+                "line_no": line.line_no,
+                "qty": str(line.posted_qty),
+                "from_location_id": transit.to_location_id,
+                "to_location_id": transit.from_location_id,
+            }
+        )
+
+    task.state = "abandoned"
+    task.cancel_reason = reason
+    task.cancelled_from_state = "posted" if task.posted_at else "partially_posted"
+    session.flush()
+    record_audit(
+        session,
+        action="move.compensate",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        reason_code="compensated",
+        metadata={"task_no": task.task_no, "lines": compensated, "reason": reason},
+    )
+    return {"task_id": task.id, "task_state": task.state, "compensated_lines": compensated}
+
+
+def mark_lost(
+    session: Session,
+    task_id: int,
+    *,
+    grant,
+    reason: str,
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Declare the goods lost — the only path that may do so.
+
+    A loss is never inferred: it needs a verified approval grant and it produces
+    an actual difference (a stock hold on the source balance), because the units
+    are still on the books until someone decides otherwise.
+    """
+    from factoryflow.capabilities.approval import ApprovalGrant
+    from factoryflow.services import reservation_service
+
+    task = _task(session, task_id)
+    if task.state not in ("exception", "paused", "in_progress", "partially_posted"):
+        raise TaskStateError(f"task {task.task_no} is {task.state}; cannot mark loss")
+    if not isinstance(grant, ApprovalGrant):
+        raise TransitError("declaring a loss needs a verified approval grant")
+    scope = {"task_id": task.id, "action": "mark_lost"}
+    if not grant.covers("CAP-TASK-004", scope):
+        raise TransitError(
+            f"approval grant {grant.grant_id} does not cover declaring this loss"
+        )
+
+    acquire_scope_lock(session, task.warehouse_id)
+    held: list[dict[str, Any]] = []
+    for line in task.lines:
+        lost_rows = session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ).all()
+        if not lost_rows:
+            continue
+        transit = lost_rows[0]
+        qty_total = sum((_dec(t.qty) for t in lost_rows), Decimal(0))
+        hold = reservation_service.create_hold(
+            session,
+            scope="location",
+            qty=qty_total,
+            uom=line.uom,
+            reason_code="in_transit_lost",
+            responsible=grant.approver,
+            location_id=transit.from_location_id,
+            identity_id=transit.identity_id,
+        )
+        for row in lost_rows:
+            row.state = "LOST"
+            row.close_reason = reason
+        if line.state != "posted":
+            line.state = "cancelled"
+        held.append({"line_no": line.line_no, "hold_id": getattr(hold, "id", None)})
+
+    task.state = "abandoned"
+    task.cancel_reason = reason
+    session.flush()
+    record_audit(
+        session,
+        action="transit.loss_confirmed",
+        entity_type="warehouse_task",
+        entity_id=task.id,
+        actor_id=actor,
+        outcome="failure",
+        reason_code="in_transit_lost",
+        metadata={"task_no": task.task_no, "holds": held, "grant": grant.grant_id},
+    )
+    return {"task_id": task.id, "task_state": task.state, "holds": held}
+
+
+# ---------------------------------------------------------------------------
+# diagnostics: a timeout proves nothing
+# ---------------------------------------------------------------------------
+
+
+def diagnose_stalled(
+    session: Session, task_id: int, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Report what is unknown about a movement. **Never concludes an outcome.**
+
+    CAP-TASK-007: a lost message, a timeout or a silent device is evidence of a
+    communication problem, not of arrival, loss or completion. The only actions
+    this produces are "pause" and "reconcile".
+    """
+    task = _task(session, task_id)
+    moment = now or _now()
+    transits = session.scalars(
+        select(TaskTransit)
+        .join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+        .where(TaskLine.task_id == task.id, TaskTransit.state == "PENDING")
+    ).all()
+    stalled = [
+        {
+            "task_line_id": t.task_line_id,
+            "qty": str(t.qty),
+            "quantity_source": t.quantity_source,
+            "from_location_id": t.from_location_id,
+            "to_location_id": t.to_location_id,
+            "pending_since": str(t.started_at),
+            "age_minutes": int((moment - t.started_at).total_seconds() // 60)
+            if t.started_at
+            else None,
+        }
+        for t in transits
+        if t.started_at and (moment - t.started_at) > STALL_THRESHOLD
+    ]
+    # Book position vs confirmed position: still the only two facts we have.
+    book_positions = {}
+    for line in task.lines:
+        transit = session.scalar(
+            select(TaskTransit).where(TaskTransit.task_line_id == line.id)
+        )
+        if transit is None:
+            continue
+        balance = session.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == transit.from_location_id,
+                StockBalance.identity_id == transit.identity_id,
+            )
+        )
+        book_positions[line.line_no] = {
+            "book_location_id": transit.from_location_id,
+            "book_on_hand": str(_dec(balance.on_hand) if balance else 0),
+            "confirmed_position": None,
+        }
+    return {
+        "task_id": task.id,
+        "task_no": task.task_no,
+        "task_state": task.state,
+        "stalled_transits": stalled,
+        "book_positions": book_positions,
+        "diagnosis": (
+            "awaiting_verification" if stalled else "no_stall_detected"
+        ),
+        # Hard rule, spelled out in the payload so no caller can misread it.
+        "concludes_arrival": False,
+        "concludes_loss": False,
+        "recommended_actions": ["pause", "reconcile", "verify_on_site"],
+    }
+
+
+def report_position_mismatch(
+    session: Session, *, warehouse_id: int
+) -> list[dict[str, Any]]:
+    """Compare booked locations with the last confirmed position (S-16).
+
+    A mismatch is a *question*, not an answer: it produces a discrepancy to
+    verify, and never a silent relocation of the stock.
+    """
+    rows: list[dict[str, Any]] = []
+    transits = session.scalars(
+        select(TaskTransit)
+        .join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+        .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
+        .where(
+            WarehouseTask.warehouse_id == warehouse_id,
+            TaskTransit.state == "PENDING",
+        )
+    ).all()
+    for transit in transits:
+        balance = session.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == transit.from_location_id,
+                StockBalance.identity_id == transit.identity_id,
+            )
+        )
+        if transit.quantity_source == "IN_TRANSIT":
+            # The stock is in the bucket by design; the source being empty is
+            # the expected state, not a mismatch.
+            continue
+        on_hand = _dec(balance.on_hand) if balance else Decimal(0)
+        if on_hand < _dec(transit.qty):
+            rows.append(
+                {
+                    "task_transit_id": transit.id,
+                    "identity_id": transit.identity_id,
+                    "book_location_id": transit.from_location_id,
+                    "book_on_hand": str(on_hand),
+                    "protected_qty": str(transit.qty),
+                    "verdict": "book_position_does_not_cover_protection",
+                }
+            )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# invariants
+# ---------------------------------------------------------------------------
+
+
+def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
+    """In-transit invariants (I-C1..I-C5). Empty list = healthy."""
+    problems: list[dict[str, Any]] = []
+
+    pending = session.scalars(
+        select(TaskTransit).where(TaskTransit.state == "PENDING")
+    ).all()
+
+    for transit in pending:
+        # I-C1: an internal movement's stock must still be at the source, and the
+        # balance must cover the protected quantity.
+        if transit.quantity_source in ("FREE", "RESERVED"):
+            balance = session.scalar(
+                select(StockBalance).where(
+                    StockBalance.location_id == transit.from_location_id,
+                    StockBalance.identity_id == transit.identity_id,
+                )
+            )
+            on_hand = _dec(balance.on_hand) if balance else Decimal(0)
+            if on_hand < _dec(transit.qty):
+                problems.append(
+                    {
+                        "invariant": "I-C1-protection-exceeds-on-hand",
+                        "task_transit_id": transit.id,
+                        "on_hand": str(on_hand),
+                        "protected": str(transit.qty),
+                    }
+                )
+        # I-C2: an IN_TRANSIT movement already left the source, so protecting it
+        # again would double count (the ADJ-4 defect).
+        if transit.quantity_source == "IN_TRANSIT":
+            balance = session.scalar(
+                select(StockBalance).where(
+                    StockBalance.location_id == transit.from_location_id,
+                    StockBalance.identity_id == transit.identity_id,
+                )
+            )
+            if balance is not None and _dec(balance.on_hand) > 0:
+                problems.append(
+                    {
+                        "invariant": "I-C2-in-transit-double-count",
+                        "task_transit_id": transit.id,
+                        "source_on_hand": str(balance.on_hand),
+                    }
+                )
+
+    # I-C3: free-stock protection must never coexist with an equal reserved
+    # deduction on the same key (that is the double-deduction defect).
+    for key in session.execute(
+        select(TaskTransit.from_location_id, TaskTransit.identity_id).where(
+            TaskTransit.state == "PENDING", TaskTransit.quantity_source == "FREE"
+        ).distinct()
+    ).all():
+        location_id, identity_id = key
+        me = inventory_service.available(
+            session, location_id=location_id, identity_id=identity_id
+        )
+        if me.allocatable < 0:
+            problems.append(
+                {
+                    "invariant": "I-C3-negative-allocatable",
+                    "location_id": location_id,
+                    "identity_id": identity_id,
+                    "allocatable": str(me.allocatable),
+                    "reserved": str(me.reserved),
+                    "protected_free": str(me.protected_free),
+                }
+            )
+
+    # I-C4: a landed movement must have both timestamps and a matching ledger.
+    for transit in session.scalars(
+        select(TaskTransit).where(TaskTransit.state == "CONFIRMED_ARRIVAL")
+    ).all():
+        if transit.confirmed_at is None:
+            problems.append(
+                {"invariant": "I-C4-arrival-without-timestamp", "task_transit_id": transit.id}
+            )
+        landed = session.scalar(
+            select(func.count())
+            .select_from(StockLedger)
+            .where(
+                StockLedger.identity_id == transit.identity_id,
+                StockLedger.location_id == transit.to_location_id,
+                StockLedger.movement_type.in_(("transfer", "transfer_in")),
+                StockLedger.qty_change > 0,
+            )
+        )
+        if not landed:
+            problems.append(
+                {"invariant": "I-C4-arrival-without-ledger", "task_transit_id": transit.id}
+            )
+
+    # I-C5: at most one pending protection per (line, identity) — enforced by the
+    # unique constraint, re-checked here so a restored dump is caught too.
+    duplicates = session.execute(
+        select(
+            TaskTransit.task_line_id,
+            TaskTransit.identity_id,
+            TaskTransit.quantity_source,
+            func.count(),
+        )
+        .where(TaskTransit.state == "PENDING")
+        .group_by(
+            TaskTransit.task_line_id, TaskTransit.identity_id, TaskTransit.quantity_source
+        )
+        .having(func.count() > 1)
+    ).all()
+    for task_line_id, identity_id, source, count in duplicates:
+        problems.append(
+            {
+                "invariant": "I-C5-duplicate-protection",
+                "task_line_id": task_line_id,
+                "identity_id": identity_id,
+                "quantity_source": source,
+                "count": count,
+            }
+        )
+    return problems

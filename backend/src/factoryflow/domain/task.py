@@ -40,8 +40,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factoryflow.db import Base
 
-#: Task kinds this phase implements. Picking/moving arrive in packages C and D.
-TASK_KINDS = ("putaway",)
+#: Task kinds implemented so far. Picking arrives in package D.
+TASK_KINDS = ("putaway", "transfer")
 
 #: `created → assigned → in_progress → confirmed → posted → closed`.
 #: `cancelled` is reachable from every state except `posted`/`closed`: once stock
@@ -50,13 +50,30 @@ TASK_STATES = (
     "created",
     "assigned",
     "in_progress",
+    #: Work interrupted and waiting — no stock facts are implied.
+    "paused",
+    #: Something went wrong on the floor; verification is required before any
+    #: arrival or completion may be claimed (P0004.2-C: a timeout proves nothing).
+    "exception",
     "confirmed",
+    #: Some lines are posted, others are not (S-04c).
+    "partially_posted",
     "posted",
     "closed",
+    #: Given up on, possibly after compensation; never a way to undo history.
+    "abandoned",
     "cancelled",
 )
-TASK_CANCELLABLE = ("created", "assigned", "in_progress", "confirmed")
-TASK_OPEN = ("created", "assigned", "in_progress", "confirmed")
+TASK_CANCELLABLE = ("created", "assigned", "in_progress", "paused", "exception", "confirmed")
+TASK_OPEN = (
+    "created",
+    "assigned",
+    "in_progress",
+    "paused",
+    "exception",
+    "confirmed",
+    "partially_posted",
+)
 
 LINE_STATES = ("pending", "in_progress", "confirmed", "posted", "cancelled")
 
@@ -150,6 +167,10 @@ class TaskLine(Base):
     #: The receiving demand this putaway satisfies, when there is one.
     putaway_demand_id: Mapped[int | None] = mapped_column(
         ForeignKey("putaway_demand.id"), index=True
+    )
+    #: The transfer demand this movement satisfies, when there is one.
+    transfer_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transfer_line.id"), index=True
     )
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
