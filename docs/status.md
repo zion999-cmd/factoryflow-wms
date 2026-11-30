@@ -139,6 +139,15 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
+## P0005-C 产品操作体系与统一能力架构（本轮）
+
+- 归档 `docs/proposals/P0005-C.md`；新增 `docs/product/standard-wms-execution-surfaces.md`
+  （C1 操作矩阵 14 动作 / C2 Web+PDA / C3 统一入口 / C4 人工与 AGV 抽象 / 缺口 G-1～G-6）
+  与 `docs/product/standard-wms-product-blueprint.md`（C5 五层蓝图 + 五项独立运行证明 + 路线依赖）。
+- 结论：五面共用一套语义（扫码→确认→过账，唯一 `post()`）；`CapabilityClient` **不是**生产 Gateway；
+  AI 沿用 `READY = 0`；**可信身份与作用域（G-6）影响全部操作面**。
+- 未开发 UI/设备/Adapter；未改能力状态与契约；未改分母。
+
 ## P0005-B AI Copilot 架构与 Capability 准入（上轮）
 
 - 新增 `docs/product/ai-capability-eligibility.md`：**45 项契约逐项审计**（脚本从注册表导出）。
