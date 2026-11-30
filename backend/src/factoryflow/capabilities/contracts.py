@@ -637,6 +637,279 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    # ------------------------------------------------------------ putaway/task
+    # Contracts exist only for behaviour that is really implemented (P0004.2-B
+    # §2). Handlers live in `services.task_service`.
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-PA-004",
+            name="Create putaway task from demand",
+            description=(
+                "Turn pending receiving demand into putaway work: one task per "
+                "receipt, one line per demand piece, each with a suggested "
+                "location. Claims the demand; moves no stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["warehouse_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "warehouse_id": _LOCATION_ID,
+                    "demand_ids": {
+                        "type": "array",
+                        "items": _LOCATION_ID,
+                        "minItems": 1,
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["tasks"],
+                "properties": {"tasks": {"type": "array"}},
+            },
+            preconditions=(
+                "the warehouse exists",
+                "the demand is pending and unclaimed",
+            ),
+            permissions=("task.write",),
+            effects=("write:warehouse_task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="claiming the demand once (pending → claimed)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=("task.created",),
+            documentation_ref="help/capabilities/cap-pa-004-create-putaway-task.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-008",
+            name="Assign a warehouse task",
+            description=(
+                "Give the work to an executor and record which device was used. "
+                "The Core is deliberately blind to what the executor is "
+                "(person, forklift, AGV): the field is free text."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id", "assignee"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "assignee": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "device": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "state"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "assignee": {"type": "string"},
+                },
+            },
+            preconditions=("the task exists and is not posted/cancelled",),
+            permissions=("task.write",),
+            effects=("write:warehouse_task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="idempotent for the same assignee",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
+            audit_events=("task.assigned",),
+            documentation_ref="help/capabilities/cap-task-008-assign-task.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-010",
+            name="Confirm task line (field fact)",
+            description=(
+                "Record what the operator did: destination actually used, quantity, "
+                "and evidence. Validates capacity, mixing and identity, but moves "
+                "no stock — posting is a separate capability."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id", "line_no"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "line_no": {"type": "integer", "minimum": 1},
+                    "to_location_id": _LOCATION_ID,
+                    "qty": _QTY_STR,
+                    "device": {"type": "string", "maxLength": 64},
+                    "note": {"type": "string", "maxLength": 500},
+                    "evidence": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "value"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "kind": {
+                                    "type": "string",
+                                    "enum": ["scan", "weight", "photo", "manual"],
+                                },
+                                "value": {"type": "string", "maxLength": 200},
+                            },
+                        },
+                    },
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "line_state", "posted"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "line_no": {"type": "integer"},
+                    "line_state": {"type": "string"},
+                    "confirmed_qty": {"type": "string"},
+                    "to_location_id": {"type": "integer"},
+                    "suggested_location_id": {"type": ["integer", "null"]},
+                    "matched_suggestion": {"type": "boolean"},
+                    "posted": {"type": "boolean"},
+                },
+            },
+            preconditions=(
+                "the task is open and the line is pending",
+                "the destination passes capacity/mixing/identity rules",
+            ),
+            permissions=("task.execute",),
+            effects=("write:task_execution",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="not idempotent (a confirmed line cannot be re-confirmed)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "PLACEMENT_VIOLATION"),
+            audit_events=("task.line_confirmed",),
+            documentation_ref="help/capabilities/cap-task-010-confirm-task-line.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-PA-005",
+            name="Post putaway task (stock movement)",
+            description=(
+                "Move the stock for every confirmed line. Re-validates placement "
+                "under the warehouse lock, posts a conserving pair per line and "
+                "closes the receiving demand. Idempotent per line."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "task_state", "posted_lines"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "task_state": {"type": "string"},
+                    "posted_lines": {"type": "array"},
+                },
+            },
+            preconditions=(
+                "at least one line is confirmed",
+                "the destination still passes capacity/mixing/identity rules",
+            ),
+            permissions=("task.post",),
+            effects=("write:stock", "write:warehouse_task"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="per line via the posting command ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
+                         "PLACEMENT_VIOLATION"),
+            audit_events=("task.posted",),
+            documentation_ref="help/capabilities/cap-pa-005-post-putaway-task.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-009",
+            name="Cancel a warehouse task",
+            description=(
+                "Give up on the work before it is posted: the operator's "
+                "confirmation is voided (prior state recorded) and the receiving "
+                "demand returns to the pool. Never moves stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["task_id", "reason"],
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                    "release_demand": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["task_id", "state"],
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "cancelled_from_state": {"type": ["string", "null"]},
+                },
+            },
+            preconditions=("the task is not posted or closed",),
+            permissions=("task.write",),
+            effects=("write:warehouse_task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="cancelling a cancelled task returns it unchanged",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
+            audit_events=("task.cancelled",),
+            documentation_ref="help/capabilities/cap-task-009-cancel-task.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-PA-006",
+            name="Query task and placement state",
+            description=(
+                "Read one task with its lines, executions and evidence, or list the "
+                "open tasks of a warehouse. Read-only."
+            ),
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "task_id": _RECEIPT_ID,
+                    "warehouse_id": _LOCATION_ID,
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                    "kind": {"type": "string"},
+                    "document": {"type": "object"},
+                },
+            },
+            preconditions=("optional: the task exists",),
+            permissions=("task.read",),
+            effects=("read:task",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-pa-006-query-tasks.md",
+        )
+    )
+
     return registry
 
 
@@ -690,6 +963,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
             kind=payload["kind"],
         )
         return {"zone_id": zone.id, "promisable": zone.promisable}
+
 
 
     def rebuild_dry(payload: dict) -> dict:
@@ -917,6 +1191,106 @@ def make_handlers(session: Session) -> dict[str, callable]:
             "approval_grant_id": variance.approval_grant_id or "",
         }
 
+
+    def create_putaway_task(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        tasks = task_service.create_putaway_tasks(
+            session,
+            warehouse_id=payload["warehouse_id"],
+            demand_ids=payload.get("demand_ids"),
+        )
+        session.flush()
+        return {
+            "tasks": [
+                {
+                    "task_id": task.id,
+                    "task_no": task.task_no,
+                    "state": task.state,
+                    "lines": len(task.lines),
+                }
+                for task in tasks
+            ]
+        }
+
+    def assign_task(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        task = task_service.assign_task(
+            session,
+            payload["task_id"],
+            assignee=payload["assignee"],
+            device=payload.get("device"),
+        )
+        session.flush()
+        return {
+            "task_id": task.id,
+            "state": task.state,
+            "assignee": task.assigned_to or "",
+        }
+
+    def confirm_task_line(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        result = task_service.confirm_task_line(
+            session,
+            task_id=payload["task_id"],
+            line_no=payload["line_no"],
+            to_location_id=payload.get("to_location_id"),
+            qty=payload.get("qty"),
+            device=payload.get("device"),
+            note=payload.get("note"),
+            evidence=[
+                (item["kind"], item["value"])
+                for item in payload.get("evidence") or []
+            ],
+        )
+        session.flush()
+        return result
+
+    def post_putaway_task(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        result = task_service.post_task(
+            session,
+            payload["task_id"],
+            command_ref=payload.get("command_ref"),
+        )
+        session.flush()
+        return result
+
+    def cancel_task(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        task = task_service.cancel_task(
+            session,
+            payload["task_id"],
+            reason=payload["reason"],
+            release_demand=payload.get("release_demand", True),
+        )
+        session.flush()
+        return {
+            "task_id": task.id,
+            "state": task.state,
+            "cancelled_from_state": task.cancelled_from_state,
+        }
+
+    def query_tasks(payload: dict) -> dict:
+        from factoryflow.services import task_service
+
+        if payload.get("task_id"):
+            return {"kind": "task", "document": task_service.task_view(session, payload["task_id"])}
+        if payload.get("warehouse_id"):
+            return {
+                "kind": "open_tasks",
+                "document": {
+                    "tasks": task_service.open_tasks(
+                        session, warehouse_id=payload["warehouse_id"]
+                    )
+                },
+            }
+        raise ValueError("give a task_id or a warehouse_id")
+
     return {
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
@@ -931,4 +1305,10 @@ def make_handlers(session: Session) -> dict[str, callable]:
         "CAP-IN-009": query_variances,
         "CAP-IN-010": decide_variance,
         "CAP-IN-011": accept_over_receipt,
+        "CAP-PA-004": create_putaway_task,
+        "CAP-PA-005": post_putaway_task,
+        "CAP-PA-006": query_tasks,
+        "CAP-TASK-008": assign_task,
+        "CAP-TASK-009": cancel_task,
+        "CAP-TASK-010": confirm_task_line,
     }

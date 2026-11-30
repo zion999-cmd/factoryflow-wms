@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：P0004.2-A 审核整改（F01–F05）完成，等待 ChatGPT 差异复审后决定是否进入 B
+- 当前阶段：P0004.2-B（上架与任务基础）已实施并自验通过，等待 ChatGPT 差异复审后再进入 C
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -39,7 +39,8 @@
 | P0004.1.1-R01.2-patch | 回填正确性与锁顺序补丁（F01/F02） | DONE | PASS（本次范围） | 见 `docs/handoffs/P0004.1.1-R01.2-patch.md`；`make test` **312** passed |
 | P0004.2 | Standard WMS Business Implementation | PROPOSED | NOT_APPLICABLE | 已入库 + 设计核对完成（见 `docs/handoffs/P0004.2-intake.md`）；**未编码**，待授权 A 包 |
 | P0004.2-A | 收货与入库（CAP-IN-001～004 + 7 契约） | **DONE（待复审）** | PASSED（S-02 全绿；367 测试） | `docs/handoffs/P0004.2-A.md` + `P0004.2-A-review.md` |
-| P0004.2-B～F | 上架/任务、库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权；B 从 `putaway_demand` 承接 |
+| P0004.2-B | 上架 + 通用任务基础（CAP-PA-001~003、CAP-TASK-001~003） | **DONE（待复审）** | PASSED（S-01 全链路；389 测试） | 见 `docs/handoffs/P0004.2-B.md` |
+| P0004.2-C～F | 库内与在途、出库、盘点、逆向 | PROPOSED | NOT_APPLICABLE | 未授权 |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | PROPOSED | NOT_APPLICABLE | 未授权 |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
@@ -112,7 +113,22 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.2-A 审核整改（本轮）
+## P0004.2-B 交付摘要（本轮）
+
+- **A 包遗留修复**：`receipt_hu_allocation` 唯一键加 `identity_id`（迁移 `0010`），
+  同 HU 多批次不再合并；迁移先校验 allocation 与 ledger 一致，不一致即中止。
+- **任务基础 4 张表**（迁移 `0011`）：`warehouse_task` / `task_line` /
+  `task_execution` / `task_evidence`；执行中立、`confirmed` 与 `posted` 两时间戳、
+  建议库位与实到库位两列。
+- **上架闭环**：`putaway_demand` → 任务 → 分配 → 开始 → 确认（不写库存）→ 过账（守恒移库）。
+  整 HU 移动复用 `hu_service.move`，无第二套库存引擎。
+- **放置校验**（确认+过账各一次）：容量 / 混放 / 可分配 / 堆叠可达 / 身份一致 / 来源充足。
+- **6 项新契约**（CAP-PA-004/005/006、CAP-TASK-008/009/010）+ 6 份帮助文档；
+  契约 13 → 19，STANDARD 分母仍 75。
+- 覆盖矩阵：STANDARD **23/75 IMPLEMENTED（30.7%）**；**S-01 PASSED**（场景验收 2/19）。
+- 测试：backend **389 passed**（+22）、contract 83、capabilities 19、docs-check C1–C23。
+
+## P0004.2-A 审核整改（上轮）
 
 - **F01/F02**：需求余量唯一权威改为 `inbound_line`（行锁内计算），多收货单共享额度；
   真 PG 双会话并发验证"不会各自吃满"。
@@ -137,7 +153,7 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - 覆盖矩阵：STANDARD **18/75** IMPLEMENTED（24.0%，分母未变）；可执行契约 **13** 个单独统计；**S-02 PASSED**。
 - 复用：Q7 `Receipt/ReceiptLine` 与 `_confirm_receive`（ADAPTED_CODE, MIT），逐条差异记录在
   `docs/research/wms-reuse-provenance.md` §1.6。
-- 测试：backend **367 passed**、contract 83、capabilities 13、docs-check C1–**C23** 通过。
+- 测试（A 包复审时）：backend 367 passed、contract 83、capabilities 13、docs-check C1–C23。
 
 ## P0004.2 入库核对结论（上轮）
 

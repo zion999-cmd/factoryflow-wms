@@ -72,6 +72,21 @@
 **MIT 义务**：`domain/inbound.py` 与 `services/inbound_service.py` 的模块 docstring 均已写明
 "Reuse (Q7 Simple WMS, MIT, commit d0b1cbe)" 及逐条改变点；本表为第二处记录。
 
+## 1.7 P0004.2-B 上架与任务（B 包新增）
+
+复用审查对象：**Q7 Simple WMS（MIT，`d0b1cbe`）的上架/任务确认实现**
+（`api/wms/services/tasks.py:_confirm_putaway`、`models/documents.py:Task/TaskLine`）。
+
+| 本仓库模块 | 来源 | 类别 | 许可证 | 复用了什么 / 改变了什么 |
+|-----------|------|------|--------|--------------------------|
+| `domain/task.py` | Q7 `Task`/`TaskLine`（`status`、`actual_qty`、`to_location_id`、`container_id`） | **ADAPTED_CODE** | MIT | 任务/行结构与"确认即累计"的思路。**改变**：`suggested_location_id` 与 `actual_to_location_id` 分成两列；`confirmed_at`/`posted_at` 明确分离；新增 `TaskExecution`/`TaskEvidence` 追加表。 |
+| `services/task_service.py:confirm_task_line` | Q7 `_confirm_putaway`（目的地必填、容量检查、混放检查、`check_mixing`） | **ADAPTED_CODE** | MIT | 现场校验的规则集合。**改变**：确认**不写库存**（Q7 确认即过账）；放置校验在确认与过账各执行一次；身份一致性（HU↔identity）为新增规则。 |
+| `services/task_service.py:post_task` | Q7 确认即过账 | **EQUIVALENT_DESIGN** | 自有 | 拆成独立过账步骤，复用本仓库 `post()` 与 `hu_service.move()`。 |
+| `services/task_service.py:suggest_placement` | Q7 `storage.suggest_location`（同 SKU 合并优先、空位优先） | **EQUIVALENT_DESIGN** | MIT（思路） | 目的：空位优先 → pick_sequence → code；容量/混放/可分配过滤。未移植 Q7 的站点特定规则。 |
+
+**明确否决**：Q7 的"任务确认即过账"（会破坏 `confirmed ≠ posted` 的审计分界）；
+Q7 的 `actor.supervisor` 布尔自证（沿用 P0004.1.1 §四 的核验式授权）。
+
 ## 2. 仅实现等价设计（EQUIVALENT_DESIGN）
 
 > **没有任何代码被复制**。以下均为 P0004 设计层的语义借鉴，实现须独立编写。

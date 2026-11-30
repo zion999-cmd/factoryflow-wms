@@ -192,13 +192,18 @@ class ReceiptHuAllocation(Base):
     """How accepted stock of a receipt line is distributed over HUs (D-2).
 
     `hu_id` is NULL for loose (散货) stock, which is a legitimate receipt shape.
-    Quantities here always add up to the line's `accepted_qty` (I-A4).
+    One row per (line, HU, identity): a pallet carrying two lots has two rows,
+    because lot and quality are part of the stock identity (D0007), not an
+    attribute of the pallet. Quantities here add up to `accepted_qty` (I-A4).
     """
 
     __tablename__ = "receipt_hu_allocation"
     __table_args__ = (
+        # A HU may hold several identities at once (LOT-A 30 + LOT-B 20 on one
+        # pallet), so the key must include the identity: merging by HU alone
+        # silently loses the lot/quality split (P0004.2-B §1).
         UniqueConstraint(
-            "receipt_line_id", "hu_id", name="uq_receipt_hu_allocation",
+            "receipt_line_id", "hu_id", "identity_id", name="uq_receipt_hu_allocation",
             postgresql_nulls_not_distinct=True,
         ),
         CheckConstraint("qty > 0", name="ck_receipt_hu_allocation_qty"),

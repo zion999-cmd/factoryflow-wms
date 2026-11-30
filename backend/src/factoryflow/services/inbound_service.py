@@ -657,6 +657,24 @@ def confirm_receipt_line(
     elif receipt.state == "arrived":
         _transition(receipt, "receiving", _RECEIPT_TRANSITIONS, "receipt")
 
+    # A HU that received stock is physically on the dock now: receiving is what
+    # gives the load its position (putaway later moves it). Without this the HU
+    # has content but no location, which putaway must refuse — and correctly
+    # does, so the gap is closed at its source rather than worked around later.
+    for alloc in allocations:
+        if alloc.hu_id is None:
+            continue
+        hu = session.get(HandlingUnit, alloc.hu_id)
+        if hu is None:  # pragma: no cover - validated in _split_arrivals
+            continue
+        if hu.location_id is None:
+            hu.location_id = receipt.dock_location_id
+        elif hu.location_id != receipt.dock_location_id:
+            raise ReceiptRuleError(
+                f"HU {hu.code} is recorded at location {hu.location_id}, but it is "
+                f"being received at {receipt.dock_location_id}"
+            )
+
     for alloc in allocations:
         _record_allocation(session, line, alloc)
         session.add(
@@ -904,22 +922,24 @@ def _split_arrivals(
 def _record_allocation(
     session: Session, line: ReceiptLine, alloc: _ResolvedAllocation
 ) -> None:
+    """Accumulate the allocation for this (line, HU, identity) triple.
+
+    The identity is part of the key on purpose: one pallet can carry LOT-A and
+    LOT-B, and merging those rows would destroy the lot/quality split that the
+    ledger, the balances and the putaway demand all depend on (P0004.2-B §1).
+    """
     existing = session.scalar(
         select(ReceiptHuAllocation).where(
             ReceiptHuAllocation.receipt_line_id == line.id,
+            ReceiptHuAllocation.identity_id == alloc.identity_id,
             ReceiptHuAllocation.hu_id.is_(None)
             if alloc.hu_id is None
             else ReceiptHuAllocation.hu_id == alloc.hu_id,
         )
     )
-    if alloc.hu_id is not None and existing is not None:
+    if existing is not None:
         existing.qty = existing.qty + alloc.qty
         return
-    if alloc.hu_id is None and existing is not None:
-        # Loose stock is keyed by identity, not by HU, so it always accumulates.
-        if existing.identity_id == alloc.identity_id:
-            existing.qty = existing.qty + alloc.qty
-            return
     session.add(
         ReceiptHuAllocation(
             receipt_line_id=line.id,

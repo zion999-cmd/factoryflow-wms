@@ -36,7 +36,8 @@ from factoryflow.domain.inbound import (  # noqa: E402
     ReceiptVariance,
 )
 from factoryflow.domain.models import StockBalance, StockLedger  # noqa: E402
-from factoryflow.services import inbound_service  # noqa: E402
+from factoryflow.domain.task import TaskLine, WarehouseTask  # noqa: E402
+from factoryflow.services import inbound_service, task_service  # noqa: E402
 
 
 def collect(session: Session, receipt_id: int) -> dict:
@@ -107,8 +108,19 @@ def collect(session: Session, receipt_id: int) -> dict:
     allocation_total = sum((a.qty for a in allocations), Decimal(0))
     putaway_total = sum((d.qty for d in demand), Decimal(0))
 
+    # Task view: the receiving demand may have become putaway work, and the work
+    # is what connects "the pallet is on the rack" to "the ledger moved".
+    tasks = session.scalars(
+        select(WarehouseTask).where(
+            WarehouseTask.source_type == "receipt",
+            WarehouseTask.source_id == str(receipt_id),
+        )
+    ).all()
+    task_docs = [task_service.task_view(session, task.id) for task in tasks]
+
     return {
         "receipt_id": receipt_id,
+        "tasks": task_docs,
         "document": document,
         "task": [
             {
@@ -169,6 +181,7 @@ def collect(session: Session, receipt_id: int) -> dict:
             "ledger_net": str(ledger_net),
             "allocation_total": str(allocation_total),
             "putaway_total": str(putaway_total),
+            "tasks_posted": sum(1 for t in task_docs if t["state"] == "posted"),
             "accepted_equals_ledger_net": accepted == ledger_net,
             "allocations_equal_accepted": allocation_total == accepted,
         },

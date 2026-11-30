@@ -27,6 +27,8 @@ The authoritative reuse analysis is `docs/research/wms-reuse-gap-matrix.md`,
 | `backend/src/factoryflow/services/reservation_service.py` | `api/wms/services/reservations.py` | Adapted: rebuild-from-open-records, FEFO→FIFO ordering, `with_for_update` |
 | `backend/src/factoryflow/domain/inbound.py` | `api/wms/models/documents.py` (`Receipt`/`ReceiptLine`) | Adapted: document shape, cumulative received quantity, receipt lifecycle vocabulary; extended with `ReceiptVariance`, `ReceiptHuAllocation`, `PutawayDemand` (P0004.2-A) |
 | `backend/src/factoryflow/services/inbound_service.py` | `api/wms/services/tasks.py` (`_confirm_receive`) | Adapted: mandatory receiving location, batch match/tracking rules, mixing check, over-tolerance needs authority, cumulative quantity, event emission (P0004.2-A) |
+| `backend/src/factoryflow/domain/task.py` | `api/wms/models/documents.py` (`Task`/`TaskLine`) | Adapted: task/line shape and cumulative confirmation; extended with separate suggested/actual locations and explicit confirmed/posted timestamps (P0004.2-B) |
+| `backend/src/factoryflow/services/task_service.py` | `api/wms/services/tasks.py` (`_confirm_putaway`) | Adapted: mandatory destination, capacity and mixing checks; confirmation deliberately does not post (P0004.2-B) |
 
 ### What was deliberately **not** taken
 
@@ -35,6 +37,7 @@ The authoritative reuse analysis is `docs/research/wms-reuse-gap-matrix.md`,
 - Container codes as free-text content keys — replaced by `hu_id` foreign keys.
 - `actor.supervisor` self-asserted permission for over-tolerance receipts — replaced by a server-verified `ApprovalGrant` (P0004.2-A).
 - `receipt_tolerance_pct` configurable tolerance — not ported; the packaged rule is "beyond the demand remainder is a variance" (recorded as a follow-up).
+- Q7's "confirm the task and post in one step" — split into confirm (field fact) and post (stock fact) so the two can be audited separately.
 - The React/Vite/Scanner frontend, printing, SSO, and the demo seed data.
 
 ---

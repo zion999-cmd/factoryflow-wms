@@ -75,6 +75,13 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-IN-009": ("read:inbound",),
     "CAP-IN-010": ("write:receipt_variance",),
     "CAP-IN-011": ("write:receipt_variance", "write:stock"),
+    # P0004.2-B putaway/task surface.
+    "CAP-PA-004": ("write:warehouse_task",),
+    "CAP-PA-005": ("write:stock", "write:warehouse_task"),
+    "CAP-PA-006": ("read:task",),
+    "CAP-TASK-008": ("write:warehouse_task",),
+    "CAP-TASK-009": ("write:warehouse_task",),
+    "CAP-TASK-010": ("write:task_execution",),
 }
 
 

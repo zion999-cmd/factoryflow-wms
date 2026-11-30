@@ -132,6 +132,29 @@ Receipt:      expected → arrived → receiving ⇄ → received → closed
 
 ## 4. 上架任务生命周期（PutawayTask）
 
+### 4.0 P0004.2-B 实施后的实际状态机（B 包唯一口径）
+
+权威转移表在 `services/task_service.py` 的 `_TRANSITIONS`，非法转移一律
+`TASK_STATE_INVALID`。
+
+```
+created → assigned → in_progress → confirmed → posted → closed
+      ↘ in_progress        ↘ cancelled（未过账，任意非 posted 状态可达）
+confirmed → in_progress   （退回重做，未过账）
+```
+
+| 规则 | 说明 |
+|------|------|
+| `confirmed_at` 与 `posted_at` **两个时间戳** | 现场声明 vs 库存事实；`confirmed` 状态下库存**未变** |
+| 过账前必须确认 | `post_task` 在无已确认行时拒绝 |
+| 过账后不允许取消 | 取消仅限 `created/assigned/in_progress/confirmed`；已过账必须反向移动 |
+| 取消记录 `cancelled_from_state` | 作废已确认任务时，操作员声明的效力被回收并留痕 |
+| 取消释放需求 | 关联 `putaway_demand` 回到 `pending`，工作可重做 |
+| 建议库位与实到库位两列并存 | 建议永不覆盖，便于事后评估建议质量 |
+| 确认与过账**都**校验容量/混放/身份 | 确认→过账之间库位可能被占满（测试已覆盖） |
+| 整 HU 移动复用 `hu_service.move` | 预占/冻结随货转移、HU 位置更新，`movement_type=putaway` |
+
+
 | 状态 | 含义 |
 |------|------|
 | `pending` | 待生成/待指派 |

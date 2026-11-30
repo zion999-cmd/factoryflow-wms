@@ -1059,5 +1059,456 @@
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PA-004",
+    "name": "Create putaway task from demand",
+    "description": "Turn pending receiving demand into putaway work: one task per receipt, one line per demand piece, each with a suggested location. Claims the demand; moves no stock.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "demand_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "tasks"
+      ],
+      "properties": {
+        "tasks": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the warehouse exists",
+      "the demand is pending and unclaimed"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:warehouse_task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "claiming the demand once (pending → claimed)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "task.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-pa-004-create-putaway-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PA-005",
+    "name": "Post putaway task (stock movement)",
+    "description": "Move the stock for every confirmed line. Re-validates placement under the warehouse lock, posts a conserving pair per line and closes the receiving demand. Idempotent per line.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "task_state",
+        "posted_lines"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "integer"
+        },
+        "task_state": {
+          "type": "string"
+        },
+        "posted_lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "at least one line is confirmed",
+      "the destination still passes capacity/mixing/identity rules"
+    ],
+    "permissions": [
+      "task.post"
+    ],
+    "effects": [
+      "write:stock",
+      "write:warehouse_task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "per line via the posting command ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "PLACEMENT_VIOLATION"
+    ],
+    "audit_events": [
+      "task.posted"
+    ],
+    "documentation_ref": "help/capabilities/cap-pa-005-post-putaway-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PA-006",
+    "name": "Query task and placement state",
+    "description": "Read one task with its lines, executions and evidence, or list the open tasks of a warehouse. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "document": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "optional: the task exists"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [
+      "read:task"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-pa-006-query-tasks.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-TASK-008",
+    "name": "Assign a warehouse task",
+    "description": "Give the work to an executor and record which device was used. The Core is deliberately blind to what the executor is (person, forklift, AGV): the field is free text.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "assignee"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "assignee": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "device": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "state"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "assignee": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the task exists and is not posted/cancelled"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:warehouse_task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "idempotent for the same assignee",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID"
+    ],
+    "audit_events": [
+      "task.assigned"
+    ],
+    "documentation_ref": "help/capabilities/cap-task-008-assign-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-TASK-009",
+    "name": "Cancel a warehouse task",
+    "description": "Give up on the work before it is posted: the operator's confirmation is voided (prior state recorded) and the receiving demand returns to the pool. Never moves stock.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "release_demand": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "state"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "cancelled_from_state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "the task is not posted or closed"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:warehouse_task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "cancelling a cancelled task returns it unchanged",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID"
+    ],
+    "audit_events": [
+      "task.cancelled"
+    ],
+    "documentation_ref": "help/capabilities/cap-task-009-cancel-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-TASK-010",
+    "name": "Confirm task line (field fact)",
+    "description": "Record what the operator did: destination actually used, quantity, and evidence. Validates capacity, mixing and identity, but moves no stock — posting is a separate capability.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "line_no"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
+        },
+        "device": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "value"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scan",
+                  "weight",
+                  "photo",
+                  "manual"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "line_state",
+        "posted"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "integer"
+        },
+        "task_state": {
+          "type": "string"
+        },
+        "line_no": {
+          "type": "integer"
+        },
+        "line_state": {
+          "type": "string"
+        },
+        "confirmed_qty": {
+          "type": "string"
+        },
+        "to_location_id": {
+          "type": "integer"
+        },
+        "suggested_location_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "matched_suggestion": {
+          "type": "boolean"
+        },
+        "posted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "the task is open and the line is pending",
+      "the destination passes capacity/mixing/identity rules"
+    ],
+    "permissions": [
+      "task.execute"
+    ],
+    "effects": [
+      "write:task_execution"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "not idempotent (a confirmed line cannot be re-confirmed)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "PLACEMENT_VIOLATION"
+    ],
+    "audit_events": [
+      "task.line_confirmed"
+    ],
+    "documentation_ref": "help/capabilities/cap-task-010-confirm-task-line.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
   }
 ]

@@ -106,7 +106,7 @@
 | OutboundOrder / `outbound_allocation` / Shipment | 实体 | ⏳ | 出库需求 / 分配 / 发运（D 包） |
 | CountPlan / CountAdjustment | 实体 | ✅ | 盘点计划 / 调整 |
 | ReturnOrder | 实体 | ✅ | 退货 |
-| WarehouseTask | 实体 | ✅ | 作业任务（执行中立） |
+| WarehouseTask / TaskLine / TaskExecution / TaskEvidence | 实体 | ✅ | 作业任务（执行中立，P0004.2-B 已实施） |
 | TaskEvidence | 值对象 | — | 扫描/重量/照片指针（证据，非业务事实） |
 | AuditEvent | 实体（只追加） | ✅ | 审计 |
 | BusinessEvent | 实体（只追加） | ✅ | 领域事件（供 Plugin/Adapter 订阅） |
@@ -846,6 +846,28 @@ TaskTransit
 - `execution_completed` / `TASK_COMPLETE` **不等于**库存过账（见
   `docs/contracts/transport-execution.md` §5.1）。
 - `transport_request_id` / `vendor_task_code` **不得**进入 `InventoryIdentity` 或 `StockLedger` 键。
+
+### 6.5b 任务层与上架（P0004.2-B，已实施）
+
+三层分离在实现中的落点：
+
+| 层 | 表 | 说明 |
+|----|----|------|
+| 单据 | `putaway_demand` | 收货产生的待上架需求（要搬什么） |
+| 任务 | `warehouse_task` / `task_line` | 谁在做、做到哪一步（不写库存） |
+| 库存 | `stock_ledger` / `stock_balance` | 实际移动（只有过账写） |
+
+- **执行中立**：`assigned_to` / `device` 是自由文本，服务中无任何按执行方分支的逻辑。
+  人、叉车、AGV 走同一条路径（D0004 / R01 §6.5）。
+- **`confirmed` ≠ `posted`**：确认写 `task_line.confirmed_qty/confirmed_at`，
+  过账写 `posted_qty/posted_at` 与流水。确认后库存未变，可取消。
+- **建议 ≠ 实际**：`suggested_location_id` 与 `actual_to_location_id` 两列并存。
+- **放置校验**（确认与过账两次）：容量（`location.capacity`）、混放
+  （`location.mixing` ∈ mixed/single_sku/single_batch）、库位可分配
+  （`location_is_allocatable`，含 zone/override 规则）、堆叠可达（`StorageStack.active`）、
+  身份一致（`identity.hu_id == task_line.hu_id` 且 HU 位置 == 任务来源）。
+- **过账**：整 HU 走 `hu_service.move(movement_type="putaway")`（守恒、携带预占/冻结、
+  更新 HU 位置）；部分量走 `post()` 守恒 `−q/+q`。**不存在第二套库存引擎。**
 
 ### 6.6 收货与 HU 的数量关联（P0004.2-A / intake D-2，已实施）
 

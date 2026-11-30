@@ -18,5 +18,11 @@
 | 差异查询 | CAP-IN-009 | read |
 | 差异裁决（拒绝/关闭） | CAP-IN-010 | draft |
 | 超收接受（授权） | CAP-IN-011 | **high_risk** |
+| 创建上架任务 | CAP-PA-004 | write |
+| 分配任务 | CAP-TASK-008 | write |
+| 确认任务行（现场事实） | CAP-TASK-010 | write |
+| 上架过账（守恒移库） | CAP-PA-005 | write |
+| 取消任务 | CAP-TASK-009 | write |
+| 查询任务与上架状态 | CAP-PA-006 | read |
 
 文档结构与契约字段一一对应（用途 / 使用条件 / 步骤 / 结果 / 常见错误 / 权限 / 风险 / 版本）。

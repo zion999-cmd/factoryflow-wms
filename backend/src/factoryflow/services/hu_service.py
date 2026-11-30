@@ -529,8 +529,13 @@ def move(
     actor: str = "system",
     reason: str | None = None,
     allow_held: bool = False,
+    movement_type: str = "hu_move",
 ) -> Decimal:
     """Move the HU and its whole family; conserving per identity (Q7 `move`).
+
+    ``movement_type`` lets a caller label *why* the load moved (e.g. `putaway`)
+    without forking a second posting path: the movement is still one conserving
+    `-q @from / +q @to` pair produced by `post()`.
 
     Reserved stock moves together with the HU: the allocations are relocated in
     the same transaction. A frozen HU is refused unless ``allow_held`` is given
@@ -593,7 +598,7 @@ def move(
         common = dict(
             product_id=session.get(InventoryIdentity, identity_id).product_id,
             uom=uom,
-            movement_type="hu_move",
+            movement_type=movement_type,
             actor=actor,
             note=reason or f"HU {hu.code}",
             identity_id=identity_id,
