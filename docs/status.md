@@ -9,7 +9,7 @@
 - 架构形态：Standard WMS Core + Business Plugins + Integration Adapters（D0004）
 - 技术路线：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic；前端 React+TS（D0005）
 - 数据库环境：复用既有 PostgreSQL 16（localhost:5433），专用库 `factoryflow_q7_test` / `factoryflow_inventree_test` / `factoryflow_test`
-- 当前阶段：**P0004.3-D 整体技术验收完成，待独立复审**（技术验收建议 PASS；Core 49/75；**不具备正式发行条件**）
+- 当前阶段：**P0004.3 REVIEWED / PASS（技术结案，基线 `f7caa45`）**；P0005-A 产品能力基线进行中；Core 49/75，**不具备正式发行条件**
 - 开源许可证：未添加（待决策）
 
 ## 任务状态
@@ -45,21 +45,21 @@
 | P0004.2-E | 盘点 + 差异复核 + 库存调整（CAP-CNT-001~007） | **REVIEWED** | **PASS** | 审核通过；见 `docs/handoffs/P0004.2-E.md` |
 | P0004.2-F | 逆向仓储 + 能力收口（CAP-RET-001~006） | **REVIEWED** | **PASS** | 审核通过；`docs/handoffs/P0004.2-F.md` + `P0004.2-F-fix.md` |
 | P0004.3 | 跨流程 / 异常恢复 / 整体验收 | **REVIEWED** | **PASS** | 最终基线 `f7caa4506661ef455eb50be87178e60411ad768a` |
-| P0004.3-A | 跨业务生命周期验收（A1/A2/A3） | **REVIEWED** | **PASS** \| `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
-| P0004.3-B | 异常恢复与补偿验收 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
-| P0004.3-C | 并发 / 一致性 / 多维对账 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
-| P0004.3-D | 整体技术验收与能力缺口复核 | **REVIEWED** | **PASS** \| 见 `docs/handoffs/P0004.3-D.md`；`CAP-HU-002` 下调为 PARTIAL |
+| P0004.3-A | （见 Handoff） | **REVIEWED** | **PASS** | `docs/handoffs/P0004.3-A.md`；修 4 处跨流程缺陷（A-F5/A-F6 为 P0） |
+| P0004.3-B | （见 Handoff） | **REVIEWED** | **PASS** | 见 `docs/handoffs/P0004.3-B.md`；修 2 处报告缺陷 |
+| P0004.3-C | （见 Handoff） | **REVIEWED** | **PASS** | 见 `docs/handoffs/P0004.3-C.md`；修 2 处 P1（C-F1 冻结生命周期、C1 重叠断言收紧） |
+| P0004.3-D | （见 Handoff） | **REVIEWED** | **PASS** | 见 `docs/handoffs/P0004.3-D.md`；`CAP-HU-002` 下调为 PARTIAL |
 
 ## 工程测试结果 vs 业务功能完成度（必须分开阅读）
 
-**当前（P0004.2 技术结案，验收 SHA `d7e21f3`）**：
+**当前（P0004.3 技术结案，最终基线 `f7caa45`）**：
 
 | 维度 | 当前数值 | 含义 |
 |------|----------|------|
 | 自动化测试 | backend **527** passed、contract **83** passed | 覆盖工程基座 + A～F 六个业务工作包；**测试数量不等于业务完成度** |
 | 业务能力 | 94 项能力：BASELINE **12/12**、STANDARD **49/75**（+17 PARTIAL）、PLUGIN 0/3、ADAPTER 1/4 | 标准 WMS 业务实现覆盖 **65.3%**（以 `wms-capability-coverage.md` §0.4 为准） |
 | 可执行契约 | **45** 个（与 STANDARD 分母分开统计，见矩阵 §0.5） | 契约是"可调用的操作"，不是能力项 |
-| 可重放业务场景 | **15 / 19**（目录口径 15/19；业务场景口径 15/18，S-13 为独立工程基线） |（S-01/02/04/05/06/08/09/10/12/15/16/17/18/19 通过） | 未通过：S-07、S-11、S-13、S-14（波次/补货/插件编排/适配器深水区） |
+| 可重放业务场景 | **目录 15/19 · 业务 15/18** | 目录口径含 S-13；严格业务场景不含 S-13（工程基线）。通过：S-01/02/04/05/06/07/08/09/10/12/15/16/17/18/19；未通过：S-03（PARTIAL）、S-11、S-14（PARTIAL）；S-13 为独立工程基线，不计入业务场景 |
 
 **历史基线（仅供追溯，不代表现状）**：
 
@@ -68,7 +68,7 @@
 | P0004.1 交付时 | 237 | 15/75 | 0/19 | 仅领域基础，无业务单据 |
 | P0004.1.1-R01.2-patch | 312 | 15/75 | 0/19 | 领域加固收口 |
 | P0004.2-A 之后 | 367 | 18/75 | 1/19 | 首个业务包 |
-| P0004.2-F 技术结案 | **476** | **50/75** | **14/19** | 当前有效数值 |
+| P0004.2-F 技术结案 | 476 | 50/75 | 14/19 | 历史快照（已被 P0004.3-D 数值取代） |
 
 > **不得**用测试通过数量推导业务完成百分比；业务完成度以
 > `docs/domain/wms-capability-coverage.md` §0.4 为准（P0004 §6.2）。
@@ -132,7 +132,13 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 
 未交付：入库/上架/出库/盘点/逆向单据与任务、在途保护、堆叠服务、容量校验、对外 REST API。
 
-## P0004.3-D 整体技术验收（本轮）
+## P0005-A 产品能力基线与功能差距（进行中）
+
+- 新增 `docs/product/standard-wms-capability-gap.md`：75 项逐项审计（ID／状态／业务含义／源码／测试／缺口／F 域／证据等级）
+  + 12 项新增候选能力登记（区分"已有 CAP 缺口补全"与"Core 新候选"）。
+- 未调整 STANDARD 分母（仍 75）；未新增业务代码／迁移／Copilot 原型。
+
+## P0004.3-D 整体技术验收（上轮）
 
 - **D1 复核下调 1 项**：`CAP-HU-002`（混装策略）IMPLEMENTED → **PARTIAL** —— 代码中不存在
   `HUType` 实体与 `mixing_policy` 校验，原 PASS 属过度声明。分母仍 75。
