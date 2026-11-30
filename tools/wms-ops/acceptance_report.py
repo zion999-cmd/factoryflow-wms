@@ -66,32 +66,124 @@ def _tasks(session: Session, warehouse_id: int | None) -> dict:
     return {f"{kind}:{state}": n for kind, state, n in rows}
 
 
+def _scope_clause(warehouse_id: int | None, column: str = "warehouse_id") -> tuple[str, dict]:
+    """One place that decides what "this warehouse" means for a query."""
+    if warehouse_id is None:
+        return "", {}
+    return f" AND {column} = :wh", {"wh": warehouse_id}
+
+
 def _ledger_balance_agreement(session: Session, warehouse_id: int | None) -> dict:
-    where = "" if warehouse_id is None else "WHERE warehouse_id = :wh"
-    params = {} if warehouse_id is None else {"wh": warehouse_id}
-    ledger = session.execute(
-        text(f"SELECT coalesce(sum(qty_change), 0) FROM stock_ledger {where}"), params
-    ).scalar()
-    balances = session.execute(
-        text(f"SELECT coalesce(sum(on_hand), 0) FROM stock_balance {where}"), params
-    ).scalar()
+    """Per-balance-key reconciliation, not just a global total (B0-1).
+
+    A global sum hides exactly the failures that matter: one location +10 and
+    another -10 cancel out, two identities can swap quantities, and a balance row
+    can exist with no ledger behind it. The comparison is therefore per
+    (location_id, identity_id), and the report names the offending keys.
+    """
+    scope, params = _scope_clause(warehouse_id)
+    ledger_rows = session.execute(
+        text(
+            "SELECT location_id, identity_id, coalesce(sum(qty_change), 0) AS qty"
+            " FROM stock_ledger WHERE TRUE" + scope +
+            " GROUP BY location_id, identity_id"
+        ),
+        params,
+    ).all()
+    balance_rows = session.execute(
+        text(
+            "SELECT location_id, identity_id, on_hand FROM stock_balance WHERE TRUE" + scope
+        ),
+        params,
+    ).all()
+
+    ledger_by_key = {
+        (loc, ident): Decimal(qty or 0) for loc, ident, qty in ledger_rows
+    }
+    balance_by_key = {
+        (loc, ident): Decimal(qty or 0) for loc, ident, qty in balance_rows
+    }
+
+    drift: list[dict] = []
+    for key in sorted(set(ledger_by_key) | set(balance_by_key)):
+        ledger_qty = ledger_by_key.get(key, Decimal(0))
+        balance_qty = balance_by_key.get(key, Decimal(0))
+        if key not in balance_by_key:
+            # Ledger without a balance row: the stock moved but nothing is held.
+            drift.append({
+                "location_id": key[0], "identity_id": key[1],
+                "ledger_qty": str(ledger_qty), "balance_qty": None,
+                "kind": "ledger_without_balance",
+            })
+        elif key not in ledger_by_key and balance_qty != 0:
+            # Balance without any ledger: the stock exists with no provenance.
+            drift.append({
+                "location_id": key[0], "identity_id": key[1],
+                "ledger_qty": None, "balance_qty": str(balance_qty),
+                "kind": "balance_without_ledger",
+            })
+        elif ledger_qty != balance_qty:
+            drift.append({
+                "location_id": key[0], "identity_id": key[1],
+                "ledger_qty": str(ledger_qty), "balance_qty": str(balance_qty),
+                "kind": "per_key_drift",
+            })
+
+    ledger_total = sum(ledger_by_key.values(), Decimal(0))
+    balance_total = sum(balance_by_key.values(), Decimal(0))
     return {
-        "ledger_sum": str(Decimal(ledger or 0)),
-        "balance_sum": str(Decimal(balances or 0)),
-        "agrees": Decimal(ledger or 0) == Decimal(balances or 0),
+        "ledger_sum": str(ledger_total),
+        "balance_sum": str(balance_total),
+        # Kept for continuity, but deliberately NOT what decides `ok`.
+        "totals_agree": ledger_total == balance_total,
+        "keys_compared": len(set(ledger_by_key) | set(balance_by_key)),
+        "drift": drift[:50],
+        "drift_count": len(drift),
+        "agrees": not drift,
     }
 
 
 def _state(session: Session, warehouse_id: int | None) -> dict:
-    reserved = session.scalar(select(func.coalesce(func.sum(StockBalance.reserved), 0)))
-    held = session.scalar(select(func.coalesce(func.sum(StockBalance.held), 0)))
-    pending_transit = session.scalar(
-        text("SELECT coalesce(sum(qty), 0) FROM task_transit WHERE state = 'PENDING'")
+    """Reservation / freeze / transit state, in the same scope as the rest.
+
+    `stock_balance` carries `warehouse_id`, so it can be filtered directly. Holds
+    and transits are located through their location (they have no warehouse column
+    of their own) — filtering them by "has a warehouse_id field" would silently
+    ignore them (B0-2). Cross-warehouse stock in the in_transit bucket is counted
+    where the bucket is, which is the warehouse that still owns it.
+    """
+    balance_scope, params = _scope_clause(warehouse_id)
+    reserved, held = session.execute(
+        text(
+            "SELECT coalesce(sum(reserved), 0), coalesce(sum(held), 0) "
+            "FROM stock_balance WHERE TRUE" + balance_scope
+        ),
+        params,
+    ).one()
+
+    location_scope = (
+        ""
+        if warehouse_id is None
+        else " AND l.warehouse_id = :wh"
     )
-    open_holds = session.scalar(
-        text("SELECT count(*) FROM stock_hold WHERE state = 'open'")
-    )
+    pending_transit = session.execute(
+        text(
+            "SELECT coalesce(sum(t.qty), 0) FROM task_transit t "
+            "JOIN location l ON l.id = t.from_location_id "
+            "WHERE t.state = 'PENDING'" + location_scope
+        ),
+        params,
+    ).scalar()
+    open_holds = session.execute(
+        text(
+            "SELECT count(*) FROM stock_hold h "
+            "JOIN location l ON l.id = h.location_id "
+            "WHERE h.state = 'open'" + location_scope
+        ),
+        params,
+    ).scalar()
     return {
+        "warehouse_scope": warehouse_id if warehouse_id is not None else "all",
         "reserved": str(Decimal(reserved or 0)),
         "held": str(Decimal(held or 0)),
         "pending_transit": str(Decimal(pending_transit or 0)),
@@ -100,6 +192,8 @@ def _state(session: Session, warehouse_id: int | None) -> dict:
 
 
 def build(session: Session, warehouse_id: int | None) -> dict:
+    # These checkers scan the whole database; the report must say so rather than
+    # implying a single-warehouse result (B0-2).
     violations = {
         "task": task_service.task_invariant_violations(session),
         "transit": transfer_service.transit_invariant_violations(session),
@@ -115,6 +209,7 @@ def build(session: Session, warehouse_id: int | None) -> dict:
         "tasks": _tasks(session, warehouse_id),
         "balances": agreement,
         "reservation_freeze_transit": _state(session, warehouse_id),
+        "invariant_scope": "global",
         "invariant_violations": {k: v for k, v in violations.items()},
         "ok": agreement["agrees"] and not any(violations.values()),
     }
