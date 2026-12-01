@@ -73,7 +73,10 @@ HTTP 层存在**匿名全量读取**路径。这印证 P0005-B 的 `READY = 0` �
 | `CAP-TASK-011` | write | R1 | 写业务单据，越权产生虚假业务事实 | warehouse+owner 归属校验 + 对象归属 |
 | `CAP-TASK-012` | read | R2 | 必须按 warehouse/owner 过滤（当前无过滤） | warehouse+owner 过滤（查询） |
 
-## 三、拟修改文件与迁移影响（W2～W5 预估，未实施）
+## 三、拟修改文件与迁移影响（分阶段；W2 仅上下文与受控调用）
+
+> 分阶段边界见 `rp01-identity-scope-contract.md` §八（W1-F03）：**W2 不逐个改造 45 个 handler**，
+> 业务对象与行级授权属 W3，45 项逐项闭环属 W4。下表为全阶段视图。
 
 | 文件 / 资产 | 变更性质 | 说明 |
 |-------------|----------|------|
@@ -82,8 +85,8 @@ HTTP 层存在**匿名全量读取**路径。这印证 P0005-B 的 `READY = 0` �
 | `api/routes.py` | 收紧 | `/v1/stock/balances` 增加主体依赖与 warehouse/owner 过滤；或下线 |
 | `api/deps.py`（新增） | 新增 | 凭据校验 → `TrustedPrincipal` → `AuthorizationContext` |
 | `security/`（新增模块） | 新增 | principal / context / policy / audit 拒绝事件 |
-| 45 项 handler | 逐个改 | 从 context 取 warehouse/owner，不再信任 payload |
-| 迁移 | **预计 1 个**（`0018`） | 仅新增会话/服务账户表，**不改**库存/单据/余额表 |
+| 45 项 handler | **W4** 逐个改 | W2 只接 `context`；W3 做结果过滤/归属；W4 逐项闭环 |
+| 迁移 | `0018` **仅候选**（会话/服务账户表） | 需 W2 复审单独确认；W2 最小实现可先用签名令牌，**不强制建表** |
 | 现有测试 | 不改语义 | 需注入可信 context；**不得**为通过而保留匿名超级权限 |
 
 ## 四、关键安全测试计划（W2～W5）

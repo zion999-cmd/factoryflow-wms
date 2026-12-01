@@ -34,6 +34,41 @@ AuthorizationContext
 - **作用域不可放大**：payload 中的 `warehouse_id`/`owner_id` 只能**收窄**（取交集），
   请求超出上下文即 `SCOPE_VIOLATION`（RP01-G2）。
 
+## 二之二、可信执行边界（W1-F01）
+
+**核心区分**：`TrustedPrincipal` / `AuthorizationContext` 是**可构造的数据对象**；
+只有被某条受信任边界验证后产出的实例，才是**执行上下文**。类型存在 ≠ 认证成功。
+
+| 入口 | 如何取得可信上下文 | 允许 | 禁止 |
+|------|---------------------|------|------|
+| HTTP | `api/deps.py` 校验凭据（会话/设备令牌/服务密钥）→ 产出 context；**请求体/headers 的身份字段一律忽略** | ✅ 通过 verifier 产出的 context | ❌ 直接把 payload 里的 `warehouse_id`/`owner_ids` 当作用域 |
+| 进程内 `CapabilityClient` | 构造函数**必须**接收已验证的 context（或由受控工厂注入）；不再接受裸 `granted` 集合 | ✅ `CapabilityClient(context=verified)` | ❌ `CapabilityClient(granted={"*"})` 自授全权 |
+| CLI / 后台任务 | 通过服务账户凭据（配置文件/环境变量注入的密钥）换取 context；每次启动记录 principal | ✅ 服务账户 context | ❌ 以 `--skip-auth`、`--granted all` 绕过 |
+| 测试 | **测试工厂**（独立模块）构造 context，且仅在测试数据前缀/测试数据库内生效 | ✅ `test_context(permissions=..., owners=..., warehouses=...)` | ❌ 生产代码路径引用测试工厂；❌ 生产默认装配测试 principal |
+
+**生产禁止项（硬约束）**：
+1. 生产不得由调用方提供 `granted` 集合作为授权依据（现有构造参数形态在 W2 中废弃/收窄）。
+2. 生产不得接受自报 principal；`CallContext.user_id` 只能来自凭据层。
+3. 测试工厂与服务账户主体**物理隔离**：测试工厂不进入 `factoryflow.security` 的生产导出；
+   服务账户密钥来自运行时注入，不得硬编码；两者在审计中的 `principal_type` 分别为
+   `test`（仅测试库）/ `service`。
+
+> RP01-G1（主体不可伪造）与 G8（无匿名绕过）在本节定义；实现落在 W2。
+
+## 二之三、作用域规则详解（W1-F02）
+
+| 规则 | 允许 | 拒绝 |
+|------|------|------|
+| **空集合**：`warehouse_ids` 或 `owner_ids` 为空 | 调用**无仓库/货主维度**的能力（如 `/health`、纯字典查询） | 任何带仓库/货主维度的能力 → `SCOPE_VIOLATION`（空集合 ≠ 全量，绝不解释为"不限"） |
+| **显式全局权限** | 上下文携带 `scope.global=true` 且该主体被授予 `*.global` 权限，且审计记录该次全局访问 | 仅凭角色名/管理员布尔值视为全局；未授予 `*.global` 却请求跨仓 → 拒绝 |
+| **Delegation 交集** | Agent 的有效权限 = `agent.permissions ∩ user.permissions`；有效范围 = 两者 `owners/warehouses` **交集** | Delegation 只缩小不放大：任一维度取并集、或 agent 单独持有 user 没有的权限 → 拒绝并审计 |
+| **多对象/多仓库/跨货主** | 请求内所有对象逐一通过授权后整体执行（同一事务） | 任一对象越界 → 整批拒绝（**不做部分成功**），并指明越界对象 id |
+| **查询参数缺失** | 服务端按上下文**强制注入**过滤条件（无 `warehouse_id` 时用上下文的仓库集合） | 参数缺失时返回全量；或允许客户端传 `warehouse_id=null` 表示"全部" |
+| **不存在 vs 无权** | 无权访问的对象按**不存在**返回（`404 NOT_FOUND`），避免泄露存在性 | 对无权对象返回 `403` 并带上对象元数据（泄露存在性/归属）；仅在对象**已在**调用者范围内但操作不允许时返回 `403` |
+
+补充判定顺序：先做**范围存在性**（对象是否存在且属于我的范围），再做**动作权限**；
+因此"别人的对象"表现为 404，"我的对象但我无权做此动作"表现为 403。
+
 ## 三、权限模型
 
 | 层 | 内容 | 现状 |
@@ -87,8 +122,37 @@ AuthorizationContext
 | G8 无匿名绕过 | §一 + `api/deps.py` 强制依赖 |
 | G9 拒绝可追溯 | §五 审计事件 |
 
-## 八、实施影响（供 W2 授权评审）
+## 八、实施阶段边界（W1-F03，替代旧影响评估）
 
-- 预计 1 个迁移（`0018`，仅会话/服务账户表）；**不改**库存、单据、余额、流水表。
-- 45 项 handler 需逐个改为从 context 取范围；不可用全局默认值。
-- 现有测试需注入可信 context；**不得**保留匿名超级权限以通过旧测试。
+### 8.1 阶段划分（严格分阶段授权）
+
+| 阶段 | 范围 | 明确不包含 |
+|------|------|-----------|
+| **W2 身份上下文与受控调用** | 凭据适配边界、`api/deps.py`、`security/`（principal/context/verifier/denial audit）、`CapabilityClient` 接受已验证 context、**受控调用机制**、最小测试（S-01/S-03/S-06 + 拒绝审计） | ❌ 不逐个改造 45 个 handler 的业务逻辑；❌ 不做行级过滤 |
+| **W3 对象与行级授权** | 只读契约的结果过滤、写契约的对象归属校验、多对象整批拒绝、404/403 语义 | ❌ 不新增业务能力 |
+| **W4 45 项逐项闭环** | 45 项契约逐个验证与改造、HTTP 入口收紧、逐项授权测试矩阵 | ❌ 不改库存/过账语义 |
+| W5 | 安全验收、Handoff、回归报告 | — |
+
+### 8.2 W2 实际拟修改文件
+
+| 文件 | 变更 | 兼容层 |
+|------|------|--------|
+| `src/factoryflow/security/{__init__,principal,context,verifier,denial}.py`（新增） | 主体/上下文/验证/拒绝审计 | — |
+| `src/factoryflow/api/deps.py`（新增） | HTTP 凭据 → context 依赖 | 未提供凭据时**不降级为匿名** |
+| `src/factoryflow/capabilities/client.py` | 新增 `context=` 构造路径；`granted=` 标记为 **legacy（仅测试）** | legacy 路径在 `settings.environment != 'test'` 时拒绝构造 |
+| `src/factoryflow/capabilities/__init__.py` | `authorise()` 增加 context 优先路径 | 旧 `granted` 集合路径保留一个版本，带 deprecation 审计 |
+| `src/factoryflow/api/routes.py` | `/v1/stock/balances` 挂 context 依赖（**W2 只做拒绝未授权调用**，过滤逻辑留 W3） | 无 |
+| `tests/test_security_context.py`（新增） | S-01/S-03/S-06 + 拒绝审计 + 测试工厂隔离 | 测试工厂不放生产导出 |
+
+### 8.3 迁移
+
+`0018`（会话/服务账户表）**仅列为候选**，需 W2 复审时单独确认；W2 的最小实现可先用
+运行时配置+签名令牌，不强制建表。**本轮不授权任何迁移。**
+
+### 8.4 W2 验收关口
+
+- 生产环境构造 `CapabilityClient(granted=...)` → 拒绝（可测）；
+- 无凭据 HTTP 调用 `/v1/stock/balances` → 401 且零数据、写审计；
+- payload 自报 `warehouse_id` 超出 context → `SCOPE_VIOLATION`，handler 未执行；
+- 测试工厂仅在测试库生效，生产导出中不存在；
+- 现有 527 后端 + 83 contract 测试**仍然通过**（除需显式注入 context 的调用点）。
