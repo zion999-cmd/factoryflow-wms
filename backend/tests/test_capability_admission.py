@@ -95,11 +95,12 @@ def _facts(db):
 
 
 # ---------------------------------------------------------------- the gate
-def test_allowlist_is_exactly_the_thirteen_wired_capabilities():
-    assert len(ADMITTED_CAPABILITIES) == 13
+def test_allowlist_is_the_13_wired_plus_the_6_admitted_reads():
+    """W3 delivered 13; W4-1A-ADMIT added the six reviewed read capabilities."""
+    assert len(ADMITTED_CAPABILITIES) == 19
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
-    assert len(_unadmitted()) == 32
+    assert len(_unadmitted()) == 26
 
 
 def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
@@ -110,7 +111,7 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, {})
         refused.append(capability_id)
-    assert len(refused) == 32
+    assert len(refused) == 26
     assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES | set(refused)
 
 
@@ -118,12 +119,16 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
     "capability_id,payload,permissions",
     [
         # a READ, a WRITE and a HIGH_RISK, each with permissions satisfied
-        ("CAP-PA-006", {"warehouse_id": None}, {"task.read"}),
+        ("CAP-INV-015", {"warehouse_id": 1}, {"stock.read", "stock.reconcile"}),
         ("CAP-OUT-003", {"order_id": 1, "command_ref": "c"}, {"outbound.reserve"}),
         ("CAP-IN-011", {"variance_id": 1, "reason": "x"}, {"inbound.decide.over_receipt"}),
     ],
 )
 def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id, payload, permissions):
+    # Representative of each kind that is still unadmitted after W4-1A-ADMIT:
+    # CAP-IN-005 moved to the allowlist, so an unadmitted read is used instead.
+    if capability_id in ADMITTED_CAPABILITIES:  # pragma: no cover - guard
+        pytest.skip(f"{capability_id} is admitted; pick another representative")
     client = _client(db, yard, permissions=permissions)
     before = _facts(db)
     with pytest.raises(CapabilityNotAdmitted):

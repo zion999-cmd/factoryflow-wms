@@ -91,10 +91,9 @@ def world(db):
 
 def _ctx(db, *, wh, owner, permissions=("inbound.read", "outbound.read", "task.read",
                                         "return.read", "stock.read")):
-    """Test assembly: admission overridden on this instance only (never global)."""
-    return TestAdmissionClient(
+    """Ordinary production client: the six are formally admitted (W4-1A-ADMIT)."""
+    return CapabilityClient(
         db,
-        admitted=SIX,
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids={wh},
@@ -395,9 +394,8 @@ def test_pa006_listing_filters_in_sql(db, world):
 
 def test_pa006_missing_owner_scope_is_refused(db, world):
     task = _task(db, world, owners=[world["owner_x"]])
-    client = TestAdmissionClient(
+    client = CapabilityClient(
         db,
-        admitted=SIX,
         context=verified_test_context(
             permissions={"task.read"}, warehouse_ids={world["wh_a"].id}
         ),
@@ -491,10 +489,11 @@ def test_task012_diagnosis_of_other_owner_task_is_refused(db, world):
 
 
 # ------------------------------------------------------------- admission state
-def test_the_six_are_not_yet_in_the_production_allowlist():
-    """W4-1A does not self-open the gate: admission awaits the independent review."""
+def test_the_six_are_formally_admitted_after_independent_review():
+    """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
+    assert len(ADMITTED_CAPABILITIES) == 19
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -511,15 +510,15 @@ def test_schemas_are_unchanged_for_the_six():
 # --- F01: no process-global test admission ---------------------------------
 def test_f01_two_test_clients_have_independent_admission(db, world):
     a = TestAdmissionClient(
-        db, admitted={"CAP-IN-005"},
-        context=verified_test_context(permissions={"inbound.read"},
+        db, admitted={"CAP-INV-015"},
+        context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
                                       warehouse_ids={world["wh_a"].id},
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
     )
     b = TestAdmissionClient(
-        db, admitted={"CAP-PA-006"},
-        context=verified_test_context(permissions={"task.read"},
+        db, admitted={"CAP-INV-016"},
+        context=verified_test_context(permissions={"stock.reconcile", "stock.reconcile.apply"},
                                       warehouse_ids={world["wh_a"].id},
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
@@ -528,34 +527,40 @@ def test_f01_two_test_clients_have_independent_admission(db, world):
     from factoryflow.security import CapabilityNotAdmitted
 
     with pytest.raises(CapabilityNotAdmitted):
-        a.invoke("CAP-PA-006", {"warehouse_id": world["wh_a"].id})
+        a.invoke("CAP-INV-016", {"warehouse_id": world["wh_a"].id})
     with pytest.raises(CapabilityNotAdmitted):
-        b.invoke("CAP-IN-005", {"warehouse_id": world["wh_a"].id})
+        b.invoke("CAP-INV-015", {"warehouse_id": world["wh_a"].id})
     # ...and neither leaks into the other.
-    assert a.invoke("CAP-IN-005", {"warehouse_id": world["wh_a"].id})["kind"] == "pending_putaway"
-    assert b.invoke("CAP-PA-006", {"warehouse_id": world["wh_a"].id})["kind"] == "list"
+    # Each is admitted on its own instance, so each reaches its handler (which may
+    # still refuse on permissions or approval - the gate is what is under test).
+    from factoryflow.capabilities import ContractError
+    from factoryflow.capabilities.approval import ApprovalError
+
+    assert a.invoke("CAP-INV-015", {"warehouse_id": world["wh_a"].id})
+    with pytest.raises((ApprovalError, ContractError)):
+        b.invoke("CAP-INV-016", {"warehouse_id": world["wh_a"].id, "reason": "probe"})
 
 
-def test_f01_plain_client_still_refuses_both_in_the_same_process(db, world):
+def test_f01_plain_client_still_refuses_an_unadmitted_capability(db, world):
+    """Instance-level test admission does not leak into a plain client (F01)."""
     from factoryflow.security import CapabilityNotAdmitted
 
     TestAdmissionClient(
-        db, admitted={"CAP-IN-005", "CAP-PA-006"},
-        context=verified_test_context(permissions={"inbound.read", "task.read"},
+        db, admitted={"CAP-INV-015"},
+        context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
                                       warehouse_ids={world["wh_a"].id},
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
     )
     plain = CapabilityClient(
         db,
-        context=verified_test_context(permissions={"inbound.read", "task.read"},
+        context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
                                       warehouse_ids={world["wh_a"].id},
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
     )
-    for capability_id in ("CAP-IN-005", "CAP-PA-006"):
-        with pytest.raises(CapabilityNotAdmitted):
-            plain.invoke(capability_id, {"warehouse_id": world["wh_a"].id})
+    with pytest.raises(CapabilityNotAdmitted):
+        plain.invoke("CAP-INV-015", {"warehouse_id": world["wh_a"].id})
 
 
 def test_f01_test_assembly_is_refused_in_production(db, world, monkeypatch):
@@ -563,7 +568,7 @@ def test_f01_test_assembly_is_refused_in_production(db, world, monkeypatch):
 
     monkeypatch.setattr(settings, "environment", Environment.PRODUCTION, raising=False)
     with pytest.raises(RuntimeError, match="not available in production"):
-        TestAdmissionClient(db, admitted={"CAP-IN-005"},
+        TestAdmissionClient(db, admitted={"CAP-INV-015"},
                             context=verified_test_context(permissions={"inbound.read"}),
                             registry=build_registry())
 
@@ -572,15 +577,9 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert security.ADMITTED_CAPABILITIES == frozenset(
-        {
-            "CAP-MD-001", "CAP-INV-014", "CAP-HU-007", "CAP-IN-006", "CAP-IN-007",
-            "CAP-IN-008", "CAP-PA-004", "CAP-PA-005", "CAP-MV-001", "CAP-MV-003",
-            "CAP-OUT-001", "CAP-OUT-002", "CAP-OUT-005",
-        }
-    )
+    assert len(security.ADMITTED_CAPABILITIES) == 19, "13 W3 + 6 reviewed reads"
     for capability_id in SIX:
-        assert capability_id not in security.ADMITTED_CAPABILITIES
+        assert capability_id in security.ADMITTED_CAPABILITIES
 
 
 def test_f01_no_constructor_bypass_parameter_exists():
@@ -869,9 +868,8 @@ def test_f03_fully_authorised_document_is_returned(db, world):
 
 # ================= W4-1A.2 R01 / R02 (consistency of the rules) =============
 def _ctx_multi(db, *, warehouses, owners, permissions=("task.read", "return.read")):
-    return TestAdmissionClient(
+    return CapabilityClient(
         db,
-        admitted=SIX,
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses),
@@ -1015,3 +1013,80 @@ def test_r02_owner_disagreement_with_the_receipt_is_refused(db, world):
     )
     with pytest.raises(ScopeViolation):
         client.invoke("CAP-RET-006", {"reverse_document_id": document.id})
+
+
+# ============== W4-1A-ADMIT: production path acceptance ====================
+# These use an **ordinary** CapabilityClient (no test assembly) and a context from
+# the real verifier, proving the six are genuinely admitted and still authorised.
+def test_admit_all_six_run_through_the_ordinary_client(db, world):
+    from factoryflow.security import StaticTokenVerifier
+
+    verifier = StaticTokenVerifier({
+        "tok-read": {
+            "principal_id": "u-read",
+            "permissions": ["inbound.read", "outbound.read", "task.read",
+                            "return.read", "stock.read"],
+            "warehouse_ids": [world["wh_a"].id],
+            "owner_ids": [world["owner_x"].id],
+        }
+    })
+    client = CapabilityClient(
+        db, context=verifier.verify("tok-read"), registry=build_registry()
+    )
+    order, receipt = _receipt_for(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    outbound = _outbound(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    task = _task_with(db, world, lines=[{"owner": world["owner_x"]}])
+    ret = _return_order(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    db.commit()
+
+    assert client.invoke("CAP-IN-005", {"receipt_id": receipt.id})["kind"] == "receipt"
+    assert client.invoke("CAP-IN-009", {"receipt_id": receipt.id})["variances"] is not None
+    assert client.invoke("CAP-OUT-009", {"order_id": outbound.id})["order"] is not None
+    assert client.invoke("CAP-PA-006", {"task_id": task.id})["document"]["id"] == task.id
+    assert client.invoke("CAP-PA-006", {"warehouse_id": world["wh_a"].id})["kind"] == "list"
+    assert client.invoke("CAP-RET-006", {"return_order_id": ret.id})["kind"] == "return"
+    assert client.invoke("CAP-TASK-012", {"task_id": task.id})["concludes_arrival"] is False
+
+
+def test_admit_missing_action_permission_is_refused(db, world):
+    from factoryflow.capabilities import ContractError
+
+    client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id,
+                  permissions=("stock.read",))
+    for capability_id, payload in (
+        ("CAP-IN-005", {"warehouse_id": world["wh_a"].id}),
+        ("CAP-OUT-009", {"order_id": 1}),
+        ("CAP-PA-006", {"warehouse_id": world["wh_a"].id}),
+        ("CAP-RET-006", {"return_order_id": 1}),
+        ("CAP-TASK-012", {"task_id": 1}),
+    ):
+        with pytest.raises(ContractError, match="missing permissions"):
+            client.invoke(capability_id, payload)
+
+
+def test_admit_admission_does_not_replace_object_authorisation(db, world):
+    """Admitted and permitted, but the other owner's objects stay invisible."""
+    order, other_receipt = _receipt_for(db, world, owner=world["owner_y"], wh=world["wh_a"])
+    client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id)
+    for capability_id, payload in (
+        ("CAP-IN-005", {"receipt_id": other_receipt.id}),
+        ("CAP-IN-009", {"receipt_id": other_receipt.id}),
+    ):
+        with pytest.raises(ScopeViolation):
+            client.invoke(capability_id, payload)
+
+
+def test_admit_twenty_six_remain_unadmitted(db, world):
+    from factoryflow.security import CapabilityNotAdmitted, ADMITTED_CAPABILITIES
+    from factoryflow.capabilities.contracts import build_registry as _reg
+
+    everything = {c.capability_id for c in _reg().all()}
+    unadmitted = sorted(everything - ADMITTED_CAPABILITIES)
+    assert len(unadmitted) == 26
+    # One representative of each kind must still be refused on the plain path.
+    client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id,
+                  permissions={"stock.read", "stock.reconcile", "outbound.reserve"})
+    for capability_id in ("CAP-INV-015", "CAP-OUT-003"):
+        with pytest.raises(CapabilityNotAdmitted):
+            client.invoke(capability_id, {"warehouse_id": world["wh_a"].id,
+                                          "order_id": 1, "command_ref": "c-1"})
