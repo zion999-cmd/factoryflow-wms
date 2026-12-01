@@ -45,6 +45,8 @@ Checks beyond CAP-ID existence:
       primary domain in F01-F20, related domains exclude/duplicate the primary
   C25 P0005-B eligibility: ids match the manifest, classes follow the stated rule,
       summary counts equal the per-row counts, READY count equals per-row READY
+  C26 P0005-D acceptance: PS-01..PS-15 and AI-S01..AI-S12 each defined once, and the
+      document restates AI READY = 0
 """
 import pathlib, re, sys, collections
 
@@ -568,7 +570,23 @@ if elig.exists() and manifest_path.exists():
             f"C25 readiness rows {sum(ready_counts.values())} != contract rows {len(rows)}"
         )
 
-print("=== C1..C25 结果 ===")
+
+# C26: the P0005-D acceptance document must define each product and AI scenario once.
+acc = ROOT / "product" / "standard-wms-acceptance.md"
+if acc.exists():
+    text_acc = acc.read_text()
+    ps_ids = re.findall(r"\| (PS-\d{2}) \|", text_acc)
+    ai_ids = re.findall(r"\| (AI-S\d{2}) \|", text_acc)
+    for label, ids, expected in (("PS", ps_ids, 15), ("AI-S", ai_ids, 12)):
+        if len(ids) != len(set(ids)):
+            dup = sorted({i for i in ids if ids.count(i) > 1})
+            fails.append(f"C26 duplicate {label} scenario rows: {dup}")
+        if len(set(ids)) != expected:
+            fails.append(f"C26 {label} scenarios: {len(set(ids))} defined, expected {expected}")
+    if "READY = 0" not in text_acc:
+        fails.append("C26 acceptance doc must restate that AI READY = 0")
+
+print("=== C1..C26 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

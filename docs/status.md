@@ -139,7 +139,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## P0005-C 产品操作体系与统一能力架构（本轮）
+## P0005-D 产品验收、研发路线与总收口（本轮）
+
+- 归档 `docs/proposals/P0005-D.md`；新增 `docs/product/standard-wms-acceptance.md`
+  （PS-01～PS-15 共 15 类产品场景 + 8 个独立验收维度 + AI-S01～AI-S12）、
+  `docs/product/standard-wms-roadmap.md`（11 条主线 + RP-01～RP-15 候选包 + 并行/阻断 + 五级发行关口 + 6 项待裁决）。
+- 收口 Handoff：`docs/handoffs/P0005-D.md` 与 `docs/handoffs/P0005.md`（Gate 1–6 逐项核验）。
+- 结论：8 维度分列（能力 49/75、场景 15/19 与 15/18、交互 0、安全 0、集成 Mock-only、
+  AI `READY = 0`、Copilot 0/12、发行工程未评估）；**首要研发投入 RP-01（G-6 可信身份与作用域）**。
+- 未新增业务服务/迁移/UI/AI；未改 75 项口径；未启动任何编码阶段。
+
+## P0005-C 产品操作体系与统一能力架构（上轮）
 
 - 归档 `docs/proposals/P0005-C.md`；新增 `docs/product/standard-wms-execution-surfaces.md`
   （C1 操作矩阵 14 动作 / C2 Web+PDA / C3 统一入口 / C4 人工与 AGV 抽象 / 缺口 G-1～G-6）
