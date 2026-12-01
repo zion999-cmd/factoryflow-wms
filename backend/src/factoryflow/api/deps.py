@@ -11,11 +11,13 @@ import os
 
 from fastapi import Depends, Header, HTTPException, Request
 
+from factoryflow.db import get_engine
 from factoryflow.security import (
     AuthorizationContext,
     CredentialVerifier,
     RejectingVerifier,
     StaticTokenVerifier,
+    record_denial,
 )
 
 
@@ -46,4 +48,30 @@ def get_context(
     try:
         return verifier.verify(credential)
     except Exception as exc:  # Unauthenticated and configuration errors alike
+        _audit_authentication_failure(credential)
         raise HTTPException(status_code=401, detail="unauthenticated") from exc
+
+
+def _audit_authentication_failure(credential: str | None) -> None:
+    """Record an authentication refusal in its own transaction.
+
+    The refusal must leave evidence, and it must not ride on the request's session:
+    an auth exception should never commit or roll back unrelated business work. The
+    audit write is therefore a separate short transaction, and it stores only
+    whether a credential was presented - never the token itself or a digest of it.
+    """
+    from sqlalchemy.orm import sessionmaker
+
+    try:
+        factory = sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
+        with factory() as audit_session:
+            record_denial(
+                audit_session,
+                context=None,
+                action="security.authentication_denied",
+                entity="http_entry",
+                reason="unauthenticated",
+            )
+            audit_session.commit()
+    except Exception:  # auditing must never turn a 401 into a 500
+        return

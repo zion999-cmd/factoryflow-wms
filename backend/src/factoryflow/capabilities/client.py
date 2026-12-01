@@ -147,11 +147,29 @@ class CapabilityClient:
         registry: CapabilityRegistry | None = None,
         approval_verifier: ApprovalVerifier | None = None,
     ):
+        from factoryflow.security import is_verified_context
+
         self.session = session
-        self.context = context
+        if context is not None and granted is not None:
+            # Mixing a verified context with a caller-supplied permission set makes
+            # authority ambiguous: refuse instead of silently merging.
+            raise PermissionError(
+                "pass either a verified AuthorizationContext or granted=..., not both"
+            )
         if context is not None:
+            if not is_verified_context(context):
+                raise PermissionError(
+                    f"{type(context).__name__} is not a verified AuthorizationContext; "
+                    "objects with a `permissions` attribute are not authority"
+                )
+            self.context = context
             # Verified path: authority comes from the trusted context only.
             self.granted = set(context.permissions)
+            if caller is not None and caller.user_id != context.principal.principal_id:
+                raise PermissionError(
+                    "caller identity conflicts with the verified principal; "
+                    "the verified principal is authoritative"
+                )
         else:
             from factoryflow.config import Environment, settings
 
@@ -160,17 +178,47 @@ class CapabilityClient:
                     "CapabilityClient(granted=...) is not a production authority; "
                     "pass a verified AuthorizationContext"
                 )
+            self.context = None
             self.granted = set(granted or ())
         self.registry = registry or build_registry()
         self.handlers = make_handlers(session)
         self.caller = caller or CallContext(
             user_id="anonymous", service_id="capability-client", session_id="local"
         )
+        if self.context is not None:
+            # Audit identity always derives from the verified context; a caller
+            # record can never re-label who the request belongs to.
+            self.caller = CallContext(
+                user_id=self.context.principal.principal_id,
+                service_id=str(self.context.principal.principal_type),
+                session_id=self.context.session_id,
+            )
         # No verifier configured → high-risk capabilities are not callable.
         self.approval_verifier = approval_verifier or RejectingVerifier()
         self.audit_trail: list[dict[str, Any]] = []
         #: Approval granted for the last high-risk call, consumed on commit.
         self._pending_approval = None
+
+    def _audit_subject(self) -> dict[str, Any]:
+        """One subject wording for refusals, errors and successes alike.
+
+        The identified subject is the verified principal whenever a context is
+        present. The legacy path keeps its historical three-key shape (with no
+        "verified" marker) so existing audit consumers are not rewritten; the
+        marker appears exactly when a verified context backs the call.
+        """
+        subject: dict[str, Any] = self.caller.as_dict()
+        if self.context is not None:
+            subject["verified"] = True
+            subject["delegation"] = (
+                {
+                    "agent_id": self.context.delegation.agent_id,
+                    "delegator_id": self.context.delegation.delegator_id,
+                }
+                if self.context.delegation
+                else None
+            )
+        return subject
 
     def _check_scope(self, payload: dict[str, Any]) -> None:
         """W2 pre-check: the request may only *narrow* the verified scope.
@@ -244,7 +292,7 @@ class CapabilityClient:
                 {
                     "capability_id": capability_id,
                     "side_effect_level": str(contract.side_effect_level),
-                    "caller": self.caller.as_dict(),
+                    "caller": self._audit_subject(),
                     "approval_grant": grant.grant_id if grant else None,
                     "approver": grant.approver if grant else None,
                     "outcome": "error",
@@ -265,7 +313,7 @@ class CapabilityClient:
             {
                 "capability_id": capability_id,
                 "side_effect_level": str(contract.side_effect_level),
-                "caller": self.caller.as_dict(),
+                "caller": self._audit_subject(),
                 "approval_grant": grant.grant_id if grant else None,
                 "approver": grant.approver if grant else None,
                 "outcome": "aborted" if failed_business_outcome else "ok",

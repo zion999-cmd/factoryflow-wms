@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from factoryflow.api.deps import build_verifier, get_context, get_verifier
 from factoryflow.api.routes import router as routes_router
 from factoryflow.capabilities import ContractError
-from factoryflow.capabilities.client import CapabilityClient
+from factoryflow.capabilities.client import CallContext, CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.security import (
     AuthorizationContext,
@@ -174,3 +174,150 @@ def test_s09_refusal_is_audited(db):
     assert actor_id == "u1"
     assert reason == "row_level_authorization_pending_w3"
     assert "tok-u1" not in str(metadata) and "Bearer" not in str(metadata)
+
+
+# --- W2.1: forged contexts, ambiguity, identity source (W2-F01 / F02 / F03) ---
+import types
+
+from factoryflow.security import is_verified_context
+
+
+def test_f01_object_with_permissions_is_rejected(db):
+    class Lookalike:
+        permissions = {"*"}
+        warehouse_ids = frozenset({1})
+        owner_ids = frozenset({1})
+        principal = TrustedPrincipal(principal_id="attacker", principal_type=PrincipalType.USER)
+        session_id = "forged"
+
+    with pytest.raises(PermissionError, match="not a verified AuthorizationContext"):
+        CapabilityClient(db, context=Lookalike(), registry=build_registry())
+
+
+def test_f01_namespace_lookalike_is_rejected(db):
+    fake = types.SimpleNamespace(
+        permissions=frozenset({"*"}),
+        warehouse_ids=frozenset({1}),
+        owner_ids=frozenset({1}),
+        session_id="forged",
+        global_scope=True,
+        principal=TrustedPrincipal(principal_id="attacker", principal_type=PrincipalType.USER),
+        require_permissions=lambda *a, **k: None,
+        narrow_warehouses=lambda *a, **k: frozenset({1}),
+        narrow_owners=lambda *a, **k: frozenset({1}),
+    )
+    with pytest.raises(PermissionError, match="not a verified AuthorizationContext"):
+        CapabilityClient(db, context=fake, registry=build_registry())
+
+
+def test_f01_unsealed_same_class_instance_is_rejected(db):
+    forged = object.__new__(AuthorizationContext)
+    object.__setattr__(forged, "permissions", frozenset({"*"}))
+    object.__setattr__(forged, "warehouse_ids", frozenset({1}))
+    object.__setattr__(forged, "owner_ids", frozenset({1}))
+    assert not is_verified_context(forged)
+    with pytest.raises(PermissionError):
+        CapabilityClient(db, context=forged, registry=build_registry())
+
+
+def test_f01_subclass_is_rejected(db):
+    class Sub(AuthorizationContext):  # type: ignore[misc]
+        pass
+
+    with pytest.raises(PermissionError):
+        CapabilityClient(db, context=Sub, registry=build_registry())
+
+
+def test_f01_context_and_granted_together_are_refused(db):
+    verifier = token({"principal_id": "u1", "permissions": ["stock.read"]})
+    ctx = verifier.verify("tok-u1")
+    with pytest.raises(PermissionError, match="not both"):
+        CapabilityClient(db, context=ctx, granted={"*"}, registry=build_registry())
+
+
+def test_f01_verified_context_still_invokes(db, structure):
+    verifier = token(
+        {
+            "principal_id": "u1",
+            "permissions": ["stock.read"],
+            "warehouse_ids": [structure.warehouse.id],
+            "owner_ids": [structure.owner.id],
+        }
+    )
+    client = CapabilityClient(
+        db, context=verifier.verify("tok-u1"), registry=build_registry()
+    )
+    assert set(client.invoke("CAP-MD-001", {"product_id": structure.product.id})) == {"rows"}
+    assert is_verified_context(client.context)
+
+
+def test_f03_caller_conflicting_with_principal_is_refused(db):
+    verifier = token({"principal_id": "u1", "permissions": ["stock.read"]})
+    ctx = verifier.verify("tok-u1")
+    with pytest.raises(PermissionError, match="conflicts"):
+        CapabilityClient(
+            db,
+            context=ctx,
+            caller=CallContext(user_id="admin", service_id="x", session_id="s"),
+            registry=build_registry(),
+        )
+
+
+def test_f03_audit_identity_comes_from_context(db, structure):
+    verifier = token(
+        {
+            "principal_id": "u1",
+            "permissions": ["stock.read"],
+            "warehouse_ids": [structure.warehouse.id],
+            "owner_ids": [structure.owner.id],
+        }
+    )
+    client = CapabilityClient(
+        db,
+        context=verifier.verify("tok-u1"),
+        caller=CallContext(user_id="u1", service_id="copilot", session_id="s"),
+        registry=build_registry(),
+    )
+    client.invoke("CAP-MD-001", {"product_id": structure.product.id})
+    subject = client.audit_trail[-1]["caller"]
+    assert subject["user_id"] == "u1", "the verified principal is authoritative"
+    assert subject["verified"] is True
+    assert subject["delegation"] is None
+
+
+def test_f03_delegation_is_kept_in_audit(db):
+    verifier = token(
+        {
+            "principal_id": "agent-1",
+            "principal_type": "agent",
+            "permissions": ["stock.read"],
+            "delegated_by": "u1",
+        }
+    )
+    ctx = verifier.verify("tok-agent-1")
+    assert ctx.delegation is not None and ctx.delegation.delegator_id == "u1"
+
+    client = CapabilityClient(db, context=ctx, registry=build_registry())
+    subject = client._audit_subject()
+    assert subject["verified"] is True and subject["user_id"] == "agent-1"
+    assert subject["delegation"] == {"agent_id": "agent-1", "delegator_id": "u1"}
+    # A delegated principal carries no scope here, so any scoped request is refused.
+    with pytest.raises(ScopeViolation):
+        ctx.narrow_warehouses({1})
+
+
+def test_f03_anonymous_request_leaves_denial_audit_without_token(db):
+    http = app_with(token({"principal_id": "u1", "permissions": ["stock.read"]}))
+    response = http.get("/v1/stock/balances")
+    assert response.status_code == 401
+
+    rows = db.execute(
+        text(
+            "SELECT actor_id, reason_code, sanitized_metadata FROM audit_event "
+            "WHERE action = 'security.authentication_denied' ORDER BY id DESC LIMIT 1"
+        )
+    ).all()
+    assert rows, "an anonymous refusal must be audited"
+    assert rows[0][0] == "anonymous"
+    assert rows[0][1] == "unauthenticated"
+    assert "Bearer" not in str(rows[0][2])

@@ -9,6 +9,15 @@ The distinction this module enforces (W1 contract §二之二):
 
 `AuthorizationContext.__post_init__` refuses to build without the module-private
 seal, so "construct your own context" is a programming error, not a bypass path.
+
+Scope of the guarantee (W1-F01 / W2-F02): this is a **misuse barrier inside
+trusted application code**, not a sandbox. The seal is a module-level object, so
+any code running *in this process* can reach it — including a hostile Python
+plugin. What the barrier guarantees is that accidentally passing a dict, a
+namespace or a look-alike object never becomes authority; what it cannot
+guarantee is protection against arbitrary code executing in the same interpreter.
+Identity is never taken from HTTP payloads, headers or client declarations, and
+the HTTP adapter is the only place a request becomes a context.
 """
 
 from __future__ import annotations
@@ -124,6 +133,16 @@ class AuthorizationContext:
         return frozenset(requested)
 
 
+def is_verified_context(candidate: object) -> bool:
+    """True only for a context produced by a verifier in this process.
+
+    `type(...) is AuthorizationContext` (not `isinstance`) rejects subclasses and
+    look-alikes; the seal check rejects a same-class object built by circumventing
+    `__post_init__` via `object.__new__`.
+    """
+    return type(candidate) is AuthorizationContext and getattr(candidate, "_seal", None) is _SEAL
+
+
 def _seal(
     *,
     principal: TrustedPrincipal,
@@ -166,6 +185,7 @@ class _StaticAccount:
     permissions: frozenset[str]
     warehouse_ids: frozenset[int]
     owner_ids: frozenset[int]
+    delegated_by: str | None = None
 
 
 class StaticTokenVerifier:
@@ -193,6 +213,7 @@ class StaticTokenVerifier:
                     permissions=frozenset(spec.get("permissions", ())),
                     warehouse_ids=frozenset(int(x) for x in spec.get("warehouse_ids", ())),
                     owner_ids=frozenset(int(x) for x in spec.get("owner_ids", ())),
+                    delegated_by=spec.get("delegated_by"),
                 )
             )
 
@@ -202,12 +223,21 @@ class StaticTokenVerifier:
         digest = hashlib.sha256(credential.encode()).hexdigest()
         for account in self._accounts:
             if hmac.compare_digest(digest, account.token_sha256):
+                delegation = (
+                    Delegation(
+                        agent_id=account.principal.principal_id,
+                        delegator_id=account.delegated_by,
+                    )
+                    if account.delegated_by
+                    else None
+                )
                 return _seal(
                     principal=account.principal,
                     permissions=account.permissions,
                     warehouse_ids=account.warehouse_ids,
                     owner_ids=account.owner_ids,
                     session_id=f"sess-{account.principal.principal_id}",
+                    delegation=delegation,
                 )
         raise Unauthenticated("unknown credential")
 
