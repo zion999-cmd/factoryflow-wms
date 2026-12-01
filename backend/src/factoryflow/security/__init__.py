@@ -41,10 +41,16 @@ class PrincipalType(str, Enum):
 
 
 class SecurityError(AppError):
-    """Base class for authorization refusals (never leaks sensitive values)."""
+    """Base class for authorization refusals (never leaks sensitive values).
+
+    Messages are authored here and contain no identifiers, tokens or values, so
+    they are safe to surface; `expose_message` is what makes them readable in logs
+    and in tests rather than collapsing to the generic "internal error".
+    """
 
     code = "SECURITY_ERROR"
     http_status = 403
+    expose_message = True
 
 
 class Unauthenticated(SecurityError):
@@ -59,6 +65,13 @@ class PermissionDenied(SecurityError):
 
 class ScopeViolation(SecurityError):
     code = "SCOPE_VIOLATION"
+    http_status = 403
+
+
+class DelegationRefused(SecurityError):
+    """No trusted delegation source: refuse rather than trust a declared id."""
+
+    code = "DELEGATION_REFUSED"
     http_status = 403
 
 
@@ -188,6 +201,15 @@ class _StaticAccount:
     delegated_by: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _DelegatorGrant:
+    """Server-side delegation record (not an audit line, not a claimed id)."""
+
+    permissions: frozenset[str]
+    warehouse_ids: frozenset[int]
+    owner_ids: frozenset[int]
+
+
 class StaticTokenVerifier:
     """Reference verifier for tests and controlled deployments.
 
@@ -195,7 +217,26 @@ class StaticTokenVerifier:
     time against a SHA-256 digest, and nothing about the token is logged.
     """
 
-    def __init__(self, accounts: dict[str, dict[str, Any]]):
+    def __init__(
+        self,
+        accounts: dict[str, dict[str, Any]],
+        *,
+        delegations: dict[str, dict[str, Any]] | None = None,
+    ):
+        """`delegations` is the trusted record of who may delegate what.
+
+        A delegation is only honoured when the delegator has a record here; effective
+        authority is the **intersection** of agent and delegator, so a delegated
+        principal can never exceed the person they act for.
+        """
+        self._delegations: dict[str, _DelegatorGrant] = {
+            principal_id: _DelegatorGrant(
+                permissions=frozenset(spec.get("permissions", ())),
+                warehouse_ids=frozenset(int(x) for x in spec.get("warehouse_ids", ())),
+                owner_ids=frozenset(int(x) for x in spec.get("owner_ids", ())),
+            )
+            for principal_id, spec in (delegations or {}).items()
+        }
         self._accounts: list[_StaticAccount] = []
         for token, spec in accounts.items():
             if not token:
@@ -223,23 +264,47 @@ class StaticTokenVerifier:
         digest = hashlib.sha256(credential.encode()).hexdigest()
         for account in self._accounts:
             if hmac.compare_digest(digest, account.token_sha256):
-                delegation = (
-                    Delegation(
-                        agent_id=account.principal.principal_id,
-                        delegator_id=account.delegated_by,
-                    )
-                    if account.delegated_by
-                    else None
-                )
+                if account.delegated_by:
+                    return self._delegated(account)
                 return _seal(
                     principal=account.principal,
                     permissions=account.permissions,
                     warehouse_ids=account.warehouse_ids,
                     owner_ids=account.owner_ids,
                     session_id=f"sess-{account.principal.principal_id}",
-                    delegation=delegation,
                 )
         raise Unauthenticated("unknown credential")
+
+    def _delegated(self, account: _StaticAccount) -> AuthorizationContext:
+        """Effective authority = agent ∩ delegator, and only with a trusted record."""
+        grant = self._delegations.get(account.delegated_by or "")
+        if grant is None:
+            # A declared `delegated_by` string is not proof of delegation.
+            raise DelegationRefused(
+                "delegation has no trusted authorisation record; refusing to issue a context"
+            )
+        permissions = account.permissions & grant.permissions
+        warehouses = account.warehouse_ids & grant.warehouse_ids
+        owners = account.owner_ids & grant.owner_ids
+        if not permissions:
+            raise DelegationRefused(
+                "delegated principal shares no permission with its delegator"
+            )
+        if account.warehouse_ids and not warehouses:
+            raise ScopeViolation("delegation shares no warehouse scope with its delegator")
+        if account.owner_ids and not owners:
+            raise ScopeViolation("delegation shares no owner scope with its delegator")
+        return _seal(
+            principal=account.principal,
+            permissions=permissions,
+            warehouse_ids=warehouses,
+            owner_ids=owners,
+            session_id=f"sess-{account.principal.principal_id}",
+            delegation=Delegation(
+                agent_id=account.principal.principal_id,
+                delegator_id=account.delegated_by or "",
+            ),
+        )
 
 
 class RejectingVerifier:

@@ -19,6 +19,8 @@ from factoryflow.capabilities.client import CallContext, CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.security import (
     AuthorizationContext,
+    DelegationRefused,
+    PermissionDenied,
     PrincipalType,
     ScopeViolation,
     StaticTokenVerifier,
@@ -286,13 +288,22 @@ def test_f03_audit_identity_comes_from_context(db, structure):
 
 
 def test_f03_delegation_is_kept_in_audit(db):
-    verifier = token(
-        {
-            "principal_id": "agent-1",
-            "principal_type": "agent",
-            "permissions": ["stock.read"],
-            "delegated_by": "u1",
-        }
+    """With a trusted delegation record the chain is audited; without one it fails closed."""
+    agent = {
+        "principal_id": "agent-1",
+        "principal_type": "agent",
+        "permissions": ["stock.read"],
+        "warehouse_ids": [1],
+        "owner_ids": [10],
+        "delegated_by": "u1",
+    }
+    # No trusted record for u1 -> no callable context at all (W2-F04).
+    with pytest.raises(DelegationRefused):
+        token(agent).verify("tok-agent-1")
+
+    verifier = StaticTokenVerifier(
+        {"tok-agent-1": agent},
+        delegations={"u1": {"permissions": ["stock.read"], "warehouse_ids": [1], "owner_ids": [10]}},
     )
     ctx = verifier.verify("tok-agent-1")
     assert ctx.delegation is not None and ctx.delegation.delegator_id == "u1"
@@ -301,9 +312,6 @@ def test_f03_delegation_is_kept_in_audit(db):
     subject = client._audit_subject()
     assert subject["verified"] is True and subject["user_id"] == "agent-1"
     assert subject["delegation"] == {"agent_id": "agent-1", "delegator_id": "u1"}
-    # A delegated principal carries no scope here, so any scoped request is refused.
-    with pytest.raises(ScopeViolation):
-        ctx.narrow_warehouses({1})
 
 
 def test_f03_anonymous_request_leaves_denial_audit_without_token(db):
@@ -321,3 +329,128 @@ def test_f03_anonymous_request_leaves_denial_audit_without_token(db):
     assert rows[0][0] == "anonymous"
     assert rows[0][1] == "unauthenticated"
     assert "Bearer" not in str(rows[0][2])
+
+
+# --- W2.2: delegation may never exceed the delegator (W2-F04) ---------------
+def test_f04_declared_delegation_without_record_is_refused(db):
+    """A `delegated_by` string alone is not proof of delegation."""
+    verifier = token(
+        {
+            "principal_id": "agent-1",
+            "principal_type": "agent",
+            "permissions": ["stock.read"],
+            "warehouse_ids": [1],
+            "owner_ids": [10],
+            "delegated_by": "u1",
+        }
+    )
+    with pytest.raises(DelegationRefused, match="no trusted authorisation record"):
+        verifier.verify("tok-agent-1")
+
+
+def test_f04_agent_cannot_hold_what_the_delegator_lacks(db):
+    verifier = StaticTokenVerifier(
+        {
+            "tok-agent-1": {
+                "principal_id": "agent-1",
+                "principal_type": "agent",
+                "permissions": ["stock.read", "task.write"],
+                "warehouse_ids": [1],
+                "owner_ids": [10],
+                "delegated_by": "u1",
+            }
+        },
+        # u1 can only read tasks: the shared permission set is empty.
+        delegations={"u1": {"permissions": ["task.write"], "warehouse_ids": [1], "owner_ids": [10]}},
+    )
+    ctx = verifier.verify("tok-agent-1")
+    assert ctx.permissions == frozenset({"task.write"}), "effective rights are the intersection"
+    with pytest.raises(PermissionDenied):
+        ctx.require_permissions({"stock.read"})
+
+    client = CapabilityClient(db, context=ctx, registry=build_registry())
+    with pytest.raises(ContractError, match="missing permissions"):
+        client.invoke("CAP-MD-001", {"product_id": 1})
+
+
+def test_f04_agent_scope_cannot_exceed_the_delegator(db):
+    verifier = StaticTokenVerifier(
+        {
+            "tok-agent-1": {
+                "principal_id": "agent-1",
+                "principal_type": "agent",
+                "permissions": ["stock.read"],
+                "warehouse_ids": [1, 2],
+                "owner_ids": [10, 11],
+                "delegated_by": "u1",
+            }
+        },
+        delegations={"u1": {"permissions": ["stock.read"], "warehouse_ids": [1], "owner_ids": [10]}},
+    )
+    ctx = verifier.verify("tok-agent-1")
+    assert ctx.warehouse_ids == frozenset({1}) and ctx.owner_ids == frozenset({10})
+    with pytest.raises(ScopeViolation):
+        ctx.narrow_warehouses({2})
+
+
+def test_f04_disjoint_delegation_scope_is_refused(db):
+    verifier = StaticTokenVerifier(
+        {
+            "tok-agent-1": {
+                "principal_id": "agent-1",
+                "principal_type": "agent",
+                "permissions": ["stock.read"],
+                "warehouse_ids": [3],
+                "owner_ids": [10],
+                "delegated_by": "u1",
+            }
+        },
+        delegations={"u1": {"permissions": ["stock.read"], "warehouse_ids": [1], "owner_ids": [10]}},
+    )
+    with pytest.raises(ScopeViolation, match="no warehouse scope"):
+        verifier.verify("tok-agent-1")
+
+
+def test_f04_plain_service_account_is_unaffected(db):
+    verifier = token(
+        {
+            "principal_id": "svc-1",
+            "principal_type": "service",
+            "permissions": ["stock.read"],
+            "warehouse_ids": [1],
+            "owner_ids": [10],
+        }
+    )
+    ctx = verifier.verify("tok-svc-1")
+    assert ctx.delegation is None
+    assert ctx.permissions == frozenset({"stock.read"})
+
+
+def test_f04_audit_outage_is_diagnosable_and_still_401(db, monkeypatch):
+    """An audit outage must not hide the refusal nor leak the credential."""
+    import factoryflow.api.deps as deps
+
+    captured: list[tuple[str, dict]] = []
+
+    class _Recorder:
+        def warning(self, event, **fields):
+            captured.append((event, fields))
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("audit store unavailable")
+
+    monkeypatch.setattr(deps, "record_denial", boom)
+    monkeypatch.setattr(deps, "get_logger", lambda component: _Recorder())
+
+    http = app_with(token({"principal_id": "u1", "permissions": ["stock.read"]}))
+    response = http.get(
+        "/v1/stock/balances", headers={"Authorization": "Bearer token-that-is-not-known"}
+    )
+    assert response.status_code == 401, "an audit outage must not change the refusal"
+
+    assert captured, "the audit failure must leave a diagnostic signal"
+    event, fields = captured[0]
+    assert event == "authentication_denial_audit_failed"
+    assert fields["error_type"] == "RuntimeError"
+    assert "token-that-is-not-known" not in str(fields) and "Bearer" not in str(fields)
+    assert "location_id" not in response.text, "still no stock data"

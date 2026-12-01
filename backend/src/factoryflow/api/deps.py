@@ -12,6 +12,7 @@ import os
 from fastapi import Depends, Header, HTTPException, Request
 
 from factoryflow.db import get_engine
+from factoryflow.observability.logging import get_logger
 from factoryflow.security import (
     AuthorizationContext,
     CredentialVerifier,
@@ -73,5 +74,12 @@ def _audit_authentication_failure(credential: str | None) -> None:
                 reason="unauthenticated",
             )
             audit_session.commit()
-    except Exception:  # auditing must never turn a 401 into a 500
+    except Exception as exc:  # auditing must never turn a 401 into a 500
+        # Not silent: an audit outage must be discoverable, while the log stays
+        # free of the credential and of any stock content.
+        get_logger("security").warning(
+            "authentication_denial_audit_failed",
+            error_type=type(exc).__name__,
+            outcome="audit_unavailable",
+        )
         return
