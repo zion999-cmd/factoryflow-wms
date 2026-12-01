@@ -139,7 +139,15 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W0+W1 安全审计与契约（本轮）
+## RP-01 W2 可信上下文与受控调用（本轮）
+
+- 新增 `backend/src/factoryflow/security/`（principal/context/verifier/拒绝审计）与
+  `api/deps.py`；`/v1/stock/balances` **W2 一律不返回业务数据**（匿名 401、已认证 404）；
+  `CapabilityClient` 新增 `context=` 受控路径，`granted=` 在 **production 拒绝**；新增 `_check_scope` 基础守卫。
+- 9 项安全测试（W2-S01～S09）+ 全量回归 **backend 536 passed**；**未加迁移**（`0018` 未授权）。
+- W3（行级授权）/W4（45 项闭环）/W5 未开始；45 项契约中仅 `CAP-MD-001` 有受控调用测试。
+
+## RP-01 W0+W1 安全审计与契约（上轮）
 
 - 新增 `docs/security/rp01-current-state-audit.md`（W0：真实入口核查 + 45 项风险矩阵
   R0×16/R1×17/R2×10/R3×2 + 影响评估 + 8 项测试计划）与

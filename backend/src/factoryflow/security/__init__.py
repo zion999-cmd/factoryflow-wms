@@ -1,0 +1,244 @@
+"""Trusted identity, authorization context and controlled invocation (RP-01 W2).
+
+The distinction this module enforces (W1 contract §二之二):
+
+  * :class:`TrustedPrincipal` and :class:`AuthorizationContext` are data objects.
+  * Only an instance produced by a :class:`CredentialVerifier` — i.e. sealed here —
+    counts as a *verified execution context*. A dataclass, a boolean flag or a
+    caller-supplied field is never proof of authentication.
+
+`AuthorizationContext.__post_init__` refuses to build without the module-private
+seal, so "construct your own context" is a programming error, not a bypass path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Protocol, runtime_checkable
+
+from factoryflow.audit.service import record_audit
+from factoryflow.errors import AppError
+
+
+class PrincipalType(str, Enum):
+    USER = "user"
+    SERVICE = "service"
+    DEVICE = "device"
+    AGENT = "agent"
+
+
+class SecurityError(AppError):
+    """Base class for authorization refusals (never leaks sensitive values)."""
+
+    code = "SECURITY_ERROR"
+    http_status = 403
+
+
+class Unauthenticated(SecurityError):
+    code = "UNAUTHENTICATED"
+    http_status = 401
+
+
+class PermissionDenied(SecurityError):
+    code = "PERMISSION_DENIED"
+    http_status = 403
+
+
+class ScopeViolation(SecurityError):
+    code = "SCOPE_VIOLATION"
+    http_status = 403
+
+
+#: Module-private seal. Only `_seal()` (used by verifiers) can produce it.
+_SEAL = object()
+
+
+@dataclass(frozen=True, slots=True)
+class Delegation:
+    """Who is acting on whose behalf. Effective rights only ever shrink."""
+
+    agent_id: str
+    delegator_id: str
+
+    def intersect(self, agent: "AuthorizationContext", delegator: "AuthorizationContext") -> "Delegation":
+        return Delegation(agent_id=agent.principal.principal_id, delegator_id=delegator.principal.principal_id)
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedPrincipal:
+    principal_id: str
+    principal_type: PrincipalType
+    display_name: str = ""
+    issuer: str = ""
+    authenticated_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizationContext:
+    """A verified execution context. Constructing one without the seal fails."""
+
+    principal: TrustedPrincipal
+    permissions: frozenset[str]
+    warehouse_ids: frozenset[int]
+    owner_ids: frozenset[int]
+    session_id: str
+    correlation_id: str | None = None
+    delegation: Delegation | None = None
+    #: Explicit global grant (`*.global`); empty scope never implies global.
+    global_scope: bool = False
+    _seal: Any = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._seal is not _SEAL:
+            raise PermissionError(
+                "AuthorizationContext must be produced by a CredentialVerifier; "
+                "a hand-built context is not proof of authentication"
+            )
+
+    # -- helpers -------------------------------------------------------
+    def require_permissions(self, needed: set[str]) -> None:
+        missing = needed - set(self.permissions)
+        if missing:
+            raise PermissionDenied(f"missing permissions {sorted(missing)}")
+
+    def narrow_warehouses(self, requested: set[int] | None) -> frozenset[int]:
+        return self._narrow(self.warehouse_ids, requested, "warehouse")
+
+    def narrow_owners(self, requested: set[int] | None) -> frozenset[int]:
+        return self._narrow(self.owner_ids, requested, "owner")
+
+    def _narrow(self, allowed: frozenset[int], requested: set[int] | None, label: str) -> frozenset[int]:
+        if requested is None:
+            return allowed
+        if not requested:
+            raise ScopeViolation(f"empty {label} scope is a refusal, not 'unrestricted'")
+        if not allowed:
+            raise ScopeViolation(f"principal has no {label} scope")
+        extra = set(requested) - set(allowed)
+        if extra:
+            raise ScopeViolation(f"{label} scope {sorted(extra)} exceeds the authorised scope")
+        return frozenset(requested)
+
+
+def _seal(
+    *,
+    principal: TrustedPrincipal,
+    permissions: Iterable_str,
+    warehouse_ids: frozenset[int],
+    owner_ids: frozenset[int],
+    session_id: str,
+    delegation: Delegation | None = None,
+    correlation_id: str | None = None,
+) -> AuthorizationContext:
+    """Create a verified context. Only verifiers may call this."""
+    perms = frozenset(permissions)
+    return AuthorizationContext(
+        principal=principal,
+        permissions=perms,
+        warehouse_ids=warehouse_ids,
+        owner_ids=owner_ids,
+        session_id=session_id,
+        correlation_id=correlation_id,
+        delegation=delegation,
+        global_scope="*.global" in perms,
+        _seal=_SEAL,
+    )
+
+
+Iterable_str = frozenset[str] | set[str] | tuple[str, ...]
+
+
+@runtime_checkable
+class CredentialVerifier(Protocol):
+    """Resolves a bearer credential into a verified context."""
+
+    def verify(self, credential: str | None) -> AuthorizationContext: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticAccount:
+    token_sha256: str
+    principal: TrustedPrincipal
+    permissions: frozenset[str]
+    warehouse_ids: frozenset[int]
+    owner_ids: frozenset[int]
+
+
+class StaticTokenVerifier:
+    """Reference verifier for tests and controlled deployments.
+
+    Tokens are configured out-of-band (never in code); comparison is constant
+    time against a SHA-256 digest, and nothing about the token is logged.
+    """
+
+    def __init__(self, accounts: dict[str, dict[str, Any]]):
+        self._accounts: list[_StaticAccount] = []
+        for token, spec in accounts.items():
+            if not token:
+                raise ValueError("empty token is not a valid credential")
+            self._accounts.append(
+                _StaticAccount(
+                    token_sha256=hashlib.sha256(token.encode()).hexdigest(),
+                    principal=TrustedPrincipal(
+                        principal_id=spec["principal_id"],
+                        principal_type=PrincipalType(spec.get("principal_type", "user")),
+                        display_name=spec.get("display_name", ""),
+                        issuer="static-token",
+                        authenticated_at=datetime.now(timezone.utc),
+                    ),
+                    permissions=frozenset(spec.get("permissions", ())),
+                    warehouse_ids=frozenset(int(x) for x in spec.get("warehouse_ids", ())),
+                    owner_ids=frozenset(int(x) for x in spec.get("owner_ids", ())),
+                )
+            )
+
+    def verify(self, credential: str | None) -> AuthorizationContext:
+        if not credential:
+            raise Unauthenticated("missing credential")
+        digest = hashlib.sha256(credential.encode()).hexdigest()
+        for account in self._accounts:
+            if hmac.compare_digest(digest, account.token_sha256):
+                return _seal(
+                    principal=account.principal,
+                    permissions=account.permissions,
+                    warehouse_ids=account.warehouse_ids,
+                    owner_ids=account.owner_ids,
+                    session_id=f"sess-{account.principal.principal_id}",
+                )
+        raise Unauthenticated("unknown credential")
+
+
+class RejectingVerifier:
+    """Default in production: no verifier configured means nothing is trusted."""
+
+    def verify(self, credential: str | None) -> AuthorizationContext:
+        raise Unauthenticated("no credential verifier is configured")
+
+
+def record_denial(
+    session,
+    *,
+    context: AuthorizationContext | None,
+    action: str,
+    entity: str,
+    reason: str,
+) -> None:
+    """Audit a refusal. Never records tokens, credentials or stock quantities."""
+    record_audit(
+        session,
+        action=action,
+        entity_type=entity,
+        entity_id="denied",
+        actor_type="service",
+        actor_id=(context.principal.principal_id if context else "anonymous")[:64],
+        outcome="failure",
+        reason_code=reason,
+        metadata={
+            "principal_type": str(context.principal.principal_type) if context else None,
+            "delegation": (context.delegation.agent_id if context and context.delegation else None),
+        },
+    )

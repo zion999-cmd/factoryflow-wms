@@ -141,13 +141,26 @@ class CapabilityClient:
         self,
         session: Session,
         *,
-        granted: set[str],
+        granted: set[str] | None = None,
+        context=None,
         caller: CallContext | None = None,
         registry: CapabilityRegistry | None = None,
         approval_verifier: ApprovalVerifier | None = None,
     ):
         self.session = session
-        self.granted = set(granted)
+        self.context = context
+        if context is not None:
+            # Verified path: authority comes from the trusted context only.
+            self.granted = set(context.permissions)
+        else:
+            from factoryflow.config import Environment, settings
+
+            if settings.environment is Environment.PRODUCTION:
+                raise PermissionError(
+                    "CapabilityClient(granted=...) is not a production authority; "
+                    "pass a verified AuthorizationContext"
+                )
+            self.granted = set(granted or ())
         self.registry = registry or build_registry()
         self.handlers = make_handlers(session)
         self.caller = caller or CallContext(
@@ -158,6 +171,21 @@ class CapabilityClient:
         self.audit_trail: list[dict[str, Any]] = []
         #: Approval granted for the last high-risk call, consumed on commit.
         self._pending_approval = None
+
+    def _check_scope(self, payload: dict[str, Any]) -> None:
+        """W2 pre-check: the request may only *narrow* the verified scope.
+
+        This is a pre-handler guard, not object authorisation: W3 adds per-object
+        ownership, result filtering and cross-object rules.
+        """
+        if self.context is None:
+            return
+        warehouse = payload.get("warehouse_id")
+        if warehouse is not None:
+            self.context.narrow_warehouses({int(warehouse)})
+        owner = payload.get("owner_id")
+        if owner is not None:
+            self.context.narrow_owners({int(owner)})
 
     # -- discovery ---------------------------------------------------------
     def discover(self, *, side_effect: SideEffect | None = None) -> list[dict[str, Any]]:
@@ -182,6 +210,7 @@ class CapabilityClient:
         contract = self.registry.get(capability_id)
         validate_input(contract, payload)
         authorise(contract, self.granted)
+        self._check_scope(payload)
 
         grant = None
         if contract.side_effect_level == SideEffect.HIGH_RISK:
