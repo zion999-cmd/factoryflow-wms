@@ -1,0 +1,116 @@
+# RP-01 W4 — 授权矩阵归档与安全准入门槛（W4-0）
+
+> **状态**：W4-0 已实施；W4-1～W4-5 **未授权、未开始**。
+> **基线**：`60c592b7417b41009d31d7b43dd498da2ee8a2ec`（W4 Inventory REVIEWED / PASS）。
+> **归档范围**：本文件只归档本轮下发的裁决与源码事实。**Pi 不新增权限架构**；
+> 凡指令未给出的要素，在表中标为「待裁决」，并在 §六 以 Design Blocker 形式报告。
+
+## 一、五类检查的区分（本轮裁决要点）
+
+| 类别 | 含义 | 现有实现 | 不等价于 |
+|------|------|----------|----------|
+| **Action Permission** | 主体能否执行某类动作（`stock.read` 等） | `CapabilityContract.permissions` + `authorise()` | 不证明对象属于该主体 |
+| **Business Scope（warehouse / owner）** | 主体的仓库、货主授权集合 | `AuthorizationContext.warehouse_ids/owner_ids` | 不是「角色」；空集合即拒绝 |
+| **Object 关联授权** | 具体对象及其引用对象是否在范围内 | `authorize_object(s)` / `authorize_task` / `authorize_transfer_order` / `authorize_putaway_demands` / `authorize_hu` | 不是 SQL 过滤 |
+| **Query 过滤** | 数据库执行阶段就限定范围 | `DataScope.predicates` / `scoped_query` | 不是「先查全量再裁剪」 |
+| **审批 Approval** | 谁批准了某件对象的特定动作 | `ApprovalGrant` + `approval_scope_fields` | **不证明调用者有权碰该对象** |
+| **安全准入 Admission（本轮新增）** | 该能力是否已通过 W4 批次验收、可进入 Handler | `security.ADMITTED_CAPABILITIES` + `require_admission()` | **不是**授权判定；准入后仍必须执行上述全部检查 |
+
+## 二、45 项逐项授权关系
+
+图例：**准入** = 当前是否在 `ADMITTED_CAPABILITIES`（初始 = W3 已接线 13 项）；
+**关联对象** 与 **阻断原因** 取自 `rp01-w4-capability-inventory.md` 的源码事实；
+**批次** 一列指令未逐项指定，除 W4-0（准入闸门）外均标「待裁决」。
+
+### 2.1 已接线 13 项（W3 复审 PASS，W4-0 准入门槛复核）
+
+| Capability | 动作权限 | 范围维度 | 关联对象校验现状 | 准入 | 批次 |
+|---|---|---|---|---|---|
+| `CAP-MD-001` | `stock.read` | warehouse + owner（**双维必需**） | SQL 谓词（`stock_by_product(scope=)`） | ✅ | 已交付 |
+| `CAP-INV-014` | `stock.read` | warehouse + owner | 对象级：`Location` + `InventoryIdentity` | ✅ | 已交付 |
+| `CAP-HU-007` | `stock.read` | warehouse + owner | SQL 谓词（HU 查询内过滤） | ✅ | 已交付 |
+| `CAP-IN-006` | `inbound.write` | warehouse + owner | 参数级：`warehouse_id` + `owner_id` | ✅ | 已交付 |
+| `CAP-IN-007` | `inbound.receive` | warehouse + owner | 对象级：`InboundOrder` + dock `Location` | ✅ | 已交付 |
+| `CAP-IN-008` | `inbound.receive` | warehouse + owner | 对象级：`ReceiptLine` + 逐 `HandlingUnit` | ✅ | 已交付 |
+| `CAP-PA-004` | `task.write` | warehouse + owner | 对象级：`authorize_putaway_demands`（与候选集对齐） | ✅ | 已交付 |
+| `CAP-PA-005` | `task.post` | warehouse + owner | 对象级：`authorize_task`（全行/HU） | ✅ | 已交付 |
+| `CAP-MV-001` | `task.post` | warehouse + owner | 对象级：`authorize_task` | ✅ | 已交付 |
+| `CAP-MV-003` | `task.write` | warehouse + owner | 对象级：`authorize_transfer_order` | ✅ | 已交付 |
+| `CAP-OUT-001` | `outbound.write` | warehouse + owner | 参数级 | ✅ | 已交付 |
+| `CAP-OUT-002` | `outbound.allocate` | warehouse + owner | 对象级：`OutboundOrder` | ✅ | 已交付 |
+| `CAP-OUT-005` | `outbound.ship` | warehouse + owner | 对象级：`Shipment → OutboundOrder` | ✅ | 已交付 |
+
+### 2.2 未接线 32 项（W4-0 起在可信路径一律拒绝）
+
+| Capability | 权限 | 关联对象（源码事实） | 阻断原因（源码证据） | 准入 | 批次 |
+|---|---|---|---|---|---|
+| `CAP-CNT-001` | `count.write` | warehouse、`locations[]`、`stock_hold` | `create_count_plan` 签名无 scope；**授权前即写冻结** | ❌ | 待裁决 |
+| `CAP-CNT-002` | `count.execute` | plan / location / identity | `record_count` 无归属校验 | ❌ | 待裁决 |
+| `CAP-CNT-003` | `count.review` | variance → CountScope → identity | 未有货主推导 | ❌ | 待裁决 |
+| `CAP-CNT-008` | `count.read` | plan 全量视图 | `plan_view` 无 SQL 过滤 | ❌ | 待裁决 |
+| `CAP-CNT-009` | `count.approve`（HIGH_RISK） | `ApprovalGrant(variance_id)` | 有审批、**无对象授权** | ❌ | 待裁决 |
+| `CAP-CNT-010` | `count.post` | `adjustment_id` → 库存过账 | handler 内**无任何授权调用** | ❌ | 待裁决 |
+| `CAP-CNT-011` | `count.write` | plan | close/cancel 无授权，关闭释放冻结 | ❌ | 待裁决 |
+| `CAP-IN-005` | `inbound.read` | receipt / order / warehouse | 三分支无过滤；`pending_putaway(warehouse_id)` 返回该仓**全部货主** | ❌ | 待裁决 |
+| `CAP-IN-009` | `inbound.read` | receipt → variances | 无过滤 | ❌ | 待裁决 |
+| `CAP-IN-010` | `inbound.decide` | variance | 仅按 id，无货主校验 | ❌ | 待裁决 |
+| `CAP-IN-011` | `inbound.decide.over_receipt`（HIGH_RISK） | `ApprovalGrant(variance_id)` | 有审批、无对象授权 | ❌ | 待裁决 |
+| `CAP-INV-015` | `stock.read`+`reconcile`（DRAFT） | 整仓余额/身份 | **整仓跨货主扫描** | ❌ | 待裁决 |
+| `CAP-INV-016` | `stock.reconcile.apply`（HIGH_RISK） | `run_id/digest/mismatch_count` | 同上 + 写路径无货主范围 | ❌ | 待裁决 |
+| `CAP-MD-008` | `masterdata.write`（DRAFT） | warehouse | 无仓库范围校验 | ❌ | 待裁决 |
+| `CAP-MV-002` | `task.compensate`（HIGH_RISK） | `task_id`、补偿移动 | 有审批、无对象授权 | ❌ | 待裁决 |
+| `CAP-OUT-003` | `outbound.reserve` | order → 预占 | 无授权；写预占 | ❌ | 待裁决 |
+| `CAP-OUT-004` | `task.execute`+`task.post` | task / line / 拣货过账 | 无授权；写过账 | ❌ | 待裁决 |
+| `CAP-OUT-008` | `outbound.cancel` | order → 释放预占 | 无授权 | ❌ | 待裁决 |
+| `CAP-OUT-009` | `outbound.read` | order 视图 | `order_view` 无过滤 | ❌ | 待裁决 |
+| `CAP-PA-006` | `task.read` | task / warehouse | `open_tasks(warehouse_id)` 返回该仓**全部货主** | ❌ | 待裁决 |
+| `CAP-RET-001` | `return.write` | warehouse / owner / shipment | 无校验 | ❌ | 待裁决 |
+| `CAP-RET-002` | `return.supplier`（HIGH_RISK） | `document_id`、receipt、identity/location | 审批仅绑 document_id；**无货主校验** | ❌ | 待裁决 |
+| `CAP-RET-003` | `return.receive` | return order / location | 无授权；写库存 | ❌ | 待裁决 |
+| `CAP-RET-004` | `return.scrap`（HIGH_RISK） | `document_id`、identity/location | 同 RET-002；写库存 | ❌ | 待裁决 |
+| `CAP-RET-005` | `return.quality` | identity / location | 无授权；身份转换写库存 | ❌ | 待裁决 |
+| `CAP-RET-006` | `return.read` | return / reverse document 视图 | 无过滤 | ❌ | 待裁决 |
+| `CAP-TASK-004` | `task.execute` | task → 接管/暂停/异常 | 无授权；接管即执行权转移 | ❌ | 待裁决 |
+| `CAP-TASK-008` | `task.write` | task / assignee / device | 无授权 | ❌ | 待裁决 |
+| `CAP-TASK-009` | `task.write` | task / demand 释放 | 无授权；释放需求/预占 | ❌ | 待裁决 |
+| `CAP-TASK-010` | `task.execute` | task / line / to_location | 无授权；写在途 | ❌ | 待裁决 |
+| `CAP-TASK-011` | `task.execute` | task → 开始位移 | 无授权；在途锁定库存 | ❌ | 待裁决 |
+| `CAP-TASK-012` | `task.read` | task | 无授权（只读，跨货主可见） | ❌ | 待裁决 |
+
+## 三、批次与验收边界（本轮裁决）
+
+| 批次 | 范围 | 验收边界 | 状态 |
+|---|---|---|---|
+| **W4-0** | 安全准入门槛：可信路径 allowlist = W3 已接线 13 项，其余 32 项在 Handler 前拒绝 | 32 项拒绝（含 READ/WRITE/HIGH_RISK 各≥1）、拒绝后事实不变、13 项不失效、客户端不可扩权、HTTP 隔离回归不变 | **✅ 本轮实施** |
+| **W4-1～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
+
+**准入 ≠ W4 安全认证**：加入 allowlist 只表示「该能力已通过对应批次的准入验收」，
+其后的独立复审与 W4 整体结论另行判定。
+
+## 四、特殊限制（本轮裁决要点，归档不增补）
+
+1. **盘点整区冻结**（`CAP-CNT-001`）：冻结在授权前写 `stock_hold` ⇒ 必须在生成冻结之前完成
+   货主/库位授权；不得以「事后对账」替代。
+2. **混合货主任务**（`CAP-PA-005`、`CAP-MV-001` 已实现规则）：任务授权必须覆盖**全部** TaskLine
+   涉及的货主/库位/HU，任一越权整笔拒绝；不得以抽样单行判定。
+3. **整仓库存重建**（`CAP-INV-015/016`）：`rebuild_reserved(warehouse_id)` 跨货主扫描，
+   在引入货主范围前**不得**在可信路径开放（当前由准入闸门阻断）。
+4. **逆向单据审批**（`CAP-RET-002/004`、`CAP-CNT-009`、`CAP-MV-002`、`CAP-IN-011`、`CAP-INV-016`）：
+   `approval_scope_fields` 只绑定批准对象，**不构成**调用者对象授权，二者必须叠加。
+
+## 五、暂不能安全执行的路径（当前由准入闸门阻断）
+
+- **直接库存过账且无任何授权调用**：`CAP-CNT-010`、`CAP-RET-003/004/005`、`CAP-OUT-004`。
+- **授权前即产生库存副作用**：`CAP-CNT-001`（冻结）。
+- **按仓库返回全部货主数据**：`CAP-IN-005`、`CAP-PA-006`、`CAP-INV-015/016`。
+- **跨货主视图无过滤**：`CAP-OUT-009`、`CAP-CNT-008`、`CAP-RET-006`、`CAP-TASK-012`、`CAP-IN-009`。
+- **执行权转移类**：`CAP-TASK-004`（接管）、`CAP-TASK-011`（开始位移）。
+
+## 六、Design Blocker（Pi 报告，等待裁决，不自行改矩阵）
+
+| # | 问题 | 源码证据 | 影响 |
+|---|---|---|---|
+| DB-1 | 指令要求「45 项逐项授权关系」并保留「W4-0～W4-5 批次与验收边界」，但**未给出每项能力所属批次** | 本轮指令 §A.3 只界定批次存在与 W4-0 范围 | 表中「批次」列一律「待裁决」，不代填 |
+| DB-2 | 「对象关联」的权威归属维度（单据 / 任务 / HU / 身份 / 库位）未逐项指定 | 各 Service 签名不一致（218 函数仅 4 个带 scope） | 未接线能力仅记录现状，不预设归属规则 |
+| DB-3 | `CAP-CNT-001` 的冻结写入发生在授权之前，任何 handler 层校验都无法「先授权后冻结」 | `count_service.create_count_plan` 内直接写 `stock_hold` | 该能力可能需要 service 层改造，超出 handler 接线范畴 |
+| DB-4 | `CAP-INV-015/016` 为整仓操作，`rebuild_reserved` 无货主参数 | `reservation_service.rebuild_reserved(warehouse_id, …)` | 需先决定是否允许跨货主重建 |

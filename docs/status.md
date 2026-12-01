@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4 授权接线事实核对（本轮，Inventory Only / Not Implemented）
+## RP-01 W4-0 授权矩阵归档与安全准入门槛（本轮）
+
+- 新增 `docs/security/rp01-w4-authorization-matrix.md`：五类检查区分（动作权限 / 范围 /
+  对象关联 / 查询过滤 / 审批 / 安全准入）、45 项逐项授权关系、W4-0～W4-5 批次与验收边界、
+  四项特殊限制、暂不可执行路径、Design Blocker **DB-1～DB-4**（批次归属未逐项指定、
+  归属维度未指定、`CAP-CNT-001` 冻结先于授权、整仓重建无货主参数）。
+- 实施安全准入门槛：`security.ADMITTED_CAPABILITIES`（frozenset，13 项）+
+  `require_admission()`；可信路径上其余 **32 项在 Handler 前拒绝**（`CAPABILITY_NOT_ADMITTED`，
+  403 固定文案 + 独立审计）；**准入 ≠ 授权**，已准入能力仍执行对象授权与审批。
+- 新增 `tests/test_capability_admission.py` **11 项**；全量 **backend 609 passed**、contract 83、
+  docs-check C1–C26。
+- **仅 W4-0 授权**：W4-1～W4-5 未开始；未改任何契约权限集合或业务语义；无迁移。
+
+## RP-01 W4 授权接线事实核对（上轮，Inventory Only）
 
 - 新增 `docs/security/rp01-w4-capability-inventory.md`（704 行）：45 项能力逐项记录
   动作权限 / Side Effect / Handler / 调用 Service / 引用对象 / 是否已调用 W3 授权 /

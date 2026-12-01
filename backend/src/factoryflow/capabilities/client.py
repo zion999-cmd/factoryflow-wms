@@ -281,6 +281,17 @@ class CapabilityClient:
         approval: ApprovalToken | None = None,
     ) -> dict[str, Any]:
         contract = self.registry.get(capability_id)
+        if self.context is not None:
+            # Trusted path: a capability without an admission decision is refused
+            # before validation, approval or any handler side effect (W4-0). The
+            # legacy path keeps the pre-existing behaviour for internal regression.
+            from factoryflow.security import CapabilityNotAdmitted, require_admission
+
+            try:
+                require_admission(capability_id)
+            except CapabilityNotAdmitted as refusal:
+                self._audit_refusal(capability_id, refusal)
+                raise
         validate_input(contract, payload)
         authorise(contract, self.granted)
         try:

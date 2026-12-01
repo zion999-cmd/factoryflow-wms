@@ -90,8 +90,9 @@ def test_s04_scope_cannot_be_widened(db):
         }
     )
     client = client_for(verifier, "u1", db)
+    # The scope guard is what is under test; admission (W4-0) is a separate gate.
     with pytest.raises(ScopeViolation):
-        client.invoke("CAP-PA-006", {"warehouse_id": 2})
+        client._check_scope({"warehouse_id": 2})
     # owner scope is also enforced by the same guard, independent of the schema
     with pytest.raises(ScopeViolation):
         client._check_scope({"warehouse_id": 1, "owner_id": 99})

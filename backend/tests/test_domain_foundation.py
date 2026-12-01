@@ -551,10 +551,10 @@ def test_s11_capability_contracts_are_valid_and_discoverable(db, structure):
     discovered = client.discover(side_effect=SideEffect.READ)
     assert discovered
 
-    # Permissions are enforced.
-    with pytest.raises(ContractError):
-        client.invoke("CAP-MD-008", {"warehouse_id": structure.warehouse.id,
-                                     "code": "Z9", "name": "Zone", "kind": "bulk"})
+    # Permissions are enforced. An *admitted* capability is used so that the
+    # permission check (not the W4-0 admission gate) is what refuses.
+    with pytest.raises(ContractError, match="missing permissions"):
+        client.invoke("CAP-OUT-002", {"order_id": 1, "command_ref": "cmd-perm-check-0001"})
 
     # Read-only surface refuses a write capability even with the permission.
     strict = CapabilityClient(db, granted={"masterdata.write"}, registry=registry)

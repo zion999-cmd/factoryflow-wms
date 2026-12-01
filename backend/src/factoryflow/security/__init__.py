@@ -72,6 +72,14 @@ class ScopeViolation(SecurityError):
     default_message = "not found"
 
 
+class CapabilityNotAdmitted(SecurityError):
+    """The capability has no verified admission decision yet (RP-01 W4-0)."""
+
+    code = "CAPABILITY_NOT_ADMITTED"
+    http_status = 403
+    default_message = "forbidden"
+
+
 class DelegationRefused(SecurityError):
     """No trusted delegation source: refuse rather than trust a declared id."""
 
@@ -359,6 +367,41 @@ def audit_refusal_separately(
     except Exception as exc:  # pragma: no cover - infrastructure failure
         get_logger("security").warning(
             "refusal_audit_failed", error_type=type(exc).__name__, action=action
+        )
+
+
+#: Capabilities admitted on the trusted (production) invocation path.
+#:
+#: Admission is **not** an authorisation decision: an admitted capability still runs
+#: its own object authorisation and approval checks. Everything not listed here is
+#: refused before any handler runs, because no W4 batch has passed its
+#: normal/refusal acceptance for it yet. Adding an entry requires that acceptance
+#: and an independent review; clients, payloads and callers cannot extend it.
+ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        # W3 wired and reviewed
+        "CAP-MD-001",
+        "CAP-INV-014",
+        "CAP-HU-007",
+        "CAP-IN-006",
+        "CAP-IN-007",
+        "CAP-IN-008",
+        "CAP-PA-004",
+        "CAP-PA-005",
+        "CAP-MV-001",
+        "CAP-MV-003",
+        "CAP-OUT-001",
+        "CAP-OUT-002",
+        "CAP-OUT-005",
+    }
+)
+
+
+def require_admission(capability_id: str) -> None:
+    """Refuse a capability that has not passed a W4 batch admission."""
+    if capability_id not in ADMITTED_CAPABILITIES:
+        raise CapabilityNotAdmitted(
+            f"{capability_id} has no admitted authorisation decision yet"
         )
 
 

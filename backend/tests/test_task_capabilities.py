@@ -86,6 +86,29 @@ def test_contract_side_effects_are_declared_honestly():
     assert "write:stock" not in registry.get("CAP-TASK-009").effects
 
 
+class _RoutedClient:
+    """Test-only router (RP-01 W4-0).
+
+    Admitted capabilities go through the trusted, scope-bound client; the ones not
+    admitted yet (CAP-PA-006, CAP-TASK-008/009/010) go through the legacy
+    in-process client so the pre-existing workflow regression still runs. The legacy
+    path is internal regression, never production authorisation evidence.
+    """
+
+    def __init__(self, verified, legacy):
+        self.verified = verified
+        self.legacy = legacy
+
+    def invoke(self, capability_id, payload=None, **kwargs):
+        from factoryflow.security import ADMITTED_CAPABILITIES
+
+        client = self.verified if capability_id in ADMITTED_CAPABILITIES else self.legacy
+        return client.invoke(capability_id, payload or {}, **kwargs)
+
+    def __getattr__(self, item):
+        return getattr(self.verified, item)
+
+
 def test_putaway_end_to_end_through_contracts(db, site):
     """The S-01 loop, driven only through capability calls."""
     order = inbound_service.create_inbound_order(
@@ -113,16 +136,25 @@ def test_putaway_end_to_end_through_contracts(db, site):
     )
     db.commit()
 
-    # RP-01 W3 compat: the task surface is scope-wired, so the client is bound to a
-    # verified context for this warehouse/owner. The workflow under test is unchanged.
-    client = CapabilityClient(
-        db,
-        context=verified_test_context(
-            permissions={"task.read", "task.write", "task.execute", "task.post"},
-            warehouse_ids={site.warehouse.id},
-            owner_ids={site.owner.id},
+    # RP-01 W4-0: CAP-PA-006 / CAP-TASK-008/009/010 are not admitted on the trusted
+    # path yet, so the workflow runs on the legacy in-process path (internal
+    # regression only, not production authorisation evidence). The admitted
+    # capabilities in this workflow (CAP-PA-004/005) still pass the admission gate.
+    client = _RoutedClient(
+        CapabilityClient(
+            db,
+            context=verified_test_context(
+                permissions={"task.read", "task.write", "task.execute", "task.post"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
+            registry=build_registry(),
         ),
-        registry=build_registry(),
+        CapabilityClient(
+            db,
+            granted={"task.read", "task.write", "task.execute", "task.post"},
+            registry=build_registry(),
+        ),
     )
 
     created = client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})
@@ -205,14 +237,19 @@ def test_cancel_through_contract_restores_the_demand(db, site):
     )
     db.commit()
 
-    client = CapabilityClient(
-        db,
-        context=verified_test_context(
-            permissions={"task.write", "task.read", "task.execute"},
-            warehouse_ids={site.warehouse.id},
-            owner_ids={site.owner.id},
+    client = _RoutedClient(
+        CapabilityClient(
+            db,
+            context=verified_test_context(
+                permissions={"task.write", "task.read", "task.execute"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
+            registry=build_registry(),
         ),
-        registry=build_registry(),
+        CapabilityClient(
+            db, granted={"task.write", "task.read", "task.execute"}, registry=build_registry()
+        ),
     )
     task_id = client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})["tasks"][0]["task_id"]
     client.invoke(
@@ -239,14 +276,17 @@ def test_cancel_through_contract_restores_the_demand(db, site):
 
 
 def test_missing_permission_blocks_the_task_surface(db, site):
-    client = CapabilityClient(
-        db,
-        context=verified_test_context(
-            permissions={"task.read"},
-            warehouse_ids={site.warehouse.id},
-            owner_ids={site.owner.id},
+    client = _RoutedClient(
+        CapabilityClient(
+            db,
+            context=verified_test_context(
+                permissions={"task.read"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
+            registry=build_registry(),
         ),
-        registry=build_registry(),
+        CapabilityClient(db, granted={"task.read"}, registry=build_registry()),
     )
     with pytest.raises(ContractError, match="missing permissions"):
         client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})
