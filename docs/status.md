@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-1A-ADMIT 六项只读正式准入（本轮）
+## RP-01 W4-1B 已准入 13 项深度安全复核（本轮）
+
+- 新增 `docs/security/rp01-w4-1b-13-capability-review.md`：10 项不变量核对矩阵 +
+  13 项逐项链路（Contract→Handler→Service→DB→响应，含代码行号）+ 证据 + 并发据实说明。
+- 新增 `tests/test_w4_1b_capability_review.py` **16 项**真实 PG 正反例：`include_nested`
+  不放大授权、双维不跨货主汇总、同时持有两货主仍拒绝错配 HU、多行任务第二行越权拒绝、
+  拒绝后事实不变、审计不含他人 owner。
+- 发现并**提交裁决**（未自行改规则）：**F-01** `CAP-OUT-005` 未显式校验绑定身份货主
+  （被预留履行规则兜底，不可达）；**O-01** `Product.owner_id` 无授权规则（观察）。
+- 并发：写路径使用 `acquire_scope_lock` / `_lock_target_locations` / `with_for_update()`；
+  **单线程测试不证明并发安全**（并发证据仍在 `test_concurrency.py`）。
+- 全量 **backend 677 passed**、contract 83、docs-check C1–C26；**准入名单保持 19 项**。
+
+## RP-01 W4-1A-ADMIT 六项只读正式准入（上轮）
 
 - **批准依据**：W4-1A.2 获 ChatGPT 独立审核 **PASS**（基线 `4c73c32`）。
 - `ADMITTED_CAPABILITIES` **13 → 19**：新增 `CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、
