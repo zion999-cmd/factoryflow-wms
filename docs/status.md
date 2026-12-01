@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-1B.1 发货前置校验与过账顺序（本轮）
+## RP-01 W4-2A 三项基础写能力授权接线（本轮，未准入）
+
+- **`CAP-MD-008`**：创建 Zone 前校验 `Warehouse` 真实存在且在授权仓库集合内；Zone 为共享
+  主数据，**不虚构 owner 维度**。
+- **`CAP-IN-010`**：按 `ReceiptVariance → Receipt → InboundOrder` 解析真实归属，并校验
+  `receipt_line_id` 属于该 Receipt；多货主授权仍按对象判定；拒绝差异沿用原业务规则（不新增审批）。
+- **`CAP-RET-001`**：校验 `warehouse_id`/`owner_id` 在范围；指定 `shipment_id` 时校验
+  `Shipment → OutboundOrder` 的仓库与货主与新单一致；指定 `shipment_line_id` 时必须属于该
+  Shipment 且商品与退货行一致；全部校验**早于**创建单据。无 Shipment 路径保持原规则。
+- 新增 `tests/test_w4_2a_write_authorization.py` **18 项**真实 PG（2 仓 × 2 货主 × 同 SKU），
+  含正常/拒绝/关联错配/零副作用；全量 **backend 706 passed**、contract 83、docs-check C1–C26。
+- **准入保持 19 项**（三项未准入，测试用 `TestAdmissionClient` 实例隔离）；未改契约权限/Schema、
+  Posting Core、状态机、迁移，未触碰其他 42 项。
+
+## RP-01 W4-1B.1 发货前置校验与过账顺序（上轮）
 
 - **F-01 关闭**：`outbound_service.ship()` 新增 `_prepare_shipment()` 整批前置校验——
   Shipment/Order 仓库一致、binding→line→order 链、身份存在且**货主 == 单据货主**、

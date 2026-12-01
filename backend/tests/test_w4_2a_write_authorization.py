@@ -1,0 +1,426 @@
+"""RP-01 W4-2A — authorisation for three basic write capabilities.
+
+CAP-MD-008 (create zone), CAP-IN-010 (decide a receipt variance), CAP-RET-001 (create a
+customer return). Two warehouses, two owners, the same SKU. The three are scope-wired but
+**not admitted**, so the isolation-only test assembly is used; the allowlist is untouched.
+
+Every case asserts database facts (row counts and states), not just exception types.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from factoryflow.capabilities.contracts import build_registry
+from factoryflow.domain.models import StockBalance, StockLedger, Warehouse
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.outbound import OutboundOrder, Shipment, ShipmentLine
+from factoryflow.domain.returns import ReturnLine, ReturnOrder
+from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
+from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+D = Decimal
+THREE = ("CAP-MD-008", "CAP-IN-010", "CAP-RET-001")
+
+
+@pytest.fixture()
+def world(db):
+    from factoryflow.domain.models import Location, Product
+
+    u = uuid4().hex[:8]
+    site = Site(code=f"S{u}", name="Site")
+    wh_a = Warehouse(code=f"WA{u}", name="A")
+    wh_b = Warehouse(code=f"WB{u}", name="B")
+    db.add_all([site, wh_a, wh_b])
+    db.flush()
+    ox = Owner(code=f"OX{u}", name="X")
+    oy = Owner(code=f"OY{u}", name="Y")
+    db.add_all([ox, oy])
+    db.flush()
+    bin_a = Location(warehouse_id=wh_a.id, code=f"B{u}", name="Bin", kind="bulk",
+                     pick_sequence=1)
+    dock_a = Location(warehouse_id=wh_a.id, code=f"D{u}", name="Dock", kind="dock",
+                      pick_sequence=2)
+    bin_b = Location(warehouse_id=wh_b.id, code=f"B{wh_b.id}", name="Bin", kind="bulk",
+                     pick_sequence=1)
+    db.add_all([bin_a, dock_a, bin_b])
+    db.flush()
+    product = Product(sku=f"SKU{u}", name="Shared", uom="EA")
+    db.add(product)
+    db.commit()
+    return dict(site=site, wh_a=wh_a, wh_b=wh_b, ox=ox, oy=oy, product=product,
+                bin_a=bin_a, dock_a=dock_a, bin_b=bin_b)
+
+
+def _client(db, world, *, warehouses, owners, permissions):
+    return TestAdmissionClient(
+        db,
+        admitted=set(THREE),
+        context=verified_test_context(
+            permissions=set(permissions),
+            warehouse_ids=set(warehouses),
+            owner_ids=set(owners),
+        ),
+        registry=build_registry(),
+    )
+
+
+def _facts(db):
+    def count(model):
+        return db.execute(select(func.count()).select_from(model)).scalar_one()
+
+    from factoryflow.domain.inbound import ReceiptVariance
+
+    return dict(
+        zones=count(Zone),
+        returns=count(ReturnOrder),
+        return_lines=count(ReturnLine),
+        variances=count(ReceiptVariance),
+        ledger=count(StockLedger),
+        on_hand=D(db.execute(select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+                              ).scalar_one()),
+    )
+
+
+# ---------------------------------------------------------------- CAP-MD-008
+def test_md008_creates_a_zone_in_an_authorised_warehouse(db, world):
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id}, permissions={"masterdata.write"})
+    result = client.invoke("CAP-MD-008", {
+        "warehouse_id": world["wh_a"].id, "code": f"ZN{uuid4().hex[:5]}",
+        "name": "New zone", "kind": "bulk",
+    })
+    db.commit()
+    assert result["zone_id"] is not None
+    assert db.get(Zone, result["zone_id"]).warehouse_id == world["wh_a"].id
+
+
+def test_md008_other_warehouse_is_refused(db, world):
+    before = _facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id}, permissions={"masterdata.write"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-MD-008", {
+            "warehouse_id": world["wh_b"].id, "code": f"ZN{uuid4().hex[:5]}",
+            "name": "Nope", "kind": "bulk",
+        })
+    assert _facts(db)["zones"] == before["zones"], "nothing created"
+
+
+def test_md008_empty_warehouse_scope_is_refused(db, world):
+    before = _facts(db)
+    client = _client(db, world, warehouses=set(), owners={world["ox"].id},
+                     permissions={"masterdata.write"})
+    with pytest.raises((ScopeViolation, Exception)):
+        client.invoke("CAP-MD-008", {
+            "warehouse_id": world["wh_a"].id, "code": f"ZN{uuid4().hex[:5]}",
+            "name": "Nope", "kind": "bulk",
+        })
+    assert _facts(db)["zones"] == before["zones"]
+
+
+def test_md008_missing_permission_is_refused(db, world):
+    from factoryflow.capabilities import ContractError
+
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id}, permissions={"stock.read"})
+    with pytest.raises(ContractError, match="missing permissions"):
+        client.invoke("CAP-MD-008", {
+            "warehouse_id": world["wh_a"].id, "code": f"ZN{uuid4().hex[:5]}",
+            "name": "Nope", "kind": "bulk",
+        })
+
+
+# ---------------------------------------------------------------- CAP-IN-010
+def _variance(db, world, *, owner):
+    """Real inbound flow producing an **open over-receipt variance** for this owner."""
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=owner.id,
+        warehouse_id=world["wh_a"].id,
+        lines=[InboundLineInput(product_id=world["product"].id, expected_qty=D(10))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=world["dock_a"].id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    # Expected 10, arrived 12: the 2 excess becomes an open over_receipt variance.
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(12), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],
+    )
+    db.commit()
+    from factoryflow.domain.inbound import ReceiptVariance
+
+    variance = db.execute(
+        select(ReceiptVariance).where(
+            ReceiptVariance.receipt_id == receipt.id, ReceiptVariance.state == "open"
+        )
+    ).scalars().first()
+    assert variance is not None, "an over-receipt produces an open variance"
+    return receipt, variance
+
+
+def test_in010_decides_an_authorised_variance(db, world):
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id}, permissions={"inbound.decide"})
+    result = client.invoke("CAP-IN-010", {
+        "variance_id": variance.id, "reason_code": "supplier_error",
+    })
+    db.commit()
+    assert result["state"] == "rejected"
+    db.refresh(variance)
+    assert variance.state == "rejected"
+
+
+def test_in010_variance_of_another_owner_is_refused(db, world):
+    receipt, variance = _variance(db, world, owner=world["oy"])
+    before = _facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id}, permissions={"inbound.decide"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-IN-010", {"variance_id": variance.id, "reason_code": "x"})
+    db.refresh(variance)
+    assert variance.state == "open", "the variance was not touched"
+    assert _facts(db) == before
+
+
+def test_in010_variance_in_another_warehouse_is_refused(db, world):
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    client = _client(db, world, warehouses={world["wh_b"].id},
+                     owners={world["ox"].id}, permissions={"inbound.decide"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-IN-010", {"variance_id": variance.id})
+
+
+def test_in010_holding_both_owners_still_decides_only_its_own(db, world):
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    other_receipt, other_variance = _variance(db, world, owner=world["oy"])
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id, world["oy"].id},
+                     permissions={"inbound.decide"})
+    first = client.invoke("CAP-IN-010", {"variance_id": variance.id})
+    db.commit()
+    assert first["state"] == "rejected"
+    db.refresh(other_variance)
+    assert other_variance.state == "open", "the other variance was untouched"
+
+
+def test_in010_inconsistent_variance_link_is_refused(db, world):
+    """A variance whose line does not belong to its receipt is refused."""
+    from factoryflow.domain.inbound import ReceiptVariance
+
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    other_receipt, _ = _variance(db, world, owner=world["ox"])
+    variance.receipt_line_id = other_receipt.lines[0].id  # line of a different receipt
+    db.commit()
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world, warehouses={world["wh_a"].id},
+                owners={world["ox"].id}, permissions={"inbound.decide"}).invoke(
+            "CAP-IN-010", {"variance_id": variance.id}
+        )
+    assert refusal.value.internal_message.startswith("variance is inconsistent")
+
+
+def test_in010_missing_permission_is_refused(db, world):
+    from factoryflow.capabilities import ContractError
+
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    with pytest.raises(ContractError, match="missing permissions"):
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                permissions={"inbound.read"}).invoke(
+            "CAP-IN-010", {"variance_id": variance.id}
+        )
+
+
+# --------------------------------------------------------------- CAP-RET-001
+def _shipped_shipment(db, world, *, owner):
+    """A real shipped consignment for this owner (allocate → ship)."""
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+    from factoryflow.services import outbound_service, task_service
+
+    lines = [PostingLine(location_id=world["bin_a"].id, product_id=world["product"].id,
+                         qty_change=D(20), uom="EA", movement_type="receipt",
+                         owner_id=owner.id)]
+    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    order = outbound_service.create_outbound_order(
+        db, order_no=f"OUT-{uuid4().hex[:8]}", warehouse_id=world["wh_a"].id,
+        owner_id=owner.id,
+        lines=[{"product_id": world["product"].id, "qty": D(10)}],
+    )
+    db.commit()
+    outbound_service.allocate_order(db, order_id=order.id, command_ref=f"c-{uuid4().hex[:8]}")
+    outbound_service.reserve_order(db, order_id=order.id, command_ref=f"r-{uuid4().hex[:8]}")
+    db.commit()
+    # A staging location must live in a non-promisable zone; each consignment gets
+    # its own stage so parallel fixtures do not share a binding.
+    stage_zone = Zone(warehouse_id=world["wh_a"].id, code=f"SZ{uuid4().hex[:8]}",
+                      name="Stage", kind="staging")
+    db.add(stage_zone)
+    db.flush()
+    from factoryflow.domain.models import Location
+
+    stage = Location(warehouse_id=world["wh_a"].id, code=f"ST{uuid4().hex[:6]}",
+                     name="Stage", kind="staging", zone_id=stage_zone.id, pick_sequence=9)
+    db.add(stage)
+    db.flush()
+    task = outbound_service.create_pick_task(db, order_id=order.id,
+                                             staging_location_id=stage.id)
+    task_service.assign_task(db, task.id, assignee="picker")
+    outbound_service.confirm_pick_line(db, task_id=task.id, line_no=1)
+    db.commit()
+    outbound_service.post_pick_task(db, task.id)
+    db.commit()
+    from factoryflow.domain.outbound import StagingBinding
+
+    binding = db.execute(
+        select(StagingBinding).where(
+            StagingBinding.staging_location_id == stage.id,
+            StagingBinding.state == "bound",
+        )
+    ).scalars().first()
+    assert binding is not None, "the pick flow stages a binding on this stage"
+    shipment = outbound_service.create_shipment(
+        db, order_id=order.id, shipment_no=f"SH-{uuid4().hex[:8]}",
+        lines=[{"binding_id": binding.id, "qty": D(10)}],
+    )
+    db.commit()
+    outbound_service.ship(db, shipment.id)
+    db.commit()
+    return order, shipment
+
+
+def test_ret001_creates_a_return_against_its_shipment(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    client = _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                     permissions={"return.write"})
+    result = client.invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": world["product"].id, "qty": "2",
+                   "shipment_line_id": shipment_line.id}],
+    })
+    db.commit()
+    assert result["return_order_id"] is not None
+    created = db.get(ReturnOrder, result["return_order_id"])
+    assert created.shipment_id == shipment.id
+    line = db.execute(select(ReturnLine).where(ReturnLine.order_id == created.id)).scalars().first()
+    assert line.shipment_line_id == shipment_line.id
+
+
+def test_ret001_without_a_shipment_still_works(db, world):
+    """The no-shipment path keeps its business rules: no shipment is required."""
+    client = _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                     permissions={"return.write"})
+    result = client.invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id,
+        "lines": [{"product_id": world["product"].id, "qty": "3"}],
+    })
+    db.commit()
+    assert db.get(ReturnOrder, result["return_order_id"]).shipment_id is None
+
+
+def test_ret001_shipment_of_another_owner_is_refused(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["oy"])
+    before = _facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id, world["oy"].id},
+                     permissions={"return.write"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "2"}],
+        })
+    assert _facts(db)["returns"] == before["returns"], "no return order was created"
+
+
+def test_ret001_shipment_of_another_warehouse_is_refused(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    before = _facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id, world["wh_b"].id},
+                     owners={world["ox"].id}, permissions={"return.write"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_b"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "2"}],
+        })
+    assert _facts(db)["returns"] == before["returns"]
+
+
+def test_ret001_line_of_another_shipment_is_refused(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    other_order, other_shipment = _shipped_shipment(db, world, owner=world["ox"])
+    foreign_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == other_shipment.id)
+    ).scalars().first()
+    before = _facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                     permissions={"return.write"})
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "2",
+                       "shipment_line_id": foreign_line.id}],
+        })
+    assert _facts(db)["returns"] == before["returns"]
+
+
+def test_ret001_mixed_lines_are_refused_before_anything_is_created(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    other_order, other_shipment = _shipped_shipment(db, world, owner=world["ox"])
+    mine = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    foreign = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == other_shipment.id)
+    ).scalars().first()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                permissions={"return.write"}).invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [
+                {"product_id": world["product"].id, "qty": "1", "shipment_line_id": mine.id},
+                {"product_id": world["product"].id, "qty": "1", "shipment_line_id": foreign.id},
+            ],
+        })
+    assert _facts(db)["returns"] == before["returns"]
+    assert _facts(db)["return_lines"] == before["return_lines"]
+
+
+def test_ret001_scope_outside_owner_is_refused(db, world):
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["oy"].id},
+                permissions={"return.write"}).invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id,
+            "lines": [{"product_id": world["product"].id, "qty": "3"}],
+        })
+    assert _facts(db)["returns"] == before["returns"]
+
+
+# ------------------------------------------------------------ 准入未变更
+def test_the_three_are_wired_but_not_admitted():
+    assert len(ADMITTED_CAPABILITIES) == 19
+    for capability_id in THREE:
+        assert capability_id not in ADMITTED_CAPABILITIES

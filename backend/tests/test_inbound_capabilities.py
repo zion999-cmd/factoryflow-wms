@@ -289,9 +289,19 @@ def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
 def test_refusing_a_variance_needs_no_approval(client_fixture):
     db, yard = client_fixture
     receipt, variance_id = _variance_setup(db, yard)
-    # CAP-IN-010 is not admitted yet (W4-0): exercised on the legacy path.
-    client = CapabilityClient(
-        db, granted={"inbound.decide", "inbound.read"}, registry=build_registry()
+    # CAP-IN-010 is scope-wired (W4-2A) but not admitted yet, so the isolation-only
+    # test assembly is used; the pre-existing refusal semantics are unchanged.
+    from factoryflow.testing import TestAdmissionClient
+
+    client = TestAdmissionClient(
+        db,
+        admitted={"CAP-IN-010"},
+        context=verified_test_context(
+            permissions={"inbound.decide", "inbound.read"},
+            warehouse_ids={yard.warehouse.id},
+            owner_ids={yard.owner.id},
+        ),
+        registry=build_registry(),
     )
     result = client.invoke(
         "CAP-IN-010", {"variance_id": variance_id, "reason_code": "supplier_error"}

@@ -2156,6 +2156,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _authorize(obj) -> None:
         authorize_object(session, _require_scope(), obj)
 
+    def _in_scope_warehouse(data_scope, warehouse_id) -> bool:
+        try:
+            data_scope.assert_warehouse(warehouse_id)
+        except Exception:
+            return False
+        return True
+
     def _in_scope(data_scope, warehouse_id, owner_id) -> bool:
         """True when both dimensions are authorised (no partial visibility)."""
         try:
@@ -2233,6 +2240,19 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         }
 
     def create_zone(payload: dict) -> dict:
+        """Create a zone in an authorised warehouse (RP-01 W4-2A).
+
+        Zones are shared warehouse master data, so only the warehouse scope applies -
+        no owner scope is invented for them.
+        """
+        from factoryflow.domain.models import Warehouse
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
+        warehouse = session.get(Warehouse, payload["warehouse_id"])
+        if warehouse is None or not _in_scope_warehouse(data_scope, warehouse.id):
+            # Absent and out-of-scope stay indistinguishable.
+            raise ScopeViolation("warehouse is not available")
         zone = masterdata_service.create_zone(
             session,
             warehouse_id=payload["warehouse_id"],
@@ -2491,7 +2511,35 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
 
     def decide_variance(payload: dict) -> dict:
+        """Decide a receipt variance after proving its real ownership (RP-01 W4-2A).
+
+        The variance is resolved from the database: ReceiptVariance → Receipt →
+        InboundOrder, and the variance must belong to that receipt and line. The
+        caller's claims are never trusted for ownership.
+        """
+        from factoryflow.domain.inbound import InboundOrder, Receipt, ReceiptLine, ReceiptVariance
         from factoryflow.services import inbound_service
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
+        variance = session.get(ReceiptVariance, payload["variance_id"])
+        if variance is None:
+            raise ScopeViolation("variance is not available")
+        receipt = session.get(Receipt, variance.receipt_id)
+        if receipt is None:
+            raise ScopeViolation("variance is not available")
+        # The variance must actually belong to its receipt and that receipt's line.
+        if variance.receipt_line_id is not None:
+            receipt_line = session.get(ReceiptLine, variance.receipt_line_id)
+            if receipt_line is None or receipt_line.receipt_id != receipt.id:
+                raise ScopeViolation("variance is inconsistent with its receipt")
+        order = session.get(InboundOrder, receipt.inbound_order_id)
+        if order is None:
+            raise ScopeViolation("variance is not available")
+        if not _in_scope(data_scope, order.warehouse_id, order.owner_id):
+            raise ScopeViolation("variance is not available")
+        if receipt.warehouse_id != order.warehouse_id or receipt.owner_id != order.owner_id:
+            raise ScopeViolation("variance is inconsistent with its order")
 
         variance = inbound_service.adjudicate_variance(
             session,
@@ -3013,7 +3061,53 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
 
     def create_return(payload: dict) -> dict:
+        """Create a customer return, authorising every referenced object (W4-2A).
+
+        The warehouse and owner must be in scope; when a shipment is named it must
+        resolve to an outbound order of the *same* warehouse and owner, and a named
+        shipment line must belong to that shipment and match the return line.
+        """
+        from factoryflow.domain.outbound import OutboundOrder, Shipment, ShipmentLine
         from factoryflow.services import return_service
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
+        if not _in_scope(data_scope, payload["warehouse_id"], payload["owner_id"]):
+            raise ScopeViolation("warehouse or owner is outside the authorised scope")
+
+        shipment = None
+        if payload.get("shipment_id") is not None:
+            shipment = session.get(Shipment, payload["shipment_id"])
+            if shipment is None:
+                raise ScopeViolation("shipment is not available")
+            origin = session.get(OutboundOrder, shipment.outbound_order_id)
+            if origin is None:
+                raise ScopeViolation("shipment is not available")
+            if not _in_scope(data_scope, origin.warehouse_id, origin.owner_id):
+                raise ScopeViolation("shipment is not available")
+            if origin.warehouse_id != payload["warehouse_id"]:
+                raise ScopeViolation("shipment belongs to another warehouse")
+            if origin.owner_id != payload["owner_id"]:
+                raise ScopeViolation("shipment belongs to another owner")
+
+        for item in payload["lines"]:
+            index = item.get("shipment_line_id")
+            if index is None:
+                continue
+            if shipment is None:
+                raise ScopeViolation("a shipment line needs the return's shipment")
+            shipment_line = session.get(ShipmentLine, index)
+            if shipment_line is None or shipment_line.shipment_id != shipment.id:
+                raise ScopeViolation("shipment line belongs to another shipment")
+            # The line's product is carried by its stock identity, not the line row.
+            from factoryflow.domain.models import InventoryIdentity
+
+            shipped_identity = session.get(InventoryIdentity, shipment_line.identity_id)
+            if (
+                shipped_identity is None
+                or shipped_identity.product_id != item["product_id"]
+            ):
+                raise ScopeViolation("shipment line does not match the return line")
 
         order = return_service.create_return_order(
             session,

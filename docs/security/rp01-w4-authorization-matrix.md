@@ -148,6 +148,20 @@
   拒绝后事实不变、审计不含他人 owner）。
 - **准入名单保持 19 项**。
 
+## 二之八、W4-2A 三项基础写能力接线（本轮，**未准入**）
+
+| Capability | 实际归属链（数据库事实） | Handler 授权点 | 测试证据 |
+|---|---|---|---|
+| `CAP-MD-008` | `Warehouse.id`（Zone 为共享主数据，**不虚构 owner 维度**） | `_require_scope()` → `session.get(Warehouse)` → `assert_warehouse` | 合法创建 / 跨仓拒绝 / 空仓库范围拒绝 / 缺权限拒绝；拒绝后 `Zone` 计数不变 |
+| `CAP-IN-010` | `ReceiptVariance → Receipt → InboundOrder`（并校验 `ReceiptVariance.receipt_line_id` 属于该 Receipt） | 状态取 `ReceiptVariance`，逐级解析真实 `warehouse_id`/`owner_id`；多货主授权仍按对象归属判定 | 合法裁决 / 跨货主拒绝 / 跨仓拒绝 / 关联错配拒绝 / 双货主仅动本单；差异状态与库存事实不变 |
+| `CAP-RET-001` | `payload.warehouse_id/owner_id`；可选 `Shipment → OutboundOrder`（仓库+货主必须与新单一致）；`ShipmentLine` 必须属于该 Shipment 且商品与退货行一致 | 先 `assert_warehouse`+`assert_owner`，再对每条引用做对象校验，**全部早于** `create_return_order` | 合法关联退货 / 无 Shipment 合法退货 / 跨货主 Shipment / 跨仓 Shipment / 他单行 / 混合行；拒绝后 `ReturnOrder`/`ReturnLine` 计数不变 |
+
+- **准入**：三项**均未**加入 `ADMITTED_CAPABILITIES`（保持 19 项）；专项测试使用
+  `TestAdmissionClient`（实例隔离、生产禁用）。
+- 未改契约 Action Permission 或返回 Schema；未改 Posting Core / 库存状态机 / 迁移；
+  未触碰其他 42 项能力。
+- 证据：`backend/tests/test_w4_2a_write_authorization.py`（18 项，真实 PG，2 仓 × 2 货主 × 同 SKU）。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
@@ -157,7 +171,8 @@
 | **W4-1A.2** | 一致性整改（R01 HU 仓库、R02 单据单一货主） | 见 §二之五 | ✅ 已实施（复审 PASS） |
 | **W4-1A-ADMIT** | 六项正式准入（13 → 19） | 见 §二之六 | ✅ 已准入（批准依据：W4-1A.2 PASS） |
 | **W4-1B** | 已准入 13 项深度复核 | 见 §二之七 | ✅ 复核完成（F-01 提交裁决） |
-| **W4-1B.1** | `CAP-OUT-005` 发货前置校验与过账顺序 | `_prepare_shipment()` + `tests/test_w4_1b1_ship_authorization.py` | ✅ F-01 已关闭（待复审） |
+| **W4-1B.1** | `CAP-OUT-005` 发货前置校验与过账顺序 | `_prepare_shipment()` + `tests/test_w4_1b1_ship_authorization.py` | ✅ F-01 已关闭 |
+| **W4-2A** | `CAP-MD-008` / `CAP-IN-010` / `CAP-RET-001` 写能力接线 | 见 §二之八 | ✅ 已接线（**准入待复审**，仍 19 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 
