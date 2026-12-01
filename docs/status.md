@@ -145,6 +145,13 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `api/deps.py`；`/v1/stock/balances` **W2 一律不返回业务数据**（匿名 401、已认证 404）；
   `CapabilityClient` 新增 `context=` 受控路径，`granted=` 在 **production 拒绝**；新增 `_check_scope` 基础守卫。
 - 9 项安全测试（W2-S01～S09）+ 全量回归 **backend 536 passed**；**未加迁移**（`0018` 未授权）。
+- **W2.1 边界加固（W2-F01～F03）**：`is_verified_context()` 严格校验（排除子类与
+  `object.__new__` 绕过）；`context=` 与 `granted=` 互斥（歧义即拒绝）；审计主体由 context
+  派生、`caller` 冲突即拒绝、委托链保留；匿名 401 在独立事务写拒绝审计（无令牌）。
+- **W2.2 委托边界（W2-F04）**：`delegated_by` 仅为声明；无**受信任委托记录**则 fail-closed
+  拒绝签发；有效权限与仓库/货主范围取**交集**，代理不得超过委托人；审计 `delegation` 仅留痕。
+  审计写入故障改为发出 `authentication_denial_audit_failed` 诊断（仍 401、零数据、无令牌）。
+  安全测试 **25 项**，全量 **backend 552 passed**。
 - W3（行级授权）/W4（45 项闭环）/W5 未开始；45 项契约中仅 `CAP-MD-001` 有受控调用测试。
 
 ## RP-01 W0+W1 安全审计与契约（上轮）
