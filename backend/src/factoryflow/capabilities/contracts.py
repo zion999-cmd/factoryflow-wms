@@ -3159,6 +3159,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             if receipt.warehouse_id != document.warehouse_id:
                 raise ScopeViolation("reverse document disagrees with its receipt warehouse")
 
+        line_owners: set[int] = set()
         for line in lines:
             identity = (
                 session.get(InventoryIdentity, line.identity_id)
@@ -3168,6 +3169,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             if identity is None:
                 raise ScopeViolation("reverse line has no resolvable inventory identity")
             data_scope.assert_owner(identity.owner_id)
+            line_owners.add(identity.owner_id)
             location = (
                 session.get(Location, line.location_id)
                 if line.location_id is not None
@@ -3185,11 +3187,17 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 expected_owner=identity.owner_id,
                 expected_warehouse=document.warehouse_id,
             )
-            if receipt is not None:
-                assert_related_owner(
-                    session, data_scope, [line.identity_id],
-                    expected_owner=receipt.owner_id,
-                )
+        # A reverse document belongs to exactly one owner. Being authorised for both
+        # owners is not proof that a document mixing them is sound (W4-1A.2 R02).
+        if len(line_owners) != 1:
+            raise ScopeViolation("reverse document mixes owners: ownership unprovable")
+        if receipt is not None:
+            assert_related_owner(
+                session, data_scope, [ln.identity_id for ln in lines],
+                expected_owner=receipt.owner_id,
+            )
+            if line_owners != {receipt.owner_id}:
+                raise ScopeViolation("reverse document owner disagrees with its receipt")
 
         return {
             "kind": "reverse",

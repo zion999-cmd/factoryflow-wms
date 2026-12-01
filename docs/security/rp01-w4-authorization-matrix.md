@@ -102,12 +102,26 @@
 
 **准入状态不变**：`ADMITTED_CAPABILITIES` 仍为 13 项，六项**未**准入。
 
+## 二之五、W4-1A.2 一致性整改（R01 / R02）
+
+| 项 | 缺陷（复审认定） | 实际整改 | 证据 |
+|---|---|---|---|
+| **R01** | 列表 SQL 只校验 HU 属于授权仓库集合，未校验 `HU.warehouse_id == WarehouseTask.warehouse_id`；同时持有 A、B 的主体可能列出 A 的任务却挂着 B 的 HU，而 `authorize_task()` 会拒绝 | 任务谓词中 HU 子查询增加 `HandlingUnit.warehouse_id == WarehouseTask.warehouse_id`（并与 identity 货主一致性、scope 内仓库并列） | 同时持有 A+B 的主体：任务挂 B 仓 HU → 列表**不可见**，`task_id` 单对象路径同样 `SCOPE_VIOLATION`（两路一致）；挂本仓 HU → 可见；谓词 SQL 文本含 `handling_unit.warehouse_id = warehouse_task.warehouse_id` |
+| **R02** | 无 Receipt 时逐行校验货主在 scope 内，但未强制整张 ReverseDocument 单一货主；同时持有 X、Y 的主体可能看到混合货主单据 | `CAP-RET-006` 收集全部行的 identity 货主，`len(owners) != 1` → `SCOPE_VIOLATION`；有 Receipt 时还要求行货主集合等于收货单货主 | 同时持有 X+Y：混合货主单据 → 拒绝；单一货主两张行 → 正常返回；行货主与收货单不一致 → 拒绝 |
+
+**说明**：R01 整改过程中发现原 HU 一致性比较使用隐式关联子查询，SQLAlchemy 把 `task_line`
+加入子查询 FROM 列表导致谓词实际不相关（生成 `FROM inventory_identity, task_line`）；
+已改为显式 `.correlate(...)`，并以"同时持有两仓"的用例证明列表与单对象路径判定一致。
+
+**准入仍为 13 项**，六项未开放。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
 |---|---|---|---|
 | **W4-0** | 安全准入门槛：可信路径 allowlist = W3 已接线 13 项，其余 32 项在 Handler 前拒绝 | 32 项拒绝（含 READ/WRITE/HIGH_RISK 各≥1）、拒绝后事实不变、13 项不失效、客户端不可扩权、HTTP 隔离回归不变 | **✅ 本轮实施** |
-| **W4-1A.1** | W4-1A 定点整改（F01～F04） | 见 §二之四 | **✅ 已实施，准入仍待复审** |
+| **W4-1A.1** | W4-1A 定点整改（F01～F04） | 见 §二之四 | ✅ 已实施（复审 REWORK 后由 W4-1A.2 跟进） |
+| **W4-1A.2** | 一致性整改（R01 HU 仓库、R02 单据单一货主） | 见 §二之五 | **✅ 已实施，准入仍待复审** |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

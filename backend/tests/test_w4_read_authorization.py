@@ -608,7 +608,12 @@ def _task_with(db, world, *, lines):
     for i, spec in enumerate(lines, start=1):
         owner = spec.get("owner")
         identity = None
-        if owner is not None:
+        if spec.get("hu_id") is not None:
+            # A real task line carries the identity that lives on that HU.
+            identity = db.execute(
+                select(InventoryIdentity.id).where(InventoryIdentity.hu_id == spec["hu_id"])
+            ).scalars().first()
+        elif owner is not None:
             identity = db.execute(
                 select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner.id)
             ).scalars().first()
@@ -860,3 +865,153 @@ def test_f03_fully_authorised_document_is_returned(db, world):
         "CAP-RET-006", {"reverse_document_id": document.id}
     )
     assert view["kind"] == "reverse" and len(view["document"]["lines"]) == 1
+
+
+# ================= W4-1A.2 R01 / R02 (consistency of the rules) =============
+def _ctx_multi(db, *, warehouses, owners, permissions=("task.read", "return.read")):
+    return TestAdmissionClient(
+        db,
+        admitted=SIX,
+        context=verified_test_context(
+            permissions=set(permissions),
+            warehouse_ids=set(warehouses),
+            owner_ids=set(owners),
+        ),
+        registry=build_registry(),
+    )
+
+
+def test_r01_task_listing_rejects_a_hu_from_another_warehouse(db, world):
+    """A principal holding both warehouses must not list a task whose HU sits elsewhere.
+
+    `authorize_task()` refuses this; the listing SQL must agree (R01).
+    """
+    from factoryflow.domain.hu import HandlingUnit
+
+    hu_in_b = db.execute(
+        select(HandlingUnit).where(
+            HandlingUnit.owner_id == world["owner_x"].id,
+            HandlingUnit.warehouse_id == world["wh_b"].id,
+        )
+    ).scalars().first()
+    task = _task_with(
+        db, world, lines=[{"owner": world["owner_x"], "hu_id": hu_in_b.id}],
+    )
+
+    both = _ctx_multi(
+        db,
+        warehouses={world["wh_a"].id, world["wh_b"].id},
+        owners={world["owner_x"].id},
+    )
+    listed = {t["id"] for t in both.invoke(
+        "CAP-PA-006", {"warehouse_id": world["wh_a"].id}
+    )["tasks"]}
+    assert task.id not in listed, "a cross-warehouse HU hides the task from the list"
+
+    # ...and the single-object path agrees, which is the point of the rule.
+    with pytest.raises(ScopeViolation):
+        both.invoke("CAP-PA-006", {"task_id": task.id})
+
+
+def test_r01_task_with_a_hu_of_its_own_warehouse_is_visible(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+
+    hu_in_a = db.execute(
+        select(HandlingUnit).where(
+            HandlingUnit.owner_id == world["owner_x"].id,
+            HandlingUnit.warehouse_id == world["wh_a"].id,
+        )
+    ).scalars().first()
+    task = _task_with(
+        db, world, lines=[{"owner": world["owner_x"], "hu_id": hu_in_a.id}],
+    )
+    client = _ctx_multi(
+        db, warehouses={world["wh_a"].id, world["wh_b"].id}, owners={world["owner_x"].id}
+    )
+    listed = {t["id"] for t in client.invoke(
+        "CAP-PA-006", {"warehouse_id": world["wh_a"].id}
+    )["tasks"]}
+    if task.id not in listed:
+        from factoryflow.domain.task import TaskLine
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.domain.models import InventoryIdentity
+        ln = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+        hu = db.get(HandlingUnit, ln.hu_id)
+        ident = db.get(InventoryIdentity, ln.identity_id)
+        raise AssertionError(
+            f"task {task.id} line hu_id={ln.hu_id} hu_wh={hu.warehouse_id} hu_owner={hu.owner_id} "
+            f"task_wh={task.warehouse_id} ident_owner={ident.owner_id} from={ln.from_location_id}"
+        )
+    assert task.id in listed
+
+
+def test_r01_predicate_compares_the_hu_warehouse_to_the_task_warehouse(db, world):
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.security.authorization import DataScope
+
+    scope = DataScope(
+        warehouse_ids=frozenset({world["wh_a"].id, world["wh_b"].id}),
+        owner_ids=frozenset({world["owner_x"].id}),
+    )
+    sql = " ".join(str(p) for p in scope.predicates(WarehouseTask))
+    assert "handling_unit.warehouse_id = warehouse_task.warehouse_id" in sql, (
+        "the HU must be in the task's warehouse, not merely in some authorised one"
+    )
+
+
+def test_r02_mixed_owner_document_is_refused_even_with_both_owners(db, world):
+    """Holding X and Y does not make a document that mixes them sound (R02)."""
+    document = _reverse_document(
+        db, world,
+        lines=[
+            {"identity_id": _identity_of(db, world["owner_x"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+            {"identity_id": _identity_of(db, world["owner_y"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+        ],
+    )
+    both = _ctx_multi(
+        db,
+        warehouses={world["wh_a"].id},
+        owners={world["owner_x"].id, world["owner_y"].id},
+    )
+    with pytest.raises(ScopeViolation):
+        both.invoke("CAP-RET-006", {"reverse_document_id": document.id})
+
+
+def test_r02_single_owner_document_is_returned_with_both_owners(db, world):
+    document = _reverse_document(
+        db, world,
+        lines=[
+            {"identity_id": _identity_of(db, world["owner_x"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+            {"identity_id": _identity_of(db, world["owner_x"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+        ],
+    )
+    both = _ctx_multi(
+        db,
+        warehouses={world["wh_a"].id},
+        owners={world["owner_x"].id, world["owner_y"].id},
+    )
+    view = both.invoke("CAP-RET-006", {"reverse_document_id": document.id})
+    assert view["kind"] == "reverse" and len(view["document"]["lines"]) == 2
+
+
+def test_r02_owner_disagreement_with_the_receipt_is_refused(db, world):
+    order, receipt = _receipt_for(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    document = _reverse_document(
+        db, world,
+        lines=[
+            {"identity_id": _identity_of(db, world["owner_y"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+        ],
+        receipt_id=receipt.id,
+    )
+    client = _ctx_multi(
+        db,
+        warehouses={world["wh_a"].id},
+        owners={world["owner_x"].id, world["owner_y"].id},
+    )
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-006", {"reverse_document_id": document.id})

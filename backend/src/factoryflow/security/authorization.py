@@ -219,60 +219,80 @@ def _task_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     if not scope.owner_ids:
         raise ScopeViolation("task queries need an owner scope")
 
-    lines_of_task = select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id)
+    lines_of_task = (
+        select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id).correlate(WarehouseTask)
+    )
     has_line = lines_of_task.exists()
 
-    # A line is "bad" when any of its references is dangling or out of scope.
-    bad_line = select(TaskLine.id).where(
-        TaskLine.task_id == WarehouseTask.id,
-        or_(
-            TaskLine.identity_id.is_(None),
-            ~select(InventoryIdentity.id)
+    def _identity_ok(line_alias=TaskLine):
+        return (
+            select(InventoryIdentity.id)
             .where(
-                InventoryIdentity.id == TaskLine.identity_id,
+                InventoryIdentity.id == line_alias.identity_id,
                 InventoryIdentity.owner_id.in_(_in(scope.owner_ids)),
             )
-            .exists(),
-            ~select(Location.id)
+            .correlate(line_alias)
+            .exists()
+        )
+
+    def _location_ok(column):
+        return (
+            select(Location.id)
             .where(
-                Location.id == TaskLine.from_location_id,
+                Location.id == column,
                 Location.warehouse_id.in_(_in(scope.warehouse_ids)),
             )
-            .exists(),
-            and_(
-                TaskLine.suggested_location_id.is_not(None),
-                ~select(Location.id)
-                .where(
-                    Location.id == TaskLine.suggested_location_id,
-                    Location.warehouse_id.in_(_in(scope.warehouse_ids)),
-                )
-                .exists(),
+            .correlate(TaskLine)
+            .exists()
+        )
+
+    def _hu_ok():
+        """HU exists, is in the task's own warehouse, is in scope, and agrees with the
+        line identity's owner (RP-01 W4-1A.2 R01)."""
+        identity_owner_matches = (
+            select(InventoryIdentity.id)
+            .where(
+                InventoryIdentity.id == TaskLine.identity_id,
+                InventoryIdentity.owner_id == HandlingUnit.owner_id,
+            )
+            .correlate(TaskLine, HandlingUnit)
+            .exists()
+        )
+        return (
+            select(HandlingUnit.id)
+            .where(
+                HandlingUnit.id == TaskLine.hu_id,
+                # The task's warehouse, not merely some authorised warehouse.
+                HandlingUnit.warehouse_id == WarehouseTask.warehouse_id,
+                HandlingUnit.warehouse_id.in_(_in(scope.warehouse_ids)),
+                HandlingUnit.owner_id.in_(_in(scope.owner_ids)),
+                identity_owner_matches,
+            )
+            .correlate(TaskLine, WarehouseTask)
+            .exists()
+        )
+
+    # A line is "bad" when any reference is dangling or outside the authorisation.
+    bad_line = (
+        select(TaskLine.id)
+        .where(
+            TaskLine.task_id == WarehouseTask.id,
+            or_(
+                TaskLine.identity_id.is_(None),
+                ~_identity_ok(),
+                ~_location_ok(TaskLine.from_location_id),
+                and_(
+                    TaskLine.suggested_location_id.is_not(None),
+                    ~_location_ok(TaskLine.suggested_location_id),
+                ),
+                and_(
+                    TaskLine.actual_to_location_id.is_not(None),
+                    ~_location_ok(TaskLine.actual_to_location_id),
+                ),
+                and_(TaskLine.hu_id.is_not(None), ~_hu_ok()),
             ),
-            and_(
-                TaskLine.actual_to_location_id.is_not(None),
-                ~select(Location.id)
-                .where(
-                    Location.id == TaskLine.actual_to_location_id,
-                    Location.warehouse_id.in_(_in(scope.warehouse_ids)),
-                )
-                .exists(),
-            ),
-            and_(
-                TaskLine.hu_id.is_not(None),
-                ~select(HandlingUnit.id)
-                .where(
-                    HandlingUnit.id == TaskLine.hu_id,
-                    HandlingUnit.warehouse_id.in_(_in(scope.warehouse_ids)),
-                    HandlingUnit.owner_id.in_(_in(scope.owner_ids)),
-                    HandlingUnit.owner_id
-                    == select(InventoryIdentity.owner_id)
-                    .where(InventoryIdentity.id == TaskLine.identity_id)
-                    .limit(1)
-                    .scalar_subquery(),
-                )
-                .exists(),
-            ),
-        ),
+        )
+        .correlate(WarehouseTask)
     )
 
     return [

@@ -139,7 +139,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-1A.1 只读安全与兼容性收口（本轮）
+## RP-01 W4-1A.2 授权规则一致性整改（本轮）
+
+- **R01**：任务列表 SQL 的 HU 校验增加 `HU.warehouse_id == WarehouseTask.warehouse_id`
+  （不再只校验"属于授权仓库集合"），与 `authorize_task()` 判定一致。整改中发现原 HU 一致性
+  子查询因隐式关联失效（SQLAlchemy 把 `task_line` 加入子查询 FROM），已改显式 `.correlate()`。
+- **R02**：`CAP-RET-006` 逆向单据强制**单一货主**（`len(owners) != 1` → 拒绝），有收货单时
+  还要求行货主集合等于收货单货主；同时持有 X+Y 的主体不再能看到混合货主单据。
+- 测试 `test_w4_read_authorization.py` **48 项**；全量 **backend 657 passed**、contract 83、
+  docs-check C1–C26。**准入仍为 13 项。**
+
+## RP-01 W4-1A.1 只读安全与兼容性收口（上轮）
 
 - **F01**：删除 `security._TEST_ADMISSION` 全局放行；`require_admission()` 只读正式 allowlist；
   新增实例级 `CapabilityClient.check_admission()`；测试改用 `testing.TestAdmissionClient`
