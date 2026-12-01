@@ -115,26 +115,33 @@ def _in(values: frozenset[int]):
     return list(values)
 
 
+def _require_stock_scope(scope: DataScope, what: str) -> None:
+    """Stock reads need **both** dimensions (W3-F01).
+
+    Warehouse-only would read every owner's stock in that warehouse, and
+    owner-only would read that owner's stock everywhere. Neither is a valid
+    authorisation for inventory data, so both must be present.
+    """
+    if scope.is_global:
+        return
+    if not scope.warehouse_ids or not scope.owner_ids:
+        raise ScopeViolation(f"{what} requires both a warehouse and an owner scope")
+
+
 def _stock_balance_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     from factoryflow.domain.models import InventoryIdentity, StockBalance
 
-    out: list[ColumnElement[bool]] = []
-    if not scope.is_global:
-        if scope.warehouse_ids:
-            out.append(StockBalance.warehouse_id.in_(_in(scope.warehouse_ids)))
-        else:
-            out.append(StockBalance.warehouse_id.is_(None) & StockBalance.id.is_(None))
-        if scope.owner_ids:
-            out.append(
-                StockBalance.identity_id.in_(
-                    select(InventoryIdentity.id).where(
-                        InventoryIdentity.owner_id.in_(_in(scope.owner_ids))
-                    )
-                )
+    if scope.is_global:
+        return []
+    _require_stock_scope(scope, "stock balance queries")
+    return [
+        StockBalance.warehouse_id.in_(_in(scope.warehouse_ids)),
+        StockBalance.identity_id.in_(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id.in_(_in(scope.owner_ids))
             )
-        else:
-            out.append(StockBalance.identity_id.in_(select(InventoryIdentity.id)))
-    return out
+        ),
+    ]
 
 
 def _identity_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
@@ -179,13 +186,11 @@ def _ledger_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
 
     if scope.is_global:
         return []
-    out: list[ColumnElement[bool]] = []
-    if not scope.warehouse_ids:
-        raise ScopeViolation("ledger queries need a warehouse scope")
-    out.append(StockLedger.warehouse_id.in_(_in(scope.warehouse_ids)))
-    if scope.owner_ids:
-        out.append(StockLedger.owner_id.in_(_in(scope.owner_ids)))
-    return out
+    _require_stock_scope(scope, "ledger queries")
+    return [
+        StockLedger.warehouse_id.in_(_in(scope.warehouse_ids)),
+        StockLedger.owner_id.in_(_in(scope.owner_ids)),
+    ]
 
 
 def _task_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
@@ -299,25 +304,134 @@ def _object_ownership(session: Session, obj: Any) -> tuple[int | None, int | Non
     if isinstance(obj, OutboundOrder):
         return obj.warehouse_id, obj.owner_id
     if isinstance(obj, WarehouseTask):
-        return obj.warehouse_id, _owner_of_task_lines(session, obj.id)
+        # A task's owner is not inferable from one line: use authorize_task().
+        raise KeyError("WarehouseTask requires authorize_task()")
     if isinstance(obj, TaskLine):
         return None, _owner_of_identity(session, obj.identity_id)
     raise KeyError(type(obj).__name__)
 
 
-def _owner_of_task_lines(session: Session, task_id: int | None) -> int | None:
+def _task_lines(session: Session, task_id: int | None):
     from factoryflow.domain.task import TaskLine
 
     if task_id is None:
-        return None
-    return session.execute(
-        select(TaskLine.identity_id).where(TaskLine.task_id == task_id).limit(1)
-    ).scalar_one_or_none() and _owner_of_identity(
-        session,
-        session.execute(
-            select(TaskLine.identity_id).where(TaskLine.task_id == task_id).limit(1)
-        ).scalar_one_or_none(),
+        return []
+    return list(
+        session.execute(select(TaskLine).where(TaskLine.task_id == task_id)).scalars()
     )
+
+
+def authorize_task(session: Session, scope: DataScope, task) -> None:
+    """Authorise a task through **every** object its lines reference (W3-F03).
+
+    Not a sample of the task: all lines, all identities' owners, all source and
+    already-determined target locations and all handling units take part. An
+    empty task or a line without a resolvable identity is refused - `None` here
+    means "no evidence", not "no restriction".
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    scope.assert_warehouse(task.warehouse_id)
+    lines = _task_lines(session, task.id)
+    if not lines:
+        raise ScopeViolation("task has no lines: owner cannot be established")
+
+    for line in lines:
+        identity = (
+            session.get(InventoryIdentity, line.identity_id)
+            if line.identity_id is not None
+            else None
+        )
+        if identity is None:
+            raise ScopeViolation("task line has no resolvable inventory identity")
+        scope.assert_owner(identity.owner_id)
+
+        source = session.get(Location, line.from_location_id)
+        if source is None:
+            raise ScopeViolation("task line source location does not exist")
+        scope.assert_warehouse(source.warehouse_id)
+
+        target_id = line.actual_to_location_id or line.suggested_location_id
+        if target_id is not None:
+            target = session.get(Location, target_id)
+            if target is None:
+                raise ScopeViolation("task line target location does not exist")
+            scope.assert_warehouse(target.warehouse_id)
+        elif line.actual_to_location_id is None and line.suggested_location_id is None:
+            pass  # no target determined yet: nothing to authorise
+
+        if line.hu_id is not None:
+            hu = session.get(HandlingUnit, line.hu_id)
+            if hu is None:
+                raise ScopeViolation("task line handling unit does not exist")
+            scope.assert_owner(hu.owner_id)
+            scope.assert_warehouse(hu.warehouse_id)
+
+
+def authorize_transfer_order(session: Session, scope: DataScope, order) -> None:
+    """Authorise a transfer order through its real fields and lines (W3-F04)."""
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    scope.assert_warehouse(order.warehouse_id)
+    if order.to_warehouse_id is not None:
+        scope.assert_warehouse(order.to_warehouse_id)
+    lines = list(order.lines)
+    if not lines:
+        raise ScopeViolation("transfer order has no lines: owner cannot be established")
+    for line in lines:
+        identity = (
+            session.get(InventoryIdentity, line.identity_id)
+            if line.identity_id is not None
+            else None
+        )
+        if identity is None:
+            raise ScopeViolation("transfer line has no resolvable inventory identity")
+        scope.assert_owner(identity.owner_id)
+        for location_id in (line.from_location_id, line.to_location_id):
+            if location_id is None:
+                continue
+            location = session.get(Location, location_id)
+            if location is None:
+                raise ScopeViolation("transfer line location does not exist")
+            scope.assert_warehouse(location.warehouse_id)
+
+
+def authorize_putaway_demands(
+    session: Session, scope: DataScope, *, warehouse_id: int, demand_ids: list[int] | None
+) -> None:
+    """Authorise every putaway demand that would be turned into a task (W3-F04).
+
+    The demands carry an identity and a target location, so ownership is real
+    evidence rather than a guess; a demand of another owner therefore blocks the
+    whole call instead of silently producing a foreign task.
+    """
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    scope.assert_warehouse(warehouse_id)
+    query = select(PutawayDemand).where(PutawayDemand.state == "pending")
+    if demand_ids:
+        query = query.where(PutawayDemand.id.in_(demand_ids))
+    else:
+        query = query.where(PutawayDemand.warehouse_id == warehouse_id)
+    demands = list(session.execute(query).scalars())
+    if not demands:
+        return  # nothing to authorise, nothing to create
+    for demand in demands:
+        identity = (
+            session.get(InventoryIdentity, demand.identity_id)
+            if demand.identity_id is not None
+            else None
+        )
+        if identity is None:
+            raise ScopeViolation("putaway demand has no resolvable inventory identity")
+        scope.assert_owner(identity.owner_id)
+        scope.assert_warehouse(demand.warehouse_id)
+        location = session.get(Location, demand.location_id)
+        if location is None:
+            raise ScopeViolation("putaway demand location does not exist")
+        scope.assert_warehouse(location.warehouse_id)
 
 
 def authorize_object(

@@ -2149,6 +2149,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _authorize(obj) -> None:
         authorize_object(session, _require_scope(), obj)
 
+    def _authorize_task(task) -> None:
+        from factoryflow.security.authorization import authorize_task
+
+        authorize_task(session, _require_scope(), task)
+
 
     def query_product_stock(payload: dict) -> dict:
         data_scope = _require_scope()
@@ -2498,7 +2503,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def create_putaway_task(payload: dict) -> dict:
         from factoryflow.services import task_service
 
-        _require_scope().assert_warehouse(payload["warehouse_id"])
+        from factoryflow.security.authorization import authorize_putaway_demands
+
+        authorize_putaway_demands(
+            session,
+            _require_scope(),
+            warehouse_id=payload["warehouse_id"],
+            demand_ids=payload.get("demand_ids"),
+        )
         tasks = task_service.create_putaway_tasks(
             session,
             warehouse_id=payload["warehouse_id"],
@@ -2561,17 +2573,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         task = session.get(WarehouseTask, payload["task_id"])
         if task is None:
             raise ScopeViolation("task is not available")
-        _authorize(task)
-        for line in session.execute(
-            select(TaskLine).where(TaskLine.task_id == task.id)
-        ).scalars():
-            source = session.get(Location, line.from_location_id)
-            target_id = line.actual_to_location_id or line.suggested_location_id
-            target = session.get(Location, target_id) if target_id else None
-            for loc in (source, target):
-                if loc is None:
-                    raise ScopeViolation("task location is not available")
-                _authorize(loc)
+        # Every line's owner, source, determined target and HU is checked (W3-F03).
+        _authorize_task(task)
         result = task_service.post_task(
             session,
             payload["task_id"],
@@ -2618,10 +2621,12 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.services import transfer_service
         from factoryflow.security import ScopeViolation
 
+        from factoryflow.security.authorization import authorize_transfer_order
+
         order = session.get(TransferOrder, payload["order_id"])
         if order is None:
             raise ScopeViolation("transfer order is not available")
-        _authorize(order)
+        authorize_transfer_order(session, _require_scope(), order)
         task = transfer_service.create_transfer_task(
             session, order_id=payload["order_id"], task_no=payload.get("task_no")
         )
@@ -2651,18 +2656,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         task = session.get(WarehouseTask, payload["task_id"])
         if task is None:
             raise ScopeViolation("task is not available")
-        _authorize(task)
-        for line in session.execute(
-            select(TaskLine).where(TaskLine.task_id == task.id)
-        ).scalars():
-            for loc in (
-                session.get(Location, line.from_location_id),
-                session.get(Location, line.actual_to_location_id)
-                if line.actual_to_location_id
-                else None,
-            ):
-                if loc is not None:
-                    _authorize(loc)
+        _authorize_task(task)
         result = transfer_service.post_transfer_task(session, payload["task_id"])
         session.flush()
         return result

@@ -1,7 +1,8 @@
 """HTTP API surface.
 
-The stock endpoint requires a verified principal *and* a data scope: rows outside
-the principal's warehouses/owners are filtered in SQL (RP-01 W3).
+The stock endpoint requires a verified principal, the `stock.read` permission and
+a data scope: rows outside the principal's warehouses/owners are filtered in SQL
+(RP-01 W3).
 """
 
 from __future__ import annotations
@@ -33,8 +34,10 @@ def list_stock_balances(
     The restriction is applied in SQL by `DataScope`, so unauthorised rows are
     never fetched. Anonymous callers are refused by the dependency (401).
     """
-    from factoryflow.security.authorization import DataScope
+    from factoryflow.security.authorization import DataScope, require_action
 
+    # Action permission first: identity + scope alone does not entitle this action.
+    require_action(context, "stock.read")
     scope = DataScope.from_context(context)
     rows = db.execute(
         scope.apply(select(StockBalance), StockBalance).order_by(StockBalance.location_id)

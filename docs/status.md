@@ -148,7 +148,14 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - 错误语义统一：401 / 404（不存在或越权，不可区分）/ 403（范围内动作不允许），公共文案固定，
   详细诊断只进日志（`api/errors.py`）。
 - 真实 PG 测试（2 仓 × 2 货主 × 同 SKU）**14 项**；全量 **backend 566 passed**、contract 83、docs-check C1–C26。
-- **W4 边界**：45 项中仅 11 项 + 4 条路径完成授权，其余**不得视为安全就绪**。
+- **W3.1 一致性整改（W3-F01～F04）**：库存（余额/流水）**必须双维度**（仓+货主，单维即拒绝）；
+  `/v1/stock/balances` 前置 `require_action("stock.read")`；任务授权改为 `authorize_task()`
+  覆盖**全部行**的货主/库位/HU（删除 `limit(1)`，空行或缺失 identity 即拒绝）；
+  新增 `authorize_transfer_order()` 与 `authorize_putaway_demands()`。
+  真实 PG 安全测试 **33 项**，全量 **backend 585 passed**。
+- **W4 边界**：完成授权接线的为 11 项契约 + 4 条路径（正常与拒绝闭环均有真实 PG 证据）；
+  其余（`CAP-OUT-003/004/008`、`CAP-CNT-*`、`CAP-RET-*`、`CAP-INV-015/016`、
+  `CAP-TASK-*` 其余、各查询类）**不得视为安全就绪**。
 
 ## RP-01 W2 可信上下文与受控调用（上轮）
 

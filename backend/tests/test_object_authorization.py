@@ -343,3 +343,366 @@ def _facts(db) -> tuple:
         _on_hand(db, db.execute(select(StockBalance.product_id).limit(1)).scalar_one())
         if count(StockBalance) else D(0),
     )
+
+
+# ============================ W3.1 - consistency rework ======================
+# --- W3-F01: stock data needs BOTH dimensions ------------------------------
+def test_f01_stock_needs_owner_scope_too(db, grid):
+    """Warehouse-only would read every owner in that warehouse: refused."""
+    scope = DataScope(warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset())
+    with pytest.raises(ScopeViolation):
+        scope.predicates(StockBalance)
+    with pytest.raises(ScopeViolation):
+        scope.predicates(StockLedger)
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"stock.read"}, warehouse_ids={grid["wh_a"].id}
+        ),
+        registry=build_registry(),
+    )
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-MD-001", {"product_id": grid["product"].id})
+
+
+def test_f01_stock_needs_warehouse_scope_too(db, grid):
+    """Owner-only would read that owner's stock everywhere: refused."""
+    scope = DataScope(warehouse_ids=frozenset(), owner_ids=frozenset({grid["owner_x"].id}))
+    with pytest.raises(ScopeViolation):
+        scope.predicates(StockBalance)
+    with pytest.raises(ScopeViolation):
+        scope.predicates(StockLedger)
+
+
+def test_f01_both_dimensions_returns_only_that_cell(db, grid):
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    rows = db.execute(
+        scope.apply(select(StockBalance), StockBalance)
+    ).scalars().all()
+    assert len(rows) == 1, "A/X only"
+    assert rows[0].location_id == grid["loc_a"].id
+    ledger = db.execute(
+        scope.apply(select(StockLedger), StockLedger)
+    ).scalars().all()
+    assert ledger, "the same rule applies to the ledger"
+    assert {str(row.warehouse_id) for row in ledger} == {str(grid["wh_a"].id)}
+    assert {row.owner_id for row in ledger} == {grid["owner_x"].id}
+
+
+def test_f01_global_scope_keeps_the_independent_rule(db, grid):
+    scope = DataScope.unrestricted_for()
+    assert scope.predicates(StockBalance) == []
+    assert scope.predicates(StockLedger) == []
+
+
+# --- W3-F02: HTTP action permission ---------------------------------------
+def _http_for(grid, *, permissions, warehouse_ids=(), owner_ids=(), token_text="tok"):
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(routes_router)
+    verifier = StaticTokenVerifier({
+        token_text: {
+            "principal_id": "u-http",
+            "permissions": list(permissions),
+            "warehouse_ids": list(warehouse_ids),
+            "owner_ids": list(owner_ids),
+        }
+    })
+    app.dependency_overrides[get_verifier] = lambda: verifier
+    return TestClient(app), token_text
+
+
+def test_f02_no_permission_is_403_with_no_data(db, grid):
+    http, tok = _http_for(
+        grid, permissions=[], warehouse_ids={grid["wh_a"].id},
+        owner_ids={grid["owner_x"].id},
+    )
+    response = http.get("/v1/stock/balances", headers={"Authorization": f"Bearer {tok}"})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "PERMISSION_DENIED"
+    assert "location_id" not in response.text
+
+
+def test_f02_permission_without_owner_scope_is_refused(db, grid):
+    http, tok = _http_for(
+        grid, permissions=["stock.read"], warehouse_ids={grid["wh_a"].id}
+    )
+    response = http.get("/v1/stock/balances", headers={"Authorization": f"Bearer {tok}"})
+    assert response.status_code == 404
+    assert "location_id" not in response.text
+
+
+def test_f02_permission_and_scope_returns_only_authorised_rows(db, grid):
+    http, tok = _http_for(
+        grid, permissions=["stock.read"], warehouse_ids={grid["wh_a"].id},
+        owner_ids={grid["owner_x"].id},
+    )
+    response = http.get("/v1/stock/balances", headers={"Authorization": f"Bearer {tok}"})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["location_id"] == grid["loc_a"].id
+    assert body[0]["warehouse_id"] == grid["wh_a"].id
+
+
+def test_f02_anonymous_is_401_with_no_data(db, grid):
+    http, _ = _http_for(grid, permissions=["stock.read"])
+    assert http.get("/v1/stock/balances").status_code == 401
+
+
+# --- W3-F03: a task is authorised through ALL of its lines -----------------
+def _task_with_lines(db, grid, lines):
+    """Build a WarehouseTask with the given (owner, warehouse, from, to) lines."""
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="transfer", warehouse_id=grid["wh_a"].id,
+        state="in_progress",
+    )
+    db.add(task)
+    db.flush()
+    for i, (owner, from_loc, to_loc) in enumerate(lines, start=1):
+        identity = db.execute(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id == owner,
+                InventoryIdentity.hu_id.is_not(None),
+            )
+        ).scalars().first()
+        db.add(
+            TaskLine(
+                task_id=task.id, line_no=i, product_id=grid["product"].id,
+                identity_id=identity, qty=D("5"), uom="EA",
+                from_location_id=from_loc, actual_to_location_id=to_loc,
+                state="confirmed", confirmed_qty=D("5"),
+            )
+        )
+    db.commit()
+    return task
+
+
+def test_f03_task_with_two_owners_is_refused(db, grid):
+    task = _task_with_lines(
+        db, grid,
+        [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id),
+         (grid["owner_y"].id, grid["loc_a"].id, grid["loc_a"].id)],
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.security.authorization import authorize_task
+
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+
+
+@pytest.mark.parametrize("order", [("x", "y"), ("y", "x")])
+def test_f03_line_order_does_not_matter(db, grid, order):
+    """A first line inside scope must not let a later foreign line through."""
+    pair = {"x": grid["owner_x"].id, "y": grid["owner_y"].id}
+    task = _task_with_lines(
+        db, grid,
+        [(pair[order[0]], grid["loc_a"].id, grid["loc_a"].id),
+         (pair[order[1]], grid["loc_a"].id, grid["loc_a"].id)],
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.security.authorization import authorize_task
+
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+
+
+def test_f03_cross_warehouse_target_is_refused(db, grid):
+    task = _task_with_lines(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_b"].id)]
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.security.authorization import authorize_task
+
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+
+
+def test_f03_empty_task_is_refused(db, grid):
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.security.authorization import authorize_task
+
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="transfer", warehouse_id=grid["wh_a"].id,
+        state="created",
+    )
+    db.add(task)
+    db.commit()
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+
+
+def test_f03_all_lines_authorised_keeps_the_business_behaviour(db, grid):
+    task = _task_with_lines(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.security.authorization import authorize_task
+
+    authorize_task(db, scope, task)  # no exception
+
+
+def test_f03_refused_task_post_changes_nothing(db, grid):
+    task = _task_with_lines(
+        db, grid,
+        [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id),
+         (grid["owner_y"].id, grid["loc_a"].id, grid["loc_a"].id)],
+    )
+    before_task_state = task.state
+    before = _facts(db)
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"task.execute", "task.post", "task.read"},
+            warehouse_ids={grid["wh_a"].id}, owner_ids={grid["owner_x"].id},
+        ),
+        registry=build_registry(),
+    )
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-MV-001", {"task_id": task.id})
+    db.refresh(task)
+    assert task.state == before_task_state
+    assert _facts(db) == before, "no balance or ledger change after a refusal"
+
+
+# --- W3-F04: TransferOrder and putaway demands ----------------------------
+def _transfer_order(db, grid, lines):
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.transfer import TransferLine, TransferOrder
+
+    order = TransferOrder(
+        order_no=f"TO{uuid4().hex[:8]}", warehouse_id=grid["wh_a"].id,
+        to_warehouse_id=None, kind="internal", state="open",
+    )
+    db.add(order)
+    db.flush()
+    for i, (owner, from_loc, to_loc) in enumerate(lines, start=1):
+        identity = db.execute(
+            select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner)
+        ).scalars().first()
+        db.add(
+            TransferLine(
+                order_id=order.id, line_no=i, product_id=grid["product"].id,
+                identity_id=identity, qty=D("5"), uom="EA",
+                from_location_id=from_loc, to_location_id=to_loc,
+            )
+        )
+    db.commit()
+    return order
+
+
+def test_f04_transfer_order_of_other_owner_is_refused_before_task(db, grid):
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    order = _transfer_order(
+        db, grid, [(grid["owner_y"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    tasks_before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    with pytest.raises(ScopeViolation):
+        authorize_transfer_order(db, scope, order)
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == tasks_before
+
+
+def test_f04_transfer_order_to_other_warehouse_is_refused(db, grid):
+    from factoryflow.domain.transfer import TransferOrder
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    order = _transfer_order(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    # An internal order must carry no destination; a cross-warehouse one must.
+    # A single UPDATE satisfies the CHECK, and the point under test is the
+    # to_warehouse scope check itself.
+    from sqlalchemy import update as _update
+    from factoryflow.domain.transfer import TransferOrder
+
+    db.execute(
+        _update(TransferOrder)
+        .where(TransferOrder.id == order.id)
+        .values(kind="cross_warehouse", to_warehouse_id=grid["wh_b"].id)
+    )
+    db.commit()
+    db.refresh(order)
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    with pytest.raises(ScopeViolation):
+        authorize_transfer_order(db, scope, order)
+
+
+def test_f04_transfer_order_in_scope_is_authorised(db, grid):
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    order = _transfer_order(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    authorize_transfer_order(db, scope, order)  # no exception
+
+
+def test_f04_putaway_demands_of_other_owner_block_the_call(db, grid):
+    """A pending demand of owner Y must block a call scoped to owner X only."""
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.security.authorization import authorize_putaway_demands
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    # Real inbound flow for owner Y -> a genuine pending putaway demand.
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=grid["owner_y"].id,
+        warehouse_id=grid["wh_a"].id,
+        lines=[InboundLineInput(product_id=grid["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    # Receiving needs a dock/staging location (D-7), not a bulk pick face.
+    dock = Location(
+        warehouse_id=grid["wh_a"].id, code=f"DOCK-{uuid4().hex[:6]}", name="Dock",
+        kind="dock", pick_sequence=9,
+    )
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"cmd-{uuid4().hex[:8]}"
+    )
+    db.commit()
+    demands = db.execute(
+        select(PutawayDemand).where(PutawayDemand.state == "pending")
+    ).scalars().all()
+    assert demands, "the receiving flow must produce a pending demand"
+
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    with pytest.raises(ScopeViolation):
+        authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=None)
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
