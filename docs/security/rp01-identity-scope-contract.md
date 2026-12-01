@@ -141,7 +141,7 @@ AuthorizationContext
 | `src/factoryflow/api/deps.py`（新增） | HTTP 凭据 → context 依赖 | 未提供凭据时**不降级为匿名** |
 | `src/factoryflow/capabilities/client.py` | 新增 `context=` 构造路径；`granted=` 标记为 **legacy（仅测试）** | legacy 路径在 `settings.environment != 'test'` 时拒绝构造 |
 | `src/factoryflow/capabilities/__init__.py` | `authorise()` 增加 context 优先路径 | 旧 `granted` 集合路径保留一个版本，带 deprecation 审计 |
-| `src/factoryflow/api/routes.py` | `/v1/stock/balances` 挂 context 依赖（**W2 只做拒绝未授权调用**，过滤逻辑留 W3） | 无 |
+| `src/factoryflow/api/routes.py` | **W2 关闭该接口的业务读取**：挂 context 依赖后返回 `404`（或不暴露路由），**不返回任何库存数据**；W3 完成范围过滤与越权测试后再开放 | 无 |
 | `tests/test_security_context.py`（新增） | S-01/S-03/S-06 + 拒绝审计 + 测试工厂隔离 | 测试工厂不放生产导出 |
 
 ### 8.3 迁移
@@ -152,7 +152,21 @@ AuthorizationContext
 ### 8.4 W2 验收关口
 
 - 生产环境构造 `CapabilityClient(granted=...)` → 拒绝（可测）；
-- 无凭据 HTTP 调用 `/v1/stock/balances` → 401 且零数据、写审计；
+- **`/v1/stock/balances`：匿名与已认证业务主体均不得取得未授权库存数据**（W2 阶段该接口不返回业务数据）；
 - payload 自报 `warehouse_id` 超出 context → `SCOPE_VIOLATION`，handler 未执行；
 - 测试工厂仅在测试库生效，生产导出中不存在；
 - 现有 527 后端 + 83 contract 测试**仍然通过**（除需显式注入 context 的调用点）。
+
+### 8.5 W2 期间 HTTP 库存接口策略（W1-R01）
+
+W2 **不实施行级授权**，因此**不能**用"已认证"替代"已授权范围"：
+
+| 情形 | W2 行为 | 理由 |
+|------|---------|------|
+| 匿名调用 `/v1/stock/balances` | `401`，**零数据**，写拒绝审计 | 无主体即无范围 |
+| 已认证但未完成数据范围授权（W2 现状） | **不返回库存数据**（`404` 或不暴露路由） | 认证 ≠ 授权；返回数据即越权 |
+| 权限字符串具备 `stock.read` 但无行级过滤 | **仍然拒绝** | **禁止以权限字符串检查代替行级授权** |
+| W3 完成范围过滤 + 对象授权 + 越权测试后 | 按上下文范围返回（结果过滤生效） | 重新开放的**唯一**条件 |
+
+**红线**：任何"先用权限字符串放行、后续再补过滤"的做法都被禁止；
+W2 的该接口默认**不可用于业务读取**，前端/CLI/设备不得依赖它。

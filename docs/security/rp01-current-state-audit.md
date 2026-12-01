@@ -82,7 +82,7 @@ HTTP 层存在**匿名全量读取**路径。这印证 P0005-B 的 `READY = 0` �
 |-------------|----------|------|
 | `capabilities/client.py` | 扩展 | `CallContext` 增加 `warehouse_ids/owner_ids/service_account/delegation`；`invoke()` 强制作用域参数 |
 | `capabilities/__init__.py` | 扩展 | `authorise()` 之后增加 scope/object 授权阶段 |
-| `api/routes.py` | 收紧 | `/v1/stock/balances` 增加主体依赖与 warehouse/owner 过滤；或下线 |
+| `api/routes.py` | 收紧（**W2 先关闭业务读取**） | W2 挂主体依赖后**不返回库存数据**（404/不暴露）；**W3** 完成 warehouse/owner 结果过滤与越权测试后才开放 |
 | `api/deps.py`（新增） | 新增 | 凭据校验 → `TrustedPrincipal` → `AuthorizationContext` |
 | `security/`（新增模块） | 新增 | principal / context / policy / audit 拒绝事件 |
 | 45 项 handler | **W4** 逐个改 | W2 只接 `context`；W3 做结果过滤/归属；W4 逐项闭环 |
@@ -93,7 +93,8 @@ HTTP 层存在**匿名全量读取**路径。这印证 P0005-B 的 `READY = 0` �
 
 | 编号 | 测试 | 判据 |
 |------|------|------|
-| S-01 | 无凭据调用 HTTP 库存接口 | 401/403，**零返回**，审计拒绝事件 |
+| S-01 | 无凭据调用 HTTP 库存接口 | 401，**零返回**，审计拒绝事件 |
+| S-01b | **已认证**但无行级范围时调用同一接口 | W2 阶段仍**零返回**（404/不暴露）；W3 起按范围过滤 |
 | S-02 | 主体 A 读主体 B 货主库存（`CAP-MD-001`） | 只返回范围内行或空，**不泄露** B 的 identity/库位 |
 | S-03 | payload 自报更大 `warehouse_id` | 拒绝（`SCOPE_VIOLATION`），不执行 handler |
 | S-04 | 跨仓库写（收货/上架/移库） | 副作用前拒绝，余额/流水不变 |
