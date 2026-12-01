@@ -321,6 +321,36 @@ def _task_lines(session: Session, task_id: int | None):
     )
 
 
+def authorize_hu(
+    session: Session,
+    scope: DataScope,
+    *,
+    hu_id: int | None,
+    expected_owner: int | None = None,
+    expected_warehouse: int | None = None,
+) -> None:
+    """Authorise a HU reference and its consistency with its row (W3-R02).
+
+    An empty reference is legitimate loose stock and is skipped. A present
+    reference must exist, be inside the caller's scope, and agree with the
+    identity's owner and the business object's warehouse - otherwise the caller
+    would be moving a HU that belongs to someone else.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+
+    if hu_id is None:
+        return
+    hu = session.get(HandlingUnit, hu_id)
+    if hu is None:
+        raise ScopeViolation("handling unit does not exist")
+    scope.assert_owner(hu.owner_id)
+    scope.assert_warehouse(hu.warehouse_id)
+    if expected_owner is not None and hu.owner_id != expected_owner:
+        raise ScopeViolation("handling unit owner disagrees with the row identity")
+    if expected_warehouse is not None and hu.warehouse_id != expected_warehouse:
+        raise ScopeViolation("handling unit is not in the business object's warehouse")
+
+
 def authorize_task(session: Session, scope: DataScope, task) -> None:
     """Authorise a task through **every** object its lines reference (W3-F03).
 
@@ -352,21 +382,27 @@ def authorize_task(session: Session, scope: DataScope, task) -> None:
             raise ScopeViolation("task line source location does not exist")
         scope.assert_warehouse(source.warehouse_id)
 
-        target_id = line.actual_to_location_id or line.suggested_location_id
-        if target_id is not None:
+        # Both target references are authorised independently: `actual or
+        # suggested` would let a foreign suggestion ride along unchecked (W3-R01).
+        # Which one the task service actually uses stays the service's decision.
+        for target_id, label in (
+            (line.actual_to_location_id, "actual target"),
+            (line.suggested_location_id, "suggested target"),
+        ):
+            if target_id is None:
+                continue
             target = session.get(Location, target_id)
             if target is None:
-                raise ScopeViolation("task line target location does not exist")
+                raise ScopeViolation(f"task line {label} location does not exist")
             scope.assert_warehouse(target.warehouse_id)
-        elif line.actual_to_location_id is None and line.suggested_location_id is None:
-            pass  # no target determined yet: nothing to authorise
 
-        if line.hu_id is not None:
-            hu = session.get(HandlingUnit, line.hu_id)
-            if hu is None:
-                raise ScopeViolation("task line handling unit does not exist")
-            scope.assert_owner(hu.owner_id)
-            scope.assert_warehouse(hu.warehouse_id)
+        authorize_hu(
+            session,
+            scope,
+            hu_id=line.hu_id,
+            expected_owner=identity.owner_id,
+            expected_warehouse=task.warehouse_id,
+        )
 
 
 def authorize_transfer_order(session: Session, scope: DataScope, order) -> None:
@@ -395,6 +431,15 @@ def authorize_transfer_order(session: Session, scope: DataScope, order) -> None:
             if location is None:
                 raise ScopeViolation("transfer line location does not exist")
             scope.assert_warehouse(location.warehouse_id)
+        # The HU's current warehouse is the *source* warehouse of the order; the
+        # destination is where it is going, not where it is now.
+        authorize_hu(
+            session,
+            scope,
+            hu_id=line.hu_id,
+            expected_owner=identity.owner_id,
+            expected_warehouse=order.warehouse_id,
+        )
 
 
 def authorize_putaway_demands(
@@ -410,12 +455,16 @@ def authorize_putaway_demands(
     from factoryflow.domain.models import InventoryIdentity, Location
 
     scope.assert_warehouse(warehouse_id)
-    query = select(PutawayDemand).where(PutawayDemand.state == "pending")
-    if demand_ids:
-        query = query.where(PutawayDemand.id.in_(demand_ids))
-    else:
-        query = query.where(PutawayDemand.warehouse_id == warehouse_id)
-    demands = list(session.execute(query).scalars())
+    # The candidate set must be *exactly* what create_putaway_tasks would claim:
+    # always warehouse + pending, and `demand_ids is None` means "everything here"
+    # while an empty list means "nothing" (never a widened default).
+    query = select(PutawayDemand).where(
+        PutawayDemand.warehouse_id == warehouse_id,
+        PutawayDemand.state == "pending",
+    )
+    if demand_ids is not None:
+        query = query.where(PutawayDemand.id.in_(list(demand_ids)))
+    demands = list(session.execute(query.order_by(PutawayDemand.id)).scalars())
     if not demands:
         return  # nothing to authorise, nothing to create
     for demand in demands:
@@ -432,6 +481,13 @@ def authorize_putaway_demands(
         if location is None:
             raise ScopeViolation("putaway demand location does not exist")
         scope.assert_warehouse(location.warehouse_id)
+        authorize_hu(
+            session,
+            scope,
+            hu_id=demand.hu_id,
+            expected_owner=identity.owner_id,
+            expected_warehouse=demand.warehouse_id,
+        )
 
 
 def authorize_object(

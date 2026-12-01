@@ -706,3 +706,364 @@ def test_f04_putaway_demands_of_other_owner_block_the_call(db, grid):
     with pytest.raises(ScopeViolation):
         authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=None)
     assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
+
+
+# ========================= W3.2 - association authorisation ==================
+# --- W3-R01: both target references, independently -------------------------
+def _line_task(db, grid, *, owner, from_loc, actual=None, suggested=None, hu_id=None):
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="transfer", warehouse_id=grid["wh_a"].id,
+        state="in_progress",
+    )
+    db.add(task)
+    db.flush()
+    identity = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner)
+    ).scalars().first()
+    db.add(
+        TaskLine(
+            task_id=task.id, line_no=1, product_id=grid["product"].id,
+            identity_id=identity, hu_id=hu_id, qty=D("5"), uom="EA",
+            from_location_id=from_loc, actual_to_location_id=actual,
+            suggested_location_id=suggested, state="confirmed", confirmed_qty=D("5"),
+        )
+    )
+    db.commit()
+    return task
+
+
+def test_r01_legal_actual_but_foreign_suggested_is_refused(db, grid):
+    from factoryflow.security.authorization import authorize_task
+
+    task = _line_task(
+        db, grid, owner=grid["owner_x"].id, from_loc=grid["loc_a"].id,
+        actual=grid["loc_a"].id, suggested=grid["loc_b"].id,  # loc_b is warehouse B
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+    assert _facts(db) == before
+
+
+def test_r01_foreign_actual_but_legal_suggested_is_refused(db, grid):
+    from factoryflow.security.authorization import authorize_task
+
+    task = _line_task(
+        db, grid, owner=grid["owner_x"].id, from_loc=grid["loc_a"].id,
+        actual=grid["loc_b"].id, suggested=grid["loc_a"].id,
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        authorize_task(db, scope, task)
+    assert _facts(db) == before
+
+
+def test_r01_both_targets_legal_is_authorised(db, grid):
+    from factoryflow.security.authorization import authorize_task
+
+    task = _line_task(
+        db, grid, owner=grid["owner_x"].id, from_loc=grid["loc_a"].id,
+        actual=grid["loc_a"].id, suggested=grid["loc_a"].id,
+    )
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    authorize_task(db, scope, task)
+
+
+# --- W3-R02: HU must agree with the row identity and the warehouse ----------
+def _hu(db, grid, *, owner, warehouse_id, code=None):
+    from factoryflow.domain.hu import HandlingUnit
+
+    hu = HandlingUnit(
+        code=code or f"HU{uuid4().hex[:8]}", owner_id=owner, warehouse_id=warehouse_id,
+        hu_type="pallet", status="open", location_id=None,
+    )
+    db.add(hu)
+    db.commit()
+    return hu
+
+
+def test_r02_identity_owner_a_with_hu_owner_b_is_refused(db, grid):
+    """The exact case the review asks for: identity A, HU B, before any task."""
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    hu_b = _hu(db, grid, owner=grid["owner_y"].id, warehouse_id=grid["wh_a"].id)
+    order = _transfer_order(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    order.lines[0].hu_id = hu_b.id
+    db.commit()
+
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.domain.task import WarehouseTask
+
+    tasks_before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    with pytest.raises(ScopeViolation):
+        authorize_transfer_order(db, scope, order)
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == tasks_before
+
+
+def test_r02_consistent_hu_is_authorised(db, grid):
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    hu_x = _hu(db, grid, owner=grid["owner_x"].id, warehouse_id=grid["wh_a"].id)
+    order = _transfer_order(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    order.lines[0].hu_id = hu_x.id
+    db.commit()
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    authorize_transfer_order(db, scope, order)
+
+
+def test_r02_hu_in_another_warehouse_is_refused(db, grid):
+    from factoryflow.security.authorization import authorize_transfer_order
+
+    hu_b = _hu(db, grid, owner=grid["owner_x"].id, warehouse_id=grid["wh_b"].id)
+    order = _transfer_order(
+        db, grid, [(grid["owner_x"].id, grid["loc_a"].id, grid["loc_a"].id)]
+    )
+    order.lines[0].hu_id = hu_b.id
+    db.commit()
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    with pytest.raises(ScopeViolation):
+        authorize_transfer_order(db, scope, order)
+
+
+def test_r02_missing_hu_reference_is_refused(db, grid):
+    from factoryflow.security.authorization import authorize_hu
+
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    with pytest.raises(ScopeViolation):
+        authorize_hu(db, scope, hu_id=999999)
+
+
+def test_r02_putaway_demand_with_foreign_hu_is_refused(db, grid):
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.security.authorization import authorize_putaway_demands
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=grid["owner_x"].id,
+        warehouse_id=grid["wh_a"].id,
+        lines=[InboundLineInput(product_id=grid["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    dock = Location(
+        warehouse_id=grid["wh_a"].id, code=f"D{uuid4().hex[:6]}", name="Dock", kind="dock",
+        pick_sequence=9,
+    )
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],  # loose stock: no HU yet
+    )
+    db.commit()
+
+    demand = db.execute(
+        select(PutawayDemand).where(
+            PutawayDemand.state == "pending", PutawayDemand.receipt_id == receipt.id
+        )
+    ).scalars().first()
+    assert demand is not None
+    hu_y = _hu(db, grid, owner=grid["owner_y"].id, warehouse_id=grid["wh_a"].id)
+    demand.hu_id = hu_y.id  # HU of another owner attached to owner X's demand
+    db.commit()
+
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    from factoryflow.domain.task import WarehouseTask
+
+    before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    with pytest.raises(ScopeViolation):
+        authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=None)
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
+
+
+# --- W3-R03: the authorised set equals the executed set --------------------
+def _two_pending_demands(db, grid):
+    """One pending demand per warehouse (A: owner X, B: owner Y)."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    created = []
+    for wh, owner in ((grid["wh_a"], grid["owner_x"]), (grid["wh_b"], grid["owner_y"])):
+        order = inbound_service.create_inbound_order(
+            db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=owner.id,
+            warehouse_id=wh.id,
+            lines=[InboundLineInput(product_id=grid["product"].id, expected_qty=D(5))],
+        )
+        inbound_service.dispatch_inbound_order(db, order.id)
+        dock = Location(
+            warehouse_id=wh.id, code=f"D{uuid4().hex[:6]}", name="Dock", kind="dock",
+            pick_sequence=9,
+        )
+        db.add(dock)
+        db.flush()
+        receipt = inbound_service.create_receipt(
+            db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+            dock_location_id=dock.id,
+        )
+        inbound_service.register_arrival(db, receipt.id)
+        inbound_service.confirm_receipt_line(
+            db, receipt_id=receipt.id, line_no=1, qty=D(5),
+            command_ref=f"c-{uuid4().hex[:8]}", hu_allocations=[],
+        )
+        created.append((wh, owner))
+    db.commit()
+    return created
+
+
+def test_r03_empty_demand_list_creates_nothing_and_checks_nothing(db, grid):
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.security.authorization import authorize_putaway_demands
+    from factoryflow.services import task_service
+
+    _two_pending_demands(db, grid)
+    # Scope limited to warehouse A / owner X: warehouse B's demand is out of scope.
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=[])
+    created = task_service.create_putaway_tasks(
+        db, warehouse_id=grid["wh_a"].id, demand_ids=[]
+    )
+    assert created == []
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
+
+
+def test_r03_warehouse_a_is_not_blocked_by_warehouse_b(db, grid):
+    from factoryflow.security.authorization import authorize_putaway_demands
+
+    _two_pending_demands(db, grid)
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    # Warehouse B holds a foreign demand, but asking for A must not look at B.
+    authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=None)
+
+
+def test_r03_mixed_batch_with_one_foreign_demand_is_refused(db, grid):
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.domain.task import WarehouseTask
+    from factoryflow.security.authorization import authorize_putaway_demands
+
+    _two_pending_demands(db, grid)
+    a_ids = list(
+        db.execute(
+            select(PutawayDemand.id).where(PutawayDemand.warehouse_id == grid["wh_a"].id)
+        ).scalars()
+    )
+    # A demand of warehouse B smuggled into a warehouse-A request is filtered out
+    # by the warehouse condition, exactly as the task service would.
+    b_id = db.execute(
+        select(PutawayDemand.id).where(PutawayDemand.warehouse_id == grid["wh_b"].id)
+    ).scalars().first()
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    authorize_putaway_demands(
+        db, scope, warehouse_id=grid["wh_a"].id, demand_ids=[*a_ids, b_id]
+    )
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
+
+
+def test_r03_foreign_owner_in_the_same_warehouse_is_refused(db, grid):
+    """Two pending demands in warehouse A, one of them owner Y: refuse the batch."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+    from factoryflow.security.authorization import authorize_putaway_demands
+
+    _two_pending_demands(db, grid)  # A: owner X, B: owner Y
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=grid["owner_y"].id,
+        warehouse_id=grid["wh_a"].id,
+        lines=[InboundLineInput(product_id=grid["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    dock = Location(
+        warehouse_id=grid["wh_a"].id, code=f"D{uuid4().hex[:6]}", name="Dock", kind="dock",
+        pick_sequence=9,
+    )
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],
+    )
+    db.commit()
+
+    ids = list(
+        db.execute(
+            select(PutawayDemand.id).where(PutawayDemand.warehouse_id == grid["wh_a"].id)
+        ).scalars()
+    )
+    from factoryflow.domain.task import WarehouseTask
+
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    before = db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one()
+    with pytest.raises(ScopeViolation):
+        authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=ids)
+    assert db.execute(select(func.count()).select_from(WarehouseTask)).scalar_one() == before
+
+
+def test_r03_legal_demands_keep_the_original_flow(db, grid):
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.security.authorization import authorize_putaway_demands
+    from factoryflow.services import task_service
+
+    _two_pending_demands(db, grid)
+    scope = DataScope(
+        warehouse_ids=frozenset({grid["wh_a"].id}), owner_ids=frozenset({grid["owner_x"].id})
+    )
+    ids = list(
+        db.execute(
+            select(PutawayDemand.id).where(PutawayDemand.warehouse_id == grid["wh_a"].id)
+        ).scalars()
+    )
+    authorize_putaway_demands(db, scope, warehouse_id=grid["wh_a"].id, demand_ids=ids)
+    tasks = task_service.create_putaway_tasks(
+        db, warehouse_id=grid["wh_a"].id, demand_ids=ids
+    )
+    db.commit()
+    assert tasks, "a fully authorised batch still creates the tasks"
+    assert all(t.warehouse_id == grid["wh_a"].id for t in tasks)

@@ -153,6 +153,10 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   覆盖**全部行**的货主/库位/HU（删除 `limit(1)`，空行或缺失 identity 即拒绝）；
   新增 `authorize_transfer_order()` 与 `authorize_putaway_demands()`。
   真实 PG 安全测试 **33 项**，全量 **backend 585 passed**。
+- **W3.2 关联对象收口（W3-R01～R03）**：任务 `actual`/`suggested` 目标库位**各自**授权（不再 `or` 短路）；
+  新增 `authorize_hu()` 校验 HU 存在性、作用域、与行 identity 货主一致、与业务对象仓库一致
+  （调拨按**源**仓判定）；`authorize_putaway_demands()` 候选集与 `create_putaway_tasks()` 逐条对齐
+  （`[]` 不再被扩大为全部）。安全测试 **46 项**，全量 **backend 598 passed**。
 - **W4 边界**：完成授权接线的为 11 项契约 + 4 条路径（正常与拒绝闭环均有真实 PG 证据）；
   其余（`CAP-OUT-003/004/008`、`CAP-CNT-*`、`CAP-RET-*`、`CAP-INV-015/016`、
   `CAP-TASK-*` 其余、各查询类）**不得视为安全就绪**。
