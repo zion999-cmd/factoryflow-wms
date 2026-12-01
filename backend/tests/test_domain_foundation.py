@@ -26,6 +26,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.capabilities import CapabilityRegistry, ContractError, SideEffect, validate_input
+from factoryflow.security.authorization import DataScope
+from factoryflow.testing import verified_test_context
 from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.errors import IdempotencyConflict
@@ -70,7 +72,16 @@ def test_s1_same_sku_different_owner_is_isolated(db, structure):
     receipt(db, structure, 40, owner_id=other_owner.id)
     db.commit()
 
-    rows = inventory_service.stock_by_product(db, product_id=structure.product.id)
+    # RP-01 W3: the service requires an explicit data scope. This test asks for
+    # *both* owners on purpose, so the scope is deliberately the full set under
+    # test; the isolation being asserted is the identity split, not the filter.
+    scope = DataScope(
+        warehouse_ids=frozenset({structure.warehouse.id}),
+        owner_ids=frozenset({structure.owner.id, other_owner.id}),
+    )
+    rows = inventory_service.stock_by_product(
+        db, product_id=structure.product.id, scope=scope
+    )
     by_owner = {}
     for row in rows:
         by_owner.setdefault(row["owner_id"], Decimal(0))
@@ -87,7 +98,13 @@ def test_s2_same_lot_different_quality_is_isolated(db, structure):
     receipt(db, structure, 25, quality="QUARANTINE", batch="L-1")
     db.commit()
 
-    rows = inventory_service.stock_by_product(db, product_id=structure.product.id)
+    scope = DataScope(
+        warehouse_ids=frozenset({structure.warehouse.id}),
+        owner_ids=frozenset({structure.owner.id}),
+    )
+    rows = inventory_service.stock_by_product(
+        db, product_id=structure.product.id, scope=scope
+    )
     assert len(rows) == 2
     statuses = {r["quality_status"] for r in rows}
     assert statuses == {"AVAILABLE", "QUARANTINE"}
@@ -520,7 +537,17 @@ def test_s11_capability_contracts_are_valid_and_discoverable(db, structure):
     read_only = registry.by_side_effect(SideEffect.READ)
     assert read_only, "at least one read-only capability must exist"
 
-    client = CapabilityClient(db, granted={"stock.read"}, registry=registry)
+    # RP-01 W3 compat: the read surface now needs a verified, scoped context; the
+    # assertions about discovery and permission enforcement are unchanged.
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"stock.read"},
+            warehouse_ids={structure.warehouse.id},
+            owner_ids={structure.owner.id},
+        ),
+        registry=registry,
+    )
     discovered = client.discover(side_effect=SideEffect.READ)
     assert discovered
 

@@ -12,6 +12,7 @@ from factoryflow.api.health import router as health_router
 from factoryflow.api.routes import router
 from factoryflow.config import Settings, settings as default_settings
 from factoryflow.observability.logging import configure_logging, get_logger
+from factoryflow.api.errors import install_error_handlers
 from factoryflow.observability.middleware import install_observability
 
 
@@ -28,6 +29,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     )
 
     app = FastAPI(title="FactoryFlow WMS", version="0.1.0")
+    install_error_handlers(app)
     install_observability(
         app,
         trust_trace_id=config.trust_inbound_trace_id,

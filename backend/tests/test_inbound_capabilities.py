@@ -22,6 +22,7 @@ from sqlalchemy import text
 
 from factoryflow.capabilities import ContractError, SideEffect
 from factoryflow.capabilities.approval import InMemoryApprovalRegistry, ApprovalToken
+from factoryflow.testing import verified_test_context
 from factoryflow.capabilities.client import (
     CapabilityClient,
     RejectingVerifier,
@@ -64,10 +65,22 @@ def client_fixture(db):
     return db, SimpleNamespace(warehouse=wh, owner=owner, dock=dock, product=product)
 
 
-def make_client(db, permissions):
+def make_client(db, permissions, *, site=None):
+    """Capability client bound to a verified context (RP-01 W3).
+
+    The inbound/pick-putaway surface is scope-wired, so a client without a
+    verified context can no longer call it; the permissions under test are
+    unchanged, only the identity/scope source is now the trusted one.
+    """
+    scope = {}
+    if site is not None:
+        scope = {
+            "warehouse_ids": {site.warehouse.id},
+            "owner_ids": {site.owner.id},
+        }
     return CapabilityClient(
         db,
-        granted=set(permissions),
+        context=verified_test_context(permissions=set(permissions), **scope),
         registry=build_registry(),
     )
 
@@ -95,7 +108,7 @@ def test_only_accepting_an_over_receipt_is_high_risk():
 def test_create_order_and_receive_through_the_capability_surface(client_fixture):
     db, yard = client_fixture
     client = make_client(
-        db, {"inbound.write", "inbound.receive", "inbound.read"}
+        db, {"inbound.write", "inbound.receive", "inbound.read"}, site=yard
     )
 
     created = client.invoke(
@@ -154,7 +167,7 @@ def test_create_order_and_receive_through_the_capability_surface(client_fixture)
 
 def test_missing_permission_is_refused_before_any_work(client_fixture):
     db, yard = client_fixture
-    client = make_client(db, {"inbound.read"})
+    client = make_client(db, {"inbound.read"}, site=yard)
     with pytest.raises(ContractError, match="missing permissions"):
         client.invoke(
             "CAP-IN-006",
@@ -207,7 +220,7 @@ def test_over_receipt_accept_is_unreachable_without_a_verified_grant(client_fixt
     receipt, variance_id = _variance_setup(db, yard)
 
     # No verifier configured at all → the capability is refused outright.
-    client = make_client(db, {"inbound.decide.over_receipt", "inbound.read"})
+    client = make_client(db, {"inbound.decide.over_receipt", "inbound.read"}, site=yard)
     assert isinstance(client.approval_verifier, RejectingVerifier)
     with pytest.raises(Exception) as excinfo:
         client.invoke(
@@ -245,7 +258,11 @@ def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
     )
     client = CapabilityClient(
         db,
-        granted={"inbound.decide.over_receipt", "inbound.read"},
+        context=verified_test_context(
+            permissions={"inbound.decide.over_receipt", "inbound.read"},
+            warehouse_ids={yard.warehouse.id},
+            owner_ids={yard.owner.id},
+        ),
         registry=build_registry(),
         approval_verifier=registry,
     )
@@ -265,7 +282,7 @@ def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
 def test_refusing_a_variance_needs_no_approval(client_fixture):
     db, yard = client_fixture
     receipt, variance_id = _variance_setup(db, yard)
-    client = make_client(db, {"inbound.decide", "inbound.read"})
+    client = make_client(db, {"inbound.decide", "inbound.read"}, site=yard)
     result = client.invoke(
         "CAP-IN-010", {"variance_id": variance_id, "reason_code": "supplier_error"}
     )
@@ -287,7 +304,11 @@ def test_over_receipt_approval_must_bind_the_variance(client_fixture):
     registry = InMemoryApprovalRegistry(secret=b"y" * 32, ttl=timedelta(minutes=5))
     client = CapabilityClient(
         db,
-        granted={"inbound.decide.over_receipt"},
+        context=verified_test_context(
+            permissions={"inbound.decide.over_receipt"},
+            warehouse_ids={yard.warehouse.id},
+            owner_ids={yard.owner.id},
+        ),
         registry=build_registry(),
         approval_verifier=registry,
     )

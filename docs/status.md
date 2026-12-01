@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W2 可信上下文与受控调用（本轮）
+## RP-01 W3 对象授权与数据作用域（本轮）
+
+- 新增 `security/authorization.py`：`require_action` / `require_warehouse_scope` / `require_owner_scope` /
+  `authorize_object(s)` / `scoped_query` / `DataScope`（SQL 谓词下推，空范围即拒绝，**未注册模型默认拒绝**）。
+- **重新开放** `/v1/stock/balances`（按 context 范围在 SQL 中过滤）；接入 11 项契约 + 3 条只读路径
+  （`CAP-MD-001`/`CAP-INV-014`/`CAP-HU-007`）与 11 条写路径的真实对象授权。
+- 错误语义统一：401 / 404（不存在或越权，不可区分）/ 403（范围内动作不允许），公共文案固定，
+  详细诊断只进日志（`api/errors.py`）。
+- 真实 PG 测试（2 仓 × 2 货主 × 同 SKU）**14 项**；全量 **backend 566 passed**、contract 83、docs-check C1–C26。
+- **W4 边界**：45 项中仅 11 项 + 4 条路径完成授权，其余**不得视为安全就绪**。
+
+## RP-01 W2 可信上下文与受控调用（上轮）
 
 - 新增 `backend/src/factoryflow/security/`（principal/context/verifier/拒绝审计）与
   `api/deps.py`；`/v1/stock/balances` **W2 一律不返回业务数据**（匿名 401、已认证 404）；

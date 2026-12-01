@@ -569,13 +569,25 @@ def reconcile(session: Session, *, warehouse_id: int | None = None) -> dict:
     }
 
 
-def stock_by_product(session: Session, *, product_id: int) -> list[dict]:
-    rows = session.execute(
+def stock_by_product(session: Session, *, product_id: int, scope=None) -> list[dict]:
+    """Balances for a product.
+
+    `scope` (a :class:`factoryflow.security.authorization.DataScope`) is applied as
+    SQL predicates, so another owner's or warehouse's rows never leave the
+    database. Without a scope the call is refused: absence of authority is not
+    "unrestricted" (RP-01 W3).
+    """
+    query = (
         select(StockBalance, InventoryIdentity)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .where(StockBalance.product_id == product_id)
-        .order_by(StockBalance.location_id)
-    ).all()
+    )
+    if scope is None:
+        from factoryflow.security import PermissionDenied
+
+        raise PermissionDenied("stock queries require a verified data scope")
+    query = query.where(*scope.predicates(StockBalance))
+    rows = session.execute(query.order_by(StockBalance.location_id)).all()
     return [
         {
             "location_id": b.location_id,

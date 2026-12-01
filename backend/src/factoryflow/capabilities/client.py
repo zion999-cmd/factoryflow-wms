@@ -40,6 +40,7 @@ from factoryflow.capabilities.approval import (
     RejectingVerifier,
 )
 from factoryflow.capabilities.contracts import build_registry, make_handlers
+from factoryflow.security import SecurityError
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +182,13 @@ class CapabilityClient:
             self.context = None
             self.granted = set(granted or ())
         self.registry = registry or build_registry()
-        self.handlers = make_handlers(session)
+        if self.context is not None:
+            from factoryflow.security.authorization import DataScope
+
+            data_scope = DataScope.from_context(self.context)
+        else:
+            data_scope = None
+        self.handlers = make_handlers(session, scope=data_scope)
         self.caller = caller or CallContext(
             user_id="anonymous", service_id="capability-client", session_id="local"
         )
@@ -198,6 +205,24 @@ class CapabilityClient:
         self.audit_trail: list[dict[str, Any]] = []
         #: Approval granted for the last high-risk call, consumed on commit.
         self._pending_approval = None
+
+    def _audit_refusal(self, capability_id: str, refusal: Exception) -> None:
+        from factoryflow.security import audit_refusal_separately
+
+        principal_id = (
+            self.context.principal.principal_id if self.context else self.caller.user_id
+        )
+        principal_type = (
+            str(self.context.principal.principal_type) if self.context else None
+        )
+        audit_refusal_separately(
+            principal_id=principal_id,
+            principal_type=principal_type,
+            action=f"{capability_id}.refused",
+            entity="capability",
+            reason=getattr(refusal, "code", type(refusal).__name__),
+            correlation_id=self.context.correlation_id if self.context else None,
+        )
 
     def _audit_subject(self) -> dict[str, Any]:
         """One subject wording for refusals, errors and successes alike.
@@ -258,7 +283,11 @@ class CapabilityClient:
         contract = self.registry.get(capability_id)
         validate_input(contract, payload)
         authorise(contract, self.granted)
-        self._check_scope(payload)
+        try:
+            self._check_scope(payload)
+        except SecurityError as refusal:
+            self._audit_refusal(capability_id, refusal)
+            raise
 
         grant = None
         if contract.side_effect_level == SideEffect.HIGH_RISK:
@@ -286,6 +315,10 @@ class CapabilityClient:
         try:
             result = handler(call_payload)
             validate_output(contract, result)
+        except SecurityError as refusal:
+            # Object authorisation refused inside the handler: same evidence.
+            self._audit_refusal(capability_id, refusal)
+            raise
         except Exception:
             # Record the attempt so an approval is never consumed invisibly.
             self.audit_trail.append(

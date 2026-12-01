@@ -43,29 +43,33 @@ class PrincipalType(str, Enum):
 class SecurityError(AppError):
     """Base class for authorization refusals (never leaks sensitive values).
 
-    Messages are authored here and contain no identifiers, tokens or values, so
-    they are safe to surface; `expose_message` is what makes them readable in logs
-    and in tests rather than collapsing to the generic "internal error".
+    W3-D: the public channel is a **fixed, generic** message; the detailed reason
+    (which scope, which id, which policy) stays on the internal channel for logs.
+    `expose_message` must stay False - these messages name objects and policies.
     """
 
     code = "SECURITY_ERROR"
     http_status = 403
-    expose_message = True
+    default_message = "access denied"
+    expose_message = False
 
 
 class Unauthenticated(SecurityError):
     code = "UNAUTHENTICATED"
     http_status = 401
+    default_message = "unauthenticated"
 
 
 class PermissionDenied(SecurityError):
     code = "PERMISSION_DENIED"
     http_status = 403
+    default_message = "forbidden"
 
 
 class ScopeViolation(SecurityError):
     code = "SCOPE_VIOLATION"
-    http_status = 403
+    http_status = 404  # out of scope and absent are indistinguishable on purpose
+    default_message = "not found"
 
 
 class DelegationRefused(SecurityError):
@@ -73,6 +77,7 @@ class DelegationRefused(SecurityError):
 
     code = "DELEGATION_REFUSED"
     http_status = 403
+    default_message = "delegation refused"
 
 
 #: Module-private seal. Only `_seal()` (used by verifiers) can produce it.
@@ -312,6 +317,49 @@ class RejectingVerifier:
 
     def verify(self, credential: str | None) -> AuthorizationContext:
         raise Unauthenticated("no credential verifier is configured")
+
+
+def audit_refusal_separately(
+    *,
+    principal_id: str,
+    principal_type: str | None,
+    action: str,
+    entity: str,
+    reason: str,
+    correlation_id: str | None = None,
+) -> None:
+    """Persist a refusal in its own short transaction.
+
+    Business work must never be committed (or rolled back) by an authorisation
+    refusal, so the evidence is written on a separate session. Failure to write
+    leaves a diagnostic signal rather than silence.
+    """
+    from sqlalchemy.orm import sessionmaker
+
+    from factoryflow.db import get_engine
+    from factoryflow.observability.logging import get_logger
+    from factoryflow.audit.service import record_audit
+
+    try:
+        factory = sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
+        with factory() as audit_session:
+            record_audit(
+                audit_session,
+                action=action,
+                entity_type=entity,
+                entity_id="denied",
+                actor_type="service",
+                actor_id=principal_id[:64],
+                outcome="failure",
+                reason_code=reason,
+                correlation_id=correlation_id,
+                metadata={"principal_type": principal_type},
+            )
+            audit_session.commit()
+    except Exception as exc:  # pragma: no cover - infrastructure failure
+        get_logger("security").warning(
+            "refusal_audit_failed", error_type=type(exc).__name__, action=action
+        )
 
 
 def record_denial(

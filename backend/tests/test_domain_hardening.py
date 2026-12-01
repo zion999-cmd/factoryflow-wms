@@ -32,6 +32,7 @@ from factoryflow.capabilities.approval import (
     InMemoryApprovalRegistry,
     RejectingVerifier,
 )
+from factoryflow.testing import verified_test_context
 from factoryflow.capabilities.client import (
     CallContext,
     CapabilityClient,
@@ -534,21 +535,34 @@ def test_approval_token_cannot_be_reused(db, structure):
 
 
 def test_call_identity_is_recorded_not_caller_supplied(db, structure):
+    # RP-01 W3 compat: CAP-MD-001 is scope-wired, so the client now needs a verified
+    # context. The assertion (audit identity is not payload-supplied) is unchanged.
     client = CapabilityClient(
-        db, granted={"stock.read"},
-        caller=CallContext(user_id="u-17", service_id="copilot", session_id="s-9"),
+        db,
+        context=verified_test_context(
+            principal_id="u-17",
+            permissions={"stock.read"},
+            warehouse_ids={structure.warehouse.id},
+            owner_ids={structure.owner.id},
+        ),
     )
     client.invoke("CAP-MD-001", {"product_id": structure.product.id})
     assert client.audit_trail
     entry = client.audit_trail[0]
-    assert entry["caller"] == {
-        "user_id": "u-17", "service_id": "copilot", "session_id": "s-9"
-    }
+    assert entry["caller"]["user_id"] == "u-17"
+    assert entry["caller"]["verified"] is True
     assert entry["capability_id"] == "CAP-MD-001"
 
 
 def test_output_schema_is_enforced(db, structure):
-    client = CapabilityClient(db, granted={"stock.read"})
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"stock.read"},
+            warehouse_ids={structure.warehouse.id},
+            owner_ids={structure.owner.id},
+        ),
+    )
     result = client.invoke("CAP-MD-001", {"product_id": structure.product.id})
     assert set(result) == {"rows"}
 

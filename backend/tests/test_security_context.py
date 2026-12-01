@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
 from factoryflow.api.deps import build_verifier, get_context, get_verifier
+from factoryflow.api.errors import install_error_handlers
 from factoryflow.api.routes import router as routes_router
 from factoryflow.capabilities import ContractError
 from factoryflow.capabilities.client import CallContext, CapabilityClient
@@ -40,6 +41,7 @@ def client_for(verifier: StaticTokenVerifier, name: str, db) -> CapabilityClient
 
 def app_with(verifier) -> TestClient:
     app = FastAPI()
+    install_error_handlers(app)
     app.include_router(routes_router)
     app.state.credential_verifier = verifier
     app.dependency_overrides[get_verifier] = lambda: verifier
@@ -54,20 +56,12 @@ def test_s01_anonymous_stock_query_is_401(db):
     assert "location_id" not in response.text
 
 
-# W2-S02 — authenticated but W3 not done: still no data
-def test_s02_authenticated_stock_query_returns_no_data(db):
-    http = app_with(
-        token(
-            {
-                "principal_id": "u1",
-                "permissions": ["stock.read"],
-                "warehouse_ids": [1],
-                "owner_ids": [10],
-            }
-        )
-    )
+# W2-S02 — authenticated, but with no scope at all: still no data
+def test_s02_authenticated_but_unscoped_stock_query_returns_no_data(db):
+    """W3 opened the route for *scoped* principals only; an empty scope is still a refusal."""
+    http = app_with(token({"principal_id": "u1", "permissions": ["stock.read"]}))
     response = http.get("/v1/stock/balances", headers={"Authorization": "Bearer tok-u1"})
-    assert response.status_code == 404, "authenticated is not authorised until W3"
+    assert response.status_code == 404
     assert "location_id" not in response.text
 
 
@@ -125,7 +119,9 @@ def test_s05_device_identity_cannot_escalate():
 def test_s06_legacy_granted_client_is_refused_in_production(db, monkeypatch):
     from factoryflow.config import Environment, settings
 
-    verifier = token({"principal_id": "u1", "permissions": ["stock.read"]})
+    verifier = token(
+        {"principal_id": "u1", "permissions": ["stock.read"], "warehouse_ids": [1], "owner_ids": [10]}
+    )
     # Sanctioned path still works.
     assert client_for(verifier, "u1", db).context is not None
 
@@ -162,19 +158,28 @@ def test_s08_legitimate_call_keeps_behaviour(db, structure):
 
 # W2-S09 — refusals are audited without leaking credentials
 def test_s09_refusal_is_audited(db):
-    http = app_with(token({"principal_id": "u1", "permissions": ["stock.read"]}))
-    http.get("/v1/stock/balances", headers={"Authorization": "Bearer tok-u1"})
+    verifier = token(
+        {
+            "principal_id": "u1",
+            "permissions": ["stock.read"],
+            "warehouse_ids": [1],
+            "owner_ids": [10],
+        }
+    )
+    client = CapabilityClient(db, context=verifier.verify("tok-u1"), registry=build_registry())
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-INV-014", {"location_id": 999, "identity_id": 999})
 
     rows = db.execute(
         text(
             "SELECT actor_id, reason_code, sanitized_metadata FROM audit_event "
-            "WHERE action = 'stock.query_denied' ORDER BY id DESC LIMIT 1"
+            "WHERE action = 'CAP-INV-014.refused' ORDER BY id DESC LIMIT 1"
         )
     ).all()
-    assert rows, "the denial must be audited"
+    assert rows, "the refusal must be audited"
     actor_id, reason, metadata = rows[0]
     assert actor_id == "u1"
-    assert reason == "row_level_authorization_pending_w3"
+    assert reason == "SCOPE_VIOLATION"
     assert "tok-u1" not in str(metadata) and "Bearer" not in str(metadata)
 
 
@@ -344,8 +349,9 @@ def test_f04_declared_delegation_without_record_is_refused(db):
             "delegated_by": "u1",
         }
     )
-    with pytest.raises(DelegationRefused, match="no trusted authorisation record"):
+    with pytest.raises(DelegationRefused) as refusal:
         verifier.verify("tok-agent-1")
+    assert refusal.value.internal_message.startswith("delegation has no trusted")
 
 
 def test_f04_agent_cannot_hold_what_the_delegator_lacks(db):
@@ -407,8 +413,9 @@ def test_f04_disjoint_delegation_scope_is_refused(db):
         },
         delegations={"u1": {"permissions": ["stock.read"], "warehouse_ids": [1], "owner_ids": [10]}},
     )
-    with pytest.raises(ScopeViolation, match="no warehouse scope"):
+    with pytest.raises(ScopeViolation) as refusal:
         verifier.verify("tok-agent-1")
+    assert refusal.value.internal_message.startswith("delegation shares no warehouse")
 
 
 def test_f04_plain_service_account_is_unaffected(db):

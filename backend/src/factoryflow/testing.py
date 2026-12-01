@@ -24,3 +24,37 @@ def assert_safe_test_database(name: str | None) -> str:
             f"refusing destructive operation on non-test database: {name!r}"
         )
     return name
+
+
+def verified_test_context(
+    *,
+    principal_id: str = "test-principal",
+    permissions: set[str] | None = None,
+    warehouse_ids: set[int] | None = None,
+    owner_ids: set[int] | None = None,
+):
+    """A **test-only** verified context (RP-01 W2-F02 test factory).
+
+    Deliberately absent from `factoryflow.security`'s exports so production code
+    cannot pick it up by accident. It still goes through the real verifier, so it
+    carries the same seal as a production context; what it bypasses is the
+    credential exchange, not the validity check.
+    """
+    from factoryflow.security import StaticTokenVerifier
+
+    spec = {
+        "principal_id": principal_id,
+        "principal_type": "service",
+        "permissions": list(permissions or ()),
+        "warehouse_ids": sorted(warehouse_ids or ()),
+        "owner_ids": sorted(owner_ids or ()),
+    }
+    return StaticTokenVerifier({"test-token": spec}).verify("test-token")
+
+
+def scoped_client(session, *, context):
+    """`CapabilityClient` bound to an explicit verified context (tests only)."""
+    from factoryflow.capabilities.client import CapabilityClient
+    from factoryflow.capabilities.contracts import build_registry
+
+    return CapabilityClient(session, context=context, registry=build_registry())

@@ -1,8 +1,7 @@
 """HTTP API surface.
 
-RP-01 W2: the stock endpoint requires a verified principal and, until W3 delivers
-row-level authorisation, **returns no business data** for any caller. An
-authenticated principal is not an authorised scope.
+The stock endpoint requires a verified principal *and* a data scope: rows outside
+the principal's warehouses/owners are filtered in SQL (RP-01 W3).
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ from factoryflow.api.deps import get_context
 from factoryflow.db import get_session
 from factoryflow.domain.models import StockBalance
 from factoryflow.security import AuthorizationContext
-from fastapi import HTTPException
 
 router = APIRouter()
 
@@ -30,22 +28,29 @@ def list_stock_balances(
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> list[dict]:
-    """Closed until W3: no row-level authorisation exists yet.
+    """Balances for the caller's scope.
 
-    Both anonymous (401 from the dependency) and authenticated callers are refused
-    here — a permission string is not a substitute for row-level authorisation.
+    The restriction is applied in SQL by `DataScope`, so unauthorised rows are
+    never fetched. Anonymous callers are refused by the dependency (401).
     """
-    from factoryflow.security import record_denial
+    from factoryflow.security.authorization import DataScope
 
-    record_denial(
-        db,
-        context=context,
-        action="stock.query_denied",
-        entity="stock_balance",
-        reason="row_level_authorization_pending_w3",
-    )
-    db.commit()
-    raise HTTPException(status_code=404, detail="stock query not available")
+    scope = DataScope.from_context(context)
+    rows = db.execute(
+        scope.apply(select(StockBalance), StockBalance).order_by(StockBalance.location_id)
+    ).scalars()
+    return [
+        {
+            "location_id": row.location_id,
+            "warehouse_id": row.warehouse_id,
+            "product_id": row.product_id,
+            "on_hand": str(row.on_hand),
+            "reserved": str(row.reserved),
+            "held": str(row.held),
+            "uom": row.uom,
+        }
+        for row in rows
+    ]
     rows = db.execute(select(StockBalance)).scalars().all()
     return [
         {

@@ -18,6 +18,7 @@ from uuid import uuid4
 import pytest
 
 from factoryflow.capabilities import ContractError, SideEffect
+from factoryflow.testing import verified_test_context
 from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry, make_handlers
 from factoryflow.capabilities.client import verify_handler_consistency
@@ -112,9 +113,15 @@ def test_putaway_end_to_end_through_contracts(db, site):
     )
     db.commit()
 
+    # RP-01 W3 compat: the task surface is scope-wired, so the client is bound to a
+    # verified context for this warehouse/owner. The workflow under test is unchanged.
     client = CapabilityClient(
         db,
-        granted={"task.read", "task.write", "task.execute", "task.post"},
+        context=verified_test_context(
+            permissions={"task.read", "task.write", "task.execute", "task.post"},
+            warehouse_ids={site.warehouse.id},
+            owner_ids={site.owner.id},
+        ),
         registry=build_registry(),
     )
 
@@ -199,7 +206,13 @@ def test_cancel_through_contract_restores_the_demand(db, site):
     db.commit()
 
     client = CapabilityClient(
-        db, granted={"task.write", "task.read", "task.execute"}, registry=build_registry()
+        db,
+        context=verified_test_context(
+            permissions={"task.write", "task.read", "task.execute"},
+            warehouse_ids={site.warehouse.id},
+            owner_ids={site.owner.id},
+        ),
+        registry=build_registry(),
     )
     task_id = client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})["tasks"][0]["task_id"]
     client.invoke(
@@ -226,6 +239,14 @@ def test_cancel_through_contract_restores_the_demand(db, site):
 
 
 def test_missing_permission_blocks_the_task_surface(db, site):
-    client = CapabilityClient(db, granted={"task.read"}, registry=build_registry())
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"task.read"},
+            warehouse_ids={site.warehouse.id},
+            owner_ids={site.owner.id},
+        ),
+        registry=build_registry(),
+    )
     with pytest.raises(ContractError, match="missing permissions"):
         client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})

@@ -13,6 +13,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.capabilities import (
@@ -2123,13 +2124,53 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
 
 # ------------------------------------------------------------------ handlers
-def make_handlers(session: Session) -> dict[str, callable]:
-    """Deterministic handlers used by the test client (no LLM involved)."""
+def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
+    """Deterministic handlers used by the test client (no LLM involved).
+
+    `scope` is the verified data scope (RP-01 W3). Handlers wired for object
+    authorisation refuse to run without one, and apply it **inside the query**
+    rather than trimming results afterwards.
+    """
+    from factoryflow.security.authorization import (
+        DataScope,
+        authorize_object,
+        require_owner_scope,
+        require_warehouse_scope,
+    )
+
+    def _require_scope() -> DataScope:
+        if scope is None:
+            # Not "no restriction": the absence of a verified scope is a refusal.
+            from factoryflow.security import PermissionDenied
+
+            raise PermissionDenied("capability requires a verified data scope")
+        return scope
+
+    def _authorize(obj) -> None:
+        authorize_object(session, _require_scope(), obj)
+
 
     def query_product_stock(payload: dict) -> dict:
-        return {"rows": inventory_service.stock_by_product(session, product_id=payload["product_id"])}
+        data_scope = _require_scope()
+        return {
+            "rows": inventory_service.stock_by_product(
+                session, product_id=payload["product_id"], scope=data_scope
+            )
+        }
 
     def query_available(payload: dict) -> dict:
+        from factoryflow.domain.models import InventoryIdentity, Location
+
+        data_scope = _require_scope()
+        location = session.get(Location, payload["location_id"])
+        identity = session.get(InventoryIdentity, payload["identity_id"])
+        if location is None or identity is None:
+            from factoryflow.security import ScopeViolation
+
+            # Same answer for "absent" and "outside my scope": no existence leak.
+            raise ScopeViolation("location or identity is not available")
+        _authorize(location)
+        _authorize(identity)
         result = inventory_service.available(
             session,
             location_id=payload["location_id"],
@@ -2152,11 +2193,18 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
         from factoryflow.domain.hu import HandlingUnit
 
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
         hu = session.execute(
-            select(HandlingUnit).where(HandlingUnit.code == payload["hu_code"])
+            data_scope.apply(
+                select(HandlingUnit).where(HandlingUnit.code == payload["hu_code"]),
+                HandlingUnit,
+            )
         ).scalar_one_or_none()
         if hu is None:
-            raise ValueError(f"unknown HU {payload['hu_code']!r}")
+            # Filtered in SQL: a HU of another owner/warehouse reads as unknown.
+            raise ScopeViolation("unknown handling unit")
         return {
             "items": hu_service.contents(
                 session, hu, include_nested=bool(payload.get("include_nested"))
@@ -2277,6 +2325,8 @@ def make_handlers(session: Session) -> dict[str, callable]:
         from factoryflow.services import inbound_service
         from factoryflow.services.inbound_service import InboundLineInput
 
+        _require_scope().assert_warehouse(payload["warehouse_id"])
+        _require_scope().assert_owner(payload["owner_id"])
         order = inbound_service.create_inbound_order(
             session,
             order_no=payload["order_no"],
@@ -2309,6 +2359,21 @@ def make_handlers(session: Session) -> dict[str, callable]:
     def register_arrival(payload: dict) -> dict:
         from factoryflow.services import inbound_service
 
+        from factoryflow.domain.inbound import InboundOrder
+        from factoryflow.domain.models import Location
+
+        order = session.get(InboundOrder, payload["inbound_order_id"])
+        if order is None:
+            from factoryflow.security import ScopeViolation
+
+            raise ScopeViolation("inbound order is not available")
+        _authorize(order)
+        dock = session.get(Location, payload["dock_location_id"])
+        if dock is None:
+            from factoryflow.security import ScopeViolation
+
+            raise ScopeViolation("dock location is not available")
+        _authorize(dock)
         receipt = inbound_service.create_receipt(
             session,
             receipt_no=payload["receipt_no"],
@@ -2327,8 +2392,33 @@ def make_handlers(session: Session) -> dict[str, callable]:
         }
 
     def confirm_receipt_line(payload: dict) -> dict:
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.domain.inbound import ReceiptLine
         from factoryflow.services import inbound_service
         from factoryflow.services.inbound_service import HuAllocationInput
+        from factoryflow.security import ScopeViolation
+
+        from sqlalchemy import select as _select
+
+        if payload.get("receipt_line_id") is not None:
+            line = session.get(ReceiptLine, payload["receipt_line_id"])
+        else:
+            line = session.execute(
+                _select(ReceiptLine).where(
+                    ReceiptLine.receipt_id == payload["receipt_id"],
+                    ReceiptLine.line_no == payload["line_no"],
+                )
+            ).scalar_one_or_none()
+        if line is None:
+            raise ScopeViolation("receipt line is not available")
+        _authorize(line)
+        for item in payload.get("hu_allocations") or []:
+            if item.get("hu_id") is None:
+                continue
+            hu = session.get(HandlingUnit, int(item["hu_id"]))
+            if hu is None:
+                raise ScopeViolation("handling unit is not available")
+            _authorize(hu)
 
         allocations = [
             HuAllocationInput(
@@ -2408,6 +2498,7 @@ def make_handlers(session: Session) -> dict[str, callable]:
     def create_putaway_task(payload: dict) -> dict:
         from factoryflow.services import task_service
 
+        _require_scope().assert_warehouse(payload["warehouse_id"])
         tasks = task_service.create_putaway_tasks(
             session,
             warehouse_id=payload["warehouse_id"],
@@ -2462,8 +2553,25 @@ def make_handlers(session: Session) -> dict[str, callable]:
         return result
 
     def post_putaway_task(payload: dict) -> dict:
+        from factoryflow.domain.models import Location
+        from factoryflow.domain.task import TaskLine, WarehouseTask
         from factoryflow.services import task_service
+        from factoryflow.security import ScopeViolation
 
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize(task)
+        for line in session.execute(
+            select(TaskLine).where(TaskLine.task_id == task.id)
+        ).scalars():
+            source = session.get(Location, line.from_location_id)
+            target_id = line.actual_to_location_id or line.suggested_location_id
+            target = session.get(Location, target_id) if target_id else None
+            for loc in (source, target):
+                if loc is None:
+                    raise ScopeViolation("task location is not available")
+                _authorize(loc)
         result = task_service.post_task(
             session,
             payload["task_id"],
@@ -2506,8 +2614,14 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
 
     def create_transfer_task(payload: dict) -> dict:
+        from factoryflow.domain.transfer import TransferOrder
         from factoryflow.services import transfer_service
+        from factoryflow.security import ScopeViolation
 
+        order = session.get(TransferOrder, payload["order_id"])
+        if order is None:
+            raise ScopeViolation("transfer order is not available")
+        _authorize(order)
         task = transfer_service.create_transfer_task(
             session, order_id=payload["order_id"], task_no=payload.get("task_no")
         )
@@ -2529,8 +2643,26 @@ def make_handlers(session: Session) -> dict[str, callable]:
         return result
 
     def post_transfer(payload: dict) -> dict:
+        from factoryflow.domain.models import Location
+        from factoryflow.domain.task import TaskLine, WarehouseTask
         from factoryflow.services import transfer_service
+        from factoryflow.security import ScopeViolation
 
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize(task)
+        for line in session.execute(
+            select(TaskLine).where(TaskLine.task_id == task.id)
+        ).scalars():
+            for loc in (
+                session.get(Location, line.from_location_id),
+                session.get(Location, line.actual_to_location_id)
+                if line.actual_to_location_id
+                else None,
+            ):
+                if loc is not None:
+                    _authorize(loc)
         result = transfer_service.post_transfer_task(session, payload["task_id"])
         session.flush()
         return result
@@ -2588,6 +2720,8 @@ def make_handlers(session: Session) -> dict[str, callable]:
 
 
     def create_outbound_order(payload: dict) -> dict:
+        _require_scope().assert_warehouse(payload["warehouse_id"])
+        _require_scope().assert_owner(payload["owner_id"])
         from factoryflow.services import outbound_service
 
         order = outbound_service.create_outbound_order(
@@ -2617,8 +2751,14 @@ def make_handlers(session: Session) -> dict[str, callable]:
         }
 
     def allocate_outbound(payload: dict) -> dict:
+        from factoryflow.domain.outbound import OutboundOrder
         from factoryflow.services import outbound_service
+        from factoryflow.security import ScopeViolation
 
+        order = session.get(OutboundOrder, payload["order_id"])
+        if order is None:
+            raise ScopeViolation("outbound order is not available")
+        _authorize(order)
         result = outbound_service.allocate_order(
             session,
             order_id=payload["order_id"],
@@ -2658,8 +2798,17 @@ def make_handlers(session: Session) -> dict[str, callable]:
         return result
 
     def ship_outbound(payload: dict) -> dict:
+        from factoryflow.domain.outbound import Shipment, OutboundOrder
         from factoryflow.services import outbound_service
+        from factoryflow.security import ScopeViolation
 
+        shipment = session.get(Shipment, payload["shipment_id"])
+        if shipment is None:
+            raise ScopeViolation("shipment is not available")
+        order = session.get(OutboundOrder, shipment.outbound_order_id)
+        if order is None:
+            raise ScopeViolation("outbound order is not available")
+        _authorize(order)
         result = outbound_service.ship(session, payload["shipment_id"])
         session.flush()
         return result
