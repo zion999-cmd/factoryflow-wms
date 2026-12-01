@@ -139,7 +139,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## P0005-D 产品验收、研发路线与总收口（本轮）
+## RP-01 W0+W1 安全审计与契约（本轮）
+
+- 新增 `docs/security/rp01-current-state-audit.md`（W0：真实入口核查 + 45 项风险矩阵
+  R0×16/R1×17/R2×10/R3×2 + 影响评估 + 8 项测试计划）与
+  `docs/security/rp01-identity-scope-contract.md`（W1：TrustedPrincipal / AuthorizationContext /
+  四层权限模型 / 拒绝语义与审计 / G1–G9 映射）。
+- **实测关键缺陷**：`GET /v1/stock/balances` 无认证无过滤（R0 匿名全量读取）；
+  无鉴权中间件；`granted` 由调用方构造传入；`CallContext` 无 warehouse/owner。
+- 依 RP-01 §十，**仅授权 W0+W1**；W2～W5 未开始，RP01-G1～G10 均未满足。
+
+## P0005-D 产品验收、研发路线与总收口（上轮）
 
 - 归档 `docs/proposals/P0005-D.md`；新增 `docs/product/standard-wms-acceptance.md`
   （PS-01～PS-15 共 15 类产品场景 + 8 个独立验收维度 + AI-S01～AI-S12）、
