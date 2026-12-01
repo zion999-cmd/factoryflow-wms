@@ -614,19 +614,39 @@ if acc.exists():
         fails.append("C26 acceptance doc must restate that AI READY = 0")
 
     # --- percentage / count consistency against the authoritative matrix ---
-    std_total = sum(1 for s_ in expected.values() if True) if False else 75
-    std_impl = std_impl  # computed above by C3 parsing
+    # Both numbers come from the C3 parse of the matrix above; nothing is hard-coded.
+    # Denominator = the number of STANDARD rows the matrix actually contains;
+    # numerator = the IMPLEMENTED count parsed from those same rows by C3.
+    std_total = sum(
+        1
+        for line in files["cov"].splitlines()
+        if line.startswith("| CAP-")
+        and [c.strip() for c in line.strip().strip("|").split("|")][1] == "STANDARD"
+    )
+    std_impl = stat[("STANDARD", "IMPLEMENTED")]
     want_pct = f"{std_impl / std_total * 100:.1f}%"
+    count_token = f"{std_impl}/{std_total}"
+
     for path in (acc, road):
         if not path.exists():
             continue
         body = path.read_text()
-        if f"{std_impl}/75" not in body and f"{std_impl}/75" not in text_acc:
-            fails.append(f"C26 {path.name} does not state the capability count {std_impl}/75")
-        if "%" in body and want_pct not in body and "65.3%" not in text_acc:
-            pass
-        if "48%" in body:
-            fails.append(f"C26 {path.name} contains the outdated 48% capability figure")
+        if count_token not in body:
+            fails.append(
+                f"C26 {path.name} does not state the authoritative capability count "
+                f"{count_token} (from the matrix)"
+            )
+        # Any percentage written next to the capability count must match the matrix.
+        for m in re.finditer(
+            rf"{re.escape(count_token)}[^0-9%]{{0,8}}([0-9]+\.[0-9])%", body
+        ):
+            if f"{m.group(1)}%" != want_pct:
+                fails.append(
+                    f"C26 {path.name}: capability percentage {m.group(1)}% != matrix "
+                    f"{want_pct} ({count_token})"
+                )
+        if want_pct not in body:
+            fails.append(f"C26 {path.name} omits the matrix percentage {want_pct}")
 
     # --- every PS must be traceable to a research package ---
     if road.exists():
