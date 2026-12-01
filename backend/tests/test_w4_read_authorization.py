@@ -22,7 +22,7 @@ from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.models import Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
-from factoryflow.testing import test_admission, verified_test_context
+from factoryflow.testing import TestAdmissionClient, verified_test_context
 
 D = Decimal
 SIX = ("CAP-IN-005", "CAP-IN-009", "CAP-OUT-009", "CAP-PA-006", "CAP-RET-006", "CAP-TASK-012")
@@ -84,13 +84,6 @@ def _world(db):
                 product=product, loc=loc, dock=dock)
 
 
-@pytest.fixture(autouse=True)
-def _controlled_admission():
-    """Controlled test assembly: the six are admitted for this process only."""
-    with test_admission(*SIX):
-        yield
-
-
 @pytest.fixture()
 def world(db):
     return _world(db)
@@ -98,8 +91,10 @@ def world(db):
 
 def _ctx(db, *, wh, owner, permissions=("inbound.read", "outbound.read", "task.read",
                                         "return.read", "stock.read")):
-    return CapabilityClient(
+    """Test assembly: admission overridden on this instance only (never global)."""
+    return TestAdmissionClient(
         db,
+        admitted=SIX,
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids={wh},
@@ -152,6 +147,25 @@ def test_in005_receipt_authorised(db, world):
     assert view["document"]["state"] in ("receiving", "received")
 
 
+def test_in005_branch_contracts_are_exact(db, world):
+    """The three branches keep the W4-0 response shape (W4-1A.1 F04)."""
+    order, receipt = _receipt_for(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id)
+
+    receipt_branch = client.invoke("CAP-IN-005", {"receipt_id": receipt.id})
+    assert set(receipt_branch) == {"kind", "document"} and receipt_branch["kind"] == "receipt"
+
+    order_branch = client.invoke("CAP-IN-005", {"inbound_order_id": order.id})
+    assert set(order_branch) == {"kind", "document"}
+    assert order_branch["kind"] == "inbound_order"
+    assert order_branch["document"]["id"] == order.id
+
+    putaway_branch = client.invoke("CAP-IN-005", {"warehouse_id": world["wh_a"].id})
+    assert set(putaway_branch) == {"kind", "document"}
+    assert putaway_branch["kind"] == "pending_putaway"
+    assert set(putaway_branch["document"]) == {"demands"}
+
+
 def test_in005_receipt_of_other_owner_is_refused(db, world):
     order, receipt = _receipt_for(db, world, owner=world["owner_y"], wh=world["wh_a"])
     before = _facts(db)
@@ -181,9 +195,11 @@ def test_in005_putaway_demand_filtered_in_sql(db, world):
     view = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
         "CAP-IN-005", {"warehouse_id": world["wh_a"].id}
     )
-    assert view["demands"], "own demand is visible"
-    assert len(view["demands"]) < total, "the SQL filter drops the other owner"
-    identities = {d["identity_id"] for d in view["demands"]}
+    assert view["kind"] == "pending_putaway"
+    demands = view["document"]["demands"]
+    assert demands, "own demand is visible"
+    assert len(demands) < total, "the SQL filter drops the other owner"
+    identities = {d["identity_id"] for d in demands}
     from factoryflow.domain.models import InventoryIdentity
 
     owners = set(
@@ -379,8 +395,9 @@ def test_pa006_listing_filters_in_sql(db, world):
 
 def test_pa006_missing_owner_scope_is_refused(db, world):
     task = _task(db, world, owners=[world["owner_x"]])
-    client = CapabilityClient(
+    client = TestAdmissionClient(
         db,
+        admitted=SIX,
         context=verified_test_context(
             permissions={"task.read"}, warehouse_ids={world["wh_a"].id}
         ),
@@ -488,3 +505,358 @@ def test_schemas_are_unchanged_for_the_six():
     assert set(registry["CAP-PA-006"].input_schema["properties"]) == {"task_id", "warehouse_id"}
     assert set(registry["CAP-TASK-012"].input_schema["properties"]) == {"task_id"}
     assert registry["CAP-IN-005"].permissions == ("inbound.read",)
+
+
+# ================== W4-1A.1 additions (F01 / F02 / F03) =====================
+# --- F01: no process-global test admission ---------------------------------
+def test_f01_two_test_clients_have_independent_admission(db, world):
+    a = TestAdmissionClient(
+        db, admitted={"CAP-IN-005"},
+        context=verified_test_context(permissions={"inbound.read"},
+                                      warehouse_ids={world["wh_a"].id},
+                                      owner_ids={world["owner_x"].id}),
+        registry=build_registry(),
+    )
+    b = TestAdmissionClient(
+        db, admitted={"CAP-PA-006"},
+        context=verified_test_context(permissions={"task.read"},
+                                      warehouse_ids={world["wh_a"].id},
+                                      owner_ids={world["owner_x"].id}),
+        registry=build_registry(),
+    )
+    # Each admits only its own capability...
+    from factoryflow.security import CapabilityNotAdmitted
+
+    with pytest.raises(CapabilityNotAdmitted):
+        a.invoke("CAP-PA-006", {"warehouse_id": world["wh_a"].id})
+    with pytest.raises(CapabilityNotAdmitted):
+        b.invoke("CAP-IN-005", {"warehouse_id": world["wh_a"].id})
+    # ...and neither leaks into the other.
+    assert a.invoke("CAP-IN-005", {"warehouse_id": world["wh_a"].id})["kind"] == "pending_putaway"
+    assert b.invoke("CAP-PA-006", {"warehouse_id": world["wh_a"].id})["kind"] == "list"
+
+
+def test_f01_plain_client_still_refuses_both_in_the_same_process(db, world):
+    from factoryflow.security import CapabilityNotAdmitted
+
+    TestAdmissionClient(
+        db, admitted={"CAP-IN-005", "CAP-PA-006"},
+        context=verified_test_context(permissions={"inbound.read", "task.read"},
+                                      warehouse_ids={world["wh_a"].id},
+                                      owner_ids={world["owner_x"].id}),
+        registry=build_registry(),
+    )
+    plain = CapabilityClient(
+        db,
+        context=verified_test_context(permissions={"inbound.read", "task.read"},
+                                      warehouse_ids={world["wh_a"].id},
+                                      owner_ids={world["owner_x"].id}),
+        registry=build_registry(),
+    )
+    for capability_id in ("CAP-IN-005", "CAP-PA-006"):
+        with pytest.raises(CapabilityNotAdmitted):
+            plain.invoke(capability_id, {"warehouse_id": world["wh_a"].id})
+
+
+def test_f01_test_assembly_is_refused_in_production(db, world, monkeypatch):
+    from factoryflow.config import Environment, settings
+
+    monkeypatch.setattr(settings, "environment", Environment.PRODUCTION, raising=False)
+    with pytest.raises(RuntimeError, match="not available in production"):
+        TestAdmissionClient(db, admitted={"CAP-IN-005"},
+                            context=verified_test_context(permissions={"inbound.read"}),
+                            registry=build_registry())
+
+
+def test_f01_no_global_override_survives_in_the_security_module():
+    import factoryflow.security as security
+
+    assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
+    assert security.ADMITTED_CAPABILITIES == frozenset(
+        {
+            "CAP-MD-001", "CAP-INV-014", "CAP-HU-007", "CAP-IN-006", "CAP-IN-007",
+            "CAP-IN-008", "CAP-PA-004", "CAP-PA-005", "CAP-MV-001", "CAP-MV-003",
+            "CAP-OUT-001", "CAP-OUT-002", "CAP-OUT-005",
+        }
+    )
+    for capability_id in SIX:
+        assert capability_id not in security.ADMITTED_CAPABILITIES
+
+
+def test_f01_no_constructor_bypass_parameter_exists():
+    import inspect
+
+    from factoryflow.capabilities.client import CapabilityClient as CC
+
+    params = set(inspect.signature(CC.__init__).parameters)
+    for forbidden in ("admitted", "admitted_capabilities", "skip_admission", "allow_unadmitted"):
+        assert forbidden not in params
+
+
+# --- F02: strict task listing ----------------------------------------------
+def _task_with(db, world, *, lines):
+    """Build a task whose lines are described by `lines` dicts."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="transfer", warehouse_id=world["wh_a"].id,
+        state="in_progress",
+    )
+    db.add(task)
+    db.flush()
+    for i, spec in enumerate(lines, start=1):
+        owner = spec.get("owner")
+        identity = None
+        if owner is not None:
+            identity = db.execute(
+                select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner.id)
+            ).scalars().first()
+        db.add(
+            TaskLine(
+                task_id=task.id, line_no=i, product_id=world["product"].id,
+                identity_id=spec.get("identity_id", identity),
+                hu_id=spec.get("hu_id"), qty=D(5), uom="EA",
+                from_location_id=spec.get("from_loc", world["loc"][world["wh_a"].id].id),
+                suggested_location_id=spec.get("suggested"),
+                actual_to_location_id=spec.get("actual"),
+                state="confirmed", confirmed_qty=D(5),
+            )
+        )
+    db.commit()
+    return task
+
+
+def _visible_task_ids(db, world, *, owner):
+    listing = _ctx(db, wh=world["wh_a"].id, owner=owner.id).invoke(
+        "CAP-PA-006", {"warehouse_id": world["wh_a"].id}
+    )["tasks"]
+    return {t["id"] for t in listing}
+
+
+def test_f02_task_without_lines_is_invisible(db, world):
+    from factoryflow.domain.task import WarehouseTask
+
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="transfer", warehouse_id=world["wh_a"].id,
+        state="created",
+    )
+    db.add(task)
+    db.commit()
+    assert task.id not in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+def test_f02_identity_guard_is_in_the_sql_predicate(db, world):
+    """A dangling identity cannot be inserted (NOT NULL + FK), so the guard is
+    asserted at the predicate level: it is part of the task SQL, not Python code."""
+    from factoryflow.security.authorization import DataScope
+
+    scope = DataScope(
+        warehouse_ids=frozenset({world["wh_a"].id}), owner_ids=frozenset({world["owner_x"].id})
+    )
+    from factoryflow.domain.task import WarehouseTask
+
+    predicates = scope.predicates(WarehouseTask)
+    sql = " ".join(str(p) for p in predicates)
+    assert "identity_id IS NULL" in sql, "a null identity is excluded by SQL"
+    assert "NOT (EXISTS" in sql, "every line must resolve to an in-scope identity"
+
+
+def test_f02_second_line_of_another_owner_hides_the_task(db, world):
+    task = _task_with(
+        db, world,
+        lines=[{"owner": world["owner_x"]}, {"owner": world["owner_y"]}],
+    )
+    assert task.id not in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+def test_f02_foreign_suggested_target_hides_the_task(db, world):
+    task = _task_with(
+        db, world,
+        lines=[{"owner": world["owner_x"], "suggested": world["loc"][world["wh_b"].id].id}],
+    )
+    assert task.id not in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+def test_f02_foreign_actual_target_hides_the_task(db, world):
+    task = _task_with(
+        db, world,
+        lines=[{"owner": world["owner_x"], "actual": world["loc"][world["wh_b"].id].id}],
+    )
+    assert task.id not in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+def test_f02_hu_of_another_owner_hides_the_task(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+
+    foreign_hu = db.execute(
+        select(HandlingUnit).where(HandlingUnit.owner_id == world["owner_y"].id)
+    ).scalars().first()
+    task = _task_with(
+        db, world, lines=[{"owner": world["owner_x"], "hu_id": foreign_hu.id}],
+    )
+    assert task.id not in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+def test_f02_fully_authorised_multi_line_task_is_visible(db, world):
+    task = _task_with(
+        db, world,
+        lines=[
+            {"owner": world["owner_x"]},
+            {"owner": world["owner_x"], "suggested": world["loc"][world["wh_a"].id].id,
+             "actual": world["loc"][world["wh_a"].id].id},
+        ],
+    )
+    assert task.id in _visible_task_ids(db, world, owner=world["owner_x"])
+
+
+# --- F03: reverse document completeness ------------------------------------
+def _reverse_document(db, world, *, lines, receipt_id=None, warehouse_id=None):
+    from factoryflow.domain.returns import ReverseDocument, ReverseLine
+
+    document = ReverseDocument(
+        doc_no=f"RD-{uuid4().hex[:8]}", kind="scrap",
+        warehouse_id=warehouse_id or world["wh_a"].id, receipt_id=receipt_id, state="draft",
+    )
+    db.add(document)
+    db.flush()
+    for i, spec in enumerate(lines, start=1):
+        db.add(
+            ReverseLine(
+                document_id=document.id, line_no=i,
+                identity_id=spec.get("identity_id"), location_id=spec.get("location_id"),
+                hu_id=spec.get("hu_id"), qty=D(1), uom="EA",
+            )
+        )
+    db.commit()
+    return document
+
+
+def _identity_of(db, owner):
+    from factoryflow.domain.models import InventoryIdentity
+
+    return db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner.id)
+    ).scalars().first()
+
+
+def test_f03_reverse_document_with_other_owner_receipt_is_refused(db, world):
+    """A named origin receipt that is out of scope cannot be skipped."""
+    order, receipt = _receipt_for(db, world, owner=world["owner_y"], wh=world["wh_a"])
+    identity = _identity_of(db, world["owner_x"])
+    document = _reverse_document(
+        db, world,
+        lines=[{"identity_id": identity, "location_id": world["loc"][world["wh_a"].id].id}],
+        receipt_id=receipt.id,
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_reverse_document_whose_lines_disagree_with_its_receipt_is_refused(db, world):
+    order, receipt = _receipt_for(db, world, owner=world["owner_x"], wh=world["wh_a"])
+    identity = _identity_of(db, world["owner_y"])
+    document = _reverse_document(
+        db, world,
+        lines=[{"identity_id": identity, "location_id": world["loc"][world["wh_a"].id].id}],
+        receipt_id=receipt.id,
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_reverse_document_with_foreign_location_is_refused(db, world):
+    identity = _identity_of(db, world["owner_x"])
+    document = _reverse_document(
+        db, world,
+        lines=[{"identity_id": identity, "location_id": world["loc"][world["wh_b"].id].id}],
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_reverse_document_with_foreign_hu_is_refused(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+
+    identity = _identity_of(db, world["owner_x"])
+    foreign_hu = db.execute(
+        select(HandlingUnit).where(HandlingUnit.owner_id == world["owner_y"].id)
+    ).scalars().first()
+    document = _reverse_document(
+        db, world,
+        lines=[{
+            "identity_id": identity,
+            "location_id": world["loc"][world["wh_a"].id].id,
+            "hu_id": foreign_hu.id,
+        }],
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_reverse_document_with_hu_from_another_warehouse_is_refused(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+
+    identity = _identity_of(db, world["owner_x"])
+    other_wh_hu = db.execute(
+        select(HandlingUnit).where(
+            HandlingUnit.owner_id == world["owner_x"].id,
+            HandlingUnit.warehouse_id == world["wh_b"].id,
+        )
+    ).scalars().first()
+    document = _reverse_document(
+        db, world,
+        lines=[{
+            "identity_id": identity,
+            "location_id": world["loc"][world["wh_a"].id].id,
+            "hu_id": other_wh_hu.id,
+        }],
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_mixed_owner_document_is_refused_without_a_receipt(db, world):
+    document = _reverse_document(
+        db, world,
+        lines=[
+            {"identity_id": _identity_of(db, world["owner_x"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+            {"identity_id": _identity_of(db, world["owner_y"]),
+             "location_id": world["loc"][world["wh_a"].id].id},
+        ],
+    )
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_empty_reverse_document_is_refused(db, world):
+    document = _reverse_document(db, world, lines=[])
+    with pytest.raises(ScopeViolation):
+        _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+            "CAP-RET-006", {"reverse_document_id": document.id}
+        )
+
+
+def test_f03_fully_authorised_document_is_returned(db, world):
+    identity = _identity_of(db, world["owner_x"])
+    document = _reverse_document(
+        db, world,
+        lines=[{"identity_id": identity, "location_id": world["loc"][world["wh_a"].id].id}],
+    )
+    view = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id).invoke(
+        "CAP-RET-006", {"reverse_document_id": document.id}
+    )
+    assert view["kind"] == "reverse" and len(view["document"]["lines"]) == 1

@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session
 
 from factoryflow.security import (
@@ -194,9 +194,22 @@ def _ledger_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
 
 
 def _task_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
-    """Tasks are visible only when the warehouse is in scope **and every** line's
-    identity owner is too: a mixed-owner task is not partially visible (W4-1A)."""
-    from factoryflow.domain.models import InventoryIdentity
+    """Task visibility mirrors :func:`authorize_task`, expressed in SQL (W4-1A.1).
+
+    A task is visible only when all of the following hold, evaluated by the database:
+
+    * its warehouse is in scope;
+    * it has at least one line;
+    * every line resolves a real inventory identity whose owner is in scope;
+    * every existing source / suggested / actual location resolves and is in scope;
+    * every non-empty HU reference resolves, belongs to the line's owner and sits in
+      an authorised warehouse.
+
+    Anything unprovable (no lines, dangling identity or location) is invisible, which
+    is the same fail-closed rule ``authorize_task`` applies.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity, Location
     from factoryflow.domain.task import TaskLine, WarehouseTask
 
     if scope.is_global:
@@ -205,17 +218,67 @@ def _task_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
         raise ScopeViolation("task queries need a warehouse scope")
     if not scope.owner_ids:
         raise ScopeViolation("task queries need an owner scope")
-    foreign_line = select(TaskLine.id).where(
+
+    lines_of_task = select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id)
+    has_line = lines_of_task.exists()
+
+    # A line is "bad" when any of its references is dangling or out of scope.
+    bad_line = select(TaskLine.id).where(
         TaskLine.task_id == WarehouseTask.id,
-        TaskLine.identity_id.in_(
-            select(InventoryIdentity.id).where(
-                InventoryIdentity.owner_id.notin_(_in(scope.owner_ids))
+        or_(
+            TaskLine.identity_id.is_(None),
+            ~select(InventoryIdentity.id)
+            .where(
+                InventoryIdentity.id == TaskLine.identity_id,
+                InventoryIdentity.owner_id.in_(_in(scope.owner_ids)),
             )
+            .exists(),
+            ~select(Location.id)
+            .where(
+                Location.id == TaskLine.from_location_id,
+                Location.warehouse_id.in_(_in(scope.warehouse_ids)),
+            )
+            .exists(),
+            and_(
+                TaskLine.suggested_location_id.is_not(None),
+                ~select(Location.id)
+                .where(
+                    Location.id == TaskLine.suggested_location_id,
+                    Location.warehouse_id.in_(_in(scope.warehouse_ids)),
+                )
+                .exists(),
+            ),
+            and_(
+                TaskLine.actual_to_location_id.is_not(None),
+                ~select(Location.id)
+                .where(
+                    Location.id == TaskLine.actual_to_location_id,
+                    Location.warehouse_id.in_(_in(scope.warehouse_ids)),
+                )
+                .exists(),
+            ),
+            and_(
+                TaskLine.hu_id.is_not(None),
+                ~select(HandlingUnit.id)
+                .where(
+                    HandlingUnit.id == TaskLine.hu_id,
+                    HandlingUnit.warehouse_id.in_(_in(scope.warehouse_ids)),
+                    HandlingUnit.owner_id.in_(_in(scope.owner_ids)),
+                    HandlingUnit.owner_id
+                    == select(InventoryIdentity.owner_id)
+                    .where(InventoryIdentity.id == TaskLine.identity_id)
+                    .limit(1)
+                    .scalar_subquery(),
+                )
+                .exists(),
+            ),
         ),
     )
+
     return [
         WarehouseTask.warehouse_id.in_(_in(scope.warehouse_ids)),
-        ~foreign_line.exists(),
+        has_line,
+        ~bad_line.exists(),
     ]
 
 

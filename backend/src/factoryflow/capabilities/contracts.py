@@ -2316,7 +2316,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             if order is None or not _in_scope(data_scope, order.warehouse_id, order.owner_id):
                 raise ScopeViolation("inbound order is not available")
             return {
-                "kind": "order",
+                "kind": "inbound_order",
                 "document": {
                     "id": order.id,
                     "order_no": order.order_no,
@@ -2339,12 +2339,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         if payload.get("warehouse_id") is not None:
             data_scope.assert_warehouse(payload["warehouse_id"])
             return {
-                "kind": "putaway",
-                "demands": inbound_service.pending_putaway(
+                "kind": "pending_putaway",
+                "document": {
+                    "demands": inbound_service.pending_putaway(
                     session,
-                    warehouse_id=payload["warehouse_id"],
-                    scope=data_scope,
-                ),
+                        warehouse_id=payload["warehouse_id"],
+                        scope=data_scope,
+                    ),
+                },
             }
         raise ValueError("give a receipt_id, an inbound_order_id or a warehouse_id")
 
@@ -3108,10 +3110,15 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return _reverse_document(payload, "scrap", "CAP-RET-004")
 
     def query_returns(payload: dict) -> dict:
-        """Return / reverse-document reads, authorised and consistency-checked (W4-1A)."""
+        """Return / reverse-document reads (RP-01 W4-1A.1).
+
+        A reverse document is authorised through **every** line: identity owner,
+        location warehouse, HU consistency and, when present, the originating receipt.
+        Nothing is trimmed and nothing is skipped when the receipt is absent.
+        """
         from factoryflow.domain.returns import ReturnOrder, ReverseDocument, ReverseLine
         from factoryflow.security import ScopeViolation
-        from factoryflow.security.authorization import assert_related_owner
+        from factoryflow.security.authorization import authorize_hu, assert_related_owner
 
         data_scope = _require_scope()
         if payload.get("return_order_id") is not None:
@@ -3130,33 +3137,60 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         if document is None:
             raise ScopeViolation("reverse document is not available")
         data_scope.assert_warehouse(document.warehouse_id)
+
+        from factoryflow.domain.inbound import Receipt
+        from factoryflow.domain.models import InventoryIdentity, Location
+
         lines = session.execute(
             select(ReverseLine).where(ReverseLine.document_id == document.id)
         ).scalars().all()
-        if lines:
-            from factoryflow.domain.models import InventoryIdentity
+        # An empty document cannot prove ownership: fail closed.
+        if not lines:
+            raise ScopeViolation("reverse document has no lines: ownership unprovable")
 
-            owners = set(
-                session.execute(
-                    select(InventoryIdentity.owner_id).where(
-                        InventoryIdentity.id.in_([ln.identity_id for ln in lines])
-                    )
-                ).scalars()
+        receipt = None
+        if document.receipt_id is not None:
+            receipt = session.get(Receipt, document.receipt_id)
+            # A named-but-missing origin cannot be skipped: fail closed.
+            if receipt is None:
+                raise ScopeViolation("reverse document receipt is not available")
+            if not _in_scope(data_scope, receipt.warehouse_id, receipt.owner_id):
+                raise ScopeViolation("reverse document receipt is outside the scope")
+            if receipt.warehouse_id != document.warehouse_id:
+                raise ScopeViolation("reverse document disagrees with its receipt warehouse")
+
+        for line in lines:
+            identity = (
+                session.get(InventoryIdentity, line.identity_id)
+                if line.identity_id is not None
+                else None
             )
-            for owner in owners:
-                data_scope.assert_owner(owner)
-            if document.receipt_id is not None:
-                from factoryflow.domain.inbound import Receipt
+            if identity is None:
+                raise ScopeViolation("reverse line has no resolvable inventory identity")
+            data_scope.assert_owner(identity.owner_id)
+            location = (
+                session.get(Location, line.location_id)
+                if line.location_id is not None
+                else None
+            )
+            if location is None:
+                raise ScopeViolation("reverse line location does not exist")
+            data_scope.assert_warehouse(location.warehouse_id)
+            if location.warehouse_id != document.warehouse_id:
+                raise ScopeViolation("reverse line location is outside the document warehouse")
+            authorize_hu(
+                session,
+                data_scope,
+                hu_id=line.hu_id,
+                expected_owner=identity.owner_id,
+                expected_warehouse=document.warehouse_id,
+            )
+            if receipt is not None:
+                assert_related_owner(
+                    session, data_scope, [line.identity_id],
+                    expected_owner=receipt.owner_id,
+                )
 
-                receipt = session.get(Receipt, document.receipt_id)
-                if receipt is not None:
-                    data_scope.assert_owner(receipt.owner_id)
-                    assert_related_owner(
-                        session,
-                        data_scope,
-                        [ln.identity_id for ln in lines],
-                        expected_owner=receipt.owner_id,
-                    )
         return {
             "kind": "reverse",
             "document": {

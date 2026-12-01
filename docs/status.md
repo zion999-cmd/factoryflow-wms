@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-1A 六项只读授权接线（本轮）
+## RP-01 W4-1A.1 只读安全与兼容性收口（本轮）
+
+- **F01**：删除 `security._TEST_ADMISSION` 全局放行；`require_admission()` 只读正式 allowlist；
+  新增实例级 `CapabilityClient.check_admission()`；测试改用 `testing.TestAdmissionClient`
+  实例级覆盖（不修改全局，生产环境拒绝创建）；构造函数无绕过参数。
+- **F02**：`WarehouseTask` SQL 谓词改为 `EXISTS/NOT EXISTS` 全覆盖（仓库、至少一行、identity 货主、
+  来源/建议/实际库位、HU 归属一致性）；与 `authorize_task()` 语义一致。
+- **F03**：`CAP-RET-006` ReverseDocument 逐行 identity/库位/HU/原收货单一致性，无收货单亦不跳过，
+  空行与缺失对象 fail-closed。
+- **F04**：恢复 `CAP-IN-005` 三分支返回契约（`receipt` / `inbound_order` / `pending_putaway`）。
+- 测试：`test_w4_read_authorization.py` 增至 **52 项**；全量 **backend 651 passed**、contract 83、
+  docs-check C1–C26。**准入仍为 13 项，六项未开放。**
+
+## RP-01 W4-1A 六项只读授权接线（上轮）
 
 - 接线 6 项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、
   `CAP-TASK-012`。列表查询在 **SQL** 过滤（`DataScope` 谓词：`PutawayDemand`、`ReceiptVariance`、

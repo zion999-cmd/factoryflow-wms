@@ -91,11 +91,23 @@
 **准入规则**：本轮**未**修改 `ADMITTED_CAPABILITIES`；测试通过受控装配
 （`factoryflow.testing.test_admission`，仅测试进程、生产禁用）验证，六项仍为未准入。
 
+## 二之四、W4-1A.1 收口（本轮整改）
+
+| 项 | 整改 | 证据 |
+|---|---|---|
+| **F01 无进程全局测试准入** | 删除 `security._TEST_ADMISSION`；`require_admission()` **只**读正式 `ADMITTED_CAPABILITIES`；`CapabilityClient.check_admission()` 为实例级调用点（生产实现固定）；测试改用 `factoryflow.testing.TestAdmissionClient` **实例级**覆盖，**不修改任何全局状态**；构造函数无 `admitted`/`skip_admission` 等绕过参数 | 两个测试客户端准入互不影响、同进程普通 client 仍拒两项、生产环境下测试装配 `RuntimeError`、13 项 allowlist 断言、构造参数无绕过项 |
+| **F02 任务列表严格授权** | `WarehouseTask` 谓词改为 SQL `EXISTS`/`NOT EXISTS`：仓库 ∈ scope、至少一行、每行 identity 有效且货主 ∈ scope、来源/建议/实际库位都存在且在 scope、非空 HU 存在且货主与 identity 一致、仓库合法 | 无行/双货主/越权建议目标/越权实际目标/HU 异货主 → 不可见；合法多行 → 可见；SQL 文本断言含 `identity_id IS NULL` 与 `NOT (EXISTS` |
+| **F03 逆向单据完整检查** | `CAP-RET-006` 的 ReverseDocument 分支：逐行 identity 货主、库位仓库（并与单据仓库一致）、`authorize_hu()`、有 `receipt_id` 时核对收货单仓库/货主及行归属；**无 receipt 也必须**全部行归属一致；空行或缺失对象 fail-closed | 他人收货单、行与收货单不一致、越权库位、跨货主 HU、跨仓 HU、混合货主、空行 → 拒绝；合法单据正常返回 |
+| **F04 恢复 CAP-IN-005 返回契约** | `receipt_id → {"kind":"receipt","document":…}`；`inbound_order_id → {"kind":"inbound_order","document":…}`；`warehouse_id → {"kind":"pending_putaway","document":{"demands":[…]}}` | 三分支精确结构断言（`set(keys)` 级），授权与 SQL 过滤保留 |
+
+**准入状态不变**：`ADMITTED_CAPABILITIES` 仍为 13 项，六项**未**准入。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
 |---|---|---|---|
 | **W4-0** | 安全准入门槛：可信路径 allowlist = W3 已接线 13 项，其余 32 项在 Handler 前拒绝 | 32 项拒绝（含 READ/WRITE/HIGH_RISK 各≥1）、拒绝后事实不变、13 项不失效、客户端不可扩权、HTTP 隔离回归不变 | **✅ 本轮实施** |
+| **W4-1A.1** | W4-1A 定点整改（F01～F04） | 见 §二之四 | **✅ 已实施，准入仍待复审** |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

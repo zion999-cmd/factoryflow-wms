@@ -206,6 +206,17 @@ class CapabilityClient:
         #: Approval granted for the last high-risk call, consumed on commit.
         self._pending_approval = None
 
+    def check_admission(self, capability_id: str) -> None:
+        """Admission decision for this client instance.
+
+        Production always uses the formal allowlist. The test assembly in
+        `factoryflow.testing` subclasses this to widen the decision for a single
+        instance; no constructor flag can do it.
+        """
+        from factoryflow.security import require_admission
+
+        require_admission(capability_id)
+
     def _audit_refusal(self, capability_id: str, refusal: Exception) -> None:
         from factoryflow.security import audit_refusal_separately
 
@@ -285,10 +296,10 @@ class CapabilityClient:
             # Trusted path: a capability without an admission decision is refused
             # before validation, approval or any handler side effect (W4-0). The
             # legacy path keeps the pre-existing behaviour for internal regression.
-            from factoryflow.security import CapabilityNotAdmitted, require_admission
+            from factoryflow.security import CapabilityNotAdmitted
 
             try:
-                require_admission(capability_id)
+                self.check_admission(capability_id)
             except CapabilityNotAdmitted as refusal:
                 self._audit_refusal(capability_id, refusal)
                 raise

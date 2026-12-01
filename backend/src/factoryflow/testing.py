@@ -62,23 +62,31 @@ def scoped_client(session, *, context):
     return CapabilityClient(session, context=context, registry=build_registry())
 
 
-@contextmanager
-def test_admission(*capability_ids: str):
-    """Admit capabilities **for this test process only** (RP-01 W4-1A).
+class TestAdmissionClient:
+    """Capability client for an **unadmitted** capability, in tests only.
 
-    The production allowlist is never modified: this sets a test-only override that
-    `require_admission` consults in addition, and it refuses to run in production.
-    A capability under review therefore stays unadmitted in the product while its
-    controlled assembly can still be exercised.
+    Admission is overridden on this instance alone: nothing global is mutated, so two
+    such clients can coexist with different admissions and a plain `CapabilityClient`
+    in the same process keeps refusing both. Constructing one refuses when the
+    environment looks like production, and it is never reachable from HTTP.
     """
-    from factoryflow.config import Environment, settings
-    from factoryflow import security
 
-    if settings.environment is Environment.PRODUCTION:
-        raise RuntimeError("test admission is not available in production")
-    previous = security._TEST_ADMISSION
-    security._TEST_ADMISSION = frozenset(capability_ids)
-    try:
-        yield
-    finally:
-        security._TEST_ADMISSION = previous
+    def __new__(cls, session, *, admitted, **kwargs):
+        from factoryflow.config import Environment, settings
+        from factoryflow.capabilities.client import CapabilityClient
+        from factoryflow.security import CapabilityNotAdmitted
+
+        if settings.environment is Environment.PRODUCTION:
+            raise RuntimeError("test admission is not available in production")
+
+        allowed = frozenset(admitted)
+
+        class _Scoped(CapabilityClient):
+            def check_admission(self, capability_id: str) -> None:
+                if capability_id in allowed:
+                    return
+                raise CapabilityNotAdmitted(
+                    f"{capability_id} is not admitted for this test client"
+                )
+
+        return _Scoped(session, **kwargs)
