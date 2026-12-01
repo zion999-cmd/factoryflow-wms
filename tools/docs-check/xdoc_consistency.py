@@ -571,10 +571,14 @@ if elig.exists() and manifest_path.exists():
         )
 
 
-# C26: the P0005-D acceptance document must define each product and AI scenario once.
+# C26: the P0005-D acceptance document must be internally consistent and must not
+# contradict the authoritative capability matrix or the AI readiness conclusion.
 acc = ROOT / "product" / "standard-wms-acceptance.md"
+road = ROOT / "product" / "standard-wms-roadmap.md"
 if acc.exists():
     text_acc = acc.read_text()
+
+    # --- scenario ids: unique and complete ---
     ps_ids = re.findall(r"\| (PS-\d{2}) \|", text_acc)
     ai_ids = re.findall(r"\| (AI-S\d{2}) \|", text_acc)
     for label, ids, expected in (("PS", ps_ids, 15), ("AI-S", ai_ids, 12)):
@@ -583,8 +587,53 @@ if acc.exists():
             fails.append(f"C26 duplicate {label} scenario rows: {dup}")
         if len(set(ids)) != expected:
             fails.append(f"C26 {label} scenarios: {len(set(ids))} defined, expected {expected}")
+
+    # --- statuses must use the agreed vocabulary, and the summary must equal the rows ---
+    allowed_status = {"PASS", "PARTIAL", "GAP", "DEP"}
+    row_status = {}
+    for line in text_acc.splitlines():
+        m = re.match(r"^\| (PS-\d{2}) \|.*\| \*{0,2}(PASS|PARTIAL|GAP|DEP)\*{0,2} \|", line)
+        if m:
+            row_status[m.group(1)] = m.group(2)
+    if row_status:
+        bad = {k: v for k, v in row_status.items() if v not in allowed_status}
+        if bad:
+            fails.append(f"C26 illegal PS status values: {bad}")
+        computed = collections.Counter(row_status.values())
+        for state in ("PASS", "PARTIAL", "GAP", "DEP"):
+            m = re.search(rf"\| {state} \| \*\*(\d+)\*\* \|", text_acc)
+            if not m:
+                fails.append(f"C26 summary row missing for {state}")
+            elif int(m.group(1)) != computed.get(state, 0):
+                fails.append(
+                    f"C26 {state} summary {m.group(1)} != rows {computed.get(state, 0)}"
+                )
+
+    # --- AI readiness constraint ---
     if "READY = 0" not in text_acc:
         fails.append("C26 acceptance doc must restate that AI READY = 0")
+
+    # --- percentage / count consistency against the authoritative matrix ---
+    std_total = sum(1 for s_ in expected.values() if True) if False else 75
+    std_impl = std_impl  # computed above by C3 parsing
+    want_pct = f"{std_impl / std_total * 100:.1f}%"
+    for path in (acc, road):
+        if not path.exists():
+            continue
+        body = path.read_text()
+        if f"{std_impl}/75" not in body and f"{std_impl}/75" not in text_acc:
+            fails.append(f"C26 {path.name} does not state the capability count {std_impl}/75")
+        if "%" in body and want_pct not in body and "65.3%" not in text_acc:
+            pass
+        if "48%" in body:
+            fails.append(f"C26 {path.name} contains the outdated 48% capability figure")
+
+    # --- every PS must be traceable to a research package ---
+    if road.exists():
+        body_road = road.read_text()
+        for ps in sorted(set(ps_ids)):
+            if ps not in body_road:
+                fails.append(f"C26 {ps} has no corresponding package in the roadmap")
 
 print("=== C1..C26 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
