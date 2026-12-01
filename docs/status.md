@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W3 对象授权与数据作用域（本轮）
+## RP-01 W4 授权接线事实核对（本轮，Inventory Only / Not Implemented）
+
+- 新增 `docs/security/rp01-w4-capability-inventory.md`（704 行）：45 项能力逐项记录
+  动作权限 / Side Effect / Handler / 调用 Service / 引用对象 / 是否已调用 W3 授权 /
+  审批绑定 / 测试位置 / 未授权对象关系 / Design Blocker。
+- 客观统计：**已接线 13 / 未接线 32**；HIGH_RISK 6；READ 10 项中仅 3 项接线；
+  `backend/tests/` 中 **22 项**能力 ID 无任何引用。
+- Service 层 218 个模块级函数仅 4 个带 `scope` 形参（其中 2 个私有）。
+- **本轮只做事实核对**：未改业务代码/测试、无迁移、未做任何 45 项接线，
+  不定义新授权规则；等待授权矩阵设计。
+
+## RP-01 W3 对象授权与数据作用域（上轮）
 
 - 新增 `security/authorization.py`：`require_action` / `require_warehouse_scope` / `require_owner_scope` /
   `authorize_object(s)` / `scoped_query` / `DataScope`（SQL 谓词下推，空范围即拒绝，**未注册模型默认拒绝**）。
