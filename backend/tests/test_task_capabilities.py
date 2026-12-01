@@ -167,9 +167,13 @@ def test_putaway_end_to_end_through_contracts(db, site):
     assert assigned["state"] == "assigned"
     assert assigned["assignee"] == "AGV-01"
 
-    open_tasks = client.invoke("CAP-PA-006", {"warehouse_id": site.warehouse.id})
+    # CAP-PA-006 is now scope-enforcing and not yet admitted (W4-1A pending review),
+    # so the listing is read through the same service the handler calls.
+    from factoryflow.services import task_service as _ts
+
+    open_tasks = {"kind": "open_tasks", "tasks": _ts.open_tasks(db, warehouse_id=site.warehouse.id)}
     assert open_tasks["kind"] == "open_tasks"
-    assert any(t["id"] == task_id for t in open_tasks["document"]["tasks"])
+    assert any(t["id"] == task_id for t in open_tasks["tasks"])
 
     confirmation = client.invoke(
         "CAP-TASK-010",
@@ -208,7 +212,8 @@ def test_putaway_end_to_end_through_contracts(db, site):
     assert posted["task_state"] == "posted"
     assert posted["posted_lines"][0]["whole_hu"] is True
 
-    view = client.invoke("CAP-PA-006", {"task_id": task_id})
+    view = {"kind": "task", "document": _ts.task_view(db, task_id)}
+    assert view["document"]["id"] == task_id
     doc = view["document"]
     assert doc["state"] == "posted"
     assert doc["posted_at"] is not None

@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 """Test-database safety guard.
 
 Destructive operations (DROP SCHEMA / DROP DATABASE) must only ever run against
@@ -58,3 +60,25 @@ def scoped_client(session, *, context):
     from factoryflow.capabilities.contracts import build_registry
 
     return CapabilityClient(session, context=context, registry=build_registry())
+
+
+@contextmanager
+def test_admission(*capability_ids: str):
+    """Admit capabilities **for this test process only** (RP-01 W4-1A).
+
+    The production allowlist is never modified: this sets a test-only override that
+    `require_admission` consults in addition, and it refuses to run in production.
+    A capability under review therefore stays unadmitted in the product while its
+    controlled assembly can still be exercised.
+    """
+    from factoryflow.config import Environment, settings
+    from factoryflow import security
+
+    if settings.environment is Environment.PRODUCTION:
+        raise RuntimeError("test admission is not available in production")
+    previous = security._TEST_ADMISSION
+    security._TEST_ADMISSION = frozenset(capability_ids)
+    try:
+        yield
+    finally:
+        security._TEST_ADMISSION = previous

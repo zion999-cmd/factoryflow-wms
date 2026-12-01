@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-0 授权矩阵归档与安全准入门槛（本轮）
+## RP-01 W4-1A 六项只读授权接线（本轮）
+
+- 接线 6 项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、
+  `CAP-TASK-012`。列表查询在 **SQL** 过滤（`DataScope` 谓词：`PutawayDemand`、`ReceiptVariance`、
+  `WarehouseTask`（混合货主任务对部分授权者不可见））；复合视图用 `assert_related_owner`
+  整单拒绝；任务类先 `authorize_task()` 全对象校验。
+- 服务新增 `scope=` 参数（`pending_putaway`、`open_variances`、`open_tasks`），内部业务调用
+  行为不变，handler 强制传 scope。
+- 新增 `tests/test_w4_read_authorization.py` **27 项**（2 仓 × 2 货主 × 同 SKU、混合任务、
+  跨货主单据）；全量 **backend 631 passed**、contract 83、docs-check C1–C26。
+- **准入未变更**：`ADMITTED_CAPABILITIES` 仍为 13 项；六项通过 `test_admission`
+  受控装配验证（仅测试进程，生产禁用），**等待独立复审后再单独批准准入**。
+
+## RP-01 W4-0 授权矩阵归档与安全准入门槛（上轮）
 
 - 新增 `docs/security/rp01-w4-authorization-matrix.md`：五类检查区分（动作权限 / 范围 /
   对象关联 / 查询过滤 / 审批 / 安全准入）、45 项逐项授权关系、W4-0～W4-5 批次与验收边界、

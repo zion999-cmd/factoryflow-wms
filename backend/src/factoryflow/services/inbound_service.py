@@ -1377,13 +1377,22 @@ def receipt_view(session: Session, receipt_id: int) -> dict[str, Any]:
     }
 
 
-def pending_putaway(session: Session, *, warehouse_id: int) -> list[dict[str, Any]]:
-    """Query interface for package B: persisted, queryable pending putaway demand."""
+def pending_putaway(
+    session: Session, *, warehouse_id: int, scope=None
+) -> list[dict[str, Any]]:
+    """Query interface for package B: persisted, queryable pending putaway demand.
+
+    `scope` restricts the demand to the caller's warehouse **and** owner (through the
+    demand's inventory identity) inside SQL (RP-01 W4-1A). The capability handler
+    always passes it; internal business callers keep the pre-existing behaviour.
+    """
+    predicates = list(scope.predicates(PutawayDemand)) if scope is not None else []
     rows = session.scalars(
         select(PutawayDemand)
         .where(
             PutawayDemand.warehouse_id == warehouse_id,
             PutawayDemand.state == "pending",
+            *predicates,
         )
         .order_by(PutawayDemand.id)
     ).all()
@@ -1402,10 +1411,21 @@ def pending_putaway(session: Session, *, warehouse_id: int) -> list[dict[str, An
     ]
 
 
-def open_variances(session: Session, *, receipt_id: int | None = None) -> list[dict[str, Any]]:
-    stmt = select(ReceiptVariance).order_by(ReceiptVariance.id)
+def open_variances(
+    session: Session, *, receipt_id: int | None = None, scope=None
+) -> list[dict[str, Any]]:
+    """Open variances.
+
+    `scope` (a `DataScope`) is applied as SQL predicates over the variance's receipt,
+    so another owner's variances never leave the database (RP-01 W4-1A). The capability
+    handler always passes it; internal business callers keep the previous behaviour.
+    """
+    stmt = select(ReceiptVariance)
+    if scope is not None:
+        stmt = stmt.where(*scope.predicates(ReceiptVariance))
     if receipt_id is not None:
         stmt = stmt.where(ReceiptVariance.receipt_id == receipt_id)
+    stmt = stmt.order_by(ReceiptVariance.id)
     return [
         {
             "id": v.id,

@@ -397,9 +397,20 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
 )
 
 
+#: Test-only admission override (RP-01 W4-1A). `None` in production code paths;
+#: only `factoryflow.testing.test_admission` sets it, and it refuses to run when the
+#: environment is production. It never mutates `ADMITTED_CAPABILITIES` itself, so a
+#: capability under review is not silently opened.
+_TEST_ADMISSION: frozenset[str] | None = None
+
+
+def _effective_admission() -> frozenset[str]:
+    return ADMITTED_CAPABILITIES if _TEST_ADMISSION is None else ADMITTED_CAPABILITIES | _TEST_ADMISSION
+
+
 def require_admission(capability_id: str) -> None:
     """Refuse a capability that has not passed a W4 batch admission."""
-    if capability_id not in ADMITTED_CAPABILITIES:
+    if capability_id not in _effective_admission():
         raise CapabilityNotAdmitted(
             f"{capability_id} has no admitted authorisation decision yet"
         )

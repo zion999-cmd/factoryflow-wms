@@ -194,13 +194,29 @@ def _ledger_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
 
 
 def _task_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
-    from factoryflow.domain.task import WarehouseTask
+    """Tasks are visible only when the warehouse is in scope **and every** line's
+    identity owner is too: a mixed-owner task is not partially visible (W4-1A)."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.task import TaskLine, WarehouseTask
 
     if scope.is_global:
         return []
     if not scope.warehouse_ids:
         raise ScopeViolation("task queries need a warehouse scope")
-    return [WarehouseTask.warehouse_id.in_(_in(scope.warehouse_ids))]
+    if not scope.owner_ids:
+        raise ScopeViolation("task queries need an owner scope")
+    foreign_line = select(TaskLine.id).where(
+        TaskLine.task_id == WarehouseTask.id,
+        TaskLine.identity_id.in_(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id.notin_(_in(scope.owner_ids))
+            )
+        ),
+    )
+    return [
+        WarehouseTask.warehouse_id.in_(_in(scope.warehouse_ids)),
+        ~foreign_line.exists(),
+    ]
 
 
 def _document_predicates(warehouse_col, owner_col):
@@ -237,14 +253,85 @@ def _outbound_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     return _document_predicates(OutboundOrder.warehouse_id, OutboundOrder.owner_id)(scope)
 
 
+def _putaway_demand_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """Pending demand is owned through its inventory identity (W4-1A)."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.domain.models import InventoryIdentity
+
+    if scope.is_global:
+        return []
+    _require_stock_scope(scope, "putaway demand queries")
+    return [
+        PutawayDemand.warehouse_id.in_(_in(scope.warehouse_ids)),
+        PutawayDemand.identity_id.in_(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id.in_(_in(scope.owner_ids))
+            )
+        ),
+    ]
+
+
+def _receipt_variance_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """A variance is owned through its receipt document."""
+    from factoryflow.domain.inbound import Receipt, ReceiptVariance
+
+    if scope.is_global:
+        return []
+    if not scope.warehouse_ids or not scope.owner_ids:
+        raise ScopeViolation("variance queries require both a warehouse and an owner scope")
+    return [
+        ReceiptVariance.receipt_id.in_(
+            select(Receipt.id).where(
+                Receipt.warehouse_id.in_(_in(scope.warehouse_ids)),
+                Receipt.owner_id.in_(_in(scope.owner_ids)),
+            )
+        )
+    ]
+
+
+def _return_order_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    from factoryflow.domain.returns import ReturnOrder
+
+    return _document_predicates(ReturnOrder.warehouse_id, ReturnOrder.owner_id)(scope)
+
+
+def _reverse_document_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.returns import ReverseDocument, ReverseLine
+
+    if scope.is_global:
+        return []
+    _require_stock_scope(scope, "reverse document queries")
+    # A document is visible only if *every* line identity is in the owner scope:
+    # a mixed-owner document must not leak as a partial view.
+    foreign = select(ReverseLine.id).where(
+        ReverseLine.document_id == ReverseDocument.id,
+        ReverseLine.identity_id.in_(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id.notin_(_in(scope.owner_ids))
+            )
+        ),
+    )
+    return [
+        ReverseDocument.warehouse_id.in_(_in(scope.warehouse_ids)),
+        ~foreign.exists(),
+    ]
+
+
 def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[bool]]]]:
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.inbound import InboundOrder, Receipt
     from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
     from factoryflow.domain.outbound import OutboundOrder
+    from factoryflow.domain.inbound import PutawayDemand, ReceiptVariance
+    from factoryflow.domain.returns import ReturnOrder, ReverseDocument
     from factoryflow.domain.task import WarehouseTask
 
     return {
+        PutawayDemand: _putaway_demand_predicates,
+        ReceiptVariance: _receipt_variance_predicates,
+        ReturnOrder: _return_order_predicates,
+        ReverseDocument: _reverse_document_predicates,
         StockBalance: _stock_balance_predicates,
         InventoryIdentity: _identity_predicates,
         Location: _location_predicates,
@@ -507,6 +594,27 @@ def authorize_objects(session: Session, scope: DataScope, objects: list[Any]) ->
     """All objects must be authorised; any single refusal rejects the whole batch."""
     for obj in objects:
         authorize_object(session, scope, obj)
+
+
+def assert_related_owner(session: Session, scope: DataScope, identity_ids, *, expected_owner: int) -> None:
+    """Every related stock identity must belong to the document's owner (W4-1A).
+
+    A composite view (order + allocations + bindings, return + reverse lines) cannot
+    be safely trimmed: if one related identity belongs elsewhere the whole view is
+    refused rather than silently shortened.
+    """
+    from factoryflow.domain.models import InventoryIdentity
+
+    ids = [int(i) for i in identity_ids if i is not None]
+    if not ids:
+        return
+    owners = set(
+        session.execute(
+            select(InventoryIdentity.owner_id).where(InventoryIdentity.id.in_(ids))
+        ).scalars()
+    )
+    if owners != {expected_owner}:
+        raise ScopeViolation("related stock belongs to another owner; whole view refused")
 
 
 def scoped_query(stmt, model: type, scope: DataScope):

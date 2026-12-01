@@ -1167,12 +1167,20 @@ def task_view(session: Session, task_id: int) -> dict[str, Any]:
     }
 
 
-def open_tasks(session: Session, *, warehouse_id: int) -> list[dict[str, Any]]:
+def open_tasks(session: Session, *, warehouse_id: int, scope=None) -> list[dict[str, Any]]:
+    """Open tasks for a warehouse.
+
+    `scope` is applied in SQL and additionally requires **every** task line's owner to
+    be in scope, so a mixed-owner task is not listed for a partially authorised
+    principal (RP-01 W4-1A). The capability handler always passes it.
+    """
+    predicates = list(scope.predicates(WarehouseTask)) if scope is not None else []
     rows = session.scalars(
         select(WarehouseTask)
         .where(
             WarehouseTask.warehouse_id == warehouse_id,
             WarehouseTask.state.in_(("created", "assigned", "in_progress", "confirmed")),
+            *predicates,
         )
         .order_by(WarehouseTask.priority, WarehouseTask.id)
     ).all()

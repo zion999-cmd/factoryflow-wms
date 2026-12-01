@@ -77,12 +77,27 @@
 | `CAP-TASK-011` | `task.execute` | task → 开始位移 | 无授权；在途锁定库存 | ❌ | 待裁决 |
 | `CAP-TASK-012` | `task.read` | task | 无授权（只读，跨货主可见） | ❌ | 待裁决 |
 
+## 二之三、W4-1A 实施状态（六项只读，已接线，**准入待复审**）
+
+| Capability | SQL 授权边界（实际实现） | 复合对象一致性 | 正常/拒绝测试 | 准入 |
+|---|---|---|---|---|
+| `CAP-IN-005` | 按分支：`Receipt` 对象授权；`InboundOrder` 对象授权；`PendingPutaway` 走 `PutawayDemand` 谓词（`warehouse_id ∈ scope` **且** `identity_id → InventoryIdentity.owner_id ∈ scope`） | 单一单据，无跨货主混合 | 正常 / 跨货主 / 跨仓 / SQL 过滤 | ❌ 待复审 |
+| `CAP-IN-009` | `ReceiptVariance` 谓词：`receipt_id → Receipt(warehouse_id, owner_id)` 子查询 | — | 正常 / 跨货主 / SQL 过滤 | ❌ 待复审 |
+| `CAP-OUT-009` | `OutboundOrder` 对象授权 + 逐 `OutboundAllocation`/`StagingBinding` 身份归属校验（`assert_related_owner`） | **越权关联即整单拒绝**，不裁剪 | 正常 / 跨货主 / 跨仓 / 越权关联拒绝 | ❌ 待复审 |
+| `CAP-PA-006` | `authorize_task()`（task_id）；列表用 `WarehouseTask` 谓词：仓库 ∈ scope **且** 不存在 `TaskLine → identity.owner ∉ scope` | **混合货主任务对部分授权者完全不可见** | 正常 / 混合任务不可见 / 列表 SQL 过滤 / 缺 owner 范围拒绝 | ❌ 待复审 |
+| `CAP-RET-006` | `ReturnOrder` 对象授权；`ReverseDocument` 逐行身份/库位 + 原收货单货主一致性 | 多货主逆向单据**整体拒绝** | 正常 / 跨货主 / 越权逆向行拒绝 | ❌ 待复审 |
+| `CAP-TASK-012` | 先 `authorize_task()` 全对象校验，再 `diagnose_stalled()` | 诊断仅限该任务 | 正常（`concludes_arrival=False`）/ 跨货主拒绝 | ❌ 待复审 |
+
+**准入规则**：本轮**未**修改 `ADMITTED_CAPABILITIES`；测试通过受控装配
+（`factoryflow.testing.test_admission`，仅测试进程、生产禁用）验证，六项仍为未准入。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
 |---|---|---|---|
 | **W4-0** | 安全准入门槛：可信路径 allowlist = W3 已接线 13 项，其余 32 项在 Handler 前拒绝 | 32 项拒绝（含 READ/WRITE/HIGH_RISK 各≥1）、拒绝后事实不变、13 项不失效、客户端不可扩权、HTTP 隔离回归不变 | **✅ 本轮实施** |
-| **W4-1～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
+| **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
+| **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 
 **准入 ≠ W4 安全认证**：加入 allowlist 只表示「该能力已通过对应批次的准入验收」，
 其后的独立复审与 W4 整体结论另行判定。

@@ -2131,6 +2131,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     authorisation refuse to run without one, and apply it **inside the query**
     rather than trimming results afterwards.
     """
+    from factoryflow.services import (
+        inbound_service,
+        outbound_service,
+        return_service,
+        task_service,
+        transfer_service,
+    )
     from factoryflow.security.authorization import (
         DataScope,
         authorize_object,
@@ -2148,6 +2155,15 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
     def _authorize(obj) -> None:
         authorize_object(session, _require_scope(), obj)
+
+    def _in_scope(data_scope, warehouse_id, owner_id) -> bool:
+        """True when both dimensions are authorised (no partial visibility)."""
+        try:
+            data_scope.assert_warehouse(warehouse_id)
+            data_scope.assert_owner(owner_id)
+        except Exception:
+            return False
+        return True
 
     def _authorize_task(task) -> None:
         from factoryflow.security.authorization import authorize_task
@@ -2279,27 +2295,34 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
 
     def query_inbound(payload: dict) -> dict:
-        from factoryflow.services import inbound_service
+        """Inbound reads, authorised per branch (RP-01 W4-1A)."""
+        from factoryflow.domain.inbound import InboundOrder
+        from factoryflow.security import ScopeViolation
 
-        if payload.get("receipt_id"):
+        data_scope = _require_scope()
+        if payload.get("receipt_id") is not None:
+            from factoryflow.domain.inbound import Receipt
+
+            receipt = session.get(Receipt, payload["receipt_id"])
+            # Absent and out-of-scope are indistinguishable (404 at the edge).
+            if receipt is None or not _in_scope(data_scope, receipt.warehouse_id, receipt.owner_id):
+                raise ScopeViolation("receipt is not available")
             return {
                 "kind": "receipt",
                 "document": inbound_service.receipt_view(session, payload["receipt_id"]),
             }
-        if payload.get("inbound_order_id"):
-            from factoryflow.domain.inbound import InboundOrder
-
+        if payload.get("inbound_order_id") is not None:
             order = session.get(InboundOrder, payload["inbound_order_id"])
-            if order is None:
-                raise ValueError(f"unknown inbound order {payload['inbound_order_id']}")
+            if order is None or not _in_scope(data_scope, order.warehouse_id, order.owner_id):
+                raise ScopeViolation("inbound order is not available")
             return {
-                "kind": "inbound_order",
+                "kind": "order",
                 "document": {
                     "id": order.id,
                     "order_no": order.order_no,
-                    "state": order.state,
-                    "warehouse_id": order.warehouse_id,
                     "owner_id": order.owner_id,
+                    "warehouse_id": order.warehouse_id,
+                    "state": order.state,
                     "lines": [
                         {
                             "line_no": ln.line_no,
@@ -2313,18 +2336,18 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     ],
                 },
             }
-        if payload.get("warehouse_id"):
-            from factoryflow.services import inbound_service
-
+        if payload.get("warehouse_id") is not None:
+            data_scope.assert_warehouse(payload["warehouse_id"])
             return {
-                "kind": "pending_putaway",
-                "document": {
-                    "demands": inbound_service.pending_putaway(
-                        session, warehouse_id=payload["warehouse_id"]
-                    )
-                },
+                "kind": "putaway",
+                "demands": inbound_service.pending_putaway(
+                    session,
+                    warehouse_id=payload["warehouse_id"],
+                    scope=data_scope,
+                ),
             }
         raise ValueError("give a receipt_id, an inbound_order_id or a warehouse_id")
+
 
     def create_inbound_order(payload: dict) -> dict:
         from factoryflow.services import inbound_service
@@ -2449,13 +2472,21 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result.as_dict()
 
     def query_variances(payload: dict) -> dict:
-        from factoryflow.services import inbound_service
+        """Variances scoped through their receipt in SQL (RP-01 W4-1A)."""
+        from factoryflow.domain.inbound import Receipt
+        from factoryflow.security import ScopeViolation
 
+        data_scope = _require_scope()
+        if payload.get("receipt_id") is not None:
+            receipt = session.get(Receipt, payload["receipt_id"])
+            if receipt is None or not _in_scope(data_scope, receipt.warehouse_id, receipt.owner_id):
+                raise ScopeViolation("receipt is not available")
         return {
             "variances": inbound_service.open_variances(
-                session, receipt_id=payload.get("receipt_id")
+                session, receipt_id=payload.get("receipt_id"), scope=data_scope
             )
         }
+
 
     def decide_variance(payload: dict) -> dict:
         from factoryflow.services import inbound_service
@@ -2600,18 +2631,26 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         }
 
     def query_tasks(payload: dict) -> dict:
-        from factoryflow.services import task_service
+        """Task reads: whole-task authorisation or SQL-scoped listing (W4-1A)."""
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.security import ScopeViolation
 
-        if payload.get("task_id"):
+        data_scope = _require_scope()
+        if payload.get("task_id") is not None:
+            task = session.get(WarehouseTask, payload["task_id"])
+            if task is None:
+                raise ScopeViolation("task is not available")
+            # authorize_task raises ScopeViolation when any line/owner is out of scope,
+            # which also makes a mixed-owner task invisible to a partial principal.
+            _authorize_task(task)
             return {"kind": "task", "document": task_service.task_view(session, payload["task_id"])}
-        if payload.get("warehouse_id"):
+        if payload.get("warehouse_id") is not None:
+            data_scope.assert_warehouse(payload["warehouse_id"])
             return {
-                "kind": "open_tasks",
-                "document": {
-                    "tasks": task_service.open_tasks(
-                        session, warehouse_id=payload["warehouse_id"]
-                    )
-                },
+                "kind": "list",
+                "tasks": task_service.open_tasks(
+                    session, warehouse_id=payload["warehouse_id"], scope=data_scope
+                ),
             }
         raise ValueError("give a task_id or a warehouse_id")
 
@@ -2708,8 +2747,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         }
 
     def diagnose_movement(payload: dict) -> dict:
-        from factoryflow.services import transfer_service
+        """Stall diagnosis after full task authorisation (RP-01 W4-1A)."""
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.security import ScopeViolation
 
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize_task(task)
         return transfer_service.diagnose_stalled(session, payload["task_id"])
 
 
@@ -2817,8 +2862,36 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def query_outbound(payload: dict) -> dict:
-        from factoryflow.services import outbound_service
+        """Outbound order view: authorised order, consistent related records (W4-1A)."""
+        from factoryflow.domain.outbound import (
+            OutboundAllocation,
+            OutboundLine,
+            OutboundOrder,
+            StagingBinding,
+        )
+        from factoryflow.domain.models import InventoryIdentity
+        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import assert_related_owner
 
+        order = session.get(OutboundOrder, payload["order_id"])
+        if order is None or not _in_scope(_require_scope(), order.warehouse_id, order.owner_id):
+            raise ScopeViolation("outbound order is not available")
+        _authorize(order)
+        identity_ids = list(
+            session.execute(
+                select(OutboundAllocation.identity_id).join(
+                    OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id
+                ).where(OutboundLine.order_id == order.id)
+            ).scalars()
+        ) + list(
+            session.execute(
+                select(StagingBinding.identity_id).join(
+                    OutboundLine, OutboundLine.id == StagingBinding.outbound_line_id
+                ).where(OutboundLine.order_id == order.id)
+            ).scalars()
+        )
+        # A composite view is not trimmed: any foreign related stock refuses it all.
+        assert_related_owner(session, _require_scope(), identity_ids, expected_owner=order.owner_id)
         return {"order": outbound_service.order_view(session, payload["order_id"])}
 
 
@@ -3035,38 +3108,77 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return _reverse_document(payload, "scrap", "CAP-RET-004")
 
     def query_returns(payload: dict) -> dict:
-        from factoryflow.services import return_service
+        """Return / reverse-document reads, authorised and consistency-checked (W4-1A)."""
+        from factoryflow.domain.returns import ReturnOrder, ReverseDocument, ReverseLine
+        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import assert_related_owner
 
-        if payload.get("return_order_id"):
+        data_scope = _require_scope()
+        if payload.get("return_order_id") is not None:
+            order = session.get(ReturnOrder, payload["return_order_id"])
+            if order is None or not _in_scope(data_scope, order.warehouse_id, order.owner_id):
+                raise ScopeViolation("return order is not available")
             return {
-                "kind": "return_order",
+                "kind": "return",
                 "document": return_service.return_view(session, payload["return_order_id"]),
             }
-        if payload.get("reverse_document_id"):
-            document = session.get(
-                __import__("factoryflow.domain.returns", fromlist=["ReverseDocument"]).ReverseDocument,
-                payload["reverse_document_id"],
+
+        document_id = payload.get("reverse_document_id")
+        if document_id is None:
+            raise ValueError("give a return_order_id or a reverse_document_id")
+        document = session.get(ReverseDocument, document_id)
+        if document is None:
+            raise ScopeViolation("reverse document is not available")
+        data_scope.assert_warehouse(document.warehouse_id)
+        lines = session.execute(
+            select(ReverseLine).where(ReverseLine.document_id == document.id)
+        ).scalars().all()
+        if lines:
+            from factoryflow.domain.models import InventoryIdentity
+
+            owners = set(
+                session.execute(
+                    select(InventoryIdentity.owner_id).where(
+                        InventoryIdentity.id.in_([ln.identity_id for ln in lines])
+                    )
+                ).scalars()
             )
-            if document is None:
-                raise ValueError("unknown reverse document")
-            return {
-                "kind": "reverse_document",
-                "document": {
-                    "id": document.id,
-                    "doc_no": document.doc_no,
-                    "kind": document.kind,
-                    "state": document.state,
-                    "approval_grant_id": document.approval_grant_id,
-                    "approved_by": document.approved_by,
-                    "receipt_id": document.receipt_id,
-                    "source_ref": document.source_ref,
-                    "lines": [
-                        {"line_no": ln.line_no, "qty": str(ln.qty), "state": ln.state}
-                        for ln in document.lines
-                    ],
-                },
-            }
-        raise ValueError("give a return_order_id or a reverse_document_id")
+            for owner in owners:
+                data_scope.assert_owner(owner)
+            if document.receipt_id is not None:
+                from factoryflow.domain.inbound import Receipt
+
+                receipt = session.get(Receipt, document.receipt_id)
+                if receipt is not None:
+                    data_scope.assert_owner(receipt.owner_id)
+                    assert_related_owner(
+                        session,
+                        data_scope,
+                        [ln.identity_id for ln in lines],
+                        expected_owner=receipt.owner_id,
+                    )
+        return {
+            "kind": "reverse",
+            "document": {
+                "id": document.id,
+                "doc_no": document.doc_no,
+                "kind": document.kind,
+                "state": document.state,
+                "warehouse_id": document.warehouse_id,
+                "reason": document.reason,
+                "lines": [
+                    {
+                        "line_no": ln.line_no,
+                        "identity_id": ln.identity_id,
+                        "location_id": ln.location_id,
+                        "qty": str(ln.qty),
+                        "uom": ln.uom,
+                        "state": ln.state,
+                    }
+                    for ln in lines
+                ],
+            },
+        }
 
     return {
         "CAP-MD-001": query_product_stock,
