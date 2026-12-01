@@ -70,7 +70,11 @@
 
 ## 五、发现的缺陷（提交裁决，不自行改规则）
 
-### F-01 · `CAP-OUT-005` 发货未显式校验绑定身份的货主归属（**纵深防御缺口，不可达**）
+### F-01 · `CAP-OUT-005` 发货未显式校验绑定身份的货主归属 —— **已修复（W4-1B.1）**
+
+**状态：CLOSED**（基线 `174c607` 复审认定 F-01 为阻断问题，W4-1B.1 已整改）。整改内容见 §七。
+
+整改前的记录（保留供追溯）：
 
 - **代码位置**：`services/outbound_service.py:931`（`ship`）→ `_assert_binding_belongs`（`:898`）。
   该校验覆盖 binding→outbound line→order 链、shipment line 与 binding 的身份一致性、
@@ -94,8 +98,46 @@
 - 由于商品可跨货主共用，**当前没有"商品归属"这条授权规则**；本复核不主张新增。
   若后续确需按商品归属授权，应作为独立裁决。
 
+## 七、W4-1B.1 整改：发货前置校验与过账顺序
+
+**问题（复审认定）**：A) 发货未显式校验"绑定身份货主 == 单据货主"等关联一致性；
+B) 原实现**逐行边验证边过账**，第 N 行失败时前 N-1 行已产生 `StockLedger`/`StockBalance` 变动，
+只能依赖调用方 `rollback()` 回滚——这不构成前置校验。
+
+**修正前后的执行顺序**
+
+| 阶段 | 修正前（`ship`） | 修正后（`ship`） |
+|---|---|---|
+| 1 | `acquire_scope_lock` | `acquire_scope_lock` |
+| 2 | 逐行：`_assert_binding_belongs` → **立即 `post()`** → 履行预留 → 更新绑定/明细 | `_prepare_shipment()`：**整批**校验并**一次性规划预留切片**（`with_for_update()`，按 id 升序锁定） |
+| 3 | 下一行…（任一失败已留 Posting） | 全部行通过后才进入 Phase 2 |
+| 4 | — | Phase 2：逐行 `post()` + 按**已规划的切片**履行预留 + 更新事实 |
+| 5 | 更新 Shipment/Order 状态 + 审计 | 同（未变） |
+
+**新增校验（`_prepare_shipment`，`services/outbound_service.py`）**
+
+1. `Shipment.warehouse_id == OutboundOrder.warehouse_id`；
+2. binding → outbound line → order 链（沿用 `_assert_binding_belongs`）；
+3. `InventoryIdentity` 存在，且 `owner_id == order.owner_id`；
+4. `binding.allocation_id` → 有效 `OutboundAllocation`，属于**本单**的 `OutboundLine`；
+5. `allocation.identity_id == binding.identity_id`；
+6. 预留组存在、`source_type='outbound_allocation'`、`source_id == allocation.id`、状态可用于履行；
+7. 非空 HU 存在，且 `owner_id == order.owner_id`、`warehouse_id == order.warehouse_id`；
+8. `binding.remaining >= line.qty`；
+9. 预留切片**按行顺序分配一次**，同一 `ReservationAllocation` 的剩余量在多行之间**净额扣减**（不重复计数）；
+10. 任一行失败 → `OutboundError`，**Phase 2 未开始，零 Posting**。
+
+未改 Posting Core、预留语义、Shipment 生命周期与幂等规则；未在 Service 内新增 `commit()`。
+
+**验收**：`backend/tests/test_w4_1b1_ship_authorization.py`（真实 PG，11 项）覆盖
+身份属他货主、绑定/分配身份不一致、预留组非本单、HU 跨货主/跨仓、第二行越权导致首行不过账、
+同一绑定两行超额、合法 `allocate→reserve→pick→ship` 闭环（余额/流水/预留履行/Shipment 状态）、
+重放不重复扣减、拒绝时 session 未 rollback 即事实不变、准入与隔离保持。测试断言
+`StockLedger`/`StockBalance`/`PostingCommand`/`ReservationAllocation`/`StagingBinding`/`Shipment` 事实，
+不以异常类型为唯一依据。
+
 ## 六、结论
 
 - 13 项在**1–9 项不变量**上均有代码位置与真实 PG 证据支撑；无发现可达的越权路径。
-- 1 项纵深防御缺口（F-01）与 1 项观察（O-01）已提交裁决；**本轮不改授权模型、不改准入**。
+- **F-01 已于 W4-1B.1 关闭**（发货前置校验 + 先验证后过账）；**O-01 仍为观察项**，未主张新增规则。
 - 正式 allowlist **仍为 19 项**。

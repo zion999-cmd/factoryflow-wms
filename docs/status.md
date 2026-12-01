@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-1B 已准入 13 项深度安全复核（本轮）
+## RP-01 W4-1B.1 发货前置校验与过账顺序（本轮）
+
+- **F-01 关闭**：`outbound_service.ship()` 新增 `_prepare_shipment()` 整批前置校验——
+  Shipment/Order 仓库一致、binding→line→order 链、身份存在且**货主 == 单据货主**、
+  分配存在且属于本单明细、分配身份 == 绑定身份、预留组确为本单该分配的认领、
+  非空 HU 货主/仓库与单据一致、`binding.remaining >= qty`、多行共享预留**净额扣减**。
+- **执行顺序改为「先验证后过账」**：Phase 1 全批校验并一次性规划预留切片（`with_for_update()`，
+  按 id 升序）；Phase 2 才 `post()` + 按已规划切片履行预留。任一行失败 → **零 Posting**，
+  不再依赖调用方 `rollback()`。
+- 新增 `tests/test_w4_1b1_ship_authorization.py` **11 项**真实 PG 验收（事实级断言
+  `StockLedger`/`StockBalance`/`PostingCommand`/`ReservationAllocation`/`StagingBinding`/`Shipment`）。
+- 全量 **backend 688 passed**、contract 83、docs-check C1–C26；**准入保持 19 项**；
+  未改 Posting Core / 迁移 / 其他 Capability。
+
+## RP-01 W4-1B 已准入 13 项深度安全复核（上轮）
 
 - 新增 `docs/security/rp01-w4-1b-13-capability-review.md`：10 项不变量核对矩阵 +
   13 项逐项链路（Contract→Handler→Service→DB→响应，含代码行号）+ 证据 + 并发据实说明。

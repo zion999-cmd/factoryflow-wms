@@ -928,11 +928,181 @@ def _assert_binding_belongs(
         )
 
 
+def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOrder) -> list[dict[str, Any]]:
+    """Validate the **entire** shipment before any posting (RP-01 W4-1B.1 §B).
+
+    Every line's identity, binding, allocation, reservation group, HU and staging
+    location must belong to this one order, and the reservation slices are planned
+    once so that two lines cannot count the same remaining quantity twice. Any
+    failure raises here - before a single StockLedger row exists.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    if shipment.warehouse_id != order.warehouse_id:
+        raise OutboundError(
+            f"shipment {shipment.shipment_no} is in warehouse {shipment.warehouse_id}; "
+            f"order {order.order_no} is in {order.warehouse_id}"
+        )
+
+    # Lock every reservation row this shipment may consume, in id order, once.
+    group_ids = sorted(
+        {
+            allocation.reservation_group_id
+            for binding_id in (ln.binding_id for ln in shipment.lines)
+            if (binding := session.get(StagingBinding, binding_id)) is not None
+            and (
+                allocation := session.get(OutboundAllocation, binding.allocation_id)
+            )
+            is not None
+            and allocation.reservation_group_id is not None
+        }
+    )
+    locked: dict[int, Any] = {}
+    if group_ids:
+        for alloc in session.scalars(
+            select(ReservationAllocation)
+            .where(ReservationAllocation.group_id.in_(group_ids))
+            .order_by(ReservationAllocation.id)
+            .with_for_update()
+        ).all():
+            locked[alloc.id] = alloc
+
+    planned_by_allocation: dict[int, Decimal] = {}
+    plan: list[dict[str, Any]] = []
+
+    for line in shipment.lines:
+        binding = session.get(StagingBinding, line.binding_id)
+        if binding is None:
+            raise ValidationError(f"unknown staging binding {line.binding_id}")
+        _assert_binding_belongs(session, binding=binding, order=order, line=line)
+
+        identity = session.get(InventoryIdentity, binding.identity_id)
+        if identity is None:
+            raise OutboundError(
+                f"staging binding {binding.id} names identity {binding.identity_id} "
+                "that does not exist"
+            )
+        if identity.owner_id != order.owner_id:
+            raise OutboundError(
+                f"staging binding {binding.id} holds stock of owner {identity.owner_id}; "
+                f"order {order.order_no} belongs to owner {order.owner_id}"
+            )
+
+        allocation = session.get(OutboundAllocation, binding.allocation_id)
+        if allocation is None:
+            raise OutboundError(
+                f"staging binding {binding.id} has no outbound allocation"
+            )
+        out_line = session.get(OutboundLine, binding.outbound_line_id)
+        if out_line is None or out_line.order_id != order.id:
+            raise OutboundError(
+                f"allocation {allocation.id} belongs to another order's line"
+            )
+        if allocation.order_line_id != out_line.id:
+            raise OutboundError(
+                f"allocation {allocation.id} is not for outbound line {out_line.line_no}"
+            )
+        if allocation.identity_id != binding.identity_id:
+            raise OutboundError(
+                f"allocation {allocation.id} holds identity {allocation.identity_id} but "
+                f"binding {binding.id} holds {binding.identity_id}"
+            )
+
+        group_id = allocation.reservation_group_id
+        if group_id is None:
+            raise OutboundError(
+                f"staging binding {binding.id} has no reservation group; a shipment "
+                "must consume its own order's claim"
+            )
+        group = session.get(ReservationGroup, group_id)
+        if (
+            group is None
+            or group.source_type != "outbound_allocation"
+            or str(group.source_id) != str(allocation.id)
+        ):
+            raise OutboundError(
+                f"reservation group {group_id} is not the claim of allocation "
+                f"{allocation.id}"
+            )
+        if group.state not in ("open", "partially_fulfilled"):
+            raise OutboundError(
+                f"reservation group {group_id} is {group.state}; nothing left to fulfil"
+            )
+
+        if binding.hu_id is not None:
+            hu = session.get(HandlingUnit, binding.hu_id)
+            if hu is None:
+                raise OutboundError(
+                    f"staging binding {binding.id} names HU {binding.hu_id} that does not exist"
+                )
+            if hu.owner_id != order.owner_id or hu.warehouse_id != order.warehouse_id:
+                raise OutboundError(
+                    f"HU {hu.code} (owner {hu.owner_id}, warehouse {hu.warehouse_id}) does "
+                    f"not belong to order {order.order_no} "
+                    f"(owner {order.owner_id}, warehouse {order.warehouse_id})"
+                )
+
+        staging = session.get(Location, binding.staging_location_id)
+        if staging is None:
+            raise ValidationError(f"unknown location {binding.staging_location_id}")
+
+        qty = _dec(line.qty)
+        if qty <= 0:
+            raise OutboundError(f"shipment line {line.line_no} has no quantity")
+        if qty > _dec(binding.remaining):
+            raise OutboundError(
+                f"binding {binding.id} has {binding.remaining} unshipped; cannot ship {qty}"
+            )
+
+        # Plan this line's slices once; shared allocations are netted across lines.
+        slices: list[tuple[int, Decimal]] = []
+        remaining = qty
+        for alloc in locked.values():
+            if alloc.group_id != group_id:
+                continue
+            if alloc.location_id != binding.staging_location_id:
+                continue
+            if alloc.identity_id != binding.identity_id:
+                continue
+            available = _dec(alloc.remaining) - planned_by_allocation.get(alloc.id, Decimal(0))
+            take = min(available, remaining)
+            if take <= 0:
+                continue
+            slices.append((alloc.id, take))
+            planned_by_allocation[alloc.id] = planned_by_allocation.get(alloc.id, Decimal(0)) + take
+            remaining -= take
+            if remaining <= 0:
+                break
+        if remaining > 0:
+            raise OutboundError(
+                f"shipment line {line.line_no} needs {qty} of reserved stock but the "
+                f"order's reservation covers only {qty - remaining}"
+            )
+
+        plan.append(
+            {
+                "line": line,
+                "binding": binding,
+                "identity": identity,
+                "allocation": allocation,
+                "qty": qty,
+                "slices": slices,
+            }
+        )
+
+    return plan
+
+
 def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[str, Any]:
     """Consume the staged stock. −q at STAGE only, never from a bin.
 
     Idempotent: a shipment already `shipped` returns its result without touching
     stock again, and the posting ref is per shipment line.
+
+    W4-1B.1: the whole shipment is validated first (`_prepare_shipment`) and only
+    then posted, so one bad line means no line is posted - and a refusal never relies
+    on a later rollback.
     """
     shipment = session.get(Shipment, shipment_id)
     if shipment is None:
@@ -947,22 +1117,22 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
     if shipment.state == "cancelled":
         raise TaskStateError(f"shipment {shipment.shipment_no} is cancelled")
 
+    order = session.get(OutboundOrder, shipment.outbound_order_id)
+    if order is None:
+        raise ValidationError(f"unknown outbound order {shipment.outbound_order_id}")
+
     acquire_scope_lock(session, shipment.warehouse_id)
+
+    # --- phase 1: validate the whole set (no posting yet) -------------------
+    plan = _prepare_shipment(session, shipment=shipment, order=order)
+
+    # --- phase 2: post ------------------------------------------------------
     shipped: list[dict[str, Any]] = []
-    for line in shipment.lines:
-        binding = session.get(StagingBinding, line.binding_id)
-        if binding is None:
-            raise ValidationError(f"unknown staging binding {line.binding_id}")
-        order_of_shipment = session.get(OutboundOrder, shipment.outbound_order_id)
-        _assert_binding_belongs(
-            session, binding=binding, order=order_of_shipment, line=line
-        )
-        qty = _dec(line.qty)
-        if qty > binding.remaining:
-            raise OutboundError(
-                f"binding {binding.id} has {binding.remaining} unshipped; cannot ship {qty}"
-            )
-        identity = session.get(InventoryIdentity, binding.identity_id)
+    for item in plan:
+        line = item["line"]
+        binding = item["binding"]
+        identity = item["identity"]
+        qty = item["qty"]
         common = dict(
             product_id=identity.product_id,
             uom=binding.uom,
@@ -982,60 +1152,24 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
             lines=posting,
         )
 
-        # Fulfil only this binding's own reservation (F01): another order may
-        # reserve the same identity at the same staging location, and consuming
-        # "whichever allocation is first" would settle the wrong order's claim.
-        allocation_of_binding = session.get(OutboundAllocation, binding.allocation_id)
-        own_group_id = (
-            allocation_of_binding.reservation_group_id
-            if allocation_of_binding is not None
-            else None
-        )
-        remaining = qty
-        fulfil_stmt = (
-            select(ReservationAllocation)
-            .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
-            .where(
-                ReservationAllocation.location_id == binding.staging_location_id,
-                ReservationAllocation.identity_id == binding.identity_id,
-                ReservationGroup.state.in_(("open", "partially_fulfilled")),
-            )
-            .order_by(ReservationAllocation.id)
-            .with_for_update()
-        )
-        if own_group_id is None:
-            raise OutboundError(
-                f"staging binding {binding.id} has no reservation group; a shipment "
-                "must consume its own order's claim"
-            )
-        fulfil_stmt = fulfil_stmt.where(ReservationAllocation.group_id == own_group_id)
-        for alloc in session.scalars(fulfil_stmt).all():
-            if remaining <= 0:
-                break
-            take = min(_dec(alloc.remaining), remaining)
-            if take <= 0:
-                continue
+        # Fulfil only this binding's own reservation, using the slices planned above.
+        for allocation_id, slice_qty in item["slices"]:
             reservation_service.fulfil(
-                session, allocation_id=alloc.id, qty=take,
+                session, allocation_id=allocation_id, qty=slice_qty,
                 warehouse_id=shipment.warehouse_id,
-            )
-            remaining -= take
-        if remaining > 0:
-            # The order's own claim does not cover this shipment: refuse and let
-            # the whole transaction roll back rather than ship unclaimed stock.
-            raise OutboundError(
-                f"shipment line {line.line_no} needs {qty} of reserved stock but the "
-                f"order's reservation covers only {qty - remaining}"
             )
 
         binding.shipped_qty = _dec(binding.shipped_qty) + qty
-        binding.state = "fulfilled" if _dec(binding.shipped_qty) >= _dec(binding.qty) else "partially_shipped"
+        binding.state = (
+            "fulfilled"
+            if _dec(binding.shipped_qty) >= _dec(binding.qty)
+            else "partially_shipped"
+        )
         line.state = "shipped"
-        allocation = session.get(OutboundAllocation, binding.allocation_id)
-        if allocation is not None:
-            allocation.shipped_qty = _dec(allocation.shipped_qty) + qty
-            if _dec(allocation.shipped_qty) >= _dec(allocation.qty):
-                allocation.state = "shipped"
+        allocation = item["allocation"]
+        allocation.shipped_qty = _dec(allocation.shipped_qty) + qty
+        if _dec(allocation.shipped_qty) >= _dec(allocation.qty):
+            allocation.state = "shipped"
         out_line = session.get(OutboundLine, binding.outbound_line_id)
         out_line.shipped_qty = _dec(out_line.shipped_qty) + qty
         out_line.state = (
@@ -1055,12 +1189,10 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
 
     shipment.state = "shipped"
     shipment.shipped_at = _now()
-    order = session.get(OutboundOrder, shipment.outbound_order_id)
-    if order is not None:
-        if all(ln.state == "shipped" for ln in order.lines):
-            order.state = "shipped"
-        else:
-            order.state = "partially_shipped"
+    if all(ln.state == "shipped" for ln in order.lines):
+        order.state = "shipped"
+    else:
+        order.state = "partially_shipped"
     session.flush()
     record_audit(
         session,
