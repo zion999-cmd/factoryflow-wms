@@ -511,7 +511,7 @@ if elig.exists() and manifest_path.exists():
     for line in elig.read_text().splitlines():
         if not line.startswith("|"):
             continue
-        cells = [c.strip() if False else c.strip() for c in line.strip().strip("|").split("|")]
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if cells and cells[0] == "Contract":
             header_seen = True
             header_cols = len(cells)
