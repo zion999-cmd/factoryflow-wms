@@ -32,7 +32,10 @@
 | 8 | 盘点录入与裁决 | `CAP-CNT-002/003/004` | ● | ● | 人 / — / — | 实盘量、证据、复核意见 | 实盘仅事实；审批后过账 | `count.execute/review`；调整需 `CAP-CNT-009` + grant | 冻结按归属释放；scope 互斥 | E；AI 提案 B |
 | 9 | 退货收货与质检 | `CAP-RET-001/003/005` | ● | ● | 人 / — / — | 退货单、批次、数量、检验结论 | 入库为 QUARANTINE；放行为守恒身份转换 | `return.*` | 全部放行与冻结联动 | E |
 | 10 | 供应商退货 / 报废 | `CAP-RET-002/004` | ● | ○ | 人 / — / — | 单据、原因、数量 | 审批与过账分离，负向流水 | `return.supplier/scrap` + grant | 无 grant 不可过账；失败无部分状态 | E；AI B |
-| 11 | HU 拆并换装 | `CAP-HU-003/004`（领域原语） | ● | ● | 人 / — / — | 源/目标 HU、身份、数量 | 守恒身份转换，不写负库存 | `stock.*` | 占用中拒绝；留 `hu_relation` | E（无专用任务，见缺口 G-3） |
+| 11a | HU 拆并换装（领域能力） | `CAP-HU-003`（嵌套）/`CAP-HU-004`（拆并换装原语） | ● | ● | 人 / — / — | 源/目标 HU、身份、数量 | 守恒身份转换；`hu_relation` 留痕；不写负库存 | `stock.*` | 占用中拒绝（`_guard_occupancy`） | **E**（服务层已验证） |
+| 11b | HU 换装**任务化** | 无正式 CAP；依赖 `CAP-HU-004` 原语 + `CAP-TASK-001` | ● | ● | 人 / 叉车 / — | 换装指令、目标 HU、证据 | 任务确认 ≠ 原语过账；任务层只编排 | `task.*` + `stock.*` | 待定义 | **G-3a**（执行流程缺口） |
+| 11c | 堆叠重排任务 | `CAP-IE-004`（DESIGNED，**堆叠重排**，非换装） | ● | ● | 人 / AGV / — | 堆叠层位、可达性、数量 | 重排后仍需守恒移库过账 | `task.*` | 依赖 `CAP-RES-005/006` 可达性 | **G-3b**（设计态） |
+| 11d | 装箱（PackingUnit） | P0005-A 候选 **C-02**（表已建、无服务） | ● | ● | 人 / — / — | 箱号、箱内容、称重 | 装箱不改变库存数量 | 待定义 | 待设计 | **G-3c**（候选） |
 | 12 | 异常接管 | `CAP-TASK-004/005` / `CAP-TASK-008/009` | ● | ● | 人为主 / 设备上报 / — | 中断原因、接管人、证据 | 只改任务状态，**不写库存** | `task.execute` | 升级策略未实现（缺口 G-4） | E（升级策略 G） |
 | 13 | 库存与 HU 追溯 | `CAP-MD-001`/`CAP-INV-014`/`CAP-HU-007` | ● | ● | 人 / — / AI（待 B1） | 物料、库位、HU、时间窗 | 只读 | `stock.read` | — | E（只读）；**AI B**（无作用域） |
 | 14 | 审批与裁决 | `CAP-IN-011`/`CAP-CNT-009`/`CAP-RET-002/004`/`CAP-MV-002` | ● | — | 人 / — / — | 审批对象、范围、凭证 | 审批≠过账 | `*` + `ApprovalGrant` 绑定 | 生产审批平台缺失 | E（平台 B） |
@@ -43,7 +46,9 @@
 |------|------|------|
 | G-1 | 补货策略与补货任务契约（`CAP-IE-001` DESIGNED） | 线边缓存/水位补货无法作为标准操作 |
 | G-2 | 只读检索缺口 T-01～T-05（审计、预占明细、流水、单据全链路、作用域包装） | Web/PDA 追溯与 AI 查询受限 |
-| G-3 | HU 换装任务（`CAP-IE-004` DESIGNED）+ `PackingUnit` 装箱流程 | 现场换托、装箱无标准任务 |
+| G-3a | **HU 换装任务化**：原语 `CAP-HU-004` 已有，缺任务编排（指令→确认→原语过账） | 现场换托无标准任务流程 |
+| G-3b | **堆叠重排任务** `CAP-IE-004`（DESIGNED）：依赖 `CAP-RES-005/006` 的可达性与层数/承重 | 随机仓取上层货需人工临时处理 |
+| G-3c | **PackingUnit 装箱**（P0005-A 候选 C-02）：表已建、无服务与流程 | 客户箱级追溯缺失 |
 | G-4 | 接管升级策略（超时/多级接管） | 无人化现场需人工兜底 |
 | G-5 | 生产审批平台（发行/核销/撤销/跨节点） | 所有审批型操作不可投产 |
 | G-6 | 可信身份与作用域（`CallContext` 无 warehouse/owner） | **所有操作面的行级范围校验**（含 Web/PDA） |
@@ -129,8 +134,42 @@ created → assigned → in_progress → confirmed → posted → closed
 | confirmed → posted | 系统过账 | 系统 | 流水 + `post` 记录 |
 | 任意未过账 → cancelled | 放弃 | 人 | 取消原因 + 需求释放 |
 
-**已核对的实现边界**：以上状态与转移均已实现（`task_service`/`transfer_service`），
-`diagnose_stalled()` 恒不判定到达或丢失；**未实现**的是接管升级策略（G-4）与设备驱动/RCS 联调。
+### 6.2 状态与转换的真实边界（C-F03 逐层核对）
+
+**① 已定义的合法状态**（`domain/task.py::TASK_STATES`，11 个）：
+`created`、`assigned`、`in_progress`、`paused`、`exception`、`confirmed`、
+`partially_posted`、`posted`、`closed`、`abandoned`、`cancelled`。
+数据库 CHECK 约束同表（迁移 `0012` 扩展）。
+
+**② 标准转换表直接支持的转换**（`services/task_service.py::_TRANSITIONS`）：
+
+```text
+created → assigned → in_progress → confirmed → posted → closed
+created → in_progress          （跳过分配）
+confirmed → in_progress        （退回重做）
+created/assigned/in_progress/confirmed → cancelled
+```
+
+该表**不含** `paused`、`exception`、`partially_posted`、`abandoned`——它们不是
+`_transition()` 的目标。
+
+**③ 由其他业务服务执行的异常/恢复/部分完成转换**（绕过 `_TRANSITIONS`，直接置状态）：
+
+| 转换 | 入口 | 产生的状态 |
+|------|------|-----------|
+| 中断 → 暂停/异常 | `transfer_service.pause_task()` / `mark_exception()` | `paused` / `exception` |
+| 异常/暂停 → 恢复 | `transfer_service.resume_task()` | `in_progress` |
+| 接管（含 from→to 证据） | `transfer_service.takeover_task()` | `in_progress`（`exception`/`paused` 时） |
+| 部分行过账 | `transfer_service.post_transfer_task()`、`outbound_service.post_pick_task()` | `partially_posted` |
+| 补偿后放弃 | `transfer_service.compensate_transfer_task()` | `abandoned` |
+
+> 事实后果：这些状态由**服务直接赋值**，不经 `_TRANSITIONS` 校验；因此
+> "状态枚举存在" ≠ "转换受统一守卫保护"。这是已登记的实现边界（非本包修复项）。
+
+**④ 仅有模型/字段、策略未实现**：
+接管**升级**策略（超时/多级接管，G-4）、`LOST` 后续差异账务调整单、设备驱动与 RCS 联调。
+
+`diagnose_stalled()` 恒不判定到达或丢失（超时只作诊断），该行为有测试（`test_s16_timeout_never_concludes_arrival_or_loss`）。
 
 ## 七、一致性约束（不得违反）
 
