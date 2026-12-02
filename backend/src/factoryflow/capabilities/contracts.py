@@ -2702,7 +2702,25 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         task = session.get(WarehouseTask, payload["task_id"])
         if task is None:
             raise ScopeViolation("task is not available")
+        # Authorisation is never skipped, including for an already cancelled task.
         _authorize_task(task)
+        if task.state == "cancelled":
+            # Idempotent repeat: the service returns the existing cancellation. Its
+            # historical demand may have been re-claimed by a newer task, which
+            # nothing is going to release here, so the claim check below would only
+            # be a false blocker (W4-2B.3 F01.3).
+            task = task_service.cancel_task(
+                session,
+                payload["task_id"],
+                reason=payload["reason"],
+                release_demand=payload.get("release_demand", True),
+            )
+            session.flush()
+            return {
+                "task_id": task.id,
+                "state": task.state,
+                "cancelled_from_state": task.cancelled_from_state,
+            }
 
         if payload.get("release_demand", True):
             # Cancelling may hand a demand back to the pool: it must be *this* task's

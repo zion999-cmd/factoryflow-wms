@@ -336,13 +336,29 @@ def create_putaway_tasks(
     if warehouse is None:
         raise ValidationError(f"unknown warehouse {warehouse_id}")
 
+    # W4-2B.3 F02: serialise the whole claim transaction for this warehouse.
+    #
+    # `acquire_write_lock` is SHARED (many writers may proceed), so it cannot stop
+    # two generators from reading the same pending demand or from picking the same
+    # task number. The EXCLUSIVE scope lock is the existing mechanism for
+    # "an effect spanning many rows cannot be protected row by row", and it is taken
+    # *before* the candidate query, so it covers: reading the pending demands,
+    # claiming them, and allocating the task numbers. Lock order is a single
+    # advisory key per warehouse - the same one every other occupancy path uses -
+    # so there is no second lock to acquire in the opposite order (no deadlock).
+    acquire_scope_lock(session, warehouse_id)
+
     stmt = select(PutawayDemand).where(
         PutawayDemand.warehouse_id == warehouse_id,
         PutawayDemand.state == "pending",
     )
     if demand_ids is not None:
         stmt = stmt.where(PutawayDemand.id.in_(list(demand_ids)))
-    demands = session.scalars(stmt.order_by(PutawayDemand.id)).all()
+    # Row locks on the demands themselves: belt-and-braces under the advisory lock,
+    # and it also documents the row set the claim is about to mutate.
+    demands = session.scalars(
+        stmt.order_by(PutawayDemand.id).with_for_update()
+    ).all()
     if not demands:
         return []
 
@@ -1136,8 +1152,11 @@ def cancel_task(
         raise ValidationError("a cancellation reason is required")
     previous = task.state
     # F01.2: every claim must be validated *before* any state, line, execution or
-    # demand change, so a refusal needs no caller rollback (W4-2B.2).
-    _assert_own_demand_claims(session, task)
+    # demand change, so a refusal needs no caller rollback (W4-2B.2). Only claims
+    # this call would actually release are checked - `release_demand=False` releases
+    # nothing, so another task's claim must not block it (W4-2B.3).
+    if release_demand:
+        _assert_own_demand_claims(session, task)
 
     task.cancelled_from_state = previous
     task.cancel_reason = reason

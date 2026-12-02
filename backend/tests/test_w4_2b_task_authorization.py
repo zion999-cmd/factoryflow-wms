@@ -501,12 +501,9 @@ def test_recreating_a_task_after_cancel_is_not_blocked(db, world):
     })
     db.commit()
 
-    # NOTE: task_no is derived from the receipt number, so regenerating for the same
-    # receipt after a cancel hits `uq_warehouse_task_no` (pre-existing defect F-02,
-    # independent of this change). A distinct prefix keeps this test about the claim.
-    recreated = task_service.create_putaway_tasks(
-        db, warehouse_id=world["wh_a"].id, task_no_prefix="PUT-REDO"
-    )
+    # Regenerating for the same receipt now yields a new number (F-02 fixed in
+    # W4-2B.2), so the ordinary path is used with no prefix override.
+    recreated = task_service.create_putaway_tasks(db, warehouse_id=world["wh_a"].id)
     db.commit()
     assert recreated, "the demand can be claimed again"
     new_line = db.execute(
@@ -728,14 +725,68 @@ def test_f02_repeated_cancel_of_the_old_task_does_not_touch_the_new_one(db, worl
         select(TaskLine.putaway_demand_id).where(TaskLine.task_id == second["task_id"])
     ).scalar_one()
     before = _facts(db)
-    # Re-cancelling an already cancelled task keeps the existing idempotent
-    # behaviour and must not release the new task's claim.
-    repeated = task_service.cancel_task(db, first["task_id"], reason="again")
-    assert repeated.state == "cancelled"
+    executions_before = db.execute(
+        select(func.count()).select_from(TaskExecution)
+    ).scalar_one()
+    # Re-cancelling through the **capability** keeps the idempotent behaviour and
+    # must not release the new task's claim (F01.3).
+    repeated = client.invoke(
+        "CAP-TASK-009", {"task_id": first["task_id"], "reason": "again please"}
+    )
+    db.commit()
+    assert repeated["state"] == "cancelled"
     assert _facts(db) == before
+    assert db.execute(
+        select(func.count()).select_from(TaskExecution)
+    ).scalar_one() == executions_before, "no new cancel execution was written"
+    assert db.get(PutawayDemand, demand_id).state == "claimed", "the new claim survived"
+    db.refresh(db.get(WarehouseTask, second["task_id"]))
+    assert db.get(WarehouseTask, second["task_id"]).state != "cancelled"
     assert db.get(PutawayDemand, demand_id).state == "claimed"
     db.refresh(db.get(WarehouseTask, second["task_id"]))
     assert db.get(WarehouseTask, second["task_id"]).state != "cancelled"
+
+
+def test_f01_idempotent_path_does_not_bypass_authorisation(db, world):
+    """The cancelled-task shortcut still runs authorize_task first."""
+    client = _client(db, world)
+    _claim_source(db, world, owner=world["ox"])
+    first = client.invoke("CAP-PA-004", {"warehouse_id": world["wh_a"].id})["tasks"][0]
+    client.invoke("CAP-TASK-009", {"task_id": first["task_id"], "reason": "first"})
+    db.commit()
+
+    # A principal outside the owner scope must not reach the idempotent path.
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["oy"].id}).invoke(
+            "CAP-TASK-009", {"task_id": first["task_id"], "reason": "again"}
+        )
+    # Nor may a caller without the action permission.
+    from factoryflow.capabilities import ContractError
+
+    with pytest.raises(ContractError, match="missing permissions"):
+        _client(db, world, permissions=("task.read",)).invoke(
+            "CAP-TASK-009", {"task_id": first["task_id"], "reason": "again"}
+        )
+
+
+def test_f01_release_demand_false_is_not_blocked_by_the_claim_check(db, world):
+    """With release_demand=false nothing is released, so a foreign claim is no block."""
+    from factoryflow.domain.inbound import PutawayDemand
+
+    claimant, claimant_line = _claim(db, world, owner=world["ox"], state="paused")
+    stale, _ = _stale_reference(
+        db, world, owner=world["ox"],
+        demand_id=claimant_line.putaway_demand_id,
+        identity_id=claimant_line.identity_id,
+    )
+    demand = db.get(PutawayDemand, claimant_line.putaway_demand_id)
+    result = _client(db, world).invoke("CAP-TASK-009", {
+        "task_id": stale.id, "reason": "cancel without releasing", "release_demand": False,
+    })
+    db.commit()
+    assert result["state"] == "cancelled"
+    db.refresh(demand)
+    assert demand.state == "claimed", "the other task still holds it"
 
 
 def test_f02_task_no_sequence_is_unique_and_traceable(db, world):

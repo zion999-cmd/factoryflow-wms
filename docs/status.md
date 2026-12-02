@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B.2 F01/F02 收口（本轮，未准入）
+## RP-01 W4-2B.3 F01.3 与 F02 并发收口（本轮，未准入）
+
+- **F01.3**：`cancel_task` 始终先 `authorize_task()`；任务已 `cancelled` 时授权通过后**直接**走
+  既有幂等返回，不再校验历史 Demand 的当前认领（避免新任务认领后误阻断）。越权/缺权限仍被拒。
+  认领校验仅在 `release_demand=True` 时执行，`release_demand=false` 不被误阻断。
+- **F02 并发**：`create_putaway_tasks` 在**候选查询之前**取 `acquire_scope_lock(warehouse_id)`
+  （**EXCLUSIVE** 事务级 advisory lock，既有机制），覆盖「读 pending → 认领 → 分配编号」，
+  并对候选行加 `FOR UPDATE`。仅一把锁键，无反向顺序。
+- 新增 `tests/test_w4_2b3_concurrent_claims.py` **3 项**：两独立连接 + 屏障并发（同 Demand 单认领者 /
+  同仓两收货单编号不冲突且无唯一约束异常与孤立任务）、顺序闭环回归。
+- 全量 **backend 754 passed**、contract 83、docs-check C1–C26；准入保持 **22 项**。
+
+## RP-01 W4-2B.2 F01/F02 收口（上轮，未准入）
 
 - **F01.1**：认领状态集合改为**复用领域 `TASK_OPEN`**，`paused`/`exception`/`partially_posted`
   任务不再隐式失去认领；`cancelled`/`closed`/`abandoned`/`posted` 仍视为历史。
