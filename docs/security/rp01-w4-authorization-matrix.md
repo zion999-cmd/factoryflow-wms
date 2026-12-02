@@ -554,7 +554,24 @@ OUT-003 交错用例中无效的 `ReservationGroup count >= 1` 断言已替换�
 全货主权限正常关闭；**历史计划在库存变化后仍按持久化事实拒绝**部分授权主体；
 **无关质量冻结**在合法关闭后保持 `open`；错位冻结（属于本 scope 但库位不符）不会被释放。
 
-### 未实施：F02、F04、F05、F06（本轮明确未做）
+### W4-4.1 第二批（F02 + 第一批收尾）已完成
+
+| 项 | 实施 |
+|---|---|
+| 收尾 1 | `authorize_count_plan()` 对**活动** `CountScope` 追加 `authorize_count_range()`（整库位当前库存），同时保留持久化事实授权 |
+| 收尾 2 | 历史计划仍按持久化事实判定（库存移出不改变结论），有专项用例 |
+| 收尾 3 | `StockHold.count_scope_id` 必须指向本计划 scope；`StockHoldAllocation.identity_id` 必须等于其 hold 的 identity（两处共用检查） |
+| 收尾 4 | `close_plan`/`cancel_plan` 锁内 `expire_all()` 后重判计划状态与业务条件（状态机与未过账/未处理规则未改） |
+| **F02 · CNT-002** | `authorize_count_recording()`：库位必须是本计划的**活动** scope、identity 货主 ∈ scope；**允许账外库存**（无 `StockBalance` 不构成拒绝） |
+| **F02 · CNT-003** | `authorize_count_variance()`：差异必须对应真实 `CountResult`，plan/location/identity/`delta == counted-book` 全部一致 |
+| **F02 · CNT-009** | 同上差异关联授权 **+** 既有 `ApprovalGrant` 校验；**审批不替代对象授权** |
+| **F02 · CNT-010** | `post_adjustment(scope=)`：锁内 `expire_all()` → `authorize_count_adjustment()`（调整→差异→计划→冻结）→ 释放仅本调整对应盘点冻结 → 既有 `post()` |
+
+**验证**：`tests/test_w4_4_counting_returns.py` 16 项全通过；本批新增/加强：活动 scope 整库位保护、
+hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`**（不再以"关闭但未释放"替代）、
+全量回归 809 passed。
+
+### 未实施：F04、F05、F06（本轮明确未做）
 
 | 项 | 状态 |
 |---|---|

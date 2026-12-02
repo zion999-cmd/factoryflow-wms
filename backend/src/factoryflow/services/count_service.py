@@ -447,7 +447,7 @@ def approve_adjustment(
 
 
 def post_adjustment(
-    session: Session, adjustment_id: int, *, actor: str = "system"
+    session: Session, adjustment_id: int, *, actor: str = "system", scope=None
 ) -> dict[str, Any]:
     """Apply the approved adjustment through the single posting engine."""
     adjustment = session.get(CountAdjustment, adjustment_id)
@@ -459,6 +459,14 @@ def post_adjustment(
         raise CountError(f"adjustment {adjustment_id} is {adjustment.state}")
 
     plan = session.get(CountPlan, adjustment.plan_id)
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_count_adjustment
+
+        # Authorise the whole adjustment chain, re-read under the lock, and re-decide the
+        # business state before anything is released or posted (W4-4.1 F02).
+        session.expire_all()
+        authorize_count_adjustment(session, scope, adjustment_id)
+
     acquire_scope_lock(session, plan.warehouse_id)
 
     # The freeze exists to stop movement while the area is being counted. Once
@@ -474,7 +482,7 @@ def post_adjustment(
     #     the identity of this adjustment is released.
     # Releasing the hold and posting happen in the caller's transaction, so a
     # posting failure restores the freeze as well.
-    for scope in session.scalars(
+    for scope_row in session.scalars(
         select(CountScope).where(
             CountScope.plan_id == plan.id,
             CountScope.location_id == adjustment.location_id,
@@ -483,7 +491,7 @@ def post_adjustment(
     ).all():
         for hold in session.scalars(
             select(StockHold).where(
-                StockHold.count_scope_id == scope.id,
+                StockHold.count_scope_id == scope_row.id,
                 StockHold.identity_id == adjustment.identity_id,
                 StockHold.state == "open",
             )

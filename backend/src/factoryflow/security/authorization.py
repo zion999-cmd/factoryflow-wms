@@ -987,6 +987,16 @@ def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
             if row_location is None or row_location.warehouse_id != plan.warehouse_id:
                 raise ScopeViolation("counting record points at a foreign location")
 
+    # Active scopes also cover the *current* stock in their locations (whole-location
+    # counting), so an object set that grew after the plan was opened cannot escape the
+    # authorisation (W4-4.1 batch 2, close-out 1).
+    active_locations = [
+        row.location_id for row in scopes if row.state == "active"
+    ]
+    if active_locations:
+        authorize_count_range(session, scope, warehouse_id=plan.warehouse_id,
+                              location_ids=active_locations)
+
     # Freezes this plan opened are part of the authorised set, including their slices.
     for hold in session.execute(
         select(StockHold).where(StockHold.count_scope_id.in_(scope_ids))
@@ -995,10 +1005,15 @@ def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
         if location is None or location.warehouse_id != plan.warehouse_id:
             raise ScopeViolation("count hold is not in this plan's warehouse")
         _assert_identity_owner(session, scope, hold.identity_id)
+        # The hold must be a *counting* hold of this plan's scope, not merely tagged.
+        if hold.count_scope_id is None:
+            raise ScopeViolation("count hold has no counting scope")
         for slice_row in session.execute(
             select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold.id)
         ).scalars():
             _assert_identity_owner(session, scope, slice_row.identity_id)
+            if slice_row.identity_id != hold.identity_id:
+                raise ScopeViolation("hold allocation identity disagrees with its hold")
             slice_location = session.get(Location, slice_row.location_id)
             if slice_location is None or slice_location.warehouse_id != plan.warehouse_id:
                 raise ScopeViolation("count hold allocation is in another warehouse")
@@ -1041,11 +1056,15 @@ def authorize_count_freezes(session: Session, scope: DataScope, plan_id: int):
         ).scalars():
             if hold.location_id != scope_row.location_id:
                 raise ScopeViolation("count hold is not at its scope's location")
+            if hold.count_scope_id != scope_row.id:
+                raise ScopeViolation("count hold belongs to another counting scope")
             _assert_identity_owner(session, scope, hold.identity_id)
             for slice_row in session.execute(
                 select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold.id)
             ).scalars():
                 _assert_identity_owner(session, scope, slice_row.identity_id)
+                if slice_row.identity_id != hold.identity_id:
+                    raise ScopeViolation("hold allocation identity disagrees with its hold")
                 slice_location = session.get(Location, slice_row.location_id)
                 if slice_location is None or slice_location.id != scope_row.location_id:
                     raise ScopeViolation("count hold allocation is at another location")
@@ -1072,3 +1091,82 @@ def authorize_return_resources(session: Session, scope: DataScope, *, order_id: 
         if location is None or location.warehouse_id != order.warehouse_id:
             raise ScopeViolation("return receipt location is not available")
     return order
+
+
+# ---------------------------------------------------------------------------
+# counting relation chain (RP-01 W4-4.1 F02)
+# ---------------------------------------------------------------------------
+def authorize_count_recording(session: Session, scope: DataScope, *, plan_id: int,
+                              location_id: int, identity_id: int) -> None:
+    """CNT-002: the location must be an active scope of this plan (W4-4.1 F02).
+
+    Stock that the book does not know about is legitimate (`stock not found`), so a
+    missing StockBalance is not a refusal - the identity and owner still must be
+    authorised.
+    """
+    from factoryflow.domain.counting import CountScope
+    from factoryflow.domain.models import Location
+
+    plan = authorize_count_plan(session, scope, plan_id)
+    location = session.get(Location, location_id)
+    if location is None or location.warehouse_id != plan.warehouse_id:
+        raise ScopeViolation("count location is not in this plan's warehouse")
+    scope_ids = [
+        row.location_id for row in session.execute(
+            select(CountScope).where(
+                CountScope.plan_id == plan.id, CountScope.state == "active"
+            )
+        ).scalars()
+    ]
+    if location_id not in scope_ids:
+        raise ScopeViolation("count location is not an active scope of this plan")
+    _assert_identity_owner(session, scope, identity_id)
+
+
+def authorize_count_variance(session: Session, scope: DataScope, variance_id: int):
+    """CNT-003 / CNT-009: the variance must match its own result and plan."""
+    from factoryflow.domain.counting import CountResult, CountVariance
+
+    variance = session.get(CountVariance, variance_id)
+    if variance is None:
+        raise ScopeViolation("count variance is not available")
+    result = session.get(CountResult, variance.count_result_id)
+    if result is None:
+        raise ScopeViolation("count variance has no result")
+    # The chain must be internally consistent: same plan, location, identity and delta.
+    if result.plan_id != variance.plan_id:
+        raise ScopeViolation("count variance and its result disagree on the plan")
+    if (result.location_id, result.identity_id) != (variance.location_id, variance.identity_id):
+        raise ScopeViolation("count variance disagrees with its result")
+    if _dec(variance.delta) != _dec(result.counted_qty) - _dec(result.book_qty):
+        raise ScopeViolation("count variance does not match its result quantities")
+    authorize_count_plan(session, scope, variance.plan_id)
+    _assert_identity_owner(session, scope, variance.identity_id)
+    return variance
+
+
+def authorize_count_adjustment(session: Session, scope: DataScope, adjustment_id: int):
+    """CNT-010: adjustment → variance → plan, plus the freeze it will release."""
+    from factoryflow.domain.counting import CountAdjustment
+
+    adjustment = session.get(CountAdjustment, adjustment_id)
+    if adjustment is None:
+        raise ScopeViolation("count adjustment is not available")
+    variance = authorize_count_variance(session, scope, adjustment.variance_id)
+    if adjustment.plan_id != variance.plan_id:
+        raise ScopeViolation("count adjustment and its variance disagree on the plan")
+    if (adjustment.location_id, adjustment.identity_id) != (
+        variance.location_id,
+        variance.identity_id,
+    ):
+        raise ScopeViolation("count adjustment disagrees with its variance")
+    if _dec(adjustment.qty_delta) != _dec(variance.delta):
+        raise ScopeViolation("count adjustment quantity does not match its variance")
+    authorize_count_freezes(session, scope, adjustment.plan_id)
+    return adjustment
+
+
+def _dec(value) -> "Decimal":
+    from decimal import Decimal
+
+    return Decimal(str(value or 0))

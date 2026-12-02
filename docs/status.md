@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 第一批：F01 + F03 完成（本轮，未准入）
+## RP-01 W4-4.1 第二批：F02 + 收尾（本轮，未准入）
+
+- **收尾**：活动 `CountScope` 追加 `authorize_count_range()`（整库位当前库存）并保留持久化事实授权；
+  `StockHold.count_scope_id` 必须属本计划 scope、`StockHoldAllocation.identity_id` 必须等于其 hold 的 identity；
+  `close/cancel` 锁内刷新后重判状态与业务条件。
+- **F02**：新增 `authorize_count_recording`（活动 scope + 允许账外库存）、`authorize_count_variance`
+  （差异↔结果 plan/库位/身份/数量一致）、`authorize_count_adjustment`（调整↔差异↔计划↔冻结），
+  `post_adjustment(scope=)` 锁内授权后才释放与过账；`CNT-009` 审批与对象授权叠加。
+- 错位冻结用例改为**显式 `ScopeViolation`** 断言。
+- 全量 **backend 809 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **仍未实施**：F04、F05、F06（九项完整验收矩阵）。
+
+## RP-01 W4-4.1 第一批：F01 + F03（上轮，未准入）
 
 - **F01**：`authorize_count_plan()` 改为依据**持久化事实**（计划/范围/结果/差异/调整/冻结与冻结分配）
   判定货主与库位，不再依赖可空的 `CountScope.identity_id`；任一越权整单拒绝。

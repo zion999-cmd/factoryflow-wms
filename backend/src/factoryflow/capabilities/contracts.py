@@ -3117,19 +3117,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def record_count_result(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.domain.models import InventoryIdentity, Location
-        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import authorize_count_recording
 
-        _authorize_plan(payload["plan_id"])
-        data_scope = _require_scope()
-        target = session.get(Location, payload["location_id"])
-        if target is None:
-            raise ScopeViolation("count location is not available")
-        data_scope.assert_warehouse(target.warehouse_id)
-        identity = session.get(InventoryIdentity, payload["identity_id"])
-        if identity is None:
-            raise ScopeViolation("count identity is not available")
-        data_scope.assert_owner(identity.owner_id)
+        authorize_count_recording(
+            session, _require_scope(),
+            plan_id=payload["plan_id"], location_id=payload["location_id"],
+            identity_id=payload["identity_id"],
+        )
 
         result = count_service.record_count(
             session,
@@ -3163,13 +3157,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def review_count_variance(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.domain.counting import CountVariance
-        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import authorize_count_variance
 
-        variance_row = session.get(CountVariance, payload["variance_id"])
-        if variance_row is None:
-            raise ScopeViolation("count variance is not available")
-        _authorize_plan(variance_row.plan_id)
+        authorize_count_variance(session, _require_scope(), payload["variance_id"])
 
         variance = count_service.review_variance(
             session,
@@ -3189,13 +3179,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def approve_count_adjustment(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.domain.counting import CountVariance
-        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import authorize_count_variance
 
-        variance_row = session.get(CountVariance, payload["variance_id"])
-        if variance_row is None:
-            raise ScopeViolation("count variance is not available")
-        _authorize_plan(variance_row.plan_id)
+        # Object authorisation first; the ApprovalGrant is verified by the client and
+        # never substitutes for it (W4-4.1 F02).
+        authorize_count_variance(session, _require_scope(), payload["variance_id"])
 
         adjustment = count_service.approve_adjustment(
             session,
@@ -3217,15 +3205,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def post_count_adjustment(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.domain.counting import CountAdjustment
-        from factoryflow.security import ScopeViolation
-
-        adjustment_row = session.get(CountAdjustment, payload["adjustment_id"])
-        if adjustment_row is None:
-            raise ScopeViolation("count adjustment is not available")
-        _authorize_plan(adjustment_row.plan_id)
-
-        result = count_service.post_adjustment(session, payload["adjustment_id"])
+        result = count_service.post_adjustment(
+            session, payload["adjustment_id"], scope=_require_scope()
+        )
         session.flush()
         return result
 

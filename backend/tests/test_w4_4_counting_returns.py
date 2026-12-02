@@ -345,21 +345,30 @@ def test_f03_hold_at_another_location_is_refused(db, world):
     from factoryflow.domain.reservation import StockHold
 
     plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    from factoryflow.domain.counting import CountScope
+
+    plan_scope_ids = db.execute(
+        select(CountScope.id).where(CountScope.plan_id == plan_id)
+    ).scalars().all()
     hold = db.execute(
-        select(StockHold).where(StockHold.count_scope_id.is_not(None))
+        select(StockHold).where(StockHold.count_scope_id.in_(plan_scope_ids))
     ).scalars().first()
-    assert hold is not None
+    assert hold is not None, "the plan opened its own freeze"
     hold.location_id = world["box"][world["wh_a"].id]["single"].id  # not its scope's location
     db.commit()
     before = _hold_facts(db)
-    client = _client(db, world, owners={world["ox"].id, world["oy"].id})
-    try:
-        _close(client, plan_id)
-    except ScopeViolation:
-        db.rollback()
-        assert _hold_facts(db) == before
-    else:
-        # If the close succeeds, the misfiled hold must not have been released.
-        db.commit()
-        db.refresh(hold)
-        assert hold.state == "open", "a hold outside its scope's location is never released"
+    # The shared freeze check itself must refuse the misfiled hold (§4: explicit
+    # ScopeViolation, not "closed but not released").
+    from factoryflow.security.authorization import authorize_count_freezes
+    from factoryflow.security.authorization import DataScope
+
+    data_scope = DataScope(
+        warehouse_ids=frozenset({world["wh_a"].id}),
+        owner_ids=frozenset({world["ox"].id, world["oy"].id}),
+    )
+    db.expire_all()  # re-read the mutated row from the database
+    with pytest.raises(ScopeViolation):
+        authorize_count_freezes(db, data_scope, plan_id)
+    db.rollback()
+    assert _hold_facts(db) == before
+    assert db.get(CountPlan, plan_id).state != "closed"
