@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B.1 取消任务的 Demand 认领归属整改（本轮，未准入）
+## RP-01 W4-2B.2 F01/F02 收口（本轮，未准入）
+
+- **F01.1**：认领状态集合改为**复用领域 `TASK_OPEN`**，`paused`/`exception`/`partially_posted`
+  任务不再隐式失去认领；`cancelled`/`closed`/`abandoned`/`posted` 仍视为历史。
+- **F01.2**：新增 `_assert_own_demand_claims()`，在取消**任何**状态/行/`TaskExecution`/Demand
+  修改之前对全部行校验（释放点仅留廉价复核）——直接调 Service 被拒后无需 rollback 即零副作用。
+- **F01.3**：已取消任务重复取消保持幂等，且不释放新任务认领。
+- **F02**：新增 `_next_task_no()`，同收货单重复生成时编号递增（`-1`/`-2`/`-3`），保留历史任务编号
+  与收货单可追溯性；不删历史、不动唯一约束、不加字段/迁移；生成在既有仓库写锁内完成。
+- 新增 **8 项**真实 PG 测试（三种 open 状态认领保持、Service 拒绝零副作用、多行最后一行失败、
+  能力路径 generate→cancel→regenerate→cancel、重复取消幂等、编号唯一可追溯）；
+  全量 **backend 749 passed**、contract 83、docs-check C1–C26。准入保持 **22 项**。
+
+## RP-01 W4-2B.1 取消任务的 Demand 认领归属整改（上轮，未准入）
 
 - **缺陷复现**：`PutawayDemand` 无认领列，认领由 `TaskLine.putaway_demand_id` 表达；原
   `CAP-TASK-009` 只比 `identity_id`/`warehouse_id`，同仓同货主同 Identity 但被**另一存活任务**

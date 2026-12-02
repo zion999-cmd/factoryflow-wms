@@ -46,6 +46,7 @@ from factoryflow.domain.models import (
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.task import (
     TASK_CANCELLABLE,
+    TASK_OPEN,
     TaskEvidence,
     TaskExecution,
     TaskLine,
@@ -242,7 +243,9 @@ def suggest_placement(
 
 
 #: Task states in which a task still legitimately holds its demand claim.
-LIVE_TASK_STATES = ("created", "assigned", "in_progress", "confirmed")
+#: Reuses the domain state definition (`TASK_OPEN`) instead of a drifting copy, so
+#: paused, exception and partially_posted keep their claims implicitly.
+LIVE_TASK_STATES = TASK_OPEN
 
 
 def demand_claiming_tasks(session: Session, demand_id: int) -> list[int]:
@@ -268,6 +271,52 @@ def demand_claiming_tasks(session: Session, demand_id: int) -> list[int]:
             ).scalars()
         }
     )
+
+
+def _next_task_no(session: Session, prefix: str, receipt_no: str) -> str:
+    """A unique, readable task number that keeps the receipt traceable (F-02).
+
+    The historical form `<prefix>-<receipt_no>-<n>` is kept; when that number is
+    already taken (e.g. the previous task for this receipt was cancelled and the
+    demand is being claimed again) `n` advances instead of colliding, so history is
+    never deleted and the unique constraint is never touched. Callers hold the
+    warehouse write lock for the surrounding transaction, so two concurrent
+    generations cannot pick the same `n` for the same receipt.
+    """
+    base = f"{prefix}-{receipt_no}"
+    taken = set(
+        session.scalars(
+            select(WarehouseTask.task_no).where(
+                WarehouseTask.task_no.like(f"{base}-%")
+            )
+        ).all()
+    )
+    counter = 1
+    while f"{base}-{counter}" in taken:
+        counter += 1
+    return f"{base}-{counter}"
+
+
+def _assert_own_demand_claims(session: Session, task: WarehouseTask) -> None:
+    """Refuse if any demand this task would release is claimed by another live task.
+
+    Judged on the *current* claimant set, so paused / exception / partially_posted
+    claimants keep their demand (F01.1) and cancelled history does not block a
+    legitimate re-claim. Raises before any cancellation side effect (F01.2).
+    """
+    for line in task.lines:
+        if line.putaway_demand_id is None:
+            continue
+        claimants = [
+            task_id
+            for task_id in demand_claiming_tasks(session, line.putaway_demand_id)
+            if task_id != task.id
+        ]
+        if claimants:
+            raise TaskStateError(
+                f"demand {line.putaway_demand_id} is currently claimed by task "
+                f"{claimants[0]}; cancelling this task must not release it"
+            )
 
 
 def create_putaway_tasks(
@@ -307,7 +356,7 @@ def create_putaway_tasks(
         if receipt is None:  # pragma: no cover - FK guarantees it
             continue
         task = WarehouseTask(
-            task_no=f"{task_no_prefix}-{receipt.receipt_no}-{len(created) + 1}",
+            task_no=_next_task_no(session, task_no_prefix, receipt.receipt_no),
             kind="putaway",
             warehouse_id=warehouse_id,
             state="created",
@@ -1086,6 +1135,10 @@ def cancel_task(
     if not reason:
         raise ValidationError("a cancellation reason is required")
     previous = task.state
+    # F01.2: every claim must be validated *before* any state, line, execution or
+    # demand change, so a refusal needs no caller rollback (W4-2B.2).
+    _assert_own_demand_claims(session, task)
+
     task.cancelled_from_state = previous
     task.cancel_reason = reason
     task.cancelled_at = _now()
@@ -1107,18 +1160,8 @@ def cancel_task(
         if line.putaway_demand_id is not None and release_demand:
             demand = session.get(PutawayDemand, line.putaway_demand_id)
             if demand is not None and demand.state == "claimed":
-                # Releasing a claim that another live task holds would hand its stock
-                # back to the pool behind its back (W4-2B.1).
-                claimants = [
-                    task_id
-                    for task_id in demand_claiming_tasks(session, demand.id)
-                    if task_id != task.id
-                ]
-                if claimants:
-                    raise TaskStateError(
-                        f"demand {demand.id} is currently claimed by task "
-                        f"{claimants[0]}; cancelling this task must not release it"
-                    )
+                # Already validated up front; kept here as an inexpensive re-check.
+                _assert_own_demand_claims(session, task)
                 demand.state = "pending"
     session.flush()
     record_audit(

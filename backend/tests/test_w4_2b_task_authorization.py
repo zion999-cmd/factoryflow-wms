@@ -75,7 +75,9 @@ def _client(db, world, *, warehouses=None, owners=None,
             permissions=("task.read", "task.write", "task.execute", "task.post")):
     return TestAdmissionClient(
         db,
-        admitted=set(FOUR),
+        # The four under review, plus the already-admitted putaway generator used by
+        # the round-trip tests (CAP-PA-004, admitted in W3).
+        admitted=set(FOUR) | {"CAP-PA-004"},
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses or {world["wh_a"].id}),
@@ -373,6 +375,33 @@ def test_admission_stays_at_twenty_two(db, world):
 
 
 # ========== W4-2B.1: the demand claim must currently belong to this task =====
+def _claim_source(db, world, *, owner):
+    """Produce a real pending putaway demand for this owner (no task yet)."""
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=owner.id,
+        warehouse_id=world["wh_a"].id,
+        lines=[InboundLineInput(product_id=world["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    dock = Location(warehouse_id=world["wh_a"].id, code=f"D{uuid4().hex[:6]}",
+                    name="Dock", kind="dock", pick_sequence=9)
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],
+    )
+    db.commit()
+
+
 def _claimed_demand(db, world, *, owner):
     """A real pending demand for this owner, claimed by a freshly created task."""
     from factoryflow.services import inbound_service, task_service
@@ -519,3 +548,208 @@ def test_refused_release_leaves_every_fact_untouched(db, world):
     db.refresh(demand)
     assert demand.state == state_before
     assert demand_claiming_tasks(db, demand.id) == claimants_before
+
+
+# ================= W4-2B.2 F01/F02: claim states and task numbers ===========
+def _claim(db, world, *, owner, state="created"):
+    """Create a real task that claims a real pending demand, in `state`."""
+    from factoryflow.services import task_service
+
+    task, line = _claimed_demand(db, world, owner=owner)
+    if state != "created":
+        from factoryflow.services.task_service import _now
+
+        task.state = state
+        if state in ("confirmed", "posted", "closed"):
+            task.confirmed_at = _now()
+        if state in ("posted", "closed"):
+            task.posted_at = _now()
+        db.commit()
+    return task, line
+
+
+def _stale_reference(db, world, *, owner, demand_id, identity_id, state="created"):
+    """A second task whose line points at a demand somebody else claims."""
+    stale = _task(db, world, owners=[owner], state=state)
+    line = db.execute(
+        select(TaskLine).where(TaskLine.task_id == stale.id)
+    ).scalars().first()
+    line.putaway_demand_id = demand_id
+    line.identity_id = identity_id
+    db.commit()
+    return stale, line
+
+
+@pytest.mark.parametrize("claimant_state", ["paused", "exception", "partially_posted"])
+def test_f01_open_claimant_states_keep_their_demand(db, world, claimant_state):
+    """paused / exception / partially_posted claimants must not lose the claim."""
+    from factoryflow.domain.inbound import PutawayDemand
+
+    claimant, claimant_line = _claim(db, world, owner=world["ox"], state=claimant_state)
+    stale, _ = _stale_reference(
+        db, world, owner=world["ox"],
+        demand_id=claimant_line.putaway_demand_id,
+        identity_id=claimant_line.identity_id,
+    )
+    demand = db.get(PutawayDemand, claimant_line.putaway_demand_id)
+    before = _facts(db)
+    # The handler refuses; the service refuses too, and neither needs a rollback.
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke(
+            "CAP-TASK-009", {"task_id": stale.id, "reason": "stale cancel attempt"}
+        )
+    assert _facts(db) == before
+    db.refresh(demand)
+    assert demand.state == "claimed", f"a {claimant_state} task keeps its claim"
+    db.refresh(claimant)
+    assert claimant.state == claimant_state
+
+
+def test_f01_service_refusal_leaves_facts_unrolled_back(db, world):
+    """Direct service call: refusal happens before any side effect, no rollback needed."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import task_service
+    from factoryflow.services.task_service import TaskStateError
+
+    claimant, claimant_line = _claim(db, world, owner=world["ox"], state="paused")
+    stale, stale_line = _stale_reference(
+        db, world, owner=world["ox"],
+        demand_id=claimant_line.putaway_demand_id,
+        identity_id=claimant_line.identity_id,
+    )
+    demand = db.get(PutawayDemand, claimant_line.putaway_demand_id)
+    before = _facts(db)
+    with pytest.raises(TaskStateError, match="currently claimed by task"):
+        task_service.cancel_task(db, stale.id, reason="direct call")
+    # No explicit rollback: the guard ran before any cancellation side effect.
+    assert _facts(db) == before
+    db.refresh(stale)
+    assert stale.state == "created", "the stale task was not cancelled"
+    assert stale.cancelled_from_state is None
+    db.refresh(stale_line)
+    assert stale_line.state == "pending"
+    db.refresh(demand)
+    assert demand.state == "claimed"
+
+
+def test_f01_multi_line_task_failing_on_the_last_line_changes_nothing(db, world):
+    """A later line's claim conflict must leave the earlier lines untouched."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import task_service
+    from factoryflow.services.task_service import TaskStateError
+
+    claimant, claimant_line = _claim(db, world, owner=world["ox"], state="paused")
+    # Own demand for line 1 (legitimately the task's), foreign claim on line 2.
+    own = _claim(db, world, owner=world["ox"])
+    victim = _task(db, world, owners=[world["ox"]], state="in_progress")
+    lines = db.execute(
+        select(TaskLine).where(TaskLine.task_id == victim.id).order_by(TaskLine.line_no)
+    ).scalars().all()
+    extra = TaskLine(
+        task_id=victim.id, line_no=len(lines) + 1, product_id=world["product"].id,
+        identity_id=claimant_line.identity_id, qty=D(5), uom="EA",
+        from_location_id=world["box"][world["wh_a"].id]["bin"].id,
+        putaway_demand_id=claimant_line.putaway_demand_id, state="pending",
+    )
+    db.add(extra)
+    db.flush()
+    lines[0].putaway_demand_id = own[1].putaway_demand_id
+    db.commit()
+
+    before = _facts(db)
+    executions_before = db.execute(
+        select(func.count()).select_from(TaskExecution).where(
+            TaskExecution.task_line_id.in_([ln.id for ln in lines] + [extra.id])
+        )
+    ).scalar_one()
+    with pytest.raises(TaskStateError):
+        task_service.cancel_task(db, victim.id, reason="multi line probe")
+    assert _facts(db) == before
+    executions_after = db.execute(
+        select(func.count()).select_from(TaskExecution).where(
+            TaskExecution.task_line_id.in_([ln.id for ln in lines] + [extra.id])
+        )
+    ).scalar_one()
+    assert executions_after == executions_before, "no cancel execution was written"
+    db.refresh(victim)
+    assert victim.state == "in_progress"
+    for line in lines:
+        db.refresh(line)
+        assert line.state != "cancelled", "line 1 was not cancelled either"
+    assert db.get(PutawayDemand, own[1].putaway_demand_id).state == "claimed"
+
+
+def test_f02_capability_round_trip_without_a_prefix_override(db, world):
+    """generate → cancel → regenerate → cancel again, all through the capability."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import task_service
+
+    client = _client(db, world)
+    # A real pending demand for this warehouse/owner first.
+    _claim_source(db, world, owner=world["ox"])
+    first = client.invoke("CAP-PA-004", {"warehouse_id": world["wh_a"].id})["tasks"][0]
+    first_id = first["task_id"]
+    client.invoke("CAP-TASK-009", {"task_id": first_id, "reason": "start over"})
+    db.commit()
+
+    # Regeneration uses the ordinary path: no custom task_no_prefix.
+    regenerated = client.invoke("CAP-PA-004", {"warehouse_id": world["wh_a"].id})["tasks"]
+    assert regenerated, "the demand can be claimed again"
+    second = regenerated[0]
+    assert second["task_no"] != first["task_no"], "the new task gets its own number"
+    assert second["task_no"].startswith(first["task_no"].rsplit("-", 1)[0] + "-")
+    # History is preserved.
+    db.refresh(db.get(WarehouseTask, first_id))
+    assert db.get(WarehouseTask, first_id).task_no == first["task_no"]
+    assert db.get(WarehouseTask, first_id).state == "cancelled"
+
+    # Cancelling the new task releases the demand normally.
+    client.invoke("CAP-TASK-009", {"task_id": second["task_id"], "reason": "again"})
+    db.commit()
+    demands = db.execute(
+        select(PutawayDemand).where(PutawayDemand.warehouse_id == world["wh_a"].id)
+    ).scalars().all()
+    assert all(d.state != "claimed" for d in demands)
+
+
+def test_f02_repeated_cancel_of_the_old_task_does_not_touch_the_new_one(db, world):
+    """The old (already cancelled) task keeps its idempotent behaviour."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import task_service
+
+    client = _client(db, world)
+    _claim_source(db, world, owner=world["ox"])
+    first = client.invoke("CAP-PA-004", {"warehouse_id": world["wh_a"].id})["tasks"][0]
+    client.invoke("CAP-TASK-009", {"task_id": first["task_id"], "reason": "first"})
+    db.commit()
+    second = client.invoke("CAP-PA-004", {"warehouse_id": world["wh_a"].id})["tasks"][0]
+
+    demand_id = db.execute(
+        select(TaskLine.putaway_demand_id).where(TaskLine.task_id == second["task_id"])
+    ).scalar_one()
+    before = _facts(db)
+    # Re-cancelling an already cancelled task keeps the existing idempotent
+    # behaviour and must not release the new task's claim.
+    repeated = task_service.cancel_task(db, first["task_id"], reason="again")
+    assert repeated.state == "cancelled"
+    assert _facts(db) == before
+    assert db.get(PutawayDemand, demand_id).state == "claimed"
+    db.refresh(db.get(WarehouseTask, second["task_id"]))
+    assert db.get(WarehouseTask, second["task_id"]).state != "cancelled"
+
+
+def test_f02_task_no_sequence_is_unique_and_traceable(db, world):
+    from factoryflow.services import task_service
+    from factoryflow.services.task_service import _next_task_no
+
+    receipt_no = f"RC-{uuid4().hex[:8]}"
+    numbers = []
+    for _ in range(3):
+        number = _next_task_no(db, "PUT", receipt_no)
+        numbers.append(number)
+        db.add(WarehouseTask(task_no=number, kind="putaway",
+                             warehouse_id=world["wh_a"].id, state="created"))
+        db.commit()
+    assert numbers == [f"PUT-{receipt_no}-1", f"PUT-{receipt_no}-2", f"PUT-{receipt_no}-3"]
+    assert len(set(numbers)) == 3
+    assert all(receipt_no in n for n in numbers), "the receipt stays traceable"

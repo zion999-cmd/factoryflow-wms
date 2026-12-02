@@ -241,9 +241,17 @@ current claimant(demand) = { task.id | ∃ TaskLine(task_id, putaway_demand_id =
 | 取消后重新生成任务 | 历史行不阻断；新任务正常认领，再次取消仍正常释放 |
 | 拒绝后 | `WarehouseTask`/`TaskLine`/`TaskExecution`/`StockLedger`/`on_hand` 与 `demand_claiming_tasks()` 集合全部不变 |
 
-**另发现（未修，待裁决）**：`create_putaway_tasks` 的 `task_no` 由 `receipt_no` 派生，
-对同一收货单取消后重新生成会撞 `uq_warehouse_task_no` —— **与本次整改无关的既有缺陷（F-02）**，
-本轮仅在测试中用不同前缀规避并登记，**未改命名语义**。
+## 二之十二、W4-2B.2 F01/F02 收口（本轮）
+
+| 项 | 修复 | 证据 |
+|---|---|---|
+| **F01.1 认领状态集合** | 删除手写 `LIVE_TASK_STATES` 字面量，改为 **复用领域 `TASK_OPEN`**（`created/assigned/in_progress/paused/exception/confirmed/partially_posted`）。**暂停、异常、部分过账任务不再隐式失去认领**；`cancelled`/`closed`/`abandoned`/`posted` 仍属历史 | pause/exception/partially_posted 三种认领者各一例：他人取消被拒、Demand 仍 `claimed` |
+| **F01.2 守卫前移** | 新增 `_assert_own_demand_claims()`，在 `cancel_task` **任何**状态/行/`TaskExecution`/Demand 修改之前对**全部行**校验；释放点保留廉价复核 | 直接调 Service 被拒后**未 rollback** 即断言任务/行/执行记录/Demand/库存全不变；多行任务最后一行冲突时前置行也未产生取消副作用 |
+| **F01.3 重复取消幂等** | 旧任务（已 `cancelled`）重复取消保持既有幂等返回，**不释放新任务认领** | 新任务认领后重复取消旧任务：事实不变、新任务仍 `created`、Demand 仍 `claimed` |
+| **F02 任务编号冲突** | 新增 `_next_task_no()`：保留 `<prefix>-<receipt_no>-<n>` 形式与收货单可追溯性，占用则 `n` 递增；**不删历史任务、不动唯一约束、不加字段/迁移** | 同收货单连续三次生成 → `-1/-2/-3`；正式能力路径 generate → cancel → regenerate → cancel 全通，旧任务编号与 `cancelled` 状态保留 |
+
+并发：`create_putaway_tasks` 在既有仓库写锁（`acquire_write_lock`）内运行，编号选择与任务创建同事务，
+故同一收货单的并发生成不会取到同一 `n`。
 
 ## 三、批次与验收边界（本轮裁决）
 
@@ -259,7 +267,8 @@ current claimant(demand) = { task.id | ∃ TaskLine(task_id, putaway_demand_id =
 | **W4-2A.1** | `CAP-RET-001` Shipment 仓库一致性与 ShipmentLine 身份链 | 见 §二之八 | ✅ 已整改（复审 PASS） |
 | **W4-2A-ADMIT** | 三项正式准入（19 → 22） | 见 §二之九 | ✅ 已准入（批准依据：W4-2A.1 PASS） |
 | **W4-2B** | 四项任务生命周期写能力接线 | 见 §二之十 | ✅ 已接线（复审整改 → W4-2B.1） |
-| **W4-2B.1** | 取消任务的 Demand 认领归属 | 见 §二之十一 | ✅ 已整改（**准入仍待复审**，22 项） |
+| **W4-2B.1** | 取消任务的 Demand 认领归属 | 见 §二之十一 | ✅ 已整改 |
+| **W4-2B.2** | F01 认领状态与前移守卫、F02 任务编号 | 见 §二之十二 | ✅ 已整改（**准入待复审**，22 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 
