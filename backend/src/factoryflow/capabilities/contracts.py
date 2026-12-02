@@ -3119,11 +3119,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
         from factoryflow.security.authorization import authorize_count_recording
 
-        authorize_count_recording(
-            session, _require_scope(),
-            plan_id=payload["plan_id"], location_id=payload["location_id"],
-            identity_id=payload["identity_id"],
-        )
+        data_scope = _require_scope()
 
         result = count_service.record_count(
             session,
@@ -3136,6 +3132,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             counted_by=payload.get("counted_by", "operator"),
             evidence_ref=payload.get("evidence_ref"),
             recount=bool(payload.get("recount")),
+            # The service re-reads and authorises under its own lock (W4-4.1).
+            data_scope=data_scope,
         )
         session.flush()
         variance = session.scalar(
@@ -3157,14 +3155,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def review_count_variance(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.security.authorization import authorize_count_variance
-
-        authorize_count_variance(session, _require_scope(), payload["variance_id"])
+        data_scope = _require_scope()
 
         variance = count_service.review_variance(
             session,
             payload["variance_id"],
             reviewed_by=payload["reviewed_by"],
+            data_scope=data_scope,
             reason_code=payload.get("reason_code"),
             evidence_ref=payload.get("evidence_ref"),
             accept=payload.get("accept", True),
@@ -3179,11 +3176,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def approve_count_adjustment(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.security.authorization import authorize_count_variance
-
-        # Object authorisation first; the ApprovalGrant is verified by the client and
-        # never substitutes for it (W4-4.1 F02).
-        authorize_count_variance(session, _require_scope(), payload["variance_id"])
+        data_scope = _require_scope()
 
         adjustment = count_service.approve_adjustment(
             session,
@@ -3192,6 +3185,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             grant=payload.get("_approval_grant"),
             command_ref=payload["command_ref"],
             reason=payload.get("reason"),
+            data_scope=data_scope,
         )
         session.flush()
         return {

@@ -221,11 +221,30 @@ def record_count(
     counted_by: str = "operator",
     evidence_ref: str | None = None,
     recount: bool = False,
+    data_scope=None,
 ) -> CountResult:
-    """Record one observation. Never touches a balance."""
+    """Record one observation. Never touches a balance.
+
+    Order (RP-01 W4-4.1 final): locate → preliminary warehouse check → take the existing
+    warehouse exclusive lock → expire and re-read → full authorisation → decide the state
+    and the idempotency condition → write. Nothing is decided from a pre-lock read.
+    """
     plan = session.get(CountPlan, plan_id)
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
+
+    if data_scope is not None:
+        data_scope.assert_warehouse(plan.warehouse_id)
+        acquire_scope_lock(session, plan.warehouse_id)
+        from factoryflow.security.authorization import authorize_count_recording
+
+        session.expire_all()
+        plan = session.get(CountPlan, plan_id)
+        authorize_count_recording(
+            session, data_scope, plan_id=plan_id, location_id=location_id,
+            identity_id=identity_id,
+        )
+
     if plan.state in ("posted", "closed", "cancelled"):
         raise TaskStateError(f"plan {plan.plan_no} is {plan.state}")
 
@@ -340,11 +359,25 @@ def review_variance(
     reason_code: str | None = None,
     evidence_ref: str | None = None,
     accept: bool = True,
+    data_scope=None,
 ) -> CountVariance:
     """Record the reviewer's conclusion. Still no stock movement."""
     variance = session.get(CountVariance, variance_id)
     if variance is None:
         raise ValidationError(f"unknown variance {variance_id}")
+
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_count_variance
+
+        plan = session.get(CountPlan, variance.plan_id)
+        if plan is None:
+            raise ValidationError(f"unknown count plan for variance {variance_id}")
+        data_scope.assert_warehouse(plan.warehouse_id)
+        acquire_scope_lock(session, plan.warehouse_id)
+        session.expire_all()
+        variance = session.get(CountVariance, variance_id)
+        authorize_count_variance(session, data_scope, variance_id)
+
     if variance.state != "open":
         raise CountError(f"variance {variance_id} is already {variance.state}")
     variance.state = "reviewed" if accept else "rejected"
@@ -378,6 +411,7 @@ def approve_adjustment(
     command_ref: str,
     actor: str = "system",
     reason: str | None = None,
+    data_scope=None,
 ) -> CountAdjustment:
     """Turn a reviewed variance into an approved adjustment instruction.
 
@@ -388,6 +422,21 @@ def approve_adjustment(
     variance = session.get(CountVariance, variance_id)
     if variance is None:
         raise ValidationError(f"unknown variance {variance_id}")
+
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_count_variance
+
+        plan = session.get(CountPlan, variance.plan_id)
+        if plan is None:
+            raise ValidationError(f"unknown count plan for variance {variance_id}")
+        data_scope.assert_warehouse(plan.warehouse_id)
+        acquire_scope_lock(session, plan.warehouse_id)
+        session.expire_all()
+        variance = session.get(CountVariance, variance_id)
+        # Object authorisation first; the approval scope below is a separate check and
+        # never substitutes for it (the grant scope keeps its own variable name).
+        authorize_count_variance(session, data_scope, variance_id)
+
     if variance.state != "reviewed":
         raise CountError(
             f"variance {variance_id} is {variance.state}; it must be reviewed first"

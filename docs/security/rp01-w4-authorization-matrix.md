@@ -619,6 +619,25 @@ hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`*
 `test_non_counting_hold_attached_to_a_scope_is_refused`（质量冻结保持 `open`）、
 `test_legal_adjustment_and_close_still_work`（合法过账 + 幂等重放 + 关闭）。
 
+### W4-4.1 盘点写服务事务收尾（本轮）已完成
+
+三个 Service 改为与 `post_adjustment` 相同的事务模式，`DataScope` 由 Handler 传入：
+
+| 函数 | 初步范围检查 | 加锁 | 刷新 | 授权 | 状态/幂等判断 | 首次写入 |
+|---|---|---|---|---|---|---|
+| `record_count`（`:212`） | `:237 assert_warehouse` | `:238` | `:241 expire_all` + 重读 | `:243 authorize_count_recording` | `:248 plan.state`、`:251 command_ref 幂等` | 其后 |
+| `review_variance`（`:354`） | 前置 `assert_warehouse` | `:376` | `:377` | `:379 authorize_count_variance` | `:381 variance.state != "open"` | 其后 |
+| `approve_adjustment`（含 `data_scope`） | 前置 `assert_warehouse` | `:433` | `:434` | `:438 authorize_count_variance` | `:440 state != "reviewed"` → 再判 `ApprovalGrant` 范围 | 其后 |
+
+命名风险已规避：`DataScope` 参数命名为 **`data_scope`**，与函数内既有的审批范围变量 `scope` 不冲突。
+
+**专项测试**（`tests/test_w4_4_1_count_writes.py`，8 项真实 PG）：
+`test_record_count_and_idempotent_replay`、`test_record_count_off_book_stock_is_allowed`（合法账外库存）、
+`test_record_count_refused_when_plan_closed_while_waiting`（等待期间计划关闭 → 拒绝，快照采集于竞争事务提交后）、
+`test_review_variance_is_authorised`、`test_review_refused_when_result_changes_while_waiting`（差异保持 `open`）、
+`test_approve_with_a_valid_grant_succeeds`、`test_approve_with_valid_grant_but_foreign_scope_is_refused`
+（**有效审批不替代对象授权**）、`test_approve_refused_when_variance_state_changes_while_waiting`（无调整单产生）。
+
 ### 未实施：F06（九项整体验收矩阵）
 
 | 项 | 状态 |

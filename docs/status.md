@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 盘点关联链收尾（本轮，未准入）
+## RP-01 W4-4.1 盘点写服务事务收尾（本轮，未准入）
+
+- `record_count` / `review_variance` / `approve_adjustment` 接受 `DataScope`，改为
+  「初步范围检查 → 仓库独占锁 → `expire_all()` 重读 → 既有授权函数 → 状态/幂等判断 → 写入」，
+  与 `post_adjustment` 模式一致；Handler 不再在锁外预授权。`DataScope` 参数名 `data_scope`
+  避免与既有审批 `scope` 变量命名覆盖。
+- 新增 `tests/test_w4_4_1_count_writes.py` **8 项**真实 PG：合法记录与幂等重放、合法账外库存、
+  记录等待期间计划关闭拒绝、合法复核、复核等待期间结果变化拒绝、有效审批合法通过、
+  **有效审批但对象越权拒绝**、审批等待期间状态变化按最新处理。
+- 全量 **backend 842 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **仍未实施**：F06（九项整体验收矩阵）。
+
+## RP-01 W4-4.1 盘点关联链收尾（上轮，未准入）
 
 - `authorize_count_variance()`：补 `CountResult.scope_id → CountScope` 归属（plan/库位一致）
   与差异↔结果的 UOM、`book_qty`、`counted_qty`、`delta` 一致性。
