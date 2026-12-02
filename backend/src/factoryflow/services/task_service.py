@@ -241,6 +241,35 @@ def suggest_placement(
 # ---------------------------------------------------------------------------
 
 
+#: Task states in which a task still legitimately holds its demand claim.
+LIVE_TASK_STATES = ("created", "assigned", "in_progress", "confirmed")
+
+
+def demand_claiming_tasks(session: Session, demand_id: int) -> list[int]:
+    """Task ids that currently claim this putaway demand.
+
+    The demand table has no claimant column (D-7: the claim is expressed by
+    `TaskLine.putaway_demand_id`), so the *current* claimant is derived from the
+    live task lines that reference it. A stale reference left on a cancelled or
+    closed task is therefore not mistaken for a live claim (RP-01 W4-2B.1).
+    """
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    return sorted(
+        {
+            row
+            for row in session.execute(
+                select(WarehouseTask.id)
+                .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
+                .where(
+                    TaskLine.putaway_demand_id == demand_id,
+                    WarehouseTask.state.in_(LIVE_TASK_STATES),
+                )
+            ).scalars()
+        }
+    )
+
+
 def create_putaway_tasks(
     session: Session,
     *,
@@ -1078,6 +1107,18 @@ def cancel_task(
         if line.putaway_demand_id is not None and release_demand:
             demand = session.get(PutawayDemand, line.putaway_demand_id)
             if demand is not None and demand.state == "claimed":
+                # Releasing a claim that another live task holds would hand its stock
+                # back to the pool behind its back (W4-2B.1).
+                claimants = [
+                    task_id
+                    for task_id in demand_claiming_tasks(session, demand.id)
+                    if task_id != task.id
+                ]
+                if claimants:
+                    raise TaskStateError(
+                        f"demand {demand.id} is currently claimed by task "
+                        f"{claimants[0]}; cancelling this task must not release it"
+                    )
                 demand.state = "pending"
     session.flush()
     record_audit(

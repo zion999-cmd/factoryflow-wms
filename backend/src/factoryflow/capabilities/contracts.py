@@ -2717,6 +2717,18 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     raise ScopeViolation("task line demand belongs to other stock")
                 if demand.warehouse_id != task.warehouse_id:
                     raise ScopeViolation("task line demand belongs to another warehouse")
+                # The claim must currently be *this* task's: same warehouse, owner and
+                # identity is not proof, because another live task may hold the claim
+                # while this line keeps a stale reference (W4-2B.1).
+                claimants = [
+                    task_id
+                    for task_id in task_service.demand_claiming_tasks(session, demand.id)
+                    if task_id != task.id
+                ]
+                if claimants:
+                    raise ScopeViolation(
+                        "task line demand is currently claimed by another task"
+                    )
 
         task = task_service.cancel_task(
             session,

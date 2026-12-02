@@ -209,6 +209,42 @@
   状态机、迁移；未实施 `CAP-TASK-011` 及其余写能力。
 - 证据：`backend/tests/test_w4_2b_task_authorization.py`（15 项，真实 PG，2 仓 × 2 货主 × 同 SKU）。
 
+## 二之十一、W4-2B.1 取消任务的 Demand 认领归属（本轮整改）
+
+**缺陷（复审认定，已复现）**：`PutawayDemand` **没有认领列**（D-7：认领由
+`TaskLine.putaway_demand_id` 表达）。原 `CAP-TASK-009` 仅校验 `identity_id` 与 `warehouse_id`，
+**同仓、同货主、同 Identity 但被另一存活任务认领**的 Demand 会被错误释放：另一任务的 claim
+被退回 `pending`，其后续上架可能被第三个任务抢走。
+
+**当前认领归属的判定（用现有模型，不加字段/迁移）**
+
+```text
+current claimant(demand) = { task.id | ∃ TaskLine(task_id, putaway_demand_id = demand)
+                             ∧ task.state ∈ ("created","assigned","in_progress","confirmed") }
+```
+
+实现：`services/task_service.py::demand_claiming_tasks()`；被两处复用——
+
+| 位置 | 作用 |
+|---|---|
+| `capabilities/contracts.py::cancel_task` | `authorize_task()` 之后、`cancel_task` 之前，逐行核对 `claimants - {task.id} == ∅`，否则 `SCOPE_VIOLATION` |
+| `services/task_service.py::cancel_task` | 释放点**纵深守卫**：同样判据，命中则 `TaskStateError`（不经 handler 的调用方也受保护） |
+
+已取消/已关闭任务的旧行**不计入**认领，因此"取消后重新生成任务"不会被历史引用阻断。
+
+### 证据（真实 PG，`tests/test_w4_2b_task_authorization.py` 新增 4 项）
+
+| 测试 | 结果 |
+|---|---|
+| 同仓同货主同 Identity、Demand 被另一存活任务认领 | handler `SCOPE_VIOLATION`；**直接调 service 亦 `TaskStateError`**；Demand 仍 `claimed`，事实不变 |
+| 合法任务取消 | 自身 Demand 退回 `pending` |
+| 取消后重新生成任务 | 历史行不阻断；新任务正常认领，再次取消仍正常释放 |
+| 拒绝后 | `WarehouseTask`/`TaskLine`/`TaskExecution`/`StockLedger`/`on_hand` 与 `demand_claiming_tasks()` 集合全部不变 |
+
+**另发现（未修，待裁决）**：`create_putaway_tasks` 的 `task_no` 由 `receipt_no` 派生，
+对同一收货单取消后重新生成会撞 `uq_warehouse_task_no` —— **与本次整改无关的既有缺陷（F-02）**，
+本轮仅在测试中用不同前缀规避并登记，**未改命名语义**。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
@@ -222,7 +258,8 @@
 | **W4-2A** | `CAP-MD-008` / `CAP-IN-010` / `CAP-RET-001` 写能力接线 | 见 §二之八 | ✅ 已接线（复审 REWORK，由 W4-2A.1 跟进） |
 | **W4-2A.1** | `CAP-RET-001` Shipment 仓库一致性与 ShipmentLine 身份链 | 见 §二之八 | ✅ 已整改（复审 PASS） |
 | **W4-2A-ADMIT** | 三项正式准入（19 → 22） | 见 §二之九 | ✅ 已准入（批准依据：W4-2A.1 PASS） |
-| **W4-2B** | 四项任务生命周期写能力接线 | 见 §二之十 | ✅ 已接线（**准入待复审**，仍 22 项） |
+| **W4-2B** | 四项任务生命周期写能力接线 | 见 §二之十 | ✅ 已接线（复审整改 → W4-2B.1） |
+| **W4-2B.1** | 取消任务的 Demand 认领归属 | 见 §二之十一 | ✅ 已整改（**准入仍待复审**，22 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

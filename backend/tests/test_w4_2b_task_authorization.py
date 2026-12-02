@@ -86,10 +86,17 @@ def _client(db, world, *, warehouses=None, owners=None,
 
 
 def _task(db, world, *, owners, hu_ids=None, target=None, state="created", hu_free=False):
+    from factoryflow.services.task_service import _now
+
     task = WarehouseTask(
         task_no=f"T{uuid4().hex[:8]}", kind="putaway", warehouse_id=world["wh_a"].id,
         state=state,
     )
+    # Keep the persisted invariants (I-B1) satisfiable for the states used here.
+    if state in ("posted", "closed"):
+        task.posted_at = _now()
+    if state in ("confirmed", "posted", "closed"):
+        task.confirmed_at = _now()
     db.add(task)
     db.flush()
     for i, owner in enumerate(owners, start=1):
@@ -229,7 +236,12 @@ def test_confirm_illegal_state_transition_still_refused(db, world):
     """Adding authorisation must not change the existing state machine."""
     from factoryflow.services.task_service import TaskStateError
 
+    from factoryflow.services.task_service import _now
+
     task = _task(db, world, owners=[world["ox"]], state="posted")
+    # A posted task must carry its posting time (I-B1), even in a negative test.
+    task.posted_at = _now()
+    db.commit()
     with pytest.raises(TaskStateError):
         _client(db, world).invoke("CAP-TASK-010", {"task_id": task.id, "line_no": 1})
 
@@ -358,3 +370,152 @@ def test_admission_stays_at_twenty_two(db, world):
     assert len(ADMITTED_CAPABILITIES) == 22
     for capability_id in FOUR:
         assert capability_id not in ADMITTED_CAPABILITIES
+
+
+# ========== W4-2B.1: the demand claim must currently belong to this task =====
+def _claimed_demand(db, world, *, owner):
+    """A real pending demand for this owner, claimed by a freshly created task."""
+    from factoryflow.services import inbound_service, task_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=owner.id,
+        warehouse_id=world["wh_a"].id,
+        lines=[InboundLineInput(product_id=world["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    dock = Location(warehouse_id=world["wh_a"].id, code=f"D{uuid4().hex[:6]}",
+                    name="Dock", kind="dock", pick_sequence=9)
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],
+    )
+    db.commit()
+    tasks = task_service.create_putaway_tasks(
+        db, warehouse_id=world["wh_a"].id, demand_ids=None
+    )
+    db.commit()
+    assert tasks, "the receiving flow produces a putaway task"
+    line = db.execute(
+        select(TaskLine).where(TaskLine.task_id == tasks[0].id)
+    ).scalars().first()
+    return tasks[0], line
+
+
+def test_demand_claim_of_another_live_task_is_not_released(db, world):
+    """Same warehouse, owner and identity - but the claim is another task's."""
+    claimant_task, claimant_line = _claimed_demand(db, world, owner=world["ox"])
+    # A second task on the same warehouse whose line points at the same demand:
+    # this is the historical/stale reference the review describes.
+    stale = _task(db, world, owners=[world["ox"]], state="created")
+    stale_line = db.execute(
+        select(TaskLine).where(TaskLine.task_id == stale.id)
+    ).scalars().first()
+    stale_line.putaway_demand_id = claimant_line.putaway_demand_id
+    stale_line.identity_id = claimant_line.identity_id
+    db.commit()
+
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services.task_service import TaskStateError
+
+    demand = db.get(PutawayDemand, claimant_line.putaway_demand_id)
+    before = _facts(db)
+    # The handler refuses first (authorisation), before any service side effect.
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-TASK-009", {
+            "task_id": stale.id, "reason": "should not release another claim",
+        })
+    db.refresh(demand)
+    assert demand.state == "claimed", "the other task's claim survived"
+    assert _facts(db) == before
+    db.refresh(claimant_task)
+    assert claimant_task.state in ("created", "assigned")
+
+    # Defence in depth: the service itself refuses the same release.
+    with pytest.raises(TaskStateError, match="currently claimed by task"):
+        from factoryflow.services import task_service
+
+        task_service.cancel_task(db, stale.id, reason="direct service call")
+    db.rollback()
+    db.refresh(demand)
+    assert demand.state == "claimed"
+
+
+def test_own_demand_is_released_on_a_legal_cancel(db, world):
+    from factoryflow.domain.inbound import PutawayDemand
+
+    task, line = _claimed_demand(db, world, owner=world["ox"])
+    result = _client(db, world).invoke("CAP-TASK-009", {
+        "task_id": task.id, "reason": "not needed after all",
+    })
+    db.commit()
+    assert result["state"] == "cancelled"
+    demand = db.get(PutawayDemand, line.putaway_demand_id)
+    assert demand.state == "pending", "its own claim goes back to the pool"
+
+
+def test_recreating_a_task_after_cancel_is_not_blocked(db, world):
+    """A cancelled task's historical line must not block the new claim."""
+    from factoryflow.domain.inbound import PutawayDemand
+    from factoryflow.services import task_service
+
+    task, line = _claimed_demand(db, world, owner=world["ox"])
+    _client(db, world).invoke("CAP-TASK-009", {
+        "task_id": task.id, "reason": "redo it",
+    })
+    db.commit()
+
+    # NOTE: task_no is derived from the receipt number, so regenerating for the same
+    # receipt after a cancel hits `uq_warehouse_task_no` (pre-existing defect F-02,
+    # independent of this change). A distinct prefix keeps this test about the claim.
+    recreated = task_service.create_putaway_tasks(
+        db, warehouse_id=world["wh_a"].id, task_no_prefix="PUT-REDO"
+    )
+    db.commit()
+    assert recreated, "the demand can be claimed again"
+    new_line = db.execute(
+        select(TaskLine).where(TaskLine.task_id == recreated[0].id)
+    ).scalars().first()
+    assert new_line.putaway_demand_id == line.putaway_demand_id
+
+    # Cancelling the *new* task releases it normally; the old line is history only.
+    _client(db, world).invoke("CAP-TASK-009", {
+        "task_id": recreated[0].id, "reason": "cancel the redo",
+    })
+    db.commit()
+    assert db.get(PutawayDemand, line.putaway_demand_id).state == "pending"
+
+
+def test_refused_release_leaves_every_fact_untouched(db, world):
+    from factoryflow.domain.inbound import PutawayDemand
+
+    claimant, claimant_line = _claimed_demand(db, world, owner=world["ox"])
+    stale = _task(db, world, owners=[world["ox"]], state="created")
+    stale_line = db.execute(
+        select(TaskLine).where(TaskLine.task_id == stale.id)
+    ).scalars().first()
+    stale_line.putaway_demand_id = claimant_line.putaway_demand_id
+    stale_line.identity_id = claimant_line.identity_id
+    db.commit()
+
+    from factoryflow.services.task_service import demand_claiming_tasks
+
+    before = _facts(db)
+    demand = db.get(PutawayDemand, claimant_line.putaway_demand_id)
+    state_before = demand.state
+    claimants_before = demand_claiming_tasks(db, demand.id)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-TASK-009", {
+            "task_id": stale.id, "reason": "no side effects please",
+        })
+    assert _facts(db) == before
+    db.refresh(demand)
+    assert demand.state == state_before
+    assert demand_claiming_tasks(db, demand.id) == claimants_before

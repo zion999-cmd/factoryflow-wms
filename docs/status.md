@@ -139,7 +139,23 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B 任务生命周期写能力授权接线（本轮，未准入）
+## RP-01 W4-2B.1 取消任务的 Demand 认领归属整改（本轮，未准入）
+
+- **缺陷复现**：`PutawayDemand` 无认领列，认领由 `TaskLine.putaway_demand_id` 表达；原
+  `CAP-TASK-009` 只比 `identity_id`/`warehouse_id`，同仓同货主同 Identity 但被**另一存活任务**
+  认领的 Demand 会被错误释放。
+- **修复**：新增 `task_service.demand_claiming_tasks()`（存活任务状态
+  `created/assigned/in_progress/confirmed` 的引用者）；`cancel_task` handler 在授权阶段核对
+  `claimants - {task.id} == ∅`，service 释放点再做一次同判据纵深守卫（`TaskStateError`）。
+  不加字段、不加迁移；已取消/关闭任务的旧行不计入认领，重新生成任务不受历史引用阻断。
+- **新增 4 项真实 PG 测试**（同仓同货主同 Identity 他人认领不释放 / 合法取消释放自身 /
+  取消后重新生成 / 拒绝后任务·行·执行记录·Demand·库存全不变）；全量 **backend 741 passed**、
+  contract 83、docs-check C1–C26。
+- **另登记既有缺陷 F-02（未修）**：`task_no` 由 `receipt_no` 派生，同一收货单取消后重新生成任务
+  会撞 `uq_warehouse_task_no`；与本次整改无关，待裁决。
+- 准入保持 **22 项**；未改 Posting Core/状态机/迁移；未实施 `CAP-TASK-011`。
+
+## RP-01 W4-2B 任务生命周期写能力授权接线（上轮，未准入）
 
 - 四项统一复用 `authorize_task()`（不重写弱化版）：`CAP-TASK-008` 分配、`CAP-TASK-009` 取消、
   `CAP-TASK-010` 行确认、`CAP-TASK-004` 恢复。
