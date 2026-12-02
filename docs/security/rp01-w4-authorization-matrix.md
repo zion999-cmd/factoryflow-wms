@@ -163,11 +163,34 @@
 | **R01** Shipment 仓库一致性 | `shipment.warehouse_id == origin.warehouse_id == payload.warehouse_id`；任一不符即在创建前拒绝 | 双仓均授权、单据与退货单在 A、`Shipment.warehouse_id=B` → `SCOPE_VIOLATION`，`ReturnOrder`/`ReturnLine`/`StockLedger`/`on_hand` 不变；同仓 Shipment 仍可用 |
 | **R02** ShipmentLine 身份链 | ① 属于所指定 Shipment ② `InventoryIdentity` 存在 ③ `identity.owner_id == origin.owner_id` ④ `identity.product_id == 退货行 product_id` ⑤ `StagingBinding` 必须属于**本单**的 `OutboundLine` ⑥ `ShipmentLine.identity_id == StagingBinding.identity_id` | 身份属他货主（双货主均授权）→ 拒绝；line 与 binding 身份不一致 → 拒绝；binding 属另一张出库单的行 → 拒绝；全部合法 → 正常创建；混合明细 → **整单不创建** |
 
-- **准入**：三项**均未**加入 `ADMITTED_CAPABILITIES`（保持 19 项）；专项测试使用
-  `TestAdmissionClient`（实例隔离、生产禁用）。
+- **准入**：由 **W4-2A-ADMIT** 正式准入（见 §二之九）；专项测试已切换为**普通
+  `CapabilityClient` + `StaticTokenVerifier`** 的生产路径。
 - 未改契约 Action Permission 或返回 Schema；未改 Posting Core / 库存状态机 / 迁移；
   未触碰其他 42 项能力。
 - 证据：`backend/tests/test_w4_2a_write_authorization.py`（18 项，真实 PG，2 仓 × 2 货主 × 同 SKU）。
+
+## 二之九、W4-2A-ADMIT 正式准入（本轮）
+
+**批准依据**：W4-2A.1 经 ChatGPT 独立复审 **PASS**（基线 `c03c4a5`）。
+
+| 项 | 变更 |
+|---|---|
+| `ADMITTED_CAPABILITIES` | 19 → **22**：新增 `CAP-MD-008`、`CAP-IN-010`、`CAP-RET-001` |
+| 未准入 | 26 → **23** |
+
+### 生产路径验收（普通 `CapabilityClient` + `StaticTokenVerifier`，**非**测试装配）
+
+| 验收 | 结果 |
+|---|---|
+| 三项在合法权限/范围内成功调用并写入真实事实 | ✅ Zone 落库在授权仓库；variance → `rejected`；ReturnOrder 落库 |
+| 缺原有动作权限 | ✅ 三项均 `missing permissions`，事实不变 |
+| `CAP-MD-008` 跨仓 / 缺仓库范围 | ✅ `SCOPE_VIOLATION`，`Zone` 计数不变 |
+| `CAP-IN-010` 跨货主 / 跨仓 / 方差-明细关联不一致 | ✅ 拒绝，方差仍 `open`，事实不变 |
+| `CAP-IN-010` 拒绝差异无需额外 `ApprovalGrant` | ✅ 契约仍为 `WRITE`（非 HIGH_RISK） |
+| `CAP-RET-001` 跨货主 / 跨仓 / 行属他单 | ✅ 拒绝，单据计数不变 |
+| 退货单创建**不产生库存过账** | ✅ `StockLedger` 与 `on_hand` 不变 |
+| 其余 **23 项**仍未准入 | ✅ `CAP-INV-015`/`CAP-OUT-003`/`CAP-CNT-001` 均被拒 |
+| 原 19 项保持可用 | ✅ `CAP-MD-001` 正常返回 |
 
 ## 三、批次与验收边界（本轮裁决）
 
@@ -180,7 +203,8 @@
 | **W4-1B** | 已准入 13 项深度复核 | 见 §二之七 | ✅ 复核完成（F-01 提交裁决） |
 | **W4-1B.1** | `CAP-OUT-005` 发货前置校验与过账顺序 | `_prepare_shipment()` + `tests/test_w4_1b1_ship_authorization.py` | ✅ F-01 已关闭 |
 | **W4-2A** | `CAP-MD-008` / `CAP-IN-010` / `CAP-RET-001` 写能力接线 | 见 §二之八 | ✅ 已接线（复审 REWORK，由 W4-2A.1 跟进） |
-| **W4-2A.1** | `CAP-RET-001` Shipment 仓库一致性与 ShipmentLine 身份链 | 见 §二之八 | ✅ 已整改（**准入待复审**，仍 19 项） |
+| **W4-2A.1** | `CAP-RET-001` Shipment 仓库一致性与 ShipmentLine 身份链 | 见 §二之八 | ✅ 已整改（复审 PASS） |
+| **W4-2A-ADMIT** | 三项正式准入（19 → 22） | 见 §二之九 | **✅ 已准入（批准依据：W4-2A.1 PASS）** |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

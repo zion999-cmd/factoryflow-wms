@@ -95,12 +95,12 @@ def _facts(db):
 
 
 # ---------------------------------------------------------------- the gate
-def test_allowlist_is_the_13_wired_plus_the_6_admitted_reads():
-    """W3 delivered 13; W4-1A-ADMIT added the six reviewed read capabilities."""
-    assert len(ADMITTED_CAPABILITIES) == 19
+def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
+    """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
+    assert len(ADMITTED_CAPABILITIES) == 22
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
-    assert len(_unadmitted()) == 26
+    assert len(_unadmitted()) == 23
 
 
 def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
@@ -111,7 +111,7 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, {})
         refused.append(capability_id)
-    assert len(refused) == 26
+    assert len(refused) == 23
     assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES | set(refused)
 
 

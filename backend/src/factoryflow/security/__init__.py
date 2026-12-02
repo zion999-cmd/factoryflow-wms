@@ -400,6 +400,10 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-PA-006",
         "CAP-RET-006",
         "CAP-TASK-012",
+        # W4-2A basic writes, admitted after independent review PASS (W4-2A-ADMIT)
+        "CAP-MD-008",
+        "CAP-IN-010",
+        "CAP-RET-001",
     }
 )
 

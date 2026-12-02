@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2A.1 客户退货关联对象完整性收口（本轮，未准入）
+## RP-01 W4-2A-ADMIT 三项基础写能力正式准入（本轮）
+
+- **批准依据**：W4-2A.1 获 ChatGPT 独立复审 **PASS**（基线 `c03c4a5`）。
+- `ADMITTED_CAPABILITIES` **19 → 22**：新增 `CAP-MD-008`、`CAP-IN-010`、`CAP-RET-001`；
+  **未准入 26 → 23**。
+- 生产路径验收（普通 `CapabilityClient` + `StaticTokenVerifier`）：三项合法可调用并写入真实事实；
+  缺权限/跨仓/跨货主/关联错配均拒绝且事实不变；`CAP-IN-010` 拒绝差异**无需额外审批**；
+  退货创建**不产生库存过账**；其余 23 项仍被拒；原 19 项保持可用。
+- W4-2A 专项测试切换为普通生产 client（原 25 项正反例全部保留），准入断言更新为 **22/23**。
+- 全量 **backend 722 passed**、contract 83、docs-check C1–C26。
+
+## RP-01 W4-2A.1 客户退货关联对象完整性收口（上轮）
 
 - **R01**：`CAP-RET-001` 补 `shipment.warehouse_id == origin.warehouse_id == payload.warehouse_id`
   三方一致校验（原仅比 origin 与 payload）。

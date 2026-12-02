@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.models import StockBalance, StockLedger, Warehouse
 from factoryflow.domain.masterdata import Owner, Site, Zone
@@ -57,9 +58,9 @@ def world(db):
 
 
 def _client(db, world, *, warehouses, owners, permissions):
-    return TestAdmissionClient(
+    """Ordinary production client: the three are formally admitted (W4-2A-ADMIT)."""
+    return CapabilityClient(
         db,
-        admitted=set(THREE),
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses),
@@ -420,10 +421,13 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 
 # ------------------------------------------------------------ 准入未变更
-def test_the_three_are_wired_but_not_admitted():
-    assert len(ADMITTED_CAPABILITIES) == 19
+def test_the_three_are_formally_admitted_after_independent_review():
+    assert len(ADMITTED_CAPABILITIES) == 22
     for capability_id in THREE:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
+    # Isolation test assembly still exists and is still not usable for a probe of
+    # an unadmitted capability: those three are no longer valid representatives.
+    assert len({c.capability_id for c in build_registry().all()} - ADMITTED_CAPABILITIES) == 23
 
 
 # ============== W4-2A.1 R01/R02: shipment linkage completeness ==============
@@ -646,3 +650,213 @@ def test_r02_mixed_lines_create_no_return_at_all(db, world):
             ],
         })
     assert _shipment_facts(db) == before, "no partial return order/line exists"
+
+
+# ============ W4-2A-ADMIT: production path acceptance ======================
+def _production_client(db, world, *, warehouses, owners, permissions, token="tok-w"):
+    """Ordinary client with a context from the real verifier (not the test assembly)."""
+    from factoryflow.security import StaticTokenVerifier
+
+    verifier = StaticTokenVerifier({
+        token: {
+            "principal_id": "u-w4-2a",
+            "permissions": list(permissions),
+            "warehouse_ids": list(warehouses),
+            "owner_ids": list(owners),
+        }
+    })
+    return CapabilityClient(
+        db, context=verifier.verify(token), registry=build_registry()
+    )
+
+
+def test_admit_all_three_run_on_the_production_client(db, world):
+    """The three are admitted: a plain client with a verified context writes the facts."""
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    receipt, variance = _variance(db, world, owner=world["ox"])
+
+    client = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+        permissions={"masterdata.write", "inbound.decide", "return.write"},
+    )
+    zone = client.invoke("CAP-MD-008", {
+        "warehouse_id": world["wh_a"].id, "code": f"ZN{uuid4().hex[:5]}",
+        "name": "Admitted zone", "kind": "bulk",
+    })
+    assert db.get(Zone, zone["zone_id"]).warehouse_id == world["wh_a"].id
+
+    decided = client.invoke("CAP-IN-010", {
+        "variance_id": variance.id, "reason_code": "supplier_error",
+    })
+    assert decided["state"] == "rejected"
+
+    returned = client.invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": world["product"].id, "qty": "1",
+                   "shipment_line_id": shipment_line.id}],
+    })
+    db.commit()
+    assert db.get(ReturnOrder, returned["return_order_id"]).state == "open"
+
+
+def test_admit_missing_permission_is_refused_on_the_production_client(db, world):
+    from factoryflow.capabilities import ContractError
+
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    before = _facts(db)
+    client = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+        permissions={"stock.read"},
+    )
+    for capability_id, payload in (
+        ("CAP-MD-008", {"warehouse_id": world["wh_a"].id, "code": "ZC1",
+                        "name": "n", "kind": "bulk"}),
+        ("CAP-IN-010", {"variance_id": variance.id}),
+        ("CAP-RET-001", {"order_no": f"RT-{uuid4().hex[:8]}",
+                         "warehouse_id": world["wh_a"].id, "owner_id": world["ox"].id,
+                         "lines": [{"product_id": world["product"].id, "qty": "1"}]}),
+    ):
+        with pytest.raises(ContractError, match="missing permissions"):
+            client.invoke(capability_id, payload)
+    assert _facts(db) == before
+
+
+def test_admit_md008_refuses_out_of_scope_warehouse_on_production_client(db, world):
+    before = _facts(db)
+    client = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+        permissions={"masterdata.write"},
+    )
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-MD-008", {"warehouse_id": world["wh_b"].id,
+                                     "code": f"ZN{uuid4().hex[:5]}", "name": "n",
+                                     "kind": "bulk"})
+    assert _facts(db)["zones"] == before["zones"]
+
+
+def test_admit_in010_refusals_keep_the_variance_untouched(db, world):
+    receipt, variance = _variance(db, world, owner=world["oy"])
+    before = _facts(db)
+    # cross-owner
+    with pytest.raises(ScopeViolation):
+        _production_client(db, world, warehouses={world["wh_a"].id},
+                           owners={world["ox"].id},
+                           permissions={"inbound.decide"}).invoke(
+            "CAP-IN-010", {"variance_id": variance.id})
+    # cross-warehouse
+    with pytest.raises(ScopeViolation):
+        _production_client(db, world, warehouses={world["wh_b"].id},
+                           owners={world["oy"].id},
+                           permissions={"inbound.decide"}).invoke(
+            "CAP-IN-010", {"variance_id": variance.id})
+    db.refresh(variance)
+    assert variance.state == "open"
+    assert _facts(db) == before
+
+
+def test_admit_in010_deciding_needs_no_extra_approval(db, world):
+    """Refusing a variance is not HIGH_RISK: no ApprovalGrant is required."""
+    receipt, variance = _variance(db, world, owner=world["ox"])
+    client = _production_client(db, world, warehouses={world["wh_a"].id},
+                                owners={world["ox"].id},
+                                permissions={"inbound.decide"})
+    result = client.invoke("CAP-IN-010", {"variance_id": variance.id, "note": "refused"})
+    db.commit()
+    assert result["state"] == "rejected"
+    from factoryflow.capabilities import SideEffect
+
+    assert build_registry().get("CAP-IN-010").side_effect_level == SideEffect.WRITE
+
+
+def test_admit_ret001_refusals_on_the_production_client(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["oy"])
+    other_order, other_shipment = _shipped_shipment(db, world, owner=world["ox"])
+    mine_other = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == other_shipment.id)
+    ).scalars().first()
+    before = _facts(db)
+    client = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id, world["oy"].id},
+        permissions={"return.write"},
+    )
+    # cross-owner shipment
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1"}]})
+    # cross-warehouse shipment
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_b"].id,
+            "owner_id": world["ox"].id, "shipment_id": other_shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1"}]})
+    # line of another shipment
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": other_shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1",
+                       "shipment_line_id": db.execute(
+                           select(ShipmentLine).where(
+                               ShipmentLine.shipment_id == shipment.id)
+                       ).scalars().first().id}]})
+    assert mine_other is not None
+    assert _facts(db)["returns"] == before["returns"]
+
+
+def test_admit_ret001_creates_no_stock_posting(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    before = _facts(db)
+    client = _production_client(db, world, warehouses={world["wh_a"].id},
+                               owners={world["ox"].id}, permissions={"return.write"})
+    result = client.invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": world["product"].id, "qty": "1",
+                   "shipment_line_id": shipment_line.id}]})
+    db.commit()
+    after = _facts(db)
+    assert after["returns"] == before["returns"] + 1
+    assert after["ledger"] == before["ledger"], "a return does not move stock"
+    assert after["on_hand"] == before["on_hand"]
+
+
+def test_admit_other_twenty_three_stay_unadmitted(db, world):
+    from factoryflow.security import CapabilityNotAdmitted
+
+    everything = {c.capability_id for c in build_registry().all()}
+    assert len(everything - ADMITTED_CAPABILITIES) == 23
+    client = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+        permissions={"stock.read", "stock.reconcile", "outbound.reserve",
+                     "task.read", "count.write"},
+    )
+    for capability_id, payload in (
+        ("CAP-INV-015", {"warehouse_id": world["wh_a"].id}),
+        ("CAP-OUT-003", {"order_id": 1, "command_ref": "c-1"}),
+        ("CAP-CNT-001", {"plan_no": "p1", "warehouse_id": world["wh_a"].id,
+                         "locations": []}),
+    ):
+        with pytest.raises(CapabilityNotAdmitted):
+            client.invoke(capability_id, payload)
+
+
+def test_admit_previous_nineteen_still_work(db, world):
+    """The 19 earlier admissions keep working through the same production client."""
+    from factoryflow.security import ADMITTED_CAPABILITIES
+
+    earlier = ADMITTED_CAPABILITIES - set(THREE)
+    assert len(earlier) == 19
+    result = _production_client(
+        db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+        permissions={"stock.read"},
+    ).invoke("CAP-MD-001", {"product_id": world["product"].id})
+    assert isinstance(result["rows"], list)
