@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-3.2 事务内授权（本轮，未准入）
+## RP-01 W4-3.3 事务授权与状态一致性收口（本轮，未准入）
+
+- **R01**：`cancel_outbound_order` 所有成功返回（含已取消幂等）**之前**先授权；未授权主体重复取消
+  已取消订单 → 拒绝；合法重复取消仍 `cancelled` 且无副作用。
+- **R02**：四个 Service 在**锁内**重新读取并重判业务条件——`reserve_order` 重算 pending 与早退、
+  `confirm_pick_line` 重验任务/行状态、`post_pick_task` 重建 `actionable`、`cancel_outbound_order`
+  重判 `cancelled`/`shipped`；拣货锁内复用 `authorize_task()` + 出库资源授权；补
+  `TaskLine.hu_id == allocation.hu_id` 一致性。
+- **确定性交错测试**：monkeypatch 拦截 `outbound_service.acquire_scope_lock`，独立 Session B 提交变化后
+  继续同一调用，覆盖 OUT-003（关联越权变化）、OUT-004（任务行资源变化）、OUT-008（状态变化）
+  与 R01（未授权重复取消）；钩子触发次数有断言。
+- 测试 `test_w4_3_outbound_movement.py` 增至 **33 项**；全量 **backend 791 passed**、contract 83、
+  docs-check C1–C26；准入保持 **26 项**。
+
+## RP-01 W4-3.2 事务内授权（上轮，未准入）
 
 - **F03**：四个出库 Service 接受可信 `scope`，在**既有锁内**重新读取（`with_for_update` +
   `populate_existing` + `expire_all`）并执行共用授权后才做任何修改；handler 不再自带重复查询。

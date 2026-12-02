@@ -377,7 +377,7 @@ def reserve_order(
 
         authorize_outbound_resources(session, scope, order_id=order.id)
 
-    if not pending:
+    if not pending and scope is None:
         return {"order_id": order.id, "reserved": "0", "replayed": True, "groups": []}
 
     acquire_scope_lock(session, order.warehouse_id)
@@ -403,7 +403,21 @@ def reserve_order(
         # (populate_existing) and then authorised; stale ORM identity-map entries cannot
         # stand in for the current rows.
         session.expire_all()
+        order = session.get(OutboundOrder, order_id)
         authorize_outbound_resources(session, scope, order_id=order.id)
+        # Re-decided under the lock, not from the pre-lock list.
+        pending = [
+            row for row in session.scalars(
+                select(OutboundAllocation).where(
+                    OutboundAllocation.state == "allocated",
+                    OutboundAllocation.order_line_id.in_(
+                        select(OutboundLine.id).where(OutboundLine.order_id == order.id)
+                    ),
+                ).with_for_update().execution_options(populate_existing=True)
+            ).all()
+        ]
+        if not pending:
+            return {"order_id": order.id, "reserved": "0", "replayed": True, "groups": []}
 
     groups: list[int] = []
     reserved_total = Decimal(0)
@@ -668,6 +682,14 @@ def confirm_pick_line(
 
         acquire_scope_lock(session, task.warehouse_id)
         session.expire_all()
+        task = _task(session, task_id)
+        if task.state in ("posted", "closed", "cancelled", "abandoned"):
+            raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
+        line = session.scalar(
+            select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
+        )
+        if line is None:
+            raise ValidationError(f"task {task.task_no} has no line {line_no}")
         authorize_task_outbound_resources(session, scope, task)
     line = session.scalar(
         select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
@@ -748,6 +770,10 @@ def post_pick_task(
         from factoryflow.security.authorization import authorize_task_outbound_resources
 
         session.expire_all()
+        task = _task(session, task_id)
+        actionable = [ln for ln in task.lines if ln.state == "confirmed"]
+        if not actionable:
+            raise TaskStateError(f"task {task.task_no} has no confirmed line")
         authorize_task_outbound_resources(session, scope, task)
 
     posted: list[dict[str, Any]] = []
@@ -1307,6 +1333,13 @@ def cancel_outbound_order(
         raise ValidationError(f"unknown outbound order {order_id}")
     if not reason:
         raise ValidationError("a cancellation reason is required")
+    if scope is not None:
+        # R01: every return path authorises first - an already cancelled order still
+        # requires warehouse and owner authority (W4-3.3).
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        authorize_outbound_resources(session, scope, order_id=order.id)
+
     if order.state == "cancelled":
         return {"order_id": order.id, "state": order.state, "replayed": True}
     if any(_dec(ln.shipped_qty) > 0 for ln in order.lines):
@@ -1323,6 +1356,15 @@ def cancel_outbound_order(
         from factoryflow.security.authorization import authorize_outbound_resources
 
         session.expire_all()
+        order = session.get(OutboundOrder, order_id)
+        if order.state == "cancelled":
+            # Re-judged under the lock: whichever state is current decides.
+            return {"order_id": order.id, "state": order.state, "released_groups": [],
+                    "returned": [], "replayed": True}
+        if order.state in ("shipped", "closed"):
+            raise OutboundError(
+                f"order {order.order_no} is {order.state}; cancellation is not an undo"
+            )
         authorize_outbound_resources(session, scope, order_id=order.id)
 
     released_groups: list[int] = []

@@ -869,6 +869,8 @@ def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
             raise ScopeViolation("pick task line disagrees with its allocation")
         if allocation.location_id != line.from_location_id:
             raise ScopeViolation("pick task line source is not the allocation's location")
+        if line.hu_id != allocation.hu_id:
+            raise ScopeViolation("pick task line HU disagrees with its allocation")
         from factoryflow.domain.outbound import OutboundLine
 
         out_line = session.get(OutboundLine, allocation.order_line_id)

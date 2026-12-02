@@ -439,12 +439,25 @@ allocation 属于该订单、行与 allocation 的 identity 与来源库位一�
 | binding 的 HU 属另一仓库 | 拒绝 |
 | 既有 22 项（合法预占/拣货/取消/幂等/隔离/TASK-011 在途保护） | 全部通过 |
 
-### 未完成的验证（如实登记）
+### W4-3.3 收口：交错验证已补齐
 
-W4-3.2 §4 要求的「同一次 Capability 调用内、初步授权后资源变化 → 最终拒绝」**双事务交错测试本轮未产出通过用例**：
-Service 已在锁内重新读取并二次授权（源码可见），但测试侧的竞争事务未能在同一调用中稳定复现该变化，
-因此**没有测试声称已验证该交错**。现有 `test_f03_candidate_change_between_check_and_claim_is_caught`
-只覆盖「调用前已变化」的前置拒绝。此项作为**待补验证缺口**提交裁决。
+W4-3.2 登记的交错验证缺口已关闭。方法：`monkeypatch` 拦截 `outbound_service.acquire_scope_lock`
+（模块属性，真实调用点）→ 记录抵达 → 用**独立 Session B** 修改资源或状态并 `commit` → 调用真实锁 →
+同一次 Capability 调用继续。每个用例断言钩子**实际触发**（`reached >= 1`、`mutated == 1`）。
+
+| 用例 | 交错内容 | 结果 |
+|---|---|---|
+| OUT-003 | 等待锁期间 allocation 被挂上**他单的 ReservationGroup** | 锁内刷新+授权 → `ScopeViolation`；B 的提交可见，被拒调用未写入 |
+| OUT-004 | 等待锁期间任务行 `outbound_allocation_id` 改为**他单 allocation** | 拒绝；受害订单字段快照不变、任务未 `posted` |
+| OUT-008 | 等待锁期间订单被置为 `shipped`（不可取消） | 锁内重新判断状态 → `OutboundError: not an undo`；状态保留 B 的 `shipped` |
+
+**R01（返回路径授权）**：`cancel_outbound_order` 的已取消幂等返回**之前**先授权；未授权主体重复取消
+已取消订单 → `ScopeViolation`；合法重复取消仍返回 `cancelled` 且无副作用（Schema 未变）。
+
+**R02（锁内确定执行条件）**：四个 Service 均在锁内重新读取并重判——`reserve_order` 重算 pending 与早退、
+`confirm_pick_line` 重验任务/行状态与存在性、`post_pick_task` 重建 `actionable` 集合、
+`cancel_outbound_order` 重判 `cancelled`/`shipped`。拣货路径在锁内复用 `authorize_task()` +
+出库资源关联授权；并补充 `TaskLine.hu_id == allocation.hu_id` 一致性检查。
 
 ## 三、批次与验收边界（本轮裁决）
 
@@ -467,7 +480,8 @@ Service 已在锁内重新读取并二次授权（源码可见），但测试侧
 | **W4-2B-ADMIT** | 四项任务生命周期正式准入（22 → 26） | 见 §二之十五 | ✅ 已准入 |
 | **W4-3** | 出库预占/拣货/取消 + 开始位移接线 | 见 §二之十六 | ✅ 已接线 |
 | **W4-3.1** | 资源归属、集合一致性、TASK-011 精确验收 | 见 §二之十七 | ✅ 已整改 |
-| **W4-3.2** | 事务内授权、任务来源、HU 关联 | 见 §二之十八 | ⚠️ 已实施；**交错测试缺口待裁决**（仍 26 项） |
+| **W4-3.2** | 事务内授权、任务来源、HU 关联 | 见 §二之十八 | ✅ 已实施（交错缺口由 W4-3.3 关闭） |
+| **W4-3.3** | 返回路径授权、锁内条件重判、交错验证 | 见 §二之十八 | ✅ 已收口（**准入待复审**，仍 26 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

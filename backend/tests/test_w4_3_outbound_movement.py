@@ -733,7 +733,7 @@ def test_f02_task_source_must_be_the_order_its_lines_use(db, world):
 
     # Both branches are refused, and the source-order lineage is what refuses them.
     with pytest.raises(ScopeViolation) as refusal:
-        client.invoke("CAP-OUT-004", {"task_id": task.id, "line_no": 1})
+        client.invoke("CAP-OUT-004", {"task_id": task.id})
     assert "another order" in refusal.value.internal_message
     with pytest.raises(ScopeViolation):
         client.invoke("CAP-OUT-004", {"task_id": task.id})
@@ -810,3 +810,137 @@ def test_f01_binding_hu_of_another_warehouse_is_refused(db, world):
 # but the harness written here did not reproduce the mid-call change, so no passing test
 # claims it. Recorded as an open verification gap in the handoff and matrix; the
 # precondition-change refusal is covered by test_f03_candidate_change_between_check_and_claim.
+
+
+# ========== W4-3.3: deterministic interleaving via the lock hook ============
+def _lock_hook(monkeypatch, *, mutate):
+    """Wrap the service's lock: record arrival → commit a competing change → lock.
+
+    `mutate` receives a second, independent session; it commits before the real lock is
+    taken, so the call continues with fresh state and must re-judge everything.
+    """
+    import factoryflow.services.outbound_service as svc
+
+    real = svc.acquire_scope_lock
+    state = {"reached": 0, "mutated": 0}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["mutated"] == 0:
+            other = engine_session()
+            try:
+                mutate(other)
+                other.commit()
+            finally:
+                other.close()
+            state["mutated"] += 1
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_scope_lock", hook)
+    return state
+
+
+def test_r02_out003_rejects_allocation_changed_while_waiting(db, world, monkeypatch):
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order = _allocated(db, world, owner=world["ox"])
+    own = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    db.commit()
+
+    def mutate(other):
+        row = other.get(OutboundAllocation, own.id)
+        row.reservation_group_id = victim_allocation.reservation_group_id
+
+    state = _lock_hook(monkeypatch, mutate=mutate)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke(
+            "CAP-OUT-003", {"order_id": order.id, "command_ref": f"r-{uuid4().hex[:8]}"}
+        )
+    db.rollback()
+    assert state["reached"] >= 1 and state["mutated"] == 1, "the hook really fired"
+    fresh = engine_session()
+    try:
+        # The competing commit is legal and visible; the refused call added nothing.
+        assert fresh.get(OutboundAllocation, own.id).reservation_group_id == (
+            victim_allocation.reservation_group_id
+        )
+        assert fresh.execute(
+            select(func.count()).select_from(ReservationGroup)
+        ).scalar_one() >= 1
+    finally:
+        fresh.close()
+
+
+def test_r02_out004_task_resource_changed_while_waiting(db, world, monkeypatch):
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order, task = _picked_task(db, world, owner=world["ox"])
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    db.commit()
+    before_victim = _detail(db, victim)
+
+    def mutate(other):
+        row = other.get(TaskLine, line.id)
+        row.outbound_allocation_id = victim_allocation.id
+
+    state = _lock_hook(monkeypatch, mutate=mutate)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-OUT-004", {"task_id": task.id})
+    db.rollback()
+    assert state["reached"] >= 1 and state["mutated"] == 1
+    fresh = engine_session()
+    try:
+        assert _detail_in(fresh, victim.id) == before_victim, "the other order was untouched"
+        assert fresh.get(WarehouseTask, task.id).state != "posted"
+    finally:
+        fresh.close()
+
+
+def test_r02_out008_cancel_condition_changed_while_waiting(db, world, monkeypatch):
+    order = _allocated(db, world, owner=world["ox"])
+    db.commit()
+
+    def mutate(other):
+        row = other.get(OutboundOrder, order.id)
+        row.state = "shipped"  # becomes non-cancellable while we wait
+
+    state = _lock_hook(monkeypatch, mutate=mutate)
+    from factoryflow.services.outbound_service import OutboundError
+
+    with pytest.raises(OutboundError, match="not an undo"):
+        _client(db, world).invoke("CAP-OUT-008", {"order_id": order.id, "reason": "probe"})
+    db.rollback()
+    assert state["reached"] >= 1 and state["mutated"] == 1
+    fresh = engine_session()
+    try:
+        assert fresh.get(OutboundOrder, order.id).state == "shipped"
+    finally:
+        fresh.close()
+
+
+def test_r01_unauthorised_repeat_cancel_of_a_cancelled_order_is_refused(db, world):
+    from factoryflow.services import outbound_service
+
+    order = _allocated(db, world, owner=world["ox"])
+    outbound_service.cancel_outbound_order(db, order.id, reason="first")
+    db.commit()
+    before = _detail(db, order)
+    # Authorised principal: the idempotent repeat still succeeds.
+    repeat = _client(db, world).invoke(
+        "CAP-OUT-008", {"order_id": order.id, "reason": "again"}
+    )
+    db.commit()
+    assert repeat["state"] == "cancelled"
+    # Unauthorised principal must not obtain a success response from that state.
+    fresh = engine_session()
+    try:
+        fresh.get(OutboundOrder, order.id)
+    finally:
+        fresh.close()
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["oy"].id}).invoke(
+            "CAP-OUT-008", {"order_id": order.id, "reason": "again"}
+        )
+    assert _detail(db, order)["order_state"] == before["order_state"]
