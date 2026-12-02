@@ -82,8 +82,16 @@ def create_count_plan(
     review_threshold: Decimal | str = Decimal(0),
     note: str | None = None,
     actor: str = "system",
+    scope=None,
 ) -> CountPlan:
-    """Open a plan and freeze what it covers."""
+    """Open a plan and freeze what it covers.
+
+    RP-01 W4-4 §2: when a trusted `scope` is supplied the whole counting range is
+    authorised **inside the existing warehouse lock, before** the plan, its scopes and
+    the `stock_hold` rows are created. The semantics stay whole-location: every location
+    and every stock object in it must be authorised, otherwise the whole plan is refused
+    - there is no partial plan, no partial freeze and no silent trimming.
+    """
     if not plan_no or len(plan_no) > 64:
         raise ValidationError("plan_no is required")
     if session.scalar(select(CountPlan).where(CountPlan.plan_no == plan_no)):
@@ -97,9 +105,23 @@ def create_count_plan(
         review_threshold=_dec(review_threshold),
         note=note,
     )
+    requested = list(dict.fromkeys(locations))
+    if scope is not None:
+        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import authorize_count_range
+
+        # The freeze is location-wide, and other writers can add stock to those
+        # locations outside this transaction; the warehouse exclusive lock is the same
+        # one every stock-occupancy path takes, so the authorised set cannot grow
+        # behind the plan once it is held.
+        acquire_scope_lock(session, warehouse_id)
+        session.expire_all()
+        authorize_count_range(session, scope, warehouse_id=warehouse_id,
+                              location_ids=requested)
+
     session.add(plan)
     session.flush()
-    for location_id in dict.fromkeys(locations):
+    for location_id in requested:
         add_count_scope(session, plan=plan, location_id=location_id, actor=actor)
     plan.state = "counting"
     session.flush()

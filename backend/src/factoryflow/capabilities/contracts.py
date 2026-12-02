@@ -3081,6 +3081,16 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return {"order": outbound_service.order_view(session, payload["order_id"])}
 
 
+    def _authorize_plan(plan_id) -> None:
+        from factoryflow.security.authorization import authorize_count_plan
+
+        authorize_count_plan(session, _require_scope(), plan_id)
+
+    def _authorize_return(order_id) -> None:
+        from factoryflow.security.authorization import authorize_return_resources
+
+        authorize_return_resources(session, _require_scope(), order_id=order_id)
+
     def open_count_plan(payload: dict) -> dict:
         from factoryflow.services import count_service
 
@@ -3092,6 +3102,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             method=payload.get("method", "location"),
             review_threshold=Decimal(payload.get("review_threshold") or "0"),
             note=payload.get("note"),
+            # Whole-range authorisation happens inside the service's lock, before the
+            # plan, its scopes and the stock holds exist (RP-01 W4-4).
+            scope=_require_scope(),
         )
         session.flush()
         return {
@@ -3103,6 +3116,20 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
     def record_count_result(payload: dict) -> dict:
         from factoryflow.services import count_service
+
+        from factoryflow.domain.models import InventoryIdentity, Location
+        from factoryflow.security import ScopeViolation
+
+        _authorize_plan(payload["plan_id"])
+        data_scope = _require_scope()
+        target = session.get(Location, payload["location_id"])
+        if target is None:
+            raise ScopeViolation("count location is not available")
+        data_scope.assert_warehouse(target.warehouse_id)
+        identity = session.get(InventoryIdentity, payload["identity_id"])
+        if identity is None:
+            raise ScopeViolation("count identity is not available")
+        data_scope.assert_owner(identity.owner_id)
 
         result = count_service.record_count(
             session,
@@ -3136,6 +3163,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def review_count_variance(payload: dict) -> dict:
         from factoryflow.services import count_service
 
+        from factoryflow.domain.counting import CountVariance
+        from factoryflow.security import ScopeViolation
+
+        variance_row = session.get(CountVariance, payload["variance_id"])
+        if variance_row is None:
+            raise ScopeViolation("count variance is not available")
+        _authorize_plan(variance_row.plan_id)
+
         variance = count_service.review_variance(
             session,
             payload["variance_id"],
@@ -3153,6 +3188,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
     def approve_count_adjustment(payload: dict) -> dict:
         from factoryflow.services import count_service
+
+        from factoryflow.domain.counting import CountVariance
+        from factoryflow.security import ScopeViolation
+
+        variance_row = session.get(CountVariance, payload["variance_id"])
+        if variance_row is None:
+            raise ScopeViolation("count variance is not available")
+        _authorize_plan(variance_row.plan_id)
 
         adjustment = count_service.approve_adjustment(
             session,
@@ -3174,6 +3217,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def post_count_adjustment(payload: dict) -> dict:
         from factoryflow.services import count_service
 
+        from factoryflow.domain.counting import CountAdjustment
+        from factoryflow.security import ScopeViolation
+
+        adjustment_row = session.get(CountAdjustment, payload["adjustment_id"])
+        if adjustment_row is None:
+            raise ScopeViolation("count adjustment is not available")
+        _authorize_plan(adjustment_row.plan_id)
+
         result = count_service.post_adjustment(session, payload["adjustment_id"])
         session.flush()
         return result
@@ -3182,8 +3233,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.services import count_service
 
         if payload.get("close", True):
+            _authorize_plan(payload["plan_id"])
             result = count_service.close_plan(session, payload["plan_id"])
         else:
+            _authorize_plan(payload["plan_id"])
             result = count_service.cancel_plan(
                 session, payload["plan_id"], reason=payload.get("reason") or "cancelled"
             )
@@ -3193,6 +3246,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def query_count_plan(payload: dict) -> dict:
         from factoryflow.services import count_service
 
+        _authorize_plan(payload["plan_id"])
         return {"plan": count_service.plan_view(session, payload["plan_id"])}
 
 
@@ -3292,6 +3346,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def receive_return(payload: dict) -> dict:
         from factoryflow.services import return_service
 
+        _authorize_return(payload["return_order_id"])
+
         result = return_service.receive_return(
             session,
             return_order_id=payload["return_order_id"],
@@ -3311,6 +3367,19 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
     def quality_decision(payload: dict) -> dict:
         from factoryflow.services import return_service
+
+        from factoryflow.domain.models import InventoryIdentity, Location
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
+        identity = session.get(InventoryIdentity, payload["identity_id"])
+        if identity is None:
+            raise ScopeViolation("quality identity is not available")
+        data_scope.assert_owner(identity.owner_id)
+        target = session.get(Location, payload["location_id"])
+        if target is None:
+            raise ScopeViolation("quality location is not available")
+        data_scope.assert_warehouse(target.warehouse_id)
 
         result = return_service.release_quarantine(
             session,

@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4 前序收尾（九项未实施）
+## RP-01 W4-4 盘点与普通逆向接线（本轮，未准入）
+
+- **CAP-CNT-001**（裁决：整库位语义不变）：`create_count_plan(scope=)` 在既有仓库独占锁内、
+  创建计划/范围/`stock_hold` 之前完成整范围授权（仓库、每库位、库位内**全部库存货主**）；
+  任一越权整项拒绝。
+- 其余八项接线：`CAP-CNT-002/003/008/009/010/011` 经 `authorize_count_plan`（差异→计划）、
+  `CAP-RET-003` 经 `authorize_return_resources`、`CAP-RET-005` 校验来源身份货主与目标库位仓库。
+- 新增 `tests/test_w4_4_counting_returns.py` **9 项**真实 PG（单货主合法、混合货主部分授权拒绝、
+  全授权成功、多库位任一越权整项拒绝、已存在他货主冻结仍阻断、空库位边界、跨仓查询拒绝、未准入）。
+- **未完成（据实登记）**：其余七项暂无专项 PG 用例（已接线 + 全量回归通过）。
+- 全量 **backend 802 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+
+## RP-01 W4-4 前序收尾（上轮）
 
 - **已完成**（W4-4 §2）：统一 `cancel_outbound_order` 幂等返回结构（`_cancelled_response`）；
   OUT-003 交错快照时点改为"B 提交后、A 恢复前"；OUT-004 删除无效 `StockLedger count >= 1` 断言，

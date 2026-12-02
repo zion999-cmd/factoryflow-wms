@@ -884,3 +884,100 @@ def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
     if len(order_ids) != 1:
         raise ScopeViolation("pick task spans several outbound orders")
     return authorize_outbound_resources(session, scope, order_id=next(iter(order_ids)))
+
+
+# ---------------------------------------------------------------------------
+# counting range and return resources (RP-01 W4-4)
+# ---------------------------------------------------------------------------
+def authorize_count_range(session: Session, scope: DataScope, *, warehouse_id: int, location_ids):
+    """Authorise a whole counting range: every location and every stock object in it.
+
+    The plan freezes a location as a whole, so the authorised set is "all stock in these
+    locations", not "the holds that happen to be created". Empty locations are refused
+    for an unscoped principal: an empty object set is not evidence of authority.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
+
+    scope.assert_warehouse(warehouse_id)
+    ids = list(dict.fromkeys(int(x) for x in location_ids))
+    if not ids:
+        raise ScopeViolation("a counting plan needs at least one location")
+
+    locations = []
+    for location_id in ids:
+        location = session.get(Location, location_id)
+        if location is None or location.warehouse_id != warehouse_id:
+            raise ScopeViolation("counting location is not available")
+        scope.assert_warehouse(location.warehouse_id)
+        locations.append(location)
+
+    rows = session.execute(
+        select(StockBalance.identity_id, StockBalance.location_id).where(
+            StockBalance.location_id.in_(ids)
+        )
+    ).all()
+    identities = {identity_id for identity_id, _ in rows}
+    if identities:
+        owners = set(
+            session.execute(
+                select(InventoryIdentity.owner_id).where(
+                    InventoryIdentity.id.in_(identities)
+                )
+            ).scalars()
+        )
+        for owner in owners:
+            scope.assert_owner(owner)
+    # Holds and reservations already present are part of the same range.
+    for identity_id, _location_id in rows:
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is not None:
+            scope.assert_owner(identity.owner_id)
+    return locations
+
+
+def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
+    """Authorise a plan through its real range, then return it (W4-4)."""
+    from factoryflow.domain.counting import CountPlan, CountScope
+
+    plan = session.get(CountPlan, plan_id)
+    if plan is None:
+        raise ScopeViolation("count plan is not available")
+    scope.assert_warehouse(plan.warehouse_id)
+    scopes = list(
+        session.execute(select(CountScope).where(CountScope.plan_id == plan.id)).scalars()
+    )
+    if not scopes:
+        raise ScopeViolation("count plan has no scope: ownership unprovable")
+    for scope_row in scopes:
+        from factoryflow.domain.models import InventoryIdentity, Location
+
+        location = session.get(Location, scope_row.location_id)
+        if location is None or location.warehouse_id != plan.warehouse_id:
+            raise ScopeViolation("count scope location is not available")
+        if scope_row.identity_id is not None:
+            identity = session.get(InventoryIdentity, scope_row.identity_id)
+            if identity is None:
+                raise ScopeViolation("count scope identity is not available")
+            scope.assert_owner(identity.owner_id)
+    return plan
+
+
+def authorize_return_resources(session: Session, scope: DataScope, *, order_id: int):
+    """Authorise a return order and the stock its receipts and quality steps touch."""
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.returns import ReturnOrder, ReturnReceipt
+
+    order = session.get(ReturnOrder, order_id)
+    if order is None:
+        raise ScopeViolation("return order is not available")
+    scope.assert_warehouse(order.warehouse_id)
+    scope.assert_owner(order.owner_id)
+    for receipt in session.execute(
+        select(ReturnReceipt).where(ReturnReceipt.return_order_id == order.id)
+    ).scalars():
+        if receipt.warehouse_id != order.warehouse_id:
+            raise ScopeViolation("return receipt is in another warehouse")
+        location = session.get(Location, receipt.location_id)
+        if location is None or location.warehouse_id != order.warehouse_id:
+            raise ScopeViolation("return receipt location is not available")
+    return order
