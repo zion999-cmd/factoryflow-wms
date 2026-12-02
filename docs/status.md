@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-3.3 事务授权与状态一致性收口（本轮，未准入）
+## RP-01 W4-3-ADMIT 四项出库/移动正式准入（本轮）
+
+- `ADMITTED_CAPABILITIES` **26 → 30**：新增 `CAP-OUT-003`、`CAP-OUT-004`、`CAP-OUT-008`、
+  `CAP-TASK-011`；未准入 **15**。
+- **A**：拣货两分支在锁内同时执行 `authorize_task()` + `authorize_task_outbound_resources()`；
+  新增「等待期间目标库位被替换为越权库位 → 拒绝且无过账」交错反例。
+- **B**：取消在锁内先授权，再按 `shipped_qty > 0` 重判（不以状态替代）；新增「部分发货
+  （订单状态非 shipped）→ 拒绝」交错反例；幂等响应结构未变。
+- **C**：OUT-003 交错用例的无效 count 断言替换为事务 B 提交后的字段级快照比较；旧无结论 hook 已删除。
+- 测试 `test_w4_3_outbound_movement.py` **35 项**，全部切至普通生产 `CapabilityClient`；
+  全量 **backend 792 passed**（1 skipped）、contract 83、docs-check C1–C26。
+
+## RP-01 W4-3.3 事务授权与状态一致性收口（上轮，未准入）
 
 - **R01**：`cancel_outbound_order` 所有成功返回（含已取消幂等）**之前**先授权；未授权主体重复取消
   已取消订单 → 拒绝；合法重复取消仍 `cancelled` 且无副作用。

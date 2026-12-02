@@ -678,13 +678,19 @@ def confirm_pick_line(
     if task.state in ("posted", "closed", "cancelled", "abandoned"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
     if scope is not None:
-        from factoryflow.security.authorization import authorize_task_outbound_resources
+        from factoryflow.security.authorization import (
+            authorize_task,
+            authorize_task_outbound_resources,
+        )
 
         acquire_scope_lock(session, task.warehouse_id)
         session.expire_all()
         task = _task(session, task_id)
         if task.state in ("posted", "closed", "cancelled", "abandoned"):
             raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
+        # Whole-task authorisation (lines, identities, HUs, source and both targets)
+        # plus the outbound resource chain (W4-3-ADMIT A).
+        authorize_task(session, scope, task)
         line = session.scalar(
             select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
         )
@@ -767,13 +773,17 @@ def post_pick_task(
     # W4-3.2 F03: re-read and authorise the real resource set under the lock, before
     # any posting or reservation change.
     if scope is not None:
-        from factoryflow.security.authorization import authorize_task_outbound_resources
+        from factoryflow.security.authorization import (
+            authorize_task,
+            authorize_task_outbound_resources,
+        )
 
         session.expire_all()
         task = _task(session, task_id)
         actionable = [ln for ln in task.lines if ln.state == "confirmed"]
         if not actionable:
             raise TaskStateError(f"task {task.task_no} has no confirmed line")
+        authorize_task(session, scope, task)
         authorize_task_outbound_resources(session, scope, task)
 
     posted: list[dict[str, Any]] = []
@@ -1357,15 +1367,24 @@ def cancel_outbound_order(
 
         session.expire_all()
         order = session.get(OutboundOrder, order_id)
+        authorize_outbound_resources(session, scope, order_id=order.id)
         if order.state == "cancelled":
-            # Re-judged under the lock: whichever state is current decides.
+            # Re-judged under the lock: the idempotent response keeps its shape.
             return {"order_id": order.id, "state": order.state, "released_groups": [],
                     "returned": [], "replayed": True}
         if order.state in ("shipped", "closed"):
             raise OutboundError(
                 f"order {order.order_no} is {order.state}; cancellation is not an undo"
             )
-        authorize_outbound_resources(session, scope, order_id=order.id)
+        # The existing business rule is about quantities, not only the order state:
+        # anything already shipped cannot be cancelled (partial shipments included).
+        shipped_lines = [
+            ln for ln in order.lines if _dec(ln.shipped_qty) > 0
+        ]
+        if shipped_lines:
+            raise OutboundError(
+                f"order {order.order_no} has shipped quantity; cancellation cannot undo it"
+            )
 
     released_groups: list[int] = []
     returned: list[dict[str, Any]] = []

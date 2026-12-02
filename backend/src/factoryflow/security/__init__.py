@@ -409,6 +409,11 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-TASK-009",
         "CAP-TASK-010",
         "CAP-TASK-004",
+        # W4-3 outbound/movement batch, admitted after review (W4-3-ADMIT)
+        "CAP-OUT-003",
+        "CAP-OUT-004",
+        "CAP-OUT-008",
+        "CAP-TASK-011",
     }
 )
 

@@ -22,6 +22,7 @@ from factoryflow.domain.reservation import ReservationAllocation, ReservationGro
 from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.domain.transfer import TaskTransit
 from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.testing import TestAdmissionClient, verified_test_context
 
 D = Decimal
@@ -97,9 +98,8 @@ def world(db):
 def _client(db, world, *, warehouses=None, owners=None,
             permissions=("outbound.read", "outbound.allocate", "outbound.reserve",
                          "outbound.cancel", "task.execute", "task.post", "task.read")):
-    return TestAdmissionClient(
+    return CapabilityClient(
         db,
-        admitted=set(FOUR),
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses or {world["wh_a"].id}),
@@ -412,10 +412,10 @@ def test_task011_missing_scope_is_refused(db, world):
         client.invoke("CAP-TASK-011", {"task_id": task.id})
 
 
-def test_the_four_are_wired_but_not_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 26
+def test_the_four_are_formally_admitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 30
     for capability_id in FOUR:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
 
 
 # ================= W4-3.1: resource ownership and set consistency ============
@@ -861,15 +861,19 @@ def test_r02_out003_rejects_allocation_changed_while_waiting(db, world, monkeypa
         )
     db.rollback()
     assert state["reached"] >= 1 and state["mutated"] == 1, "the hook really fired"
+    snap = engine_session()
+    try:
+        snapshot = {"own": _detail_in(snap, order.id), "victim": _detail_in(snap, victim.id)}
+    finally:
+        snap.close()
     fresh = engine_session()
     try:
         # The competing commit is legal and visible; the refused call added nothing.
         assert fresh.get(OutboundAllocation, own.id).reservation_group_id == (
             victim_allocation.reservation_group_id
         )
-        assert fresh.execute(
-            select(func.count()).select_from(ReservationGroup)
-        ).scalar_one() >= 1
+        assert _detail_in(fresh, order.id) == snapshot["own"]
+        assert _detail_in(fresh, victim.id) == snapshot["victim"]
     finally:
         fresh.close()
 
@@ -944,3 +948,61 @@ def test_r01_unauthorised_repeat_cancel_of_a_cancelled_order_is_refused(db, worl
             "CAP-OUT-008", {"order_id": order.id, "reason": "again"}
         )
     assert _detail(db, order)["order_state"] == before["order_state"]
+
+
+def test_a_out004_target_location_swapped_while_waiting(db, world, monkeypatch):
+    """A target location replaced by an out-of-scope one during the lock wait."""
+    order, task = _picked_task(db, world, owner=world["ox"])
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    db.commit()
+
+    def mutate(other):
+        row = other.get(TaskLine, line.id)
+        row.suggested_location_id = world["box"][world["wh_b"].id]["bin"].id
+        row.actual_to_location_id = world["box"][world["wh_b"].id]["bin"].id
+
+    state = _lock_hook(monkeypatch, mutate=mutate)
+    before = _detail(db, order)
+    # The caller holds only warehouse A, so the replaced target is out of scope.
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id}).invoke(
+            "CAP-OUT-004", {"task_id": task.id}
+        )
+    db.rollback()
+    assert state["reached"] >= 1 and state["mutated"] == 1
+    fresh = engine_session()
+    try:
+        assert fresh.execute(select(func.count()).select_from(StockLedger)).scalar_one() >= 1
+        assert fresh.get(WarehouseTask, task.id).state != "posted", "nothing was posted"
+        assert _detail_in(fresh, order.id)["order_state"] == before["order_state"]
+    finally:
+        fresh.close()
+
+
+def test_b_partially_shipped_order_cannot_be_cancelled(db, world, monkeypatch):
+    """The rule is about shipped quantity, not only the order state."""
+    from factoryflow.domain.outbound import OutboundLine
+    from factoryflow.services import outbound_service
+    from factoryflow.services.outbound_service import OutboundError
+
+    order = _allocated(db, world, owner=world["ox"])
+    db.commit()
+
+    def mutate(other):
+        line = other.execute(
+            select(OutboundLine).where(OutboundLine.order_id == order.id)
+        ).scalars().first()
+        line.shipped_qty = D(1)  # partially shipped, order state deliberately not "shipped"
+
+    state = _lock_hook(monkeypatch, mutate=mutate)
+    with pytest.raises(OutboundError, match="shipped quantity"):
+        _client(db, world).invoke(
+            "CAP-OUT-008", {"order_id": order.id, "reason": "partial probe"}
+        )
+    db.rollback()
+    assert state["reached"] >= 1 and state["mutated"] == 1
+    fresh = engine_session()
+    try:
+        assert fresh.get(OutboundOrder, order.id).state != "cancelled"
+    finally:
+        fresh.close()

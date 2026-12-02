@@ -493,7 +493,7 @@ def test_the_six_are_formally_admitted_after_independent_review():
     """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
         assert capability_id in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 26
+    assert len(ADMITTED_CAPABILITIES) == 30
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -577,7 +577,7 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert len(security.ADMITTED_CAPABILITIES) == 26, "13 + 6 + 3 + 4"
+    assert len(security.ADMITTED_CAPABILITIES) == 30, "13 + 6 + 3 + 4"
     for capability_id in SIX:
         assert capability_id in security.ADMITTED_CAPABILITIES
 
@@ -1076,17 +1076,20 @@ def test_admit_admission_does_not_replace_object_authorisation(db, world):
             client.invoke(capability_id, payload)
 
 
-def test_admit_twenty_six_remain_unadmitted(db, world):
+def test_admit_the_remaining_remain_unadmitted(db, world):
     from factoryflow.security import CapabilityNotAdmitted, ADMITTED_CAPABILITIES
     from factoryflow.capabilities.contracts import build_registry as _reg
 
     everything = {c.capability_id for c in _reg().all()}
     unadmitted = sorted(everything - ADMITTED_CAPABILITIES)
-    assert len(unadmitted) == 19
+    assert len(unadmitted) == 15, f"unexpected: {unadmitted}"
     # One representative of each kind must still be refused on the plain path.
     client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id,
-                  permissions={"stock.read", "stock.reconcile", "outbound.reserve"})
-    for capability_id in ("CAP-INV-015", "CAP-OUT-003"):
+                  permissions={"stock.read", "stock.reconcile", "count.write"})
+    for capability_id, payload in (
+        ("CAP-INV-015", {"warehouse_id": world["wh_a"].id}),
+        ("CAP-CNT-001", {"plan_no": "p1", "warehouse_id": world["wh_a"].id,
+                         "locations": []}),
+    ):
         with pytest.raises(CapabilityNotAdmitted):
-            client.invoke(capability_id, {"warehouse_id": world["wh_a"].id,
-                                          "order_id": 1, "command_ref": "c-1"})
+            client.invoke(capability_id, payload)
