@@ -1,0 +1,360 @@
+"""RP-01 W4-2B — authorisation for four task-lifecycle write capabilities.
+
+CAP-TASK-008 (assign), CAP-TASK-009 (cancel), CAP-TASK-010 (confirm line), CAP-TASK-004
+(recover). All four reuse `authorize_task()`; they are scope-wired but **not admitted**, so
+the isolated test-admission client drives them while the allowlist stays at 22.
+
+Facts (task/line states, balances, ledger, executions) are asserted, not just exceptions.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from factoryflow.capabilities.contracts import build_registry
+from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, StockLedger, Warehouse
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
+from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
+from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+D = Decimal
+FOUR = ("CAP-TASK-004", "CAP-TASK-008", "CAP-TASK-009", "CAP-TASK-010")
+
+
+@pytest.fixture()
+def world(db):
+    u = uuid4().hex[:8]
+    site = Site(code=f"S{u}", name="Site")
+    wh_a = Warehouse(code=f"WA{u}", name="A")
+    wh_b = Warehouse(code=f"WB{u}", name="B")
+    db.add_all([site, wh_a, wh_b])
+    db.flush()
+    ox = Owner(code=f"OX{u}", name="X")
+    oy = Owner(code=f"OY{u}", name="Y")
+    db.add_all([ox, oy])
+    db.flush()
+    box = {}
+    for wh in (wh_a, wh_b):
+        zone = Zone(warehouse_id=wh.id, code=f"Z{wh.id}", name="Bulk", kind="bulk")
+        db.add(zone)
+        db.flush()
+        box[wh.id] = dict(
+            zone=zone,
+            bin=Location(warehouse_id=wh.id, code=f"B{wh.id}", name="Bin", kind="bulk",
+                         zone_id=zone.id, pick_sequence=1),
+            bin2=Location(warehouse_id=wh.id, code=f"B2{wh.id}", name="Bin2", kind="bulk",
+                          zone_id=zone.id, pick_sequence=2),
+        )
+        db.add_all([box[wh.id]["bin"], box[wh.id]["bin2"]])
+        db.flush()
+    product = Product(sku=f"SKU{u}", name="Shared", uom="EA")
+    db.add(product)
+    db.flush()
+    for owner, qty in ((ox, D(40)), (oy, D(30))):
+        hu = HandlingUnit(code=f"HU{u}-{owner.id}", owner_id=owner.id,
+                         warehouse_id=wh_a.id, hu_type="pallet", status="open")
+        db.add(hu)
+        db.flush()
+        lines = [PostingLine(location_id=box[wh_a.id]["bin"].id, product_id=product.id,
+                             qty_change=qty, uom="EA", movement_type="receipt",
+                             owner_id=owner.id, hu_id=hu.id)]
+        post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+             payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    return dict(site=site, wh_a=wh_a, wh_b=wh_b, ox=ox, oy=oy, product=product, box=box)
+
+
+def _client(db, world, *, warehouses=None, owners=None,
+            permissions=("task.read", "task.write", "task.execute", "task.post")):
+    return TestAdmissionClient(
+        db,
+        admitted=set(FOUR),
+        context=verified_test_context(
+            permissions=set(permissions),
+            warehouse_ids=set(warehouses or {world["wh_a"].id}),
+            owner_ids=set(owners or {world["ox"].id}),
+        ),
+        registry=build_registry(),
+    )
+
+
+def _task(db, world, *, owners, hu_ids=None, target=None, state="created", hu_free=False):
+    task = WarehouseTask(
+        task_no=f"T{uuid4().hex[:8]}", kind="putaway", warehouse_id=world["wh_a"].id,
+        state=state,
+    )
+    db.add(task)
+    db.flush()
+    for i, owner in enumerate(owners, start=1):
+        identity = db.execute(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id == owner.id,
+                InventoryIdentity.hu_id.is_(None) if hu_free else InventoryIdentity.hu_id.is_not(None),
+            )
+        ).scalars().first()
+        if hu_free and identity is None:
+            # Loose stock (no HU) so a whole-pallet rule cannot mask the check.
+            loose = [PostingLine(location_id=world["box"][world["wh_a"].id]["bin"].id,
+                                 product_id=world["product"].id, qty_change=D(10),
+                                 uom="EA", movement_type="receipt", owner_id=owner.id)]
+            post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+                 payload_hash=compute_payload_hash(loose), lines=loose)
+            db.flush()
+            identity = db.execute(
+                select(InventoryIdentity.id).where(
+                    InventoryIdentity.owner_id == owner.id,
+                    InventoryIdentity.hu_id.is_(None),
+                )
+            ).scalars().first()
+        db.add(
+            TaskLine(
+                task_id=task.id, line_no=i, product_id=world["product"].id,
+                identity_id=identity, hu_id=(hu_ids or {}).get(i),
+                qty=D(5), uom="EA",
+                from_location_id=world["box"][world["wh_a"].id]["bin"].id,
+                suggested_location_id=target or world["box"][world["wh_a"].id]["bin2"].id,
+            )
+        )
+    db.commit()
+    return task
+
+
+def _facts(db):
+    def count(model):
+        return db.execute(select(func.count()).select_from(model)).scalar_one()
+
+    return dict(
+        tasks=count(WarehouseTask),
+        lines=count(TaskLine),
+        executions=count(TaskExecution),
+        ledger=count(StockLedger),
+        on_hand=D(db.execute(select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+                              ).scalar_one()),
+    )
+
+
+# ---------------------------------------------------------------- TASK-008
+def test_assign_authorised_task(db, world):
+    task = _task(db, world, owners=[world["ox"]])
+    result = _client(db, world).invoke(
+        "CAP-TASK-008", {"task_id": task.id, "assignee": "AGV-01", "device": "agv"}
+    )
+    db.commit()
+    assert result["state"] == "assigned" and result["assignee"] == "AGV-01"
+
+
+def test_assign_task_with_second_line_of_another_owner_is_refused(db, world):
+    task = _task(db, world, owners=[world["ox"], world["oy"]])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke(
+            "CAP-TASK-008", {"task_id": task.id, "assignee": "AGV-01"}
+        )
+    db.refresh(task)
+    assert task.state == "created", "the task was not assigned"
+    assert _facts(db) == before
+
+
+def test_assign_task_with_hu_of_another_owner_is_refused(db, world):
+    foreign_hu = db.execute(
+        select(HandlingUnit).where(HandlingUnit.owner_id == world["oy"].id)
+    ).scalars().first()
+    task = _task(db, world, owners=[world["ox"]], hu_ids={1: foreign_hu.id})
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id, world["oy"].id}).invoke(
+            "CAP-TASK-008", {"task_id": task.id, "assignee": "AGV-01"}
+        )
+    assert _facts(db) == before
+
+
+# ---------------------------------------------------------------- TASK-010
+def test_confirm_authorised_line(db, world):
+    task = _task(db, world, owners=[world["ox"]], state="assigned")
+    client = _client(db, world)
+    result = client.invoke("CAP-TASK-010", {
+        "task_id": task.id, "line_no": 1,
+        "to_location_id": world["box"][world["wh_a"].id]["bin2"].id,
+    })
+    db.commit()
+    assert result["posted"] is False, "confirmation alone never posts"
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    assert line.state == "confirmed"
+    assert line.actual_to_location_id == world["box"][world["wh_a"].id]["bin2"].id
+
+
+def test_confirm_with_target_outside_scope_is_refused(db, world):
+    task = _task(db, world, owners=[world["ox"]], state="assigned")
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id}).invoke("CAP-TASK-010", {
+            "task_id": task.id, "line_no": 1,
+            "to_location_id": world["box"][world["wh_b"].id]["bin"].id,
+        })
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    assert line.state != "confirmed"
+    assert _facts(db) == before
+
+
+def test_confirm_target_in_another_warehouse_is_refused_even_with_both_in_scope(db, world):
+    """Both warehouses authorised, but the target must stay in the task's warehouse."""
+    task = _task(db, world, owners=[world["ox"]], state="assigned")
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id, world["wh_b"].id}).invoke(
+            "CAP-TASK-010", {
+                "task_id": task.id, "line_no": 1,
+                "to_location_id": world["box"][world["wh_b"].id]["bin"].id,
+            }
+        )
+    assert _facts(db) == before
+
+
+def test_confirm_line_of_another_owner_task_is_refused(db, world):
+    task = _task(db, world, owners=[world["oy"]], state="assigned")
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke(
+            "CAP-TASK-010", {"task_id": task.id, "line_no": 1}
+        )
+
+
+def test_confirm_illegal_state_transition_still_refused(db, world):
+    """Adding authorisation must not change the existing state machine."""
+    from factoryflow.services.task_service import TaskStateError
+
+    task = _task(db, world, owners=[world["ox"]], state="posted")
+    with pytest.raises(TaskStateError):
+        _client(db, world).invoke("CAP-TASK-010", {"task_id": task.id, "line_no": 1})
+
+
+# ---------------------------------------------------------------- TASK-009
+def test_cancel_authorised_task(db, world):
+    task = _task(db, world, owners=[world["ox"]], state="created")
+    result = _client(db, world).invoke(
+        "CAP-TASK-009", {"task_id": task.id, "reason": "no longer needed"}
+    )
+    db.commit()
+    assert result["state"] == "cancelled"
+    assert result["cancelled_from_state"] == "created"
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    assert line.state == "cancelled"
+
+
+def test_cancel_task_with_second_line_of_another_owner_is_refused(db, world):
+    task = _task(db, world, owners=[world["ox"], world["oy"]])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke(
+            "CAP-TASK-009", {"task_id": task.id, "reason": "should not happen"}
+        )
+    db.refresh(task)
+    assert task.state == "created"
+    assert _facts(db) == before
+
+
+def test_cancel_refuses_demand_of_other_stock(db, world):
+    """Releasing a demand that is not this line's stock would free foreign resources."""
+    from factoryflow.domain.inbound import PutawayDemand
+
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+
+    task = _task(db, world, owners=[world["ox"]], state="created")
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    # A real pending demand for the *other* owner, then claimed by this task's line:
+    # the demand's stock is not this line's stock.
+    order = inbound_service.create_inbound_order(
+        db, order_no=f"IN-{uuid4().hex[:8]}", owner_id=world["oy"].id,
+        warehouse_id=world["wh_a"].id,
+        lines=[InboundLineInput(product_id=world["product"].id, expected_qty=D(5))],
+    )
+    inbound_service.dispatch_inbound_order(db, order.id)
+    dock = Location(warehouse_id=world["wh_a"].id, code=f"D{uuid4().hex[:6]}",
+                    name="Dock", kind="dock", pick_sequence=9)
+    db.add(dock)
+    db.flush()
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=f"RC-{uuid4().hex[:8]}", inbound_order_id=order.id,
+        dock_location_id=dock.id,
+    )
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(5), command_ref=f"c-{uuid4().hex[:8]}",
+        hu_allocations=[],
+    )
+    db.commit()
+    demand = db.execute(
+        select(PutawayDemand).where(PutawayDemand.state == "pending")
+    ).scalars().first()
+    assert demand is not None
+    demand.state = "claimed"
+    line.putaway_demand_id = demand.id
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke(
+            "CAP-TASK-009", {"task_id": task.id, "reason": "demand mismatch probe",
+                             "release_demand": True}
+        )
+    db.refresh(demand)
+    assert demand.state == "claimed", "the foreign demand was not released"
+    assert _facts(db) == before
+
+
+# ---------------------------------------------------------------- TASK-004
+def test_recover_pause_and_resume_authorised(db, world):
+    task = _task(db, world, owners=[world["ox"]], state="in_progress")
+    client = _client(db, world)
+    paused = client.invoke("CAP-TASK-004", {
+        "task_id": task.id, "action": "pause", "reason": "operator break",
+    })
+    assert paused["state"] == "paused"
+    db.commit()
+    resumed = client.invoke("CAP-TASK-004", {
+        "task_id": task.id, "action": "resume", "reason": "back",
+    })
+    db.commit()
+    assert resumed["state"] == "in_progress"
+
+
+def test_recover_task_with_second_line_of_another_owner_is_refused(db, world):
+    task = _task(db, world, owners=[world["ox"], world["oy"]], state="in_progress")
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-TASK-004", {
+            "task_id": task.id, "action": "pause", "reason": "x",
+        })
+    db.refresh(task)
+    assert task.state == "in_progress"
+    assert _facts(db) == before
+
+
+def test_recover_takeover_of_another_owner_task_is_refused(db, world):
+    from factoryflow.services import transfer_service
+
+    task = _task(db, world, owners=[world["oy"]], state="in_progress", hu_free=True)
+    task.kind = "transfer"
+    db.commit()
+    transfer_service.start_transfer_task(db, task.id)
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke("CAP-TASK-004", {
+            "task_id": task.id, "action": "takeover",
+            "from_actor": "agv-1", "to_actor": "agv-2",
+        })
+    db.refresh(task)
+    assert _facts(db) == before
+
+
+def test_admission_stays_at_twenty_two(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 22
+    for capability_id in FOUR:
+        assert capability_id not in ADMITTED_CAPABILITIES

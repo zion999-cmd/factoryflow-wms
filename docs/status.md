@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2A-ADMIT 三项基础写能力正式准入（本轮）
+## RP-01 W4-2B 任务生命周期写能力授权接线（本轮，未准入）
+
+- 四项统一复用 `authorize_task()`（不重写弱化版）：`CAP-TASK-008` 分配、`CAP-TASK-009` 取消、
+  `CAP-TASK-010` 行确认、`CAP-TASK-004` 恢复。
+- 额外校验：`CAP-TASK-010` 的 `to_location_id` 必须存在、在授权仓库**且**在任务自身仓库内；
+  `CAP-TASK-009` 释放需求须逐行核对 `PutawayDemand` 的 identity/warehouse 归属，避免释放
+  非本任务资源。
+- 新增 `tests/test_w4_2b_task_authorization.py` **15 项**真实 PG（2 仓 × 2 货主 × 同 SKU）：
+  合法分配/确认/取消/恢复、第二行他货主拒绝、HU 跨货主拒绝、越权目标拒绝（含双仓授权仍拒）、
+  挂他人需求的 claim 拒绝、非法状态转换仍由原状态机拒绝；拒绝后任务/行/执行记录/余额/流水不变。
+- 全量 **backend 737 passed**、contract 83、docs-check C1–C26；**准入保持 22 项**（四项未准入，
+  用 `TestAdmissionClient` 实例隔离）。
+
+## RP-01 W4-2A-ADMIT 三项基础写能力正式准入（上轮）
 
 - **批准依据**：W4-2A.1 获 ChatGPT 独立复审 **PASS**（基线 `c03c4a5`）。
 - `ADMITTED_CAPABILITIES` **19 → 22**：新增 `CAP-MD-008`、`CAP-IN-010`、`CAP-RET-001`；

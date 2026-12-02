@@ -192,6 +192,23 @@
 | 其余 **23 项**仍未准入 | ✅ `CAP-INV-015`/`CAP-OUT-003`/`CAP-CNT-001` 均被拒 |
 | 原 19 项保持可用 | ✅ `CAP-MD-001` 正常返回 |
 
+## 二之十、W4-2B 任务生命周期写能力接线（本轮，**未准入**）
+
+四项统一复用已审核通过的 `authorize_task()`（不重写弱化版），授权全部早于 Service 副作用。
+
+| Capability | 校验集合 | 额外校验 | 真实 PG 证据 |
+|---|---|---|---|
+| `CAP-TASK-008` assign | `authorize_task()`：仓库 + **全部** TaskLine 的 identity 货主 + 来源/建议/实际库位 + 行内 HU（与 identity 货主一致） | — | 合法分配；第二行他货主 → 拒绝且任务仍 `created`；HU 属他货主（双货主均授权）→ 拒绝 |
+| `CAP-TASK-009` cancel | 同上 | `release_demand=True` 时逐行核对 `PutawayDemand`：存在、`identity_id == line.identity_id`、`warehouse_id == task.warehouse_id`（不释放非本任务资源） | 合法取消（任务与行 → `cancelled`）；第二行他货主 → 拒绝；挂他人需求的 claim → 拒绝且需求仍 `claimed` |
+| `CAP-TASK-010` confirm | 同上 | `to_location_id` 单独校验：存在、属于授权仓库、**且在任务自身仓库内**（两次判定） | 合法确认（`posted=false`，`actual_to_location_id` 写入）；越权目标 → 拒绝；双仓均授权但目标在另一仓 → **仍拒绝**；`posted` 状态任务 → 仍按状态机 `TaskStateError` |
+| `CAP-TASK-004` recover | 同上（`pause`/`resume`/`exception`/`takeover` 均先授权） | — | 合法 pause→resume；第二行他货主 → 拒绝；他人 transfer 任务 takeover → 拒绝 |
+
+- 拒绝后 `WarehouseTask`/`TaskLine`/`TaskExecution`/`StockLedger`/`on_hand` **全部不变**（每项均有事实断言）。
+- **准入**：四项**未加入** `ADMITTED_CAPABILITIES`（保持 **22 项**）；专项测试用
+  `TestAdmissionClient`（实例隔离、生产禁用）。未改契约权限/响应 Schema、Posting Core、
+  状态机、迁移；未实施 `CAP-TASK-011` 及其余写能力。
+- 证据：`backend/tests/test_w4_2b_task_authorization.py`（15 项，真实 PG，2 仓 × 2 货主 × 同 SKU）。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
@@ -204,7 +221,8 @@
 | **W4-1B.1** | `CAP-OUT-005` 发货前置校验与过账顺序 | `_prepare_shipment()` + `tests/test_w4_1b1_ship_authorization.py` | ✅ F-01 已关闭 |
 | **W4-2A** | `CAP-MD-008` / `CAP-IN-010` / `CAP-RET-001` 写能力接线 | 见 §二之八 | ✅ 已接线（复审 REWORK，由 W4-2A.1 跟进） |
 | **W4-2A.1** | `CAP-RET-001` Shipment 仓库一致性与 ShipmentLine 身份链 | 见 §二之八 | ✅ 已整改（复审 PASS） |
-| **W4-2A-ADMIT** | 三项正式准入（19 → 22） | 见 §二之九 | **✅ 已准入（批准依据：W4-2A.1 PASS）** |
+| **W4-2A-ADMIT** | 三项正式准入（19 → 22） | 见 §二之九 | ✅ 已准入（批准依据：W4-2A.1 PASS） |
+| **W4-2B** | 四项任务生命周期写能力接线 | 见 §二之十 | ✅ 已接线（**准入待复审**，仍 22 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

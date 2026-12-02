@@ -2611,8 +2611,15 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         }
 
     def assign_task(payload: dict) -> dict:
+        """Assign after authorising the whole task (RP-01 W4-2B)."""
+        from factoryflow.domain.task import WarehouseTask
         from factoryflow.services import task_service
+        from factoryflow.security import ScopeViolation
 
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize_task(task)
         task = task_service.assign_task(
             session,
             payload["task_id"],
@@ -2627,7 +2634,28 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         }
 
     def confirm_task_line(payload: dict) -> dict:
+        """Confirm a line after authorising the task **and** the named target (W4-2B)."""
+        from factoryflow.domain.models import Location
+        from factoryflow.domain.task import WarehouseTask
         from factoryflow.services import task_service
+        from factoryflow.security import ScopeViolation
+
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize_task(task)
+
+        to_location_id = payload.get("to_location_id")
+        if to_location_id is not None:
+            target = session.get(Location, to_location_id)
+            if target is None:
+                raise ScopeViolation("target location is not available")
+            # The new target must be inside the caller's warehouses *and* inside the
+            # task's own warehouse: a confirmation cannot redirect stock elsewhere.
+            if not _in_scope_warehouse(_require_scope(), target.warehouse_id):
+                raise ScopeViolation("target location is outside the authorised scope")
+            if target.warehouse_id != task.warehouse_id:
+                raise ScopeViolation("target location is not in the task's warehouse")
 
         result = task_service.confirm_task_line(
             session,
@@ -2665,7 +2693,30 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def cancel_task(payload: dict) -> dict:
+        """Cancel after authorising the task and the demands it would release (W4-2B)."""
+        from factoryflow.domain.inbound import PutawayDemand
+        from factoryflow.domain.task import WarehouseTask
         from factoryflow.services import task_service
+        from factoryflow.security import ScopeViolation
+
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize_task(task)
+
+        if payload.get("release_demand", True):
+            # Cancelling may hand a demand back to the pool: it must be *this* task's
+            # demand for *this* line, never another task's claim.
+            for line in task.lines:
+                if line.putaway_demand_id is None:
+                    continue
+                demand = session.get(PutawayDemand, line.putaway_demand_id)
+                if demand is None:
+                    raise ScopeViolation("task line demand does not exist")
+                if demand.identity_id != line.identity_id:
+                    raise ScopeViolation("task line demand belongs to other stock")
+                if demand.warehouse_id != task.warehouse_id:
+                    raise ScopeViolation("task line demand belongs to another warehouse")
 
         task = task_service.cancel_task(
             session,
@@ -2760,7 +2811,21 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def recover_task(payload: dict) -> dict:
+        """Recovery actions authorise the task before any state change (W4-2B).
+
+        The service mutates the task, its in-transit rows and execution records for
+        every action, so the same whole-task authorisation applies here - a state
+        transition never bypasses object authorisation.
+        """
+        from factoryflow.domain.task import WarehouseTask
         from factoryflow.services import transfer_service
+        from factoryflow.security import ScopeViolation
+
+        task_id = payload["task_id"]
+        task = session.get(WarehouseTask, task_id)
+        if task is None:
+            raise ScopeViolation("task is not available")
+        _authorize_task(task)
 
         action = payload["action"]
         task_id = payload["task_id"]

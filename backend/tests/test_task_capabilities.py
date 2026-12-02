@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 
 from factoryflow.capabilities import ContractError, SideEffect
-from factoryflow.testing import verified_test_context
+from factoryflow.testing import TestAdmissionClient, verified_test_context
 from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry, make_handlers
 from factoryflow.capabilities.client import verify_handler_consistency
@@ -95,14 +95,22 @@ class _RoutedClient:
     path is internal regression, never production authorisation evidence.
     """
 
-    def __init__(self, verified, legacy):
+    def __init__(self, verified, legacy, scope_wired=None):
         self.verified = verified
         self.legacy = legacy
+        #: Capabilities that are scope-wired but not yet admitted run on the isolated
+        #: test-admission client, which still enforces the real object checks.
+        self.scope_wired = scope_wired
 
     def invoke(self, capability_id, payload=None, **kwargs):
         from factoryflow.security import ADMITTED_CAPABILITIES
 
-        client = self.verified if capability_id in ADMITTED_CAPABILITIES else self.legacy
+        if capability_id in ADMITTED_CAPABILITIES:
+            client = self.verified
+        elif self.scope_wired is not None:
+            client = self.scope_wired
+        else:
+            client = self.legacy
         return client.invoke(capability_id, payload or {}, **kwargs)
 
     def __getattr__(self, item):
@@ -153,6 +161,16 @@ def test_putaway_end_to_end_through_contracts(db, site):
         CapabilityClient(
             db,
             granted={"task.read", "task.write", "task.execute", "task.post"},
+            registry=build_registry(),
+        ),
+        TestAdmissionClient(
+            db,
+            admitted={"CAP-TASK-004", "CAP-TASK-008", "CAP-TASK-009", "CAP-TASK-010"},
+            context=verified_test_context(
+                permissions={"task.read", "task.write", "task.execute", "task.post"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
             registry=build_registry(),
         ),
     )
@@ -253,7 +271,23 @@ def test_cancel_through_contract_restores_the_demand(db, site):
             registry=build_registry(),
         ),
         CapabilityClient(
-            db, granted={"task.write", "task.read", "task.execute"}, registry=build_registry()
+            db,
+            context=verified_test_context(
+                permissions={"task.write", "task.read", "task.execute"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
+            registry=build_registry(),
+        ),
+        TestAdmissionClient(
+            db,
+            admitted={"CAP-TASK-004", "CAP-TASK-008", "CAP-TASK-009", "CAP-TASK-010"},
+            context=verified_test_context(
+                permissions={"task.write", "task.read", "task.execute"},
+                warehouse_ids={site.warehouse.id},
+                owner_ids={site.owner.id},
+            ),
+            registry=build_registry(),
         ),
     )
     task_id = client.invoke("CAP-PA-004", {"warehouse_id": site.warehouse.id})["tasks"][0]["task_id"]
