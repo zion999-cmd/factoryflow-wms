@@ -708,3 +708,135 @@ def assert_related_owner(session: Session, scope: DataScope, identity_ids, *, ex
 def scoped_query(stmt, model: type, scope: DataScope):
     """Apply the scope to a SELECT so the database, not the caller, filters."""
     return scope.apply(stmt, model)
+
+
+# ---------------------------------------------------------------------------
+# outbound resource authorisation (RP-01 W4-3.1 F03)
+# ---------------------------------------------------------------------------
+def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id: int):
+    """Authorise every resource an outbound operation can touch, and return them.
+
+    One function serves reserve, pick and cancel, so the three callers cannot drift
+    into different rules. The chain verified is
+
+        OutboundOrder → OutboundLine → OutboundAllocation → ReservationGroup
+                      → ReservationAllocation, plus StagingBinding
+
+    with identity ownership, location warehouse and the claim's *business origin*
+    (`group.source_type == "outbound_allocation"` and `source_id == allocation.id`)
+    all checked. Same warehouse, same owner and same identity is **not** enough: two
+    orders can share all three and still own separate claims.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.outbound import (
+        OutboundAllocation,
+        OutboundLine,
+        OutboundOrder,
+        StagingBinding,
+    )
+    from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+
+    order = session.get(OutboundOrder, order_id)
+    if order is None:
+        raise ScopeViolation("outbound order is not available")
+    scope.assert_warehouse(order.warehouse_id)
+    scope.assert_owner(order.owner_id)
+
+    lines = list(
+        session.execute(
+            select(OutboundLine).where(OutboundLine.order_id == order.id)
+        ).scalars()
+    )
+    line_ids = [line.id for line in lines]
+
+    allocations = list(
+        session.execute(
+            select(OutboundAllocation).where(
+                OutboundAllocation.order_line_id.in_(line_ids) if line_ids else False
+            )
+        ).scalars()
+    )
+    groups: list[ReservationGroup] = []
+    reservations: list[ReservationAllocation] = []
+    for allocation in allocations:
+        identity = session.get(InventoryIdentity, allocation.identity_id)
+        if identity is None or identity.owner_id != order.owner_id:
+            raise ScopeViolation("allocation holds another owner's stock")
+        scope.assert_owner(identity.owner_id)
+        location = session.get(Location, allocation.location_id)
+        if location is None or location.warehouse_id != order.warehouse_id:
+            raise ScopeViolation("allocation location is not in this order's warehouse")
+        if allocation.reservation_group_id is not None:
+            group = session.get(ReservationGroup, allocation.reservation_group_id)
+            if group is None:
+                raise ScopeViolation("reservation group of this allocation does not exist")
+            # The claim must *be* this allocation's claim, not merely look similar.
+            if group.source_type != "outbound_allocation" or str(group.source_id) != str(allocation.id):
+                raise ScopeViolation("reservation group belongs to another order")
+            groups.append(group)
+            for slice_row in session.execute(
+                select(ReservationAllocation).where(ReservationAllocation.group_id == group.id)
+            ).scalars():
+                if slice_row.identity_id != allocation.identity_id:
+                    raise ScopeViolation("reservation slice holds other stock")
+                slice_location = session.get(Location, slice_row.location_id)
+                if slice_location is None or slice_location.warehouse_id != order.warehouse_id:
+                    raise ScopeViolation("reservation slice is not in this order's warehouse")
+                reservations.append(slice_row)
+
+    bindings = list(
+        session.execute(
+            select(StagingBinding).where(
+                StagingBinding.outbound_line_id.in_(line_ids) if line_ids else False
+            )
+        ).scalars()
+    )
+    for binding in bindings:
+        allocation = session.get(OutboundAllocation, binding.allocation_id)
+        if allocation is None or allocation.order_line_id not in line_ids:
+            raise ScopeViolation("staging binding belongs to another order")
+        if allocation.identity_id != binding.identity_id:
+            raise ScopeViolation("staging binding disagrees with its allocation")
+        staging = session.get(Location, binding.staging_location_id)
+        if staging is None or staging.warehouse_id != order.warehouse_id:
+            raise ScopeViolation("staging location is outside this order's warehouse")
+
+    return {
+        "order": order,
+        "lines": lines,
+        "allocations": allocations,
+        "groups": groups,
+        "reservations": reservations,
+        "bindings": bindings,
+    }
+
+
+def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
+    """Authorise the outbound resources a pick task actually operates on (W4-3.1 F02)."""
+    from factoryflow.domain.outbound import OutboundAllocation
+    from factoryflow.domain.task import TaskLine
+
+    order_ids: set[int] = set()
+    for line in session.execute(
+        select(TaskLine).where(TaskLine.task_id == task.id)
+    ).scalars():
+        if line.outbound_allocation_id is None:
+            raise ScopeViolation("pick task line has no outbound allocation")
+        allocation = session.get(OutboundAllocation, line.outbound_allocation_id)
+        if allocation is None:
+            raise ScopeViolation("pick task line allocation does not exist")
+        if allocation.identity_id != line.identity_id:
+            raise ScopeViolation("pick task line disagrees with its allocation")
+        if allocation.location_id != line.from_location_id:
+            raise ScopeViolation("pick task line source is not the allocation's location")
+        from factoryflow.domain.outbound import OutboundLine
+
+        out_line = session.get(OutboundLine, allocation.order_line_id)
+        if out_line is None:
+            raise ScopeViolation("pick task line allocation has no outbound line")
+        order_ids.add(out_line.order_id)
+    if not order_ids:
+        raise ScopeViolation("pick task has no outbound resources")
+    if len(order_ids) != 1:
+        raise ScopeViolation("pick task spans several outbound orders")
+    return authorize_outbound_resources(session, scope, order_id=next(iter(order_ids)))

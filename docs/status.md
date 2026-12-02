@@ -139,7 +139,22 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-3 出库与移动执行授权接线（本轮，未准入）
+## RP-01 W4-3.1 资源归属与集合一致性整改（本轮，未准入）
+
+- **共用授权函数**：新增 `authorize_outbound_resources()`（order→line→allocation→group→slice + binding），
+  由 `CAP-OUT-003/004/008` 共用；`authorize_task_outbound_resources()` 供拣货使用（逐任务行解析
+  分配/订单、断言单一订单）。
+- **F01 取消**：覆盖已拣货（反向过账+释放）与未拣货（分配释放）两条路径；`ReservationGroup` 以
+  `source_type='outbound_allocation'` + `source_id==allocation.id` 证明**确为该分配的认领**，
+  而非同仓/同货主/同身份的相似认领。
+- **F02 拣货**：任务行 → allocation → outbound line → group → slice 全链校验，确认与过账两分支均前置。
+- **F04**：合法位移精确断言 `TaskTransit` 的 identity/来源/目标/数量与 `quantity_source`，
+  并验证在途保护使来源 `allocatable < on_hand`。
+- 测试 `test_w4_3_outbound_movement.py` 增至 **25 项**；拒绝用例使用**字段级快照**（订单/行/分配/绑定/
+  组/切片/按 `location_id+identity_id` 的余额/流水）比较，不只比较行数。
+- 全量 **backend 783 passed**、contract 83、docs-check C1–C26；准入保持 **26 项**。
+
+## RP-01 W4-3 出库与移动执行授权接线（上轮，未准入）
 
 - 接线四项（**未准入**，保持 26 项）：
   - `CAP-OUT-003`：订单授权 **+ 逐个分配对象**（身份货主 == 订单货主、库位 == 订单仓库），早于预占写入；

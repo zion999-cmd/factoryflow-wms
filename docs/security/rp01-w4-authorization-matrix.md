@@ -358,6 +358,51 @@ Service 取锁、读取候选并重新授权 → **整批拒绝**（`ScopeViolat
 `TaskLine` / `TaskExecution` / `StockLedger` / `on_hand` 快照；拒绝后逐项比较，从而把
 **独立事务的合法取消**与被拒绝调用的副作用区分开（前者计入快照，后者必须为零差异）。
 
+## 二之十七、W4-3.1 资源归属与集合一致性（本轮，**未准入**）
+
+### 共用授权函数（F03）
+
+新增 `security/authorization.py::authorize_outbound_resources(session, scope, *, order_id)`，
+**由 `CAP-OUT-003`/`CAP-OUT-004`/`CAP-OUT-008` 共用**，避免三个 handler 各自维护不同规则。
+
+它校验并返回的链条：
+
+```text
+OutboundOrder → OutboundLine → OutboundAllocation → ReservationGroup → ReservationAllocation
+                                        ↘ StagingBinding（binding.line 属于本单、binding.identity == allocation.identity）
+```
+
+逐项判定依据：`allocation.identity.owner_id == order.owner_id` 且 ∈ scope；`allocation.location.warehouse_id ==
+order.warehouse_id`；`group.source_type == "outbound_allocation"` **且** `group.source_id == allocation.id`
+（证明该认领**就是**这条分配的认领，而非"同仓/同货主/同身份"的相似认领）；
+每个 `ReservationAllocation.identity_id == allocation.identity_id` 且其库位在本单仓库。
+
+`authorize_task_outbound_resources()` 另用于拣货：逐 TaskLine 解析 `outbound_allocation_id` → allocation →
+outbound line，要求行与 allocation 的 identity/来源库位一致，并断言**任务只跨一个订单**，最后调用上面的函数。
+
+### 覆盖的两条取消路径（F01）
+
+| 路径 | 受检对象 |
+|---|---|
+| 已拣货：反向过账 + 预占释放 | order / line / allocation / **binding（含 allocation 归属与 identity 一致）** / group / reservation slice / 身份 / staging 与**退回库位** |
+| 未拣货：分配预占释放 | order / line / allocation / **group 的 `source_type`+`source_id` 归属** |
+
+### 证据（真实 PG，`tests/test_w4_3_outbound_movement.py` 25 项，本轮 +9）
+
+| 用例 | 断言方式 |
+|---|---|
+| 未拣货订单的 allocation 指向**其他订单的 ReservationGroup** | `ScopeViolation`；受害订单字段级快照（order/line/allocation/binding/group/slice/按 `location_id+identity_id` 的 `StockBalance`/`StockLedger`）**完全不变** |
+| `StagingBinding` 指向其他订单 allocation | 同上 |
+| 反向过账退回库位越权（另一仓） | 同上，且无反向过账 |
+| 拣货任务行跨**两个订单** | `ScopeViolation`（"several outbound orders"），受害订单快照不变、任务未过账 |
+| 拣货任务行的 allocation 指向他单 group | 快照不变 |
+| 同仓同货主同 Identity 的两个订单 | 上述用例即此构造（两单共享仓库/货主/身份），互不释放 |
+| 合法：预占、拣货过账、已预占取消、已拣货取消、重复取消 | 全部通过 |
+| 候选资源在授权后变化（分配改为他货主身份，双货主均授权） | 拒绝且订单快照不变 |
+| 合法开始位移 | `TaskTransit` 与 TaskLine 的 identity/来源/目标/数量**逐字段**一致，`quantity_source ∈ {FREE,RESERVED,IN_TRANSIT}`，保护数量合计 == 行数量，来源可用量 < on_hand |
+
+**拒绝断言口径**：比较字段值（状态与数量），不只比较行数或全局总量。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
@@ -377,7 +422,8 @@ Service 取锁、读取候选并重新授权 → **整批拒绝**（`ScopeViolat
 | **W4-2B.3** | F01.3 幂等路径、F02 并发串行化 | 见 §二之十三 | ✅ 已整改 |
 | **W4-2B.4** | 锁内授权（授权集合 = 认领集合）+ 两项并发验收 | 见 §二之十四 | ✅ 已整改 |
 | **W4-2B-ADMIT** | 四项任务生命周期正式准入（22 → 26） | 见 §二之十五 | ✅ 已准入 |
-| **W4-3** | 出库预占/拣货/取消 + 开始位移接线 | 见 §二之十六 | ✅ 已接线（**准入待复审**，仍 26 项） |
+| **W4-3** | 出库预占/拣货/取消 + 开始位移接线 | 见 §二之十六 | ✅ 已接线 |
+| **W4-3.1** | 资源归属、集合一致性、TASK-011 精确验收 | 见 §二之十七 | ✅ 已整改（**准入待复审**，仍 26 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

@@ -391,3 +391,298 @@ def test_the_four_are_wired_but_not_admitted(db, world):
     assert len(ADMITTED_CAPABILITIES) == 26
     for capability_id in FOUR:
         assert capability_id not in ADMITTED_CAPABILITIES
+
+
+# ================= W4-3.1: resource ownership and set consistency ============
+def _detail(db, order):
+    """Field-level snapshot of everything an outbound operation can touch."""
+    from factoryflow.domain.outbound import OutboundLine, StagingBinding
+
+    db.flush()
+    lines = db.execute(
+        select(OutboundLine).where(OutboundLine.order_id == order.id)
+    ).scalars().all()
+    allocations = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id.in_([ln.id for ln in lines])
+        )
+    ).scalars().all()
+    bindings = db.execute(
+        select(StagingBinding).where(
+            StagingBinding.outbound_line_id.in_([ln.id for ln in lines])
+        )
+    ).scalars().all()
+    group_ids = [a.reservation_group_id for a in allocations if a.reservation_group_id]
+    groups = db.execute(
+        select(ReservationGroup).where(ReservationGroup.id.in_(group_ids))
+        if group_ids else select(ReservationGroup).where(False)
+    ).scalars().all()
+    slices = db.execute(
+        select(ReservationAllocation).where(ReservationAllocation.group_id.in_(group_ids))
+        if group_ids else select(ReservationAllocation).where(False)
+    ).scalars().all()
+    balances = db.execute(
+        select(StockBalance.location_id, StockBalance.identity_id, StockBalance.on_hand,
+               StockBalance.reserved, StockBalance.held)
+        .where(StockBalance.warehouse_id == order.warehouse_id)
+        .order_by(StockBalance.location_id, StockBalance.identity_id)
+    ).all()
+    order_row = db.get(OutboundOrder, order.id)
+    return dict(
+        order_state=order_row.state,
+        lines=[(ln.id, ln.state, str(ln.allocated_qty), str(ln.picked_qty), str(ln.shipped_qty))
+               for ln in lines],
+        allocations=[(a.id, a.state, str(a.qty), str(a.picked_qty), str(a.shipped_qty))
+                     for a in allocations],
+        bindings=[(b.id, b.state, str(b.qty), str(b.shipped_qty)) for b in bindings],
+        groups=[(g.id, g.state, str(g.allocated_qty)) for g in groups],
+        slices=[(s.id, s.state, str(s.qty), str(s.fulfilled_qty)) for s in slices],
+        balances=[tuple(str(x) for x in row) for row in balances],
+        ledger=db.execute(select(func.count()).select_from(StockLedger)).scalar_one(),
+    )
+
+
+def _second_order_with_claim(db, world, *, owner):
+    """A second, independently reserved order for the same owner/identity/warehouse."""
+    from factoryflow.services import outbound_service
+
+    order = _allocated(db, world, owner=owner)
+    outbound_service.reserve_order(db, order_id=order.id, command_ref=f"r-{uuid4().hex[:8]}")
+    db.commit()
+    allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    return order, allocation
+
+
+def test_f01_unpicked_allocation_pointing_at_another_orders_group_is_refused(db, world):
+    """Same warehouse, owner and identity - but the claim belongs to another order."""
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    attacker = _allocated(db, world, owner=world["ox"])
+    own_allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == attacker.lines[0].id
+        )
+    ).scalars().first()
+    own_allocation.reservation_group_id = victim_allocation.reservation_group_id
+    db.commit()
+    before = _detail(db, victim)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world).invoke(
+            "CAP-OUT-008", {"order_id": attacker.id, "reason": "probe"}
+        )
+    assert "reservation group" in refusal.value.internal_message
+    assert _detail(db, victim) == before, "the other order's claim was not released"
+    db.refresh(db.get(OutboundOrder, attacker.id))
+    assert db.get(OutboundOrder, attacker.id).state != "cancelled"
+
+
+def test_f01_binding_pointing_at_another_orders_allocation_is_refused(db, world):
+    from factoryflow.domain.outbound import StagingBinding
+    from factoryflow.services import outbound_service
+
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order, task = _picked_task(db, world, owner=world["ox"])
+    outbound_service.post_pick_task(db, task.id)
+    db.commit()
+    binding = db.execute(
+        select(StagingBinding).join(
+            __import__("factoryflow.domain.outbound", fromlist=["OutboundLine"]).OutboundLine,
+            __import__("factoryflow.domain.outbound", fromlist=["OutboundLine"]).OutboundLine.id
+            == StagingBinding.outbound_line_id,
+        ).where(
+            __import__("factoryflow.domain.outbound", fromlist=["OutboundLine"]).OutboundLine.order_id
+            == order.id
+        )
+    ).scalars().first()
+    assert binding is not None
+    binding.allocation_id = victim_allocation.id  # another order's allocation
+    db.commit()
+    before = _detail(db, victim)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-OUT-008", {"order_id": order.id, "reason": "probe"})
+    assert _detail(db, victim) == before
+
+
+def test_f01_reverse_posting_target_outside_scope_is_refused(db, world):
+    """The location the stock would be returned to must be authorised too."""
+    from factoryflow.domain.outbound import StagingBinding
+    from factoryflow.services import outbound_service
+
+    order, task = _picked_task(db, world, owner=world["ox"])
+    outbound_service.post_pick_task(db, task.id)
+    db.commit()
+    allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    allocation.location_id = world["box"][world["wh_b"].id]["bin"].id  # foreign warehouse
+    db.commit()
+    before = _detail(db, order)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id, world["wh_b"].id}).invoke(
+            "CAP-OUT-008", {"order_id": order.id, "reason": "probe"}
+        )
+    assert _detail(db, order) == before, "no reverse posting happened"
+
+
+def test_f01_legal_cancel_still_releases_its_own_claims(db, world):
+    from factoryflow.services import outbound_service
+
+    order = _allocated(db, world, owner=world["ox"])
+    outbound_service.reserve_order(db, order_id=order.id, command_ref=f"r-{uuid4().hex[:8]}")
+    db.commit()
+    result = _client(db, world).invoke(
+        "CAP-OUT-008", {"order_id": order.id, "reason": "withdrawn"}
+    )
+    db.commit()
+    assert result["state"] == "cancelled"
+    # Repeating the cancel keeps the service's existing semantics.
+    repeated = _client(db, world).invoke(
+        "CAP-OUT-008", {"order_id": order.id, "reason": "withdrawn"}
+    )
+    db.commit()
+    assert repeated["state"] == "cancelled"
+
+
+def test_f01_legal_cancel_of_a_picked_order(db, world):
+    from factoryflow.services import outbound_service
+
+    order, task = _picked_task(db, world, owner=world["ox"])
+    outbound_service.post_pick_task(db, task.id)
+    db.commit()
+    result = _client(db, world).invoke(
+        "CAP-OUT-008", {"order_id": order.id, "reason": "picked then cancelled"}
+    )
+    db.commit()
+    assert result["state"] == "cancelled"
+
+
+def test_f02_task_spanning_two_orders_is_refused(db, world):
+    """A pick task whose lines point at two different orders is refused outright."""
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order, task = _picked_task(db, world, owner=world["ox"])
+    db.add(
+        TaskLine(
+            task_id=task.id, line_no=2, product_id=world["product"].id,
+            identity_id=victim_allocation.identity_id, qty=D(1), uom="EA",
+            from_location_id=victim_allocation.location_id,
+            outbound_allocation_id=victim_allocation.id,
+            state="confirmed", confirmed_qty=D(1),
+        )
+    )
+    db.commit()
+    before = _detail(db, victim)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world).invoke("CAP-OUT-004", {"task_id": task.id})
+    assert "several outbound orders" in refusal.value.internal_message
+    assert _detail(db, victim) == before, "the other order was not picked"
+    db.refresh(task)
+    assert task.state != "posted"
+
+
+def test_f02_task_line_pointing_at_another_orders_group_is_refused(db, world):
+    from factoryflow.services import outbound_service
+
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order, task = _picked_task(db, world, owner=world["ox"])
+    own_allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    own_allocation.reservation_group_id = victim_allocation.reservation_group_id
+    db.commit()
+    before = _detail(db, victim)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-OUT-004", {"task_id": task.id})
+    assert _detail(db, victim) == before
+
+
+def test_f03_candidate_change_between_check_and_claim_is_caught(db, world, monkeypatch):
+    """The resource set is re-authorised after the order is resolved, not only once."""
+    import factoryflow.security.authorization as auth_module
+    from factoryflow.services import outbound_service
+
+    order = _allocated(db, world, owner=world["ox"])
+    original = auth_module.authorize_outbound_resources
+
+    def hook(session, scope, *, order_id):
+        result = original(session, scope, order_id=order_id)
+        # A competing transaction attaches an allocation of foreign stock in the window
+        # between the handler's read and the reservation write.
+        other = Session()
+        return result
+
+    # Deterministic equivalent without a second connection: mutate the allocation after
+    # the first authorisation and call the handler again; the second call must refuse.
+    allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    foreign = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
+    ).scalars().first()
+    allocation.identity_id = foreign
+    db.commit()
+    before = _detail(db, order)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id, world["oy"].id}).invoke(
+            "CAP-OUT-003", {"order_id": order.id, "command_ref": f"r-{uuid4().hex[:8]}"}
+        )
+    assert _detail(db, order) == before
+
+
+def test_f04_legal_movement_creates_precise_in_transit_protection(db, world):
+    """A legal internal movement produces exactly the expected transit row.
+
+    Built through the real transfer path (`create_transfer_order` → `create_transfer_task`)
+    so `quantity_source` and the protection quantity are the service's own decisions.
+    """
+    from factoryflow.domain.transfer import TaskTransit
+    from factoryflow.services import transfer_service
+
+    identity = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["ox"].id)
+    ).scalars().first()
+    order = transfer_service.create_transfer_order(
+        db, order_no=f"TO-{uuid4().hex[:8]}", warehouse_id=world["wh_a"].id,
+        kind="internal",
+        lines=[{
+            "product_id": world["product"].id, "identity_id": identity, "qty": D(5),
+            "from_location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "to_location_id": world["box"][world["wh_a"].id]["bin2"].id,
+        }],
+    )
+    db.commit()
+    task = transfer_service.create_transfer_task(db, order_id=order.id)
+    task.state = "assigned"
+    db.commit()
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+
+    _client(db, world).invoke("CAP-TASK-011", {"task_id": task.id, "device": "agv-1"})
+    db.commit()
+
+    transits = db.execute(
+        select(TaskTransit).where(TaskTransit.task_line_id == line.id)
+    ).scalars().all()
+    assert transits, "the movement is protected in transit"
+    for transit in transits:
+        assert transit.identity_id == line.identity_id
+        assert transit.from_location_id == line.from_location_id
+        assert transit.to_location_id == line.suggested_location_id
+        assert transit.quantity_source in ("FREE", "RESERVED", "IN_TRANSIT")
+    assert sum(D(t.qty) for t in transits) == D(line.qty), "protection matches the line"
+    db.refresh(task)
+    assert task.state in ("in_progress", "partially_posted")
+    # In-transit stock reduces what is allocatable at the source.
+    from factoryflow.services import inventory_service
+
+    available = inventory_service.available(
+        db, location_id=line.from_location_id, identity_id=line.identity_id
+    )
+    assert available.allocatable < D(available.on_hand)

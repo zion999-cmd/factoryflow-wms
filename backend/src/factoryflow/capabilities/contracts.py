@@ -2967,37 +2967,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def reserve_outbound(payload: dict) -> dict:
-        """Reserve only after authorising the order **and its actual allocations** (W4-3).
-
-        `reserve_order` pins whatever allocations exist, so the allocating rows - not
-        just the order - are the objects that must be inside the caller's scope.
-        """
-        from factoryflow.domain.models import InventoryIdentity, Location
-        from factoryflow.domain.outbound import OutboundAllocation, OutboundLine, OutboundOrder
-        from factoryflow.security import ScopeViolation
+        """Reserve after authorising the order and every resource it pins (W4-3.1)."""
+        from factoryflow.security.authorization import authorize_outbound_resources
         from factoryflow.services import outbound_service
 
-        order = session.get(OutboundOrder, payload["order_id"])
-        if order is None:
-            raise ScopeViolation("outbound order is not available")
-        _authorize(order)
-        allocations = session.execute(
-            select(OutboundAllocation).join(
-                OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id
-            ).where(OutboundLine.order_id == order.id)
-        ).scalars().all()
-        for allocation in allocations:
-            identity = session.get(InventoryIdentity, allocation.identity_id)
-            if identity is None:
-                raise ScopeViolation("allocation identity is not available")
-            if identity.owner_id != order.owner_id:
-                raise ScopeViolation("allocation holds another owner's stock")
-            _require_scope().assert_owner(identity.owner_id)
-            location = session.get(Location, allocation.location_id)
-            if location is None or location.warehouse_id != order.warehouse_id:
-                raise ScopeViolation("allocation location is not available")
-            _require_scope().assert_warehouse(location.warehouse_id)
-
+        authorize_outbound_resources(session, _require_scope(), order_id=payload["order_id"])
         result = outbound_service.reserve_order(
             session, order_id=payload["order_id"], command_ref=payload["command_ref"]
         )
@@ -3005,15 +2979,22 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def pick_outbound(payload: dict) -> dict:
-        """Pick confirmation/posting after whole-task authorisation (RP-01 W4-3)."""
+        """Pick after whole-task **and** outbound-resource authorisation (W4-3.1 F02).
+
+        The task, its lines, and the order → line → allocation → reservation chain the
+        lines actually operate on are all verified before any confirmation, reservation
+        change or posting.
+        """
         from factoryflow.domain.task import WarehouseTask
         from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import authorize_task_outbound_resources
         from factoryflow.services import outbound_service
 
         task = session.get(WarehouseTask, payload["task_id"])
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
+        resources = authorize_task_outbound_resources(session, _require_scope(), task)
 
         if payload.get("line_no") is not None:
             result = outbound_service.confirm_pick_line(
@@ -3049,38 +3030,20 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return result
 
     def cancel_outbound(payload: dict) -> dict:
-        """Cancel after authorising the order and every claim it would release (W4-3)."""
-        from factoryflow.domain.models import InventoryIdentity, Location
-        from factoryflow.domain.outbound import (
-            OutboundAllocation,
-            OutboundLine,
-            OutboundOrder,
-            StagingBinding,
-        )
-        from factoryflow.security import ScopeViolation
+        """Cancel after authorising every resource it would release (W4-3.1 F01).
+
+        Both release paths are covered by the shared check: staged bindings that will be
+        posted back, and unpicked allocations whose claims will be released.
+        """
+        from factoryflow.security.authorization import authorize_outbound_resources
         from factoryflow.services import outbound_service
 
-        order = session.get(OutboundOrder, payload["order_id"])
-        if order is None:
-            raise ScopeViolation("outbound order is not available")
-        _authorize(order)
-
-        # The staged bindings become postings, and their reservations get released:
-        # both the binding's stock and its allocation must belong to this order.
-        for binding in session.execute(
-            select(StagingBinding).join(
-                OutboundLine, OutboundLine.id == StagingBinding.outbound_line_id
-            ).where(OutboundLine.order_id == order.id)
-        ).scalars():
-            identity = session.get(InventoryIdentity, binding.identity_id)
-            if identity is None or identity.owner_id != order.owner_id:
-                raise ScopeViolation("staged binding holds another owner's stock")
-            staging = session.get(Location, binding.staging_location_id)
-            if staging is None or staging.warehouse_id != order.warehouse_id:
-                raise ScopeViolation("staged binding is not in this order's warehouse")
-            allocation = session.get(OutboundAllocation, binding.allocation_id)
-            if allocation is None or allocation.identity_id != binding.identity_id:
-                raise ScopeViolation("staged binding disagrees with its allocation")
+        resources = authorize_outbound_resources(
+            session, _require_scope(), order_id=payload["order_id"]
+        )
+        order = resources["order"]
+        if order.state in ("shipped", "closed"):
+            from factoryflow.domain.outbound import OutboundOrder  # noqa: F401
 
         result = outbound_service.cancel_outbound_order(
             session, payload["order_id"], reason=payload["reason"]
