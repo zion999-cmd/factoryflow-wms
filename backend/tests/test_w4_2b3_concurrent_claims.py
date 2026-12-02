@@ -221,3 +221,265 @@ def test_sequential_round_trip_still_works(engine):
         again = task_service.create_putaway_tasks(s, warehouse_id=warehouse_id)
         s.commit()
         assert again and again[0].task_no != first_no
+
+
+# ============ W4-2B.4: authorised set == claimed set =========================
+def _client(engine, *, warehouse_ids, owner_ids, permissions=("task.write",)):
+    """Capability client on its own connection, admitted through the test assembly."""
+    from factoryflow.capabilities.client import CapabilityClient
+    from factoryflow.capabilities.contracts import build_registry
+    from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+    session = Session(engine)
+    client = TestAdmissionClient(
+        session,
+        admitted={"CAP-PA-004"},
+        context=verified_test_context(
+            permissions=set(permissions),
+            warehouse_ids=set(warehouse_ids),
+            owner_ids=set(owner_ids),
+        ),
+        registry=build_registry(),
+    )
+    return session, client
+
+
+def _seed_two_owners(engine):
+    """Warehouse with owner A pending demand and owner B claim that can be released."""
+    with Session(engine) as s:
+        u = uuid4().hex[:8]
+        site = Site(code=f"S{u}", name="Site")
+        wh = Warehouse(code=f"W{u}", name="W")
+        s.add_all([site, wh])
+        s.flush()
+        oa = Owner(code=f"OA{u}", name="A")
+        ob = Owner(code=f"OB{u}", name="B")
+        s.add_all([oa, ob])
+        s.flush()
+        zone = Zone(warehouse_id=wh.id, code=f"Z{u}", name="Bulk", kind="bulk")
+        s.add(zone)
+        s.flush()
+        dock = Location(warehouse_id=wh.id, code=f"D{u}", name="Dock", kind="dock",
+                        zone_id=zone.id, pick_sequence=9)
+        s.add(dock)
+        s.flush()
+        product = Product(sku=f"SKU{u}", name="P", uom="EA")
+        s.add(product)
+        s.commit()
+
+        def demand(owner, tag):
+            order = inbound_service.create_inbound_order(
+                s, order_no=f"IN-{u}-{tag}", owner_id=owner.id, warehouse_id=wh.id,
+                lines=[InboundLineInput(product_id=product.id, expected_qty=D(5))],
+            )
+            inbound_service.dispatch_inbound_order(s, order.id)
+            receipt = inbound_service.create_receipt(
+                s, receipt_no=f"RC-{u}-{tag}", inbound_order_id=order.id,
+                dock_location_id=dock.id,
+            )
+            inbound_service.register_arrival(s, receipt.id)
+            inbound_service.confirm_receipt_line(
+                s, receipt_id=receipt.id, line_no=1, qty=D(5),
+                command_ref=f"c-{u}-{tag}", hu_allocations=[],
+            )
+            return receipt
+
+        receipt_a = demand(oa, "a")
+        receipt_b = demand(ob, "b")
+        s.commit()
+        demands_a = s.execute(
+            select(PutawayDemand.id).where(PutawayDemand.receipt_id == receipt_a.id)
+        ).scalars().all()
+        demands_b = s.execute(
+            select(PutawayDemand.id).where(PutawayDemand.receipt_id == receipt_b.id)
+        ).scalars().all()
+        assert demands_a and demands_b
+        # Owner B's demand is *claimed* by a task, so it is invisible to the caller who
+        # only holds owner A; it becomes pending again later.
+        tasks_b = task_service.create_putaway_tasks(
+            s, warehouse_id=wh.id, demand_ids=demands_b
+        )
+        s.commit()
+        return dict(warehouse=wh.id, owner_a=oa.id, owner_b=ob.id,
+                    demands_a=demands_a, demands_b=demands_b,
+                    task_b=tasks_b[0].id)
+
+
+def test_scenario_a_lock_time_reauthorisation_refuses_a_grown_set(engine):
+    """The set is re-authorised *at the lock*, so growth between check and claim is caught.
+
+    Deterministic interleaving: the handler-level check is skipped entirely by calling
+    the service (the place where the authoritative check now lives) with the scope, at
+    the moment owner B's demand is pending. If the service relied on the caller's
+    earlier snapshot, this call would succeed and claim B's demand.
+    """
+    seeded = _seed_two_owners(engine)
+    # Owner B's claim returns to pending in its own committed transaction, i.e. after
+    # any earlier authorisation snapshot and before the generation runs.
+    with Session(engine) as release:
+        task_service.cancel_task(release, seeded["task_b"], reason="release for race")
+        release.commit()
+
+    session, _client_unused = _client(
+        engine, warehouse_ids={seeded["warehouse"]}, owner_ids={seeded["owner_a"]}
+    )
+    try:
+        from factoryflow.security import ScopeViolation
+        from factoryflow.security.authorization import DataScope
+
+        scope = DataScope(
+            warehouse_ids=frozenset({seeded["warehouse"]}),
+            owner_ids=frozenset({seeded["owner_a"]}),
+        )
+        with pytest.raises(ScopeViolation):
+            task_service.create_putaway_tasks(
+                session, warehouse_id=seeded["warehouse"], scope=scope
+            )
+        session.rollback()
+    finally:
+        session.close()
+    with Session(engine) as s:
+        assert s.get(PutawayDemand, seeded["demands_b"][0]).state == "pending"
+        assert s.get(PutawayDemand, seeded["demands_a"][0]).state == "pending"
+        assert s.execute(
+            select(func.count()).select_from(WarehouseTask).where(
+                WarehouseTask.warehouse_id == seeded["warehouse"]
+            )
+        ).scalar_one() == 1, "the refused batch created no task"
+
+
+def test_scenario_a_new_foreign_demand_appearing_is_refused(engine):
+    """A brand-new owner-B pending demand must not be claimed by an owner-A caller."""
+    seeded = _seed_two_owners(engine)
+    session, client = _client(
+        engine, warehouse_ids={seeded["warehouse"]}, owner_ids={seeded["owner_a"]}
+    )
+    try:
+        # B's claimed demand is released first, so the candidate set now holds it.
+        task_service.cancel_task(session, seeded["task_b"], reason="release")
+        session.commit()
+        from factoryflow.security import ScopeViolation
+
+        with pytest.raises(ScopeViolation):
+            client.invoke("CAP-PA-004", {"warehouse_id": seeded["warehouse"]})
+        session.rollback()
+    finally:
+        session.close()
+    with Session(engine) as s:
+        assert s.get(PutawayDemand, seeded["demands_b"][0]).state == "pending"
+        assert s.get(PutawayDemand, seeded["demands_a"][0]).state == "pending"
+
+
+def test_scenario_b_same_receipt_concurrent_generation(engine):
+    """Two pending demands of one receipt, generated concurrently with distinct ids."""
+    with Session(engine) as s:
+        u = uuid4().hex[:8]
+        site = Site(code=f"S{u}", name="Site")
+        wh = Warehouse(code=f"W{u}", name="W")
+        s.add_all([site, wh])
+        s.flush()
+        owner = Owner(code=f"O{u}", name="O")
+        s.add(owner)
+        s.flush()
+        zone = Zone(warehouse_id=wh.id, code=f"Z{u}", name="Bulk", kind="bulk")
+        s.add(zone)
+        s.flush()
+        dock = Location(warehouse_id=wh.id, code=f"D{u}", name="Dock", kind="dock",
+                        zone_id=zone.id, pick_sequence=9)
+        s.add(dock)
+        s.flush()
+        product = Product(sku=f"SKU{u}", name="P", uom="EA")
+        s.add(product)
+        s.commit()
+        order = inbound_service.create_inbound_order(
+            s, order_no=f"IN-{u}", owner_id=owner.id, warehouse_id=wh.id,
+            lines=[InboundLineInput(product_id=product.id, expected_qty=D(10))],
+        )
+        inbound_service.dispatch_inbound_order(s, order.id)
+        receipt = inbound_service.create_receipt(
+            s, receipt_no=f"RC-{u}", inbound_order_id=order.id, dock_location_id=dock.id,
+        )
+        inbound_service.register_arrival(s, receipt.id)
+        # Two separate confirmations on the same receipt → two pending demands.
+        inbound_service.confirm_receipt_line(
+            s, receipt_id=receipt.id, line_no=1, qty=D(10), command_ref=f"c-{u}-1",
+            hu_allocations=[],
+        )
+        s.commit()
+        demand_ids = list(
+            s.execute(
+                select(PutawayDemand.id).where(PutawayDemand.receipt_id == receipt.id)
+            ).scalars()
+        )
+        warehouse_id = wh.id
+        receipt_no = receipt.receipt_no
+    if len(demand_ids) < 2:
+        # One confirmation yields one demand; split it into two pending demands for
+        # this receipt so the numbering race is representable.
+        with Session(engine) as s:
+            original = s.get(PutawayDemand, demand_ids[0])
+            clone = PutawayDemand(
+                receipt_id=original.receipt_id, receipt_line_id=original.receipt_line_id,
+                warehouse_id=original.warehouse_id, location_id=original.location_id,
+                identity_id=original.identity_id, hu_id=original.hu_id,
+                qty=original.qty, uom=original.uom, state="pending",
+            )
+            s.add(clone)
+            s.commit()
+            demand_ids = list(
+                s.execute(
+                    select(PutawayDemand.id).where(
+                        PutawayDemand.receipt_id == original.receipt_id,
+                        PutawayDemand.state == "pending",
+                    )
+                ).scalars()
+            )
+    assert len(demand_ids) >= 2
+
+    barrier = threading.Barrier(2)
+    outcomes: list[dict] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def worker(demand_id: int) -> None:
+        session = Session(engine)
+        try:
+            barrier.wait(timeout=30)
+            tasks = task_service.create_putaway_tasks(
+                session, warehouse_id=warehouse_id, demand_ids=[demand_id]
+            )
+            session.commit()
+            with lock:
+                outcomes.append({"numbers": [t.task_no for t in tasks]})
+        except BaseException as exc:  # noqa: BLE001
+            session.rollback()
+            with lock:
+                errors.append(exc)
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=worker, args=(d,)) for d in demand_ids[:2]]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(t.is_alive() for t in threads), "every worker finished"
+    assert not errors, f"no unique violation expected: {errors}"
+    numbers = [n for outcome in outcomes for n in outcome["numbers"]]
+    assert len(numbers) == 2, "both transactions generated their task"
+    assert len(set(numbers)) == 2, "the numbers differ"
+    assert all(receipt_no in n for n in numbers), "the receipt stays traceable"
+    with Session(engine) as s:
+        for demand_id in demand_ids[:2]:
+            claimants = s.execute(
+                select(TaskLine.task_id).where(TaskLine.putaway_demand_id == demand_id)
+            ).scalars().all()
+            assert len(set(claimants)) == 1, "each demand has exactly one claimant"
+        task_ids = s.execute(
+            select(WarehouseTask.id).where(WarehouseTask.warehouse_id == warehouse_id)
+        ).scalars().all()
+        orphans = [
+            tid for tid in task_ids
+            if not s.execute(select(TaskLine.id).where(TaskLine.task_id == tid)).scalars().all()
+        ]
+        assert not orphans, "no orphan task"

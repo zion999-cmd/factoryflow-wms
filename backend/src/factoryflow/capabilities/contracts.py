@@ -2596,6 +2596,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             session,
             warehouse_id=payload["warehouse_id"],
             demand_ids=payload.get("demand_ids"),
+            # The service re-authorises the actual candidate set under its lock, so the
+            # authorised set and the claimed set cannot diverge (W4-2B.4).
+            scope=_require_scope(),
         )
         session.flush()
         return {

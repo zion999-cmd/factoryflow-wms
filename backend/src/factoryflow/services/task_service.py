@@ -326,6 +326,7 @@ def create_putaway_tasks(
     demand_ids: Iterable[int] | None = None,
     actor: str = "system",
     task_no_prefix: str = "PUT",
+    scope=None,
 ) -> list[WarehouseTask]:
     """Turn pending receiving demand into putaway work.
 
@@ -361,6 +362,16 @@ def create_putaway_tasks(
     ).all()
     if not demands:
         return []
+
+    if scope is not None:
+        # W4-2B.4: authorise the *actual* candidate set under the lock. The caller's
+        # earlier check may have seen fewer demands (another transaction can return a
+        # claim to pending while this one waits), so the set is re-authorised here,
+        # immediately before any mutation. Fail-closed: any unauthorised row refuses
+        # the whole batch.
+        from factoryflow.security.authorization import authorize_putaway_demand_rows
+
+        authorize_putaway_demand_rows(session, scope, demands)
 
     by_receipt: dict[int, list[PutawayDemand]] = {}
     for demand in demands:

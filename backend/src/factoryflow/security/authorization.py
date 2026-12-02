@@ -612,6 +612,35 @@ def authorize_transfer_order(session: Session, scope: DataScope, order) -> None:
         )
 
 
+def authorize_putaway_demand_rows(session: Session, scope: DataScope, demands) -> None:
+    """Authorise an explicit set of demand rows with the same rules (W4-2B.4).
+
+    Used under the generation lock, so the set that is authorised is exactly the set
+    that is about to be claimed - not a snapshot taken before the lock was held.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    for demand in demands:
+        identity = (
+            session.get(InventoryIdentity, demand.identity_id)
+            if demand.identity_id is not None
+            else None
+        )
+        if identity is None:
+            raise ScopeViolation("putaway demand has no resolvable inventory identity")
+        scope.assert_owner(identity.owner_id)
+        scope.assert_warehouse(demand.warehouse_id)
+        location = session.get(Location, demand.location_id)
+        if location is None:
+            raise ScopeViolation("putaway demand location does not exist")
+        scope.assert_warehouse(location.warehouse_id)
+        authorize_hu(
+            session, scope, hu_id=demand.hu_id,
+            expected_owner=identity.owner_id,
+            expected_warehouse=demand.warehouse_id,
+        )
+
+
 def authorize_putaway_demands(
     session: Session, scope: DataScope, *, warehouse_id: int, demand_ids: list[int] | None
 ) -> None:

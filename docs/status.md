@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B.3 F01.3 与 F02 并发收口（本轮，未准入）
+## RP-01 W4-2B.4 锁内授权与并发验收（本轮，未准入）
+
+- **授权集合 = 认领集合**：新增 `authorize_putaway_demand_rows()`（复用同一授权规则），
+  `create_putaway_tasks(..., scope=)` 在**独占锁内、候选集合确定后、任何修改前**对实际候选逐条授权；
+  任一越权整批拒绝。handler 的 `_require_scope()` 传入 Service，原校验退为快速失败。
+  `None`/`[]` 语义、事务边界、锁机制、编号系统均未变。
+- 新增/扩展 `tests/test_w4_2b3_concurrent_claims.py` 至 **6 项**：场景 A（授权快照后 B 的 Demand 退回
+  pending → 锁内重新授权拒绝、零任务）、场景 A'（正式能力路径隔离）、场景 B（同一收货单两 Demand、
+  两独立连接 + 屏障并发生成 → 编号不同且同收货单可追溯、各 Demand 单认领者、无唯一约束异常、
+  无孤立任务、线程正常结束），并保留同一 Demand 竞争与顺序闭环测试。
+- 全量 **backend 757 passed**、contract 83、docs-check C1–C26；准入保持 **22 项**。
+
+## RP-01 W4-2B.3 F01.3 与 F02 并发收口（上轮，未准入）
 
 - **F01.3**：`cancel_task` 始终先 `authorize_task()`；任务已 `cancelled` 时授权通过后**直接**走
   既有幂等返回，不再校验历史 Demand 的当前认领（避免新任务认领后误阻断）。越权/缺权限仍被拒。

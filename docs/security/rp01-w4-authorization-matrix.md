@@ -269,9 +269,34 @@ current claimant(demand) = { task.id | ∃ TaskLine(task_id, putaway_demand_id =
 - 边界：与调用方同一事务；锁在提交/回滚时自动释放。`acquire_write_lock` 是**共享**锁，
   不能阻止并行写入，因此这里改用它无法解决的问题所对应的独占锁 —— 未引入全局锁，
   也未改编号系统。
-- 授权一致性：`CAP-PA-004` 的 `authorize_putaway_demands()` 在 handler 内先执行；随后 Service
-  在独占锁内重新读取 pending 集合并认领，**授权集合与认领集合都基于同一份 `pending` 判定**，
-  锁等待期间若有其他事务抢先认领，则本事务的候选集为空（`return []`），不会认领未授权对象。
+## 二之十四、W4-2B.4 授权集合 = 认领集合（本轮）
+
+**问题**：`CAP-PA-004` 的 handler 在 Service 取独占锁**之前**执行 `authorize_putaway_demands()`。
+等待锁期间，候选集合可能**变大**（他事务把 B 货主的 Demand 退回 `pending`，或新增 B 的 pending
+Demand），于是"已授权集合"可能小于"实际认领集合"。
+
+**修复（锁内对实际候选集合授权）**
+
+| 位置 | 变更 |
+|---|---|
+| `security/authorization.py::authorize_putaway_demand_rows()` | 新增：对**显式给定的 demand 行**套用**同一套**规则（identity 货主、demand 仓库、库位仓库、HU 一致性），不新增第二套授权 |
+| `services/task_service.py::create_putaway_tasks(..., scope=None)` | 在**独占锁已持有**且**候选集合已确定**之后、任何业务修改之前，若 `scope` 非空则对该集合逐条授权；任一越权 → `ScopeViolation`，**整批拒绝**（保留全批次语义） |
+| `capabilities/contracts.py::create_putaway_task` | 将 `_require_scope()` 传入 Service（handler 的原校验保留为快速失败，不再是唯一依据） |
+
+- `None` 与 `[]` 语义保持不变（`None` = 该仓全部 pending；`[]` = 空集合，`return []`）。
+- 复用既有授权逻辑与既有锁；Service 事务边界未变（无内部 `commit()`）。
+- 未把 handler 校验"搬到锁后"了事——`authorize_putaway_demand_rows()` 依据的是**锁内确定的实际候选行**，
+  因此等待锁期间新增/退回 `pending` 的对象同样会被校验。
+
+### 并发/交错验收（真实 PG，`tests/test_w4_2b3_concurrent_claims.py` 6 项）
+
+| 场景 | 结果 |
+|---|---|
+| **A** 同仓 A/B 货主、调用者仅授权 A，B 的 Demand 在授权快照之后退回 `pending` | 锁内重新授权 → `ScopeViolation`；B 的 Demand 仍 `pending`、A 的也未被认领；**未创建任何任务**（任务数不变） |
+| **A'** 经正式能力路径（`client.invoke("CAP-PA-004")`）在 B 的 Demand 已 `pending` 时调用 | 拒绝；两货主 Demand 均未被认领 |
+| **B** 同一收货单两个 pending Demand，两独立连接 + 屏障、分别指定不同 `demand_ids` 并发生成 | **两事务均成功**；编号不同且均含同一收货单号；每个 Demand **仅一个**认领者；无唯一约束异常；无孤立任务；线程全部结束 |
+| 同一 Demand 竞争（既有） | 仅一个事务创建任务，另一空结果，Demand 仅一条 TaskLine 引用 |
+| 顺序 generate→cancel→regenerate（既有） | 仍通过 |
 
 ## 三、批次与验收边界（本轮裁决）
 
@@ -289,7 +314,8 @@ current claimant(demand) = { task.id | ∃ TaskLine(task_id, putaway_demand_id =
 | **W4-2B** | 四项任务生命周期写能力接线 | 见 §二之十 | ✅ 已接线（复审整改 → W4-2B.1） |
 | **W4-2B.1** | 取消任务的 Demand 认领归属 | 见 §二之十一 | ✅ 已整改 |
 | **W4-2B.2** | F01 认领状态与前移守卫、F02 任务编号 | 见 §二之十二 | ✅ 已整改 |
-| **W4-2B.3** | F01.3 幂等路径、F02 并发串行化 | 见 §二之十三 | ✅ 已整改（**准入待复审**，22 项） |
+| **W4-2B.3** | F01.3 幂等路径、F02 并发串行化 | 见 §二之十三 | ✅ 已整改 |
+| **W4-2B.4** | 锁内授权（授权集合 = 认领集合）+ 两项并发验收 | 见 §二之十四 | ✅ 已整改（**准入待复审**，22 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 
