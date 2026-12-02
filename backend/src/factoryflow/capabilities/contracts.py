@@ -3061,21 +3061,29 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
 
     def create_return(payload: dict) -> dict:
-        """Create a customer return, authorising every referenced object (W4-2A).
+        """Create a customer return, authorising every referenced object (W4-2A/A.1).
 
-        The warehouse and owner must be in scope; when a shipment is named it must
-        resolve to an outbound order of the *same* warehouse and owner, and a named
-        shipment line must belong to that shipment and match the return line.
+        Scope checks, the shipment → outbound order chain (including the shipment's own
+        warehouse) and every line's stock identity, product and staging binding are
+        completed here, before `create_return_order` creates any row.
         """
-        from factoryflow.domain.outbound import OutboundOrder, Shipment, ShipmentLine
-        from factoryflow.services import return_service
+        from factoryflow.domain.models import InventoryIdentity
+        from factoryflow.domain.outbound import (
+            OutboundLine,
+            OutboundOrder,
+            Shipment,
+            ShipmentLine,
+            StagingBinding,
+        )
         from factoryflow.security import ScopeViolation
+        from factoryflow.services import return_service
 
         data_scope = _require_scope()
         if not _in_scope(data_scope, payload["warehouse_id"], payload["owner_id"]):
             raise ScopeViolation("warehouse or owner is outside the authorised scope")
 
         shipment = None
+        origin = None
         if payload.get("shipment_id") is not None:
             shipment = session.get(Shipment, payload["shipment_id"])
             if shipment is None:
@@ -3085,7 +3093,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 raise ScopeViolation("shipment is not available")
             if not _in_scope(data_scope, origin.warehouse_id, origin.owner_id):
                 raise ScopeViolation("shipment is not available")
-            if origin.warehouse_id != payload["warehouse_id"]:
+            # R01: the shipment's own warehouse must agree with its order and the return.
+            if shipment.warehouse_id != origin.warehouse_id:
+                raise ScopeViolation("shipment disagrees with its outbound order warehouse")
+            if shipment.warehouse_id != payload["warehouse_id"]:
                 raise ScopeViolation("shipment belongs to another warehouse")
             if origin.owner_id != payload["owner_id"]:
                 raise ScopeViolation("shipment belongs to another owner")
@@ -3094,20 +3105,32 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             index = item.get("shipment_line_id")
             if index is None:
                 continue
-            if shipment is None:
+            if shipment is None or origin is None:
                 raise ScopeViolation("a shipment line needs the return's shipment")
             shipment_line = session.get(ShipmentLine, index)
             if shipment_line is None or shipment_line.shipment_id != shipment.id:
                 raise ScopeViolation("shipment line belongs to another shipment")
-            # The line's product is carried by its stock identity, not the line row.
-            from factoryflow.domain.models import InventoryIdentity
 
+            # R02.2/R02.3: the shipped identity must exist and belong to the origin order.
             shipped_identity = session.get(InventoryIdentity, shipment_line.identity_id)
-            if (
-                shipped_identity is None
-                or shipped_identity.product_id != item["product_id"]
-            ):
+            if shipped_identity is None:
+                raise ScopeViolation("shipment line has no resolvable inventory identity")
+            if shipped_identity.owner_id != origin.owner_id:
+                raise ScopeViolation("shipment line holds another owner's stock")
+            # R02.4: the line's product must match the return line.
+            if shipped_identity.product_id != item["product_id"]:
                 raise ScopeViolation("shipment line does not match the return line")
+
+            # R02.5/R02.6: the staging binding must belong to this order's line and
+            # hold the same identity the shipment line names.
+            binding = session.get(StagingBinding, shipment_line.binding_id)
+            if binding is None:
+                raise ScopeViolation("shipment line has no staging binding")
+            out_line = session.get(OutboundLine, binding.outbound_line_id)
+            if out_line is None or out_line.order_id != origin.id:
+                raise ScopeViolation("shipment line's binding belongs to another order")
+            if binding.identity_id != shipment_line.identity_id:
+                raise ScopeViolation("shipment line disagrees with its staging binding")
 
         order = return_service.create_return_order(
             session,

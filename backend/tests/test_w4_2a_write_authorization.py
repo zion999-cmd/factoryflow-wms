@@ -424,3 +424,225 @@ def test_the_three_are_wired_but_not_admitted():
     assert len(ADMITTED_CAPABILITIES) == 19
     for capability_id in THREE:
         assert capability_id not in ADMITTED_CAPABILITIES
+
+
+# ============== W4-2A.1 R01/R02: shipment linkage completeness ==============
+def _shipment_facts(db):
+    def count(model):
+        return db.execute(select(func.count()).select_from(model)).scalar_one()
+
+    from factoryflow.domain.returns import ReturnLine, ReturnOrder
+
+    return dict(
+        returns=count(ReturnOrder),
+        return_lines=count(ReturnLine),
+        ledger=count(StockLedger),
+        on_hand=D(db.execute(select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+                              ).scalar_one()),
+    )
+
+
+def test_r01_shipment_of_another_warehouse_is_refused(db, world):
+    """Both warehouses in scope, order and return in A, shipment row says B."""
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment.warehouse_id = world["wh_b"].id  # inconsistent with its own order
+    db.commit()
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    before = _shipment_facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id, world["wh_b"].id},
+                     owners={world["ox"].id}, permissions={"return.write"})
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "2",
+                       "shipment_line_id": shipment_line.id}],
+        })
+    assert "warehouse" in refusal.value.internal_message
+    assert _shipment_facts(db) == before, "no return order or line was created"
+
+
+def test_r01_consistent_shipment_stays_usable(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    client = _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                     permissions={"return.write"})
+    result = client.invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": world["product"].id, "qty": "1",
+                   "shipment_line_id": shipment_line.id}],
+    })
+    db.commit()
+    assert db.get(ReturnOrder, result["return_order_id"]).shipment_id == shipment.id
+
+
+def test_r02_shipment_line_identity_of_another_owner_is_refused(db, world):
+    """Order belongs to X, the shipped identity to Y, caller holds both."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    # Give owner Y stock with the same SKU and point the shipment line at it.
+    lines = [PostingLine(location_id=world["bin_a"].id, product_id=world["product"].id,
+                         qty_change=D(10), uom="EA", movement_type="receipt",
+                         owner_id=world["oy"].id)]
+    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    foreign_identity = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
+    ).scalars().first()
+    before = _shipment_facts(db)
+    client = _client(db, world, warehouses={world["wh_a"].id},
+                     owners={world["ox"].id, world["oy"].id},
+                     permissions={"return.write"})
+    # Substitute the identity on the line *and* its binding so only the owner is wrong.
+    from factoryflow.domain.outbound import StagingBinding
+
+    binding = db.get(StagingBinding, shipment_line.binding_id)
+    shipment_line.identity_id = foreign_identity
+    binding.identity_id = foreign_identity
+    db.commit()
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1",
+                       "shipment_line_id": shipment_line.id}],
+        })
+    assert "another owner" in refusal.value.internal_message
+    assert _shipment_facts(db) == before
+
+
+def test_r02_shipment_line_and_binding_identity_mismatch_is_refused(db, world):
+    from factoryflow.domain.outbound import StagingBinding
+
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    # A different *existing* identity of the same owner so the FK holds while the
+    # line and its binding disagree (the rule under test).
+    from factoryflow.domain.models import InventoryIdentity
+
+    other_identity = db.execute(
+        select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == world["ox"].id,
+            InventoryIdentity.id != shipment_line.identity_id,
+        )
+    ).scalars().first()
+    if other_identity is None:
+        # Create a second identity for the same owner so the mismatch is representable.
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+        hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
+                         warehouse_id=world["wh_a"].id, hu_type="pallet", status="open")
+        db.add(hu)
+        db.flush()
+        lines = [PostingLine(location_id=world["bin_a"].id,
+                             product_id=world["product"].id, qty_change=D(5), uom="EA",
+                             movement_type="receipt", owner_id=world["ox"].id, hu_id=hu.id)]
+        post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+             payload_hash=compute_payload_hash(lines), lines=lines)
+        db.commit()
+        other_identity = db.execute(
+            select(InventoryIdentity.id).where(InventoryIdentity.hu_id == hu.id)
+        ).scalars().first()
+    binding = db.get(StagingBinding, shipment_line.binding_id)
+    binding.identity_id = other_identity
+    db.commit()
+    before = _shipment_facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                permissions={"return.write"}).invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1",
+                       "shipment_line_id": shipment_line.id}],
+        })
+    assert "staging binding" in refusal.value.internal_message
+    assert _shipment_facts(db) == before
+
+
+def test_r02_binding_of_another_outbound_order_is_refused(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    other_order, other_shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    other_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == other_shipment.id)
+    ).scalars().first()
+    from factoryflow.domain.outbound import StagingBinding
+
+    # The binding now points at the *other* order's outbound line, same identity.
+    other_binding = db.get(StagingBinding, other_line.binding_id)
+    target = db.get(StagingBinding, shipment_line.binding_id)
+    target.outbound_line_id = other_binding.outbound_line_id
+    db.commit()
+    before = _shipment_facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                permissions={"return.write"}).invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [{"product_id": world["product"].id, "qty": "1",
+                       "shipment_line_id": shipment_line.id}],
+        })
+    assert "another order" in refusal.value.internal_message
+    assert _shipment_facts(db) == before
+
+
+def test_r02_all_links_legal_creates_the_return(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    shipment_line = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    before = _shipment_facts(db)
+    result = _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                     permissions={"return.write"}).invoke("CAP-RET-001", {
+        "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "owner_id": world["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": world["product"].id, "qty": "1",
+                   "shipment_line_id": shipment_line.id}],
+    })
+    db.commit()
+    after = _shipment_facts(db)
+    assert after["returns"] == before["returns"] + 1
+    assert after["return_lines"] == before["return_lines"] + 1
+    assert after["ledger"] == before["ledger"], "creating a return moves no stock"
+    assert db.get(ReturnOrder, result["return_order_id"]).state == "open"
+
+
+def test_r02_mixed_lines_create_no_return_at_all(db, world):
+    order, shipment = _shipped_shipment(db, world, owner=world["ox"])
+    other_order, other_shipment = _shipped_shipment(db, world, owner=world["ox"])
+    mine = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id)
+    ).scalars().first()
+    foreign = db.execute(
+        select(ShipmentLine).where(ShipmentLine.shipment_id == other_shipment.id)
+    ).scalars().first()
+    before = _shipment_facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
+                permissions={"return.write"}).invoke("CAP-RET-001", {
+            "order_no": f"RT-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+            "owner_id": world["ox"].id, "shipment_id": shipment.id,
+            "lines": [
+                {"product_id": world["product"].id, "qty": "1",
+                 "shipment_line_id": mine.id},
+                {"product_id": world["product"].id, "qty": "1",
+                 "shipment_line_id": foreign.id},
+            ],
+        })
+    assert _shipment_facts(db) == before, "no partial return order/line exists"

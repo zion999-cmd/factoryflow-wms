@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2A 三项基础写能力授权接线（本轮，未准入）
+## RP-01 W4-2A.1 客户退货关联对象完整性收口（本轮，未准入）
+
+- **R01**：`CAP-RET-001` 补 `shipment.warehouse_id == origin.warehouse_id == payload.warehouse_id`
+  三方一致校验（原仅比 origin 与 payload）。
+- **R02**：逐条 `shipment_line_id` 校验完整身份链——属于指定 Shipment、身份存在、
+  身份货主 == 来源订单货主、身份商品 == 退货行商品、`StagingBinding` 属于本单明细、
+  `ShipmentLine.identity_id == StagingBinding.identity_id`；全部检查早于
+  `create_return_order`；无 Shipment 路径保持原规则。
+- 测试 `test_w4_2a_write_authorization.py` 增至 **25 项**，新增 7 项 R01/R02 真实 PG 反例，
+  并核对 `ReturnOrder`/`ReturnLine`/`StockLedger`/`StockBalance` 事实不变（不只断言异常）。
+- 全量 **backend 713 passed**、contract 83、docs-check C1–C26；准入保持 **19 项**。
+
+## RP-01 W4-2A 三项基础写能力授权接线（上轮，未准入）
 
 - **`CAP-MD-008`**：创建 Zone 前校验 `Warehouse` 真实存在且在授权仓库集合内；Zone 为共享
   主数据，**不虚构 owner 维度**。
