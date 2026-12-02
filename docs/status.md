@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B-ADMIT 四项任务生命周期正式准入（本轮）
+## RP-01 W4-3 出库与移动执行授权接线（本轮，未准入）
+
+- 接线四项（**未准入**，保持 26 项）：
+  - `CAP-OUT-003`：订单授权 **+ 逐个分配对象**（身份货主 == 订单货主、库位 == 订单仓库），早于预占写入；
+  - `CAP-OUT-004`：`authorize_task()` 先行，早于确认、预占变化与过账；
+  - `CAP-OUT-008`：订单授权 + 每个 `StagingBinding` 的身份/库位/分配一致性，早于反向过账与预占释放；
+  - `CAP-TASK-011`：`authorize_task()` 先行，早于 `TaskTransit`、执行记录与状态变更。
+- 新增 `tests/test_w4_3_outbound_movement.py` **16 项**真实 PG（2 仓 × 2 货主 × 同 SKU）：
+  合法调用、缺权限/缺 scope、跨仓、跨货主、**关联对象越权（订单内分配/绑定指向他货主）**、
+  混合货主任务整笔拒绝；拒绝后单据/分配/预占/在途/流水/余额均不变。
+- **前序测试收尾**：`test_capability_path_reauthorises_after_the_first_check` 删除无效断言，
+  改为在独立事务释放后、返回 Handler 前取事实快照并逐项比较，区分合法取消与拒绝副作用。
+- 全量 **backend 774 passed**、contract 83、docs-check C1–C26。
+
+## RP-01 W4-2B-ADMIT 四项任务生命周期正式准入（上轮）
 
 - **批准依据**：W4-2B 核心实现通过独立源码审查（基线 `45deaec`）。
 - `ADMITTED_CAPABILITIES` **22 → 26**：新增 `CAP-TASK-008`、`CAP-TASK-010`、`CAP-TASK-009`、

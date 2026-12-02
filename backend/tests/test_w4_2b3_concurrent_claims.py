@@ -19,7 +19,7 @@ from factoryflow.config import settings
 from factoryflow.domain.inbound import PutawayDemand
 from factoryflow.domain.models import Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.domain.masterdata import Owner, Site, Zone
-from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
 from factoryflow.services import inbound_service, task_service
 from factoryflow.services.inbound_service import InboundLineInput
 
@@ -323,6 +323,7 @@ def test_scenario_a_lock_time_reauthorisation_refuses_a_grown_set(engine):
     session, _client_unused = _client(
         engine, warehouse_ids={seeded["warehouse"]}, owner_ids={seeded["owner_a"]}
     )
+    assert _client_unused is not None
     try:
         from factoryflow.security import ScopeViolation
         from factoryflow.security.authorization import DataScope
@@ -497,6 +498,7 @@ def test_capability_path_reauthorises_after_the_first_check(engine, monkeypatch)
     from factoryflow.security import ScopeViolation
 
     seeded = _seed_two_owners(engine)
+    snapshot: dict = {}
     original = auth_module.authorize_putaway_demands
 
     def hook(session, scope, *, warehouse_id, demand_ids=None):
@@ -505,6 +507,34 @@ def test_capability_path_reauthorises_after_the_first_check(engine, monkeypatch)
         with Session(engine) as release:
             task_service.cancel_task(release, seeded["task_b"], reason="release mid-call")
             release.commit()
+        # Snapshot the business facts *after* the legitimate cancellation and *before*
+        # returning to the handler, so the comparison below isolates the refused call.
+        with Session(engine) as snapshot_session:
+            task_ids = snapshot_session.execute(
+                select(WarehouseTask.id).where(
+                    WarehouseTask.warehouse_id == seeded["warehouse"]
+                )
+            ).scalars().all()
+            snapshot.update(
+                lines=snapshot_session.execute(
+                    select(func.count()).select_from(TaskLine).where(
+                        TaskLine.task_id.in_(task_ids)
+                    )
+                ).scalar_one(),
+                executions=snapshot_session.execute(
+                    select(func.count()).select_from(TaskExecution).where(
+                        TaskExecution.task_line_id.in_(
+                            select(TaskLine.id).where(TaskLine.task_id.in_(task_ids))
+                        )
+                    )
+                ).scalar_one(),
+                ledger=snapshot_session.execute(
+                    select(func.count()).select_from(StockLedger)
+                ).scalar_one(),
+                on_hand=snapshot_session.execute(
+                    select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+                ).scalar_one(),
+            )
         return result
 
     # The handler imports the function inside itself, so patching the module attribute
@@ -525,19 +555,42 @@ def test_capability_path_reauthorises_after_the_first_check(engine, monkeypatch)
         auth_module.authorize_putaway_demands = original
 
     with Session(engine) as s:
+        # The legitimate cancellation from the separate transaction is expected:
+        # B's task is cancelled and its demand back to pending. Everything else must be
+        # exactly as it was before the refused call.
         assert s.get(PutawayDemand, seeded["demands_a"][0]).state == "pending"
         assert s.get(PutawayDemand, seeded["demands_b"][0]).state == "pending"
-        tasks = s.execute(
-            select(func.count()).select_from(WarehouseTask).where(
+        scoped_tasks = s.execute(
+            select(WarehouseTask.id).where(
                 WarehouseTask.warehouse_id == seeded["warehouse"]
             )
-        ).scalar_one()
-        assert tasks == 1, "only the cancelled original task exists; nothing was created"
-        assert s.execute(select(func.count()).select_from(StockLedger)).scalar_one() >= 0
-        executions = s.execute(
+        ).scalars().all()
+        assert len(scoped_tasks) == 1, "no task was created by the refused call"
+        cancelled = s.execute(
             select(func.count()).select_from(WarehouseTask).where(
                 WarehouseTask.warehouse_id == seeded["warehouse"],
                 WarehouseTask.state == "cancelled",
             )
         ).scalar_one()
-        assert executions == 1
+        assert cancelled == 1, "only the interleaved cancellation exists"
+        # No lines or executions were added by the refused call beyond that task's own.
+        lines = s.execute(
+            select(func.count()).select_from(TaskLine).where(
+                TaskLine.task_id.in_(scoped_tasks)
+            )
+        ).scalar_one()
+        executions = s.execute(
+            select(func.count()).select_from(TaskExecution).where(
+                TaskExecution.task_line_id.in_(
+                    select(TaskLine.id).where(TaskLine.task_id.in_(scoped_tasks))
+                )
+            )
+        ).scalar_one()
+        assert lines == snapshot["lines"], "no task line was added"
+        assert executions == snapshot["executions"], "no execution was added"
+        assert s.execute(
+            select(func.count()).select_from(StockLedger)
+        ).scalar_one() == snapshot["ledger"], "no stock movement"
+        assert s.execute(
+            select(func.coalesce(func.sum(StockBalance.on_hand), 0))
+        ).scalar_one() == snapshot["on_hand"]
