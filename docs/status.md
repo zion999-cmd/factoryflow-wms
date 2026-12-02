@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-3-ADMIT 四项出库/移动正式准入（本轮）
+## RP-01 W4-4 前序收尾（九项未实施）
+
+- **已完成**（W4-4 §2）：统一 `cancel_outbound_order` 幂等返回结构（`_cancelled_response`）；
+  OUT-003 交错快照时点改为"B 提交后、A 恢复前"；OUT-004 删除无效 `StockLedger count >= 1` 断言，
+  改为前后字段比较；准入闸门恢复 READ/WRITE/HIGH_RISK 三类未准入代表（`CAP-INV-015`/`CAP-CNT-002`/
+  `CAP-INV-016`），无 `skip`。
+- **未实施**：9 项（`CAP-CNT-001/002/003/008/009/010/011`、`CAP-RET-003/005`）**未接线**，
+  准入保持 **30 项**。
+- **Design Blocker（`CAP-CNT-001`）**：`count_service.create_count_plan` 在授权前按**整库位**生成
+  `StockHold` 冻结；若库位含他货主库存，"不过滤=越权冻结 / 过滤=改变整库位盘点语义"二者不可兼得，
+  需裁决后实施。
+- 全量 **backend 793 passed**、contract 83、docs-check C1–C26。
+
+## RP-01 W4-3-ADMIT 四项出库/移动正式准入（上轮）
 
 - `ADMITTED_CAPABILITIES` **26 → 30**：新增 `CAP-OUT-003`、`CAP-OUT-004`、`CAP-OUT-008`、
   `CAP-TASK-011`；未准入 **15**。

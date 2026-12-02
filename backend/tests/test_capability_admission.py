@@ -120,7 +120,9 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
     [
         # a READ, a WRITE and a HIGH_RISK, each with permissions satisfied
         ("CAP-INV-015", {"warehouse_id": 1}, {"stock.read", "stock.reconcile"}),
-        ("CAP-OUT-003", {"order_id": 1, "command_ref": "c"}, {"outbound.reserve"}),
+        ("CAP-CNT-002", {"plan_id": 1, "location_id": 1, "identity_id": 1,
+                         "counted_qty": "1", "command_ref": "cmd-1"},
+         {"count.execute"}),
         ("CAP-IN-011", {"variance_id": 1, "reason": "x"}, {"inbound.decide.over_receipt"}),
     ],
 )

@@ -1323,6 +1323,17 @@ def close_outbound_order(session: Session, order_id: int, *, actor: str = "syste
 # ---------------------------------------------------------------------------
 
 
+def _cancelled_response(order: OutboundOrder) -> dict[str, Any]:
+    """The one idempotent cancellation response, used before and inside the lock."""
+    return {
+        "order_id": order.id,
+        "state": order.state,
+        "released_groups": [],
+        "returned": [],
+        "replayed": True,
+    }
+
+
 def cancel_outbound_order(
     session: Session,
     order_id: int,
@@ -1351,7 +1362,8 @@ def cancel_outbound_order(
         authorize_outbound_resources(session, scope, order_id=order.id)
 
     if order.state == "cancelled":
-        return {"order_id": order.id, "state": order.state, "replayed": True}
+        # Same shape as the in-lock idempotent return (W4-4 §2.1).
+        return _cancelled_response(order)
     if any(_dec(ln.shipped_qty) > 0 for ln in order.lines):
         raise OutboundError(
             f"order {order.order_no} has shipped quantity; a shipment is never "
@@ -1369,9 +1381,7 @@ def cancel_outbound_order(
         order = session.get(OutboundOrder, order_id)
         authorize_outbound_resources(session, scope, order_id=order.id)
         if order.state == "cancelled":
-            # Re-judged under the lock: the idempotent response keeps its shape.
-            return {"order_id": order.id, "state": order.state, "released_groups": [],
-                    "returned": [], "replayed": True}
+            return _cancelled_response(order)
         if order.state in ("shipped", "closed"):
             raise OutboundError(
                 f"order {order.order_no} is {order.state}; cancellation is not an undo"
