@@ -638,7 +638,32 @@ hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`*
 `test_approve_with_a_valid_grant_succeeds`、`test_approve_with_valid_grant_but_foreign_scope_is_refused`
 （**有效审批不替代对象授权**）、`test_approve_refused_when_variance_state_changes_while_waiting`（无调整单产生）。
 
-### 未实施：F06（九项整体验收矩阵）
+### W4-4.1 盘点完整闭环验收（本轮）已完成
+
+**§1 内部调用事务收尾**：`record_count` / `review_variance` / `approve_adjustment` 的
+**加锁与刷新与授权分离**——无论是否传入 `DataScope`，均执行 `acquire_scope_lock` +
+`expire_all()` + 重读；仅当传入 `DataScope` 时执行完整对象授权。内部调用路径因此也获得
+同一事务协调，未新增锁层级。
+
+**发现并定点修复的生产缺陷**：`CAP-CNT-009` 经 `CapabilityClient` 调用时，客户端按被调用能力
+（`CAP-CNT-009`）校验审批绑定，而 `count_service` 只接受绑定在 `CAP-CNT-005` 上的授权，
+导致**该能力无法通过正式调用路径完成审批**（既有测试全部直调 Service 因而未暴露）。
+定点修复：`approve_adjustment` 接受绑定在这两个能力之一的授权（同一 subject、同一 scope），
+不放宽审批范围。新增常量 `APPROVE_CAPABILITY`。
+
+**完整闭环**（`tests/test_w4_4_1_counting_e2e.py`，7 项真实 PG，**全部经 `CapabilityClient.invoke()`**）：
+`test_seven_capabilities_complete_one_counting_loop` —— CNT-001 建计划（冻结生效，余额 10）→
+CNT-002 记录 8（余额仍 10）→ CNT-003 复核（余额仍 10）→ CNT-009 用真实审批凭证审批
+（`approval_grant_id` 落库，余额仍 10）→ CNT-010 过账（**余额 8**，`count_adjustment` 流水 **-2**）→
+CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结全部 `released`**，
+`StockLedger` 恰好 +1 行）。
+其余：`test_unrelated_hold_survives_the_whole_loop`（无关质量冻结保持 `open`）、
+`test_create_and_cancel_through_the_capability`（合法取消 `cancelled` 且冻结释放）、
+`test_approve_with_valid_grant_but_outsider_is_refused`（**有效审批 + 对象越权 → 拒绝**，无调整单）、
+`test_missing_permission_is_refused`、`test_idempotent_replay_and_its_refusal`（合法重放同一 `result_id`；
+越权重放 `ScopeViolation`）、`test_capabilities_remain_unadmitted`。
+
+### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
 |---|---|

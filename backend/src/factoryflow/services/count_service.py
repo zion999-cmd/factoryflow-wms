@@ -54,6 +54,7 @@ from factoryflow.services.locks import acquire_scope_lock
 from factoryflow.services.task_service import TaskStateError, _now, _task
 
 ADJUST_CAPABILITY = "CAP-CNT-005"
+APPROVE_CAPABILITY = "CAP-CNT-009"
 
 
 class CountError(DomainError):
@@ -233,13 +234,17 @@ def record_count(
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
 
+    # The lock and the refresh always happen; only the authorisation depends on a
+    # trusted scope being supplied (internal callers keep working, but they still get
+    # the same transaction coordination).
     if data_scope is not None:
         data_scope.assert_warehouse(plan.warehouse_id)
-        acquire_scope_lock(session, plan.warehouse_id)
+    acquire_scope_lock(session, plan.warehouse_id)
+    session.expire_all()
+    plan = session.get(CountPlan, plan_id)
+    if data_scope is not None:
         from factoryflow.security.authorization import authorize_count_recording
 
-        session.expire_all()
-        plan = session.get(CountPlan, plan_id)
         authorize_count_recording(
             session, data_scope, plan_id=plan_id, location_id=location_id,
             identity_id=identity_id,
@@ -366,16 +371,17 @@ def review_variance(
     if variance is None:
         raise ValidationError(f"unknown variance {variance_id}")
 
+    plan = session.get(CountPlan, variance.plan_id)
+    if plan is None:
+        raise ValidationError(f"unknown count plan for variance {variance_id}")
+    if data_scope is not None:
+        data_scope.assert_warehouse(plan.warehouse_id)
+    acquire_scope_lock(session, plan.warehouse_id)
+    session.expire_all()
+    variance = session.get(CountVariance, variance_id)
     if data_scope is not None:
         from factoryflow.security.authorization import authorize_count_variance
 
-        plan = session.get(CountPlan, variance.plan_id)
-        if plan is None:
-            raise ValidationError(f"unknown count plan for variance {variance_id}")
-        data_scope.assert_warehouse(plan.warehouse_id)
-        acquire_scope_lock(session, plan.warehouse_id)
-        session.expire_all()
-        variance = session.get(CountVariance, variance_id)
         authorize_count_variance(session, data_scope, variance_id)
 
     if variance.state != "open":
@@ -423,16 +429,17 @@ def approve_adjustment(
     if variance is None:
         raise ValidationError(f"unknown variance {variance_id}")
 
+    plan = session.get(CountPlan, variance.plan_id)
+    if plan is None:
+        raise ValidationError(f"unknown count plan for variance {variance_id}")
+    if data_scope is not None:
+        data_scope.assert_warehouse(plan.warehouse_id)
+    acquire_scope_lock(session, plan.warehouse_id)
+    session.expire_all()
+    variance = session.get(CountVariance, variance_id)
     if data_scope is not None:
         from factoryflow.security.authorization import authorize_count_variance
 
-        plan = session.get(CountPlan, variance.plan_id)
-        if plan is None:
-            raise ValidationError(f"unknown count plan for variance {variance_id}")
-        data_scope.assert_warehouse(plan.warehouse_id)
-        acquire_scope_lock(session, plan.warehouse_id)
-        session.expire_all()
-        variance = session.get(CountVariance, variance_id)
         # Object authorisation first; the approval scope below is a separate check and
         # never substitutes for it (the grant scope keeps its own variable name).
         authorize_count_variance(session, data_scope, variance_id)
@@ -450,7 +457,13 @@ def approve_adjustment(
         "delta": str(variance.delta),
         "action": "adjust",
     }
-    if not grant.covers(ADJUST_CAPABILITY, scope):
+    # The grant may be presented through either entry point: the adjustment capability
+    # itself or the approval capability that wraps it (CAP-CNT-009). Both bind the same
+    # subject, so accepting either is not a loosening of the approval scope.
+    if not (
+        grant.covers(ADJUST_CAPABILITY, scope)
+        or grant.covers(APPROVE_CAPABILITY, scope)
+    ):
         raise CountError(
             f"approval grant {grant.grant_id} does not cover adjusting variance "
             f"{variance.id} by {variance.delta}"
