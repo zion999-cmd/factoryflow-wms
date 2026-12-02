@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 第二批：F02 + 收尾（本轮，未准入）
+## RP-01 W4-4.1 第三批：F04 + F05（本轮，未准入）
+
+- **F04 `CAP-RET-003`**：`authorize_return_receipt_resources()` 校验订单仓库/货主、全部请求行、
+  原始 `Shipment → OutboundOrder` 归属、收货库位；在既有仓库独占锁内刷新并重判后，才创建
+  `ReturnReceipt` 与过账。无原始发货的退货路径保持合法。
+- **F05 `CAP-RET-005`**：`authorize_quality_release()` 校验来源身份/货主、库位仓库、HU 归属；
+  锁内重判 `QUARANTINE` 状态后才执行既有守恒身份转换（目标继承货主/产品/批次/HU）。
+- 新增 `tests/test_w4_4_1_returns.py` **13 项**真实 PG（合法收货入 QUARANTINE、无发货合法、
+  跨货主/跨仓/错行拒绝、质量放行与拒绝、他人身份/跨仓/HU 越权拒绝、非 QUARANTINE 拒绝）。
+- 全量 **backend 821 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **仍未实施**：F06（九项整体验收矩阵）。
+
+## RP-01 W4-4.1 第二批：F02 + 收尾（上轮，未准入）
 
 - **收尾**：活动 `CountScope` 追加 `authorize_count_range()`（整库位当前库存）并保留持久化事实授权；
   `StockHold.count_scope_id` 必须属本计划 scope、`StockHoldAllocation.identity_id` 必须等于其 hold 的 identity；

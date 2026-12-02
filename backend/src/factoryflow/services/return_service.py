@@ -252,6 +252,7 @@ def receive_return(
     actor: str = "system",
     lot_code: str | None = None,
     evidence_ref: str | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Receive returned goods **into quarantine** — never straight to AVAILABLE.
 
@@ -303,6 +304,22 @@ def receive_return(
         return {"receipt_id": existing.id, "replayed": True, "lines": []}
 
     acquire_scope_lock(session, order.warehouse_id)
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_return_receipt_resources
+
+        # Refresh and authorise the real set inside the lock, before the receipt row,
+        # the quantities or any posting exist (W4-4.1 F04).
+        session.expire_all()
+        order = session.get(ReturnOrder, return_order_id)
+        if order.state in ("closed", "cancelled"):
+            raise ReturnError(
+                f"return order {order.order_no} is {order.state}; nothing may be received"
+            )
+
+        authorize_return_receipt_resources(
+            session, scope, order_id=return_order_id, lines=items, location_id=location_id
+        )
     receipt = ReturnReceipt(
         receipt_no=receipt_no,
         return_order_id=order.id,
@@ -438,6 +455,7 @@ def release_quarantine(
     approve: bool = True,
     actor: str = "system",
     reason: str | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Move stock out of quarantine as a conserving identity transition.
 
@@ -476,6 +494,20 @@ def release_quarantine(
         )
 
     acquire_scope_lock(session, _warehouse_of(session, location_id))
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_quality_release
+
+        session.expire_all()
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ValidationError(f"unknown identity {identity_id}")
+        if identity.quality_status != "QUARANTINE":
+            raise ReturnError(
+                f"identity {identity_id} is {identity.quality_status}, not QUARANTINE"
+            )
+        authorize_quality_release(session, scope, identity_id=identity_id,
+                                  location_id=location_id)
     target_quality = "AVAILABLE" if approve else "BLOCKED"
     lines = [
         PostingLine(

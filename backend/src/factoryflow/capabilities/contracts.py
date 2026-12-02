@@ -3329,14 +3329,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def receive_return(payload: dict) -> dict:
         from factoryflow.services import return_service
 
-        _authorize_return(payload["return_order_id"])
-
         result = return_service.receive_return(
             session,
             return_order_id=payload["return_order_id"],
             receipt_no=payload["receipt_no"],
             location_id=payload["location_id"],
             command_ref=payload.get("command_ref") or f"return:{payload['receipt_no']}",
+            scope=_require_scope(),
             lot_code=payload.get("lot_code"),
             evidence_ref=payload.get("evidence_ref"),
             lines=[
@@ -3351,19 +3350,6 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def quality_decision(payload: dict) -> dict:
         from factoryflow.services import return_service
 
-        from factoryflow.domain.models import InventoryIdentity, Location
-        from factoryflow.security import ScopeViolation
-
-        data_scope = _require_scope()
-        identity = session.get(InventoryIdentity, payload["identity_id"])
-        if identity is None:
-            raise ScopeViolation("quality identity is not available")
-        data_scope.assert_owner(identity.owner_id)
-        target = session.get(Location, payload["location_id"])
-        if target is None:
-            raise ScopeViolation("quality location is not available")
-        data_scope.assert_warehouse(target.warehouse_id)
-
         result = return_service.release_quarantine(
             session,
             location_id=payload["location_id"],
@@ -3371,6 +3357,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             qty=Decimal(payload["qty"]),
             command_ref=payload["command_ref"],
             approve=payload.get("approve", True),
+            scope=_require_scope(),
             reason=payload.get("reason"),
         )
         session.flush()

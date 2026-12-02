@@ -571,7 +571,23 @@ OUT-003 交错用例中无效的 `ReservationGroup count >= 1` 断言已替换�
 hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`**（不再以"关闭但未释放"替代）、
 全量回归 809 passed。
 
-### 未实施：F04、F05、F06（本轮明确未做）
+### W4-4.1 第三批（F04 + F05）已完成
+
+| 项 | 授权位置 | 加锁位置 | 早于 |
+|---|---|---|---|
+| **F04 `CAP-RET-003`** | `authorization.authorize_return_receipt_resources()`：`ReturnOrder`(仓库/货主) → 全部请求行属于该单 → 有 `shipment_id` 时校验 `Shipment → OutboundOrder` 仓库/货主一致、`ReturnLine.shipment_line_id` 属于该 Shipment 且身份货主合法 → 收货库位属于该单仓库 | `return_service.receive_return` 内既有 `acquire_scope_lock(order.warehouse_id)` | `ReturnReceipt` 创建、库存过账、数量修改 |
+| **F05 `CAP-RET-005`** | `authorization.authorize_quality_release()`：来源身份与货主、库位仓库、非空 HU（货主/仓库/与身份一致）；锁内重判 `quality_status == QUARANTINE` | `return_service.release_quarantine` 内既有 `acquire_scope_lock(warehouse_of(location))` | 身份转换与过账 |
+
+两者均在锁内 `expire_all()` 后刷新并重判（订单状态、身份质量状态、幂等条件）。未新增身份转换规则：
+`QUARANTINE → AVAILABLE/BLOCKED` 仍由既有守恒过账完成，目标身份继承来源货主/产品/批次/HU。
+
+**验证**（`tests/test_w4_4_1_returns.py`，13 项真实 PG）：合法退货收货生成 QUARANTINE；无原始发货关联
+退货仍合法；跨货主订单拒绝；跨仓收货库位拒绝（服务层与授权层双层）；行不属于本单拒绝（上述均比较
+收货记录/身份/余额/流水字段不变）；合法质量放行（来源身份保留历史、目标 AVAILABLE 继承批次）；
+质量拒绝 → BLOCKED；他人身份、跨仓库位、HU 属他货主（双货主均授权）均拒绝且事实不变；
+非 QUARANTINE 身份拒绝；两项仍未准入断言。
+
+### 未实施：F06（九项整体验收矩阵）
 
 | 项 | 状态 |
 |---|---|

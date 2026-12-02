@@ -1,0 +1,328 @@
+"""RP-01 W4-4.1 F04/F05 — return receipt and quarantine release authorisation.
+
+Real PostgreSQL, controlled test admission, facts compared field by field.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from factoryflow.capabilities.contracts import build_registry
+from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+    Warehouse,
+)
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.returns import ReturnOrder, ReturnReceipt
+from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
+from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+D = Decimal
+PAIR = ("CAP-RET-003", "CAP-RET-005")
+
+
+@pytest.fixture()
+def world(db):
+    u = uuid4().hex[:6]
+    site = Site(code=f"S{u}", name="Site")
+    wh_a = Warehouse(code=f"WA{u}", name="A")
+    wh_b = Warehouse(code=f"WB{u}", name="B")
+    db.add_all([site, wh_a, wh_b])
+    db.flush()
+    ox = Owner(code=f"OX{u}", name="X")
+    oy = Owner(code=f"OY{u}", name="Y")
+    db.add_all([ox, oy])
+    db.flush()
+    box = {}
+    for wh in (wh_a, wh_b):
+        zone = Zone(warehouse_id=wh.id, code=f"Z{wh.id}", name="Bulk", kind="bulk")
+        db.add(zone)
+        db.flush()
+        box[wh.id] = dict(
+            zone=zone,
+            bin=Location(warehouse_id=wh.id, code=f"B{wh.id}", name="Bin", kind="bulk",
+                         zone_id=zone.id, pick_sequence=1),
+            dock=Location(warehouse_id=wh.id, code=f"D{wh.id}", name="Dock", kind="dock",
+                          zone_id=zone.id, pick_sequence=2),
+        )
+        db.add_all(list(box[wh.id].values()))
+        db.flush()
+    product = Product(sku=f"SKU{u}", name="P", uom="EA")
+    db.add(product)
+    db.commit()
+    return dict(site=site, wh_a=wh_a, wh_b=wh_b, ox=ox, oy=oy, product=product, box=box)
+
+
+def _client(db, world, *, warehouses=None, owners=None,
+            permissions=("return.write", "return.receive", "return.quality")):
+    return TestAdmissionClient(
+        db, admitted=set(PAIR),
+        context=verified_test_context(
+            permissions=set(permissions),
+            warehouse_ids=set(warehouses or {world["wh_a"].id}),
+            owner_ids=set(owners or {world["ox"].id}),
+        ),
+        registry=build_registry(),
+    )
+
+
+def _facts(db):
+    def count(model):
+        return db.execute(select(func.count()).select_from(model)).scalar_one()
+
+    return dict(
+        receipts=count(ReturnReceipt),
+        identities=count(InventoryIdentity),
+        ledger=count(StockLedger),
+        balances=[
+            (r.location_id, r.identity_id, r.quality_status, str(r.on_hand))
+            for r in db.execute(
+                select(StockBalance, InventoryIdentity.quality_status)
+                .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+                .order_by(StockBalance.location_id, StockBalance.identity_id)
+            ).all()
+            for r in [SimpleRow(r[0], r[1])]
+        ],
+        orders=[
+            (o.id, o.state) for o in db.execute(select(ReturnOrder).order_by(ReturnOrder.id)).scalars()
+        ],
+    )
+
+
+class SimpleRow:
+    def __init__(self, balance, quality):
+        self.location_id = balance.location_id
+        self.identity_id = balance.identity_id
+        self.quality_status = quality
+        self.on_hand = balance.on_hand
+
+
+def _return_order(db, world, *, owner, warehouse=None):
+    from factoryflow.services import return_service
+
+    wh = warehouse or world["wh_a"]
+    order = return_service.create_return_order(
+        db, order_no=f"RT-{uuid4().hex[:6]}", warehouse_id=wh.id, owner_id=owner.id,
+        lines=[{"product_id": world["product"].id, "qty": D(5)}],
+    )
+    db.commit()
+    return order
+
+
+def test_f04_legal_receipt_enters_quarantine(db, world):
+    order = _return_order(db, world, owner=world["ox"])
+    client = _client(db, world)
+    result = client.invoke("CAP-RET-003", {
+        "return_order_id": order.id,
+        "receipt_no": f"RR-{uuid4().hex[:6]}",
+        "location_id": world["box"][world["wh_a"].id]["dock"].id,
+        "lines": [{"line_no": 1, "qty": "5"}],
+    })
+    db.commit()
+    quarantined = db.execute(
+        select(func.count()).select_from(InventoryIdentity).where(
+            InventoryIdentity.quality_status == "QUARANTINE",
+            InventoryIdentity.owner_id == world["ox"].id,
+        )
+    ).scalar_one()
+    assert quarantined >= 1, "returned goods are stocked into quarantine"
+    assert result is not None
+
+
+def test_f04_return_order_without_shipment_still_legal(db, world):
+    order = _return_order(db, world, owner=world["ox"])
+    assert order.shipment_id is None
+    _client(db, world).invoke("CAP-RET-003", {
+        "return_order_id": order.id,
+        "receipt_no": f"RR-{uuid4().hex[:6]}",
+        "location_id": world["box"][world["wh_a"].id]["dock"].id,
+        "lines": [{"line_no": 1, "qty": "3"}],
+    })
+    db.commit()
+
+
+def test_f04_other_owner_order_is_refused(db, world):
+    order = _return_order(db, world, owner=world["oy"])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke("CAP-RET-003", {
+            "return_order_id": order.id,
+            "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_a"].id]["dock"].id,
+            "lines": [{"line_no": 1, "qty": "2"}],
+        })
+    assert _facts(db) == before, "no receipt, no identity, no ledger"
+
+
+def test_f04_location_of_another_warehouse_is_refused(db, world):
+    order = _return_order(db, world, owner=world["ox"])
+    before = _facts(db)
+    # The service's own location/warehouse rule refuses this; both layers protect it.
+    with pytest.raises(Exception):
+        _client(db, world).invoke("CAP-RET-003", {
+            "return_order_id": order.id,
+            "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_b"].id]["dock"].id,
+            "lines": [{"line_no": 1, "qty": "2"}],
+        })
+    assert _facts(db) == before
+
+
+def test_f04_line_of_another_order_is_refused(db, world):
+    order = _return_order(db, world, owner=world["ox"])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-RET-003", {
+            "return_order_id": order.id,
+            "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_a"].id]["dock"].id,
+            "lines": [{"line_no": 99, "qty": "1"}],
+        })
+    assert _facts(db) == before
+
+
+def _quarantine_identity(db, world, *, owner, qty=D(5)):
+    lines = [PostingLine(location_id=world["box"][world["wh_a"].id]["bin"].id,
+                         product_id=world["product"].id, qty_change=qty, uom="EA",
+                         movement_type="receipt", owner_id=owner.id,
+                         quality_status="QUARANTINE")]
+    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    return db.execute(
+        select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == owner.id,
+            InventoryIdentity.quality_status == "QUARANTINE",
+        )
+    ).scalars().first()
+
+
+def test_f05_legal_release_changes_only_the_quality_status(db, world):
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    before = db.get(InventoryIdentity, identity_id)
+    before_owner, before_product, before_lot = before.owner_id, before.product_id, before.lot_id
+    client = _client(db, world)
+    client.invoke("CAP-RET-005", {
+        "location_id": world["box"][world["wh_a"].id]["bin"].id,
+        "identity_id": identity_id, "qty": "5",
+        "command_ref": f"q-{uuid4().hex[:8]}", "approve": True,
+    })
+    db.commit()
+    after = db.get(InventoryIdentity, identity_id)
+    assert after.quality_status == "QUARANTINE", "the source identity keeps its history"
+    new_identity = db.execute(
+        select(InventoryIdentity).where(
+            InventoryIdentity.owner_id == before_owner,
+            InventoryIdentity.quality_status == "AVAILABLE",
+            InventoryIdentity.product_id == before_product,
+        )
+    ).scalars().first()
+    assert new_identity is not None, "a paired AVAILABLE identity exists"
+    assert new_identity.lot_id == before_lot, "lot is inherited, not invented"
+
+
+def test_f05_quality_rejection_goes_to_blocked(db, world):
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    _client(db, world).invoke("CAP-RET-005", {
+        "location_id": world["box"][world["wh_a"].id]["bin"].id,
+        "identity_id": identity_id, "qty": "5",
+        "command_ref": f"q-{uuid4().hex[:8]}", "approve": False,
+    })
+    db.commit()
+    blocked = db.execute(
+        select(func.count()).select_from(InventoryIdentity).where(
+            InventoryIdentity.quality_status == "BLOCKED",
+            InventoryIdentity.owner_id == world["ox"].id,
+        )
+    ).scalar_one()
+    assert blocked >= 1
+
+
+def test_f05_other_owner_identity_is_refused(db, world):
+    identity_id = _quarantine_identity(db, world, owner=world["oy"])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke("CAP-RET-005", {
+            "location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "identity_id": identity_id, "qty": "1",
+            "command_ref": f"q-{uuid4().hex[:8]}",
+        })
+    assert _facts(db) == before
+
+
+def test_f05_location_of_another_warehouse_is_refused(db, world):
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_b"].id}).invoke("CAP-RET-005", {
+            "location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "identity_id": identity_id, "qty": "1",
+            "command_ref": f"q-{uuid4().hex[:8]}",
+        })
+    assert _facts(db) == before
+
+
+def test_f05_hu_of_another_owner_is_refused(db, world):
+    hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["oy"].id,
+                     warehouse_id=world["wh_a"].id, hu_type="pallet", status="open")
+    db.add(hu)
+    db.flush()
+    lines = [PostingLine(location_id=world["box"][world["wh_a"].id]["bin"].id,
+                         product_id=world["product"].id, qty_change=D(3), uom="EA",
+                         movement_type="receipt", owner_id=world["ox"].id, hu_id=hu.id,
+                         quality_status="QUARANTINE")]
+    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    identity_id = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.hu_id == hu.id)
+    ).scalars().first()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id, world["oy"].id}).invoke(
+            "CAP-RET-005", {
+                "location_id": world["box"][world["wh_a"].id]["bin"].id,
+                "identity_id": identity_id, "qty": "1",
+                "command_ref": f"q-{uuid4().hex[:8]}",
+            }
+        )
+    assert _facts(db) == before
+
+
+def test_f05_non_quarantine_identity_is_refused(db, world):
+    lines = [PostingLine(location_id=world["box"][world["wh_a"].id]["bin"].id,
+                         product_id=world["product"].id, qty_change=D(4), uom="EA",
+                         movement_type="receipt", owner_id=world["ox"].id)]
+    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    identity_id = db.execute(
+        select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == world["ox"].id,
+            InventoryIdentity.quality_status == "AVAILABLE",
+        )
+    ).scalars().first()
+    before = _facts(db)
+    with pytest.raises(Exception):
+        _client(db, world).invoke("CAP-RET-005", {
+            "location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "identity_id": identity_id, "qty": "1",
+            "command_ref": f"q-{uuid4().hex[:8]}",
+        })
+    assert _facts(db) == before
+
+
+def test_pair_remains_unadmitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 30
+    for capability_id in PAIR:
+        assert capability_id not in ADMITTED_CAPABILITIES

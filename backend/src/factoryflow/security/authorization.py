@@ -1170,3 +1170,79 @@ def _dec(value) -> "Decimal":
     from decimal import Decimal
 
     return Decimal(str(value or 0))
+
+
+def authorize_return_receipt_resources(session: Session, scope: DataScope, *, order_id: int,
+                                     lines, location_id: int) -> None:
+    """RET-003: authorise a return receipt through its real business chain (W4-4.1 F04).
+
+    ReturnOrder → ReturnLine → (Shipment → OutboundOrder when the return references one),
+    plus the receiving location, the stock identities and any HUs on those lines. A return
+    without an originating shipment stays legal - the absence of a reference is simply
+    nothing to check, not a reason to refuse.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.outbound import OutboundOrder, Shipment, ShipmentLine
+    from factoryflow.domain.returns import ReturnLine, ReturnOrder
+
+    order = session.get(ReturnOrder, order_id)
+    if order is None:
+        raise ScopeViolation("return order is not available")
+    scope.assert_warehouse(order.warehouse_id)
+    scope.assert_owner(order.owner_id)
+
+    target = session.get(Location, location_id)
+    if target is None or target.warehouse_id != order.warehouse_id:
+        raise ScopeViolation("return receipt location is not in this order's warehouse")
+
+    order_lines = {
+        row.line_no: row
+        for row in session.execute(
+            select(ReturnLine).where(ReturnLine.order_id == order.id)
+        ).scalars()
+    }
+    if not order_lines:
+        raise ScopeViolation("return order has no lines")
+
+    if order.shipment_id is not None:
+        shipment = session.get(Shipment, order.shipment_id)
+        if shipment is None:
+            raise ScopeViolation("return order shipment does not exist")
+        origin = session.get(OutboundOrder, shipment.outbound_order_id)
+        if origin is None:
+            raise ScopeViolation("return order shipment has no outbound order")
+        if origin.warehouse_id != order.warehouse_id or origin.owner_id != order.owner_id:
+            raise ScopeViolation("return order shipment belongs elsewhere")
+        scope.assert_warehouse(origin.warehouse_id)
+        scope.assert_owner(origin.owner_id)
+
+    for item in lines:
+        line = order_lines.get(item["line_no"])
+        if line is None:
+            raise ScopeViolation("return line does not belong to this order")
+        if order.shipment_id is not None and line.shipment_line_id is not None:
+            shipment_line = session.get(ShipmentLine, line.shipment_line_id)
+            if shipment_line is None or shipment_line.shipment_id != order.shipment_id:
+                raise ScopeViolation("return line references another shipment")
+            identity = session.get(InventoryIdentity, shipment_line.identity_id)
+            if identity is not None:
+                scope.assert_owner(identity.owner_id)
+
+
+def authorize_quality_release(session: Session, scope: DataScope, *, identity_id: int,
+                              location_id: int) -> None:
+    """RET-005: authorise a quarantine release through its real stock (W4-4.1 F05)."""
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        raise ScopeViolation("quality identity is not available")
+    scope.assert_owner(identity.owner_id)
+    location = session.get(Location, location_id)
+    if location is None:
+        raise ScopeViolation("quality location is not available")
+    scope.assert_warehouse(location.warehouse_id)
+    if identity.hu_id is not None:
+        authorize_hu(session, scope, hu_id=identity.hu_id,
+                     expected_owner=identity.owner_id,
+                     expected_warehouse=location.warehouse_id)
