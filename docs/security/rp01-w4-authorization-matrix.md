@@ -602,6 +602,23 @@ hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`*
 `test_close_refused_when_a_variance_appears_while_waiting`（等待期间出现未处理差异 → `CountError`，冻结不变）、
 `test_cancel_refused_when_plan_closed_while_waiting`（等待期间计划被关闭 → `already closed`）。
 
+### W4-4.1 盘点关联链收尾（本轮）已完成
+
+修改仅限 `backend/src/factoryflow/security/authorization.py` 三个函数：
+
+| 函数 | 新增校验 |
+|---|---|
+| `authorize_count_variance()` | `CountResult.scope_id` 必须指向真实 `CountScope`；该 scope 的 `plan_id`/`location_id` 必须与结果一致；差异与结果的 **UOM、`book_qty`、`counted_qty`、`delta`** 必须一致（保留原计划/身份/库位授权） |
+| `authorize_count_adjustment()` | `approval_grant_id` **不得为空**且必须与差异的审批标识**一致**；`uom` 必须与差异一致（保留原数量/身份/库位/冻结授权） |
+| `authorize_count_freezes()` | `StockHold.reason_code` 必须为 **`count_freeze`** —— 质量/手工冻结即使被挂上 `count_scope_id` 也不得释放（保留 scope/库位/身份/切片一致性检查） |
+
+**专项测试**（`tests/test_w4_4_1_count_chain.py`，9 项真实 PG，同仓同货主，拒绝原因只能是业务关联错误）：
+`test_result_scope_of_another_plan_is_refused`、`test_variance_with_wrong_quantity_is_refused`、
+`test_variance_with_wrong_uom_is_refused`、`test_adjustment_with_mismatched_approval_is_refused`、
+`test_variance_without_approval_id_is_refused`、`test_adjustment_with_wrong_uom_is_refused`、
+`test_non_counting_hold_attached_to_a_scope_is_refused`（质量冻结保持 `open`）、
+`test_legal_adjustment_and_close_still_work`（合法过账 + 幂等重放 + 关闭）。
+
 ### 未实施：F06（九项整体验收矩阵）
 
 | 项 | 状态 |

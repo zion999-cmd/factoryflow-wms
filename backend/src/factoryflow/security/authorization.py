@@ -1058,6 +1058,10 @@ def authorize_count_freezes(session: Session, scope: DataScope, plan_id: int):
                 raise ScopeViolation("count hold is not at its scope's location")
             if hold.count_scope_id != scope_row.id:
                 raise ScopeViolation("count hold belongs to another counting scope")
+            # Only a counting freeze may be released here: a quality or manual hold
+            # that happens to be tagged with this scope is not ours to release.
+            if (hold.reason_code or "") != "count_freeze":
+                raise ScopeViolation("stock hold is not a counting freeze")
             _assert_identity_owner(session, scope, hold.identity_id)
             for slice_row in session.execute(
                 select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold.id)
@@ -1125,7 +1129,7 @@ def authorize_count_recording(session: Session, scope: DataScope, *, plan_id: in
 
 def authorize_count_variance(session: Session, scope: DataScope, variance_id: int):
     """CNT-003 / CNT-009: the variance must match its own result and plan."""
-    from factoryflow.domain.counting import CountResult, CountVariance
+    from factoryflow.domain.counting import CountResult, CountScope, CountVariance
 
     variance = session.get(CountVariance, variance_id)
     if variance is None:
@@ -1140,6 +1144,23 @@ def authorize_count_variance(session: Session, scope: DataScope, variance_id: in
         raise ScopeViolation("count variance disagrees with its result")
     if _dec(variance.delta) != _dec(result.counted_qty) - _dec(result.book_qty):
         raise ScopeViolation("count variance does not match its result quantities")
+    # The result must point at a real scope of this same plan and location.
+    if result.scope_id is None:
+        raise ScopeViolation("count result has no scope")
+    scope_row = session.get(CountScope, result.scope_id)
+    if scope_row is None:
+        raise ScopeViolation("count result scope does not exist")
+    if scope_row.plan_id != result.plan_id:
+        raise ScopeViolation("count result scope belongs to another plan")
+    if scope_row.location_id != result.location_id:
+        raise ScopeViolation("count result scope is at another location")
+    # Quantities and unit must agree between the variance and its own result.
+    if variance.uom != result.uom:
+        raise ScopeViolation("count variance and its result disagree on the unit")
+    if _dec(variance.book_qty) != _dec(result.book_qty):
+        raise ScopeViolation("count variance disagrees with the result's book quantity")
+    if _dec(variance.counted_qty) != _dec(result.counted_qty):
+        raise ScopeViolation("count variance disagrees with the result's counted quantity")
     authorize_count_plan(session, scope, variance.plan_id)
     _assert_identity_owner(session, scope, variance.identity_id)
     return variance
@@ -1162,6 +1183,13 @@ def authorize_count_adjustment(session: Session, scope: DataScope, adjustment_id
         raise ScopeViolation("count adjustment disagrees with its variance")
     if _dec(adjustment.qty_delta) != _dec(variance.delta):
         raise ScopeViolation("count adjustment quantity does not match its variance")
+    if adjustment.uom != variance.uom:
+        raise ScopeViolation("count adjustment unit does not match its variance")
+    # The approval recorded on the adjustment must be the approval of *this* variance.
+    if not adjustment.approval_grant_id or not variance.approval_grant_id:
+        raise ScopeViolation("count adjustment has no recorded approval")
+    if adjustment.approval_grant_id != variance.approval_grant_id:
+        raise ScopeViolation("count adjustment approval does not match its variance")
     authorize_count_freezes(session, scope, adjustment.plan_id)
     return adjustment
 

@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 第四批：三个函数的事务修复（本轮，未准入）
+## RP-01 W4-4.1 盘点关联链收尾（本轮，未准入）
+
+- `authorize_count_variance()`：补 `CountResult.scope_id → CountScope` 归属（plan/库位一致）
+  与差异↔结果的 UOM、`book_qty`、`counted_qty`、`delta` 一致性。
+- `authorize_count_adjustment()`：补 `approval_grant_id` **非空且与差异一致**、UOM 一致。
+- `authorize_count_freezes()`：`StockHold.reason_code` 必须为 **`count_freeze`**（质量/手工冻结
+  即使挂了 `count_scope_id` 也不得释放）。
+- 新增 `tests/test_w4_4_1_count_chain.py` **9 项**真实 PG：全部同仓同货主，拒绝只能源于业务关联错误；
+  含合法过账、幂等重放与关闭回归。
+- 全量 **backend 834 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **仍未实施**：F06（九项整体验收矩阵）。
+
+## RP-01 W4-4.1 第四批：三个函数的事务修复（上轮，未准入）
 
 - **`post_adjustment`**：`posted` 幂等返回与 `authorize_count_adjustment()` 的先后已纠正——
   现为「定位 → 初步范围检查 → **仓库独占锁** → `expire_all()` 重读 → 完整授权 → 重判状态/幂等 →
