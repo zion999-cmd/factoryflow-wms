@@ -449,25 +449,46 @@ def approve_adjustment(
 def post_adjustment(
     session: Session, adjustment_id: int, *, actor: str = "system", scope=None
 ) -> dict[str, Any]:
-    """Apply the approved adjustment through the single posting engine."""
+    """Apply the approved adjustment through the single posting engine.
+
+    Order (RP-01 W4-4.1 batch 4): locate → preliminary range check → take the existing
+    warehouse exclusive lock → refresh → full object authorisation → re-decide the state
+    and the idempotency condition → release this adjustment's freeze → post. No success
+    return and no side effect happens before the authorisation, and nothing is decided
+    from a pre-lock read.
+    """
     adjustment = session.get(CountAdjustment, adjustment_id)
     if adjustment is None:
         raise ValidationError(f"unknown count adjustment {adjustment_id}")
+    plan = session.get(CountPlan, adjustment.plan_id)
+    if plan is None:
+        raise ValidationError(f"unknown count plan for adjustment {adjustment_id}")
+
+    # Preliminary range check only: cheap, and never the authority for the write.
+    if scope is not None:
+        scope.assert_warehouse(plan.warehouse_id)
+
+    acquire_scope_lock(session, plan.warehouse_id)
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_count_adjustment
+
+        session.expire_all()
+        adjustment = session.get(CountAdjustment, adjustment_id)
+        plan = session.get(CountPlan, adjustment.plan_id)
+        # Full authorisation of the adjustment → variance → plan → freeze chain, inside
+        # the lock and before the idempotent return, so a foreign principal cannot get a
+        # success response from an already posted adjustment.
+        authorize_count_adjustment(session, scope, adjustment_id)
+    else:
+        session.expire_all()
+        adjustment = session.get(CountAdjustment, adjustment_id)
+
+    # Re-decided under the lock.
     if adjustment.state == "posted":
         return {"adjustment_id": adjustment.id, "state": "posted", "replayed": True}
     if adjustment.state != "approved":
         raise CountError(f"adjustment {adjustment_id} is {adjustment.state}")
-
-    plan = session.get(CountPlan, adjustment.plan_id)
-    if scope is not None:
-        from factoryflow.security.authorization import authorize_count_adjustment
-
-        # Authorise the whole adjustment chain, re-read under the lock, and re-decide the
-        # business state before anything is released or posted (W4-4.1 F02).
-        session.expire_all()
-        authorize_count_adjustment(session, scope, adjustment_id)
-
-    acquire_scope_lock(session, plan.warehouse_id)
 
     # The freeze exists to stop movement while the area is being counted. Once
     # *this identity's* difference is approved and about to be booked, its own
@@ -570,6 +591,27 @@ def close_plan(
             authorize_count_plan(session, scope, plan_id)
         return {"plan_id": plan.id, "state": plan.state, "released": []}
 
+    # E-2: release only the freezes this plan opened. Another plan, or an
+    # unrelated quality hold at the same location, must survive.
+    if scope is not None:
+        from factoryflow.security.authorization import (
+            authorize_count_freezes,
+            authorize_count_plan,
+        )
+
+        acquire_scope_lock(session, plan.warehouse_id)
+        session.expire_all()
+        plan = session.get(CountPlan, plan_id)
+        authorize_count_plan(session, scope, plan_id)
+    else:
+        acquire_scope_lock(session, plan.warehouse_id)
+
+    # Every business condition is re-decided under the lock, never from the pre-lock
+    # read: the plan state, adjustments still waiting to be posted and undecided
+    # variances may all have changed while this call waited for the lock.
+    if plan.state == "closed":
+        return {"plan_id": plan.id, "state": plan.state, "released": []}
+
     unposted = session.scalar(
         select(func.count())
         .select_from(CountAdjustment)
@@ -596,18 +638,9 @@ def close_plan(
                 "resolve them or cancel the plan explicitly"
             )
 
-    # E-2: release only the freezes this plan opened. Another plan, or an
-    # unrelated quality hold at the same location, must survive.
     if scope is not None:
-        from factoryflow.security.authorization import (
-            authorize_count_freezes,
-            authorize_count_plan,
-        )
+        from factoryflow.security.authorization import authorize_count_freezes
 
-        acquire_scope_lock(session, plan.warehouse_id)
-        session.expire_all()
-        plan = session.get(CountPlan, plan_id)
-        authorize_count_plan(session, scope, plan_id)
         authorize_count_freezes(session, scope, plan_id)
 
     released: list[dict[str, Any]] = []
@@ -652,6 +685,19 @@ def cancel_plan(
         raise ValidationError("a cancellation reason is required")
     if plan.state == "closed":
         raise CountError(f"plan {plan.plan_no} is already closed")
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_count_plan
+
+        # Re-judged under the lock: the plan may have been closed while this call
+        # waited, and cancelling a closed plan is refused by the existing rule.
+        acquire_scope_lock(session, plan.warehouse_id)
+        session.expire_all()
+        plan = session.get(CountPlan, plan_id)
+        authorize_count_plan(session, scope, plan_id)
+        if plan.state == "closed":
+            raise CountError(f"plan {plan.plan_no} is already closed")
+
     # Cancelling is the explicit path for a plan whose differences will not be
     # adjusted; it is audited with a reason, unlike a normal close.
     result = close_plan(

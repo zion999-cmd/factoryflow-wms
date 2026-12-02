@@ -587,6 +587,21 @@ hold 来源与切片 identity 一致性、错位冻结**显式 `ScopeViolation`*
 质量拒绝 → BLOCKED；他人身份、跨仓库位、HU 属他货主（双货主均授权）均拒绝且事实不变；
 非 QUARANTINE 身份拒绝；两项仍未准入断言。
 
+### W4-4.1 第四批（三个函数的事务修复）已完成
+
+| 函数 | 加锁 | 授权 | 状态判断 |
+|---|---|---|---|
+| `post_adjustment`（`count_service.py:449`） | `:471 acquire_scope_lock(plan.warehouse_id)`（定位、初步 `assert_warehouse` 之后） | `:482 authorize_count_adjustment()`（锁内 `expire_all()` 重读之后） | `:488 posted 幂等` / `:490 not approved` —— **均在授权之后** |
+| `close_plan`（`:572`） | `:602`（有 scope）/`:607`（无 scope，锁内判断） | `:591`（已关闭提前返回仍授权）、`:605 authorize_count_plan`、`:644 authorize_count_freezes` | `:612 closed`、`:615 unposted`、`:627 pending variances` —— 全部在锁内刷新之后 |
+| `cancel_plan`（`:678`） | `:695 acquire_scope_lock` | `:698 authorize_count_plan` | `:688` 预检 + `:700` **锁内重判** `closed` |
+
+**专项测试**（`tests/test_w4_4_1_counting_locking.py`，5 项真实 PG）：
+`test_posted_adjustment_replays_for_an_authorised_caller`（合法重放成功、无二次释放/过账）、
+`test_posted_adjustment_replay_is_refused_for_an_outsider`（**未授权重放拒绝**，幂等路径不绕过授权）、
+`test_adjustment_changed_while_waiting_is_refused`（等待锁期间结果身份变化 → 拒绝，快照于竞争事务提交后采集）、
+`test_close_refused_when_a_variance_appears_while_waiting`（等待期间出现未处理差异 → `CountError`，冻结不变）、
+`test_cancel_refused_when_plan_closed_while_waiting`（等待期间计划被关闭 → `already closed`）。
+
 ### 未实施：F06（九项整体验收矩阵）
 
 | 项 | 状态 |
