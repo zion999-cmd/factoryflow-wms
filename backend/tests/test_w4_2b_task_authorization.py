@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.hu import HandlingUnit
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, StockLedger, Warehouse
@@ -73,11 +74,9 @@ def world(db):
 
 def _client(db, world, *, warehouses=None, owners=None,
             permissions=("task.read", "task.write", "task.execute", "task.post")):
-    return TestAdmissionClient(
+    """Ordinary production client: the four are formally admitted (W4-2B-ADMIT)."""
+    return CapabilityClient(
         db,
-        # The four under review, plus the already-admitted putaway generator used by
-        # the round-trip tests (CAP-PA-004, admitted in W3).
-        admitted=set(FOUR) | {"CAP-PA-004"},
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses or {world["wh_a"].id}),
@@ -368,10 +367,15 @@ def test_recover_takeover_of_another_owner_task_is_refused(db, world):
     assert _facts(db) == before
 
 
-def test_admission_stays_at_twenty_two(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 22
+def test_the_four_are_formally_admitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 26
     for capability_id in FOUR:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
+    registry = {c.capability_id: c for c in build_registry().all()}
+    assert registry["CAP-TASK-008"].permissions == ("task.write",)
+    assert registry["CAP-TASK-010"].permissions == ("task.execute",)
+    assert registry["CAP-TASK-009"].permissions == ("task.write",)
+    assert registry["CAP-TASK-004"].permissions == ("task.execute",)
 
 
 # ========== W4-2B.1: the demand claim must currently belong to this task =====

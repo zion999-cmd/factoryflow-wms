@@ -646,17 +646,13 @@ def authorize_putaway_demands(
 ) -> None:
     """Authorise every putaway demand that would be turned into a task (W3-F04).
 
-    The demands carry an identity and a target location, so ownership is real
-    evidence rather than a guess; a demand of another owner therefore blocks the
-    whole call instead of silently producing a foreign task.
+    Resolves the candidate set exactly as `create_putaway_tasks` does, then delegates
+    the per-row checks to :func:`authorize_putaway_demand_rows` so one rule set serves
+    both the pre-check and the lock-time re-check (RP-01 W4-2B-ADMIT 2.1).
     """
     from factoryflow.domain.inbound import PutawayDemand
-    from factoryflow.domain.models import InventoryIdentity, Location
 
     scope.assert_warehouse(warehouse_id)
-    # The candidate set must be *exactly* what create_putaway_tasks would claim:
-    # always warehouse + pending, and `demand_ids is None` means "everything here"
-    # while an empty list means "nothing" (never a widened default).
     query = select(PutawayDemand).where(
         PutawayDemand.warehouse_id == warehouse_id,
         PutawayDemand.state == "pending",
@@ -665,28 +661,8 @@ def authorize_putaway_demands(
         query = query.where(PutawayDemand.id.in_(list(demand_ids)))
     demands = list(session.execute(query.order_by(PutawayDemand.id)).scalars())
     if not demands:
-        return  # nothing to authorise, nothing to create
-    for demand in demands:
-        identity = (
-            session.get(InventoryIdentity, demand.identity_id)
-            if demand.identity_id is not None
-            else None
-        )
-        if identity is None:
-            raise ScopeViolation("putaway demand has no resolvable inventory identity")
-        scope.assert_owner(identity.owner_id)
-        scope.assert_warehouse(demand.warehouse_id)
-        location = session.get(Location, demand.location_id)
-        if location is None:
-            raise ScopeViolation("putaway demand location does not exist")
-        scope.assert_warehouse(location.warehouse_id)
-        authorize_hu(
-            session,
-            scope,
-            hu_id=demand.hu_id,
-            expected_owner=identity.owner_id,
-            expected_warehouse=demand.warehouse_id,
-        )
+        return
+    authorize_putaway_demand_rows(session, scope, demands)
 
 
 def authorize_object(

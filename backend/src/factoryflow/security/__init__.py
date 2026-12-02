@@ -404,6 +404,11 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-MD-008",
         "CAP-IN-010",
         "CAP-RET-001",
+        # W4-2B task lifecycle, admitted after independent review (W4-2B-ADMIT)
+        "CAP-TASK-008",
+        "CAP-TASK-009",
+        "CAP-TASK-010",
+        "CAP-TASK-004",
     }
 )
 

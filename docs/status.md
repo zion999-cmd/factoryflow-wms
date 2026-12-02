@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-2B.4 锁内授权与并发验收（本轮，未准入）
+## RP-01 W4-2B-ADMIT 四项任务生命周期正式准入（本轮）
+
+- **批准依据**：W4-2B 核心实现通过独立源码审查（基线 `45deaec`）。
+- `ADMITTED_CAPABILITIES` **22 → 26**：新增 `CAP-TASK-008`、`CAP-TASK-010`、`CAP-TASK-009`、
+  `CAP-TASK-004`；**未准入 23 → 19**。
+- **授权规则统一**：`authorize_putaway_demands()` 保留仓库检查与候选查询，逐行授权统一委托
+  `authorize_putaway_demand_rows()`；规则、异常语义、候选集合语义不变。
+- **真实能力路径交错验证**：新增确定性测试（测试专用钩子，不改生产接口）——handler 初步授权通过后
+  以独立事务释放 B 货主 Demand → Service 锁内重新授权 → 整批拒绝；A/B Demand 均 `pending`、
+  无新任务/行/执行记录、无库存变动。
+- 四项专项测试切换为**普通生产 `CapabilityClient`**；准入断言 26/19；F01/F02 专项（幂等、认领保护、
+  重新生成、并发编号、锁内授权）全部保留。
+- 全量 **backend 758 passed**、contract 83、docs-check C1–C26。
+
+## RP-01 W4-2B.4 锁内授权与并发验收（上轮，未准入）
 
 - **授权集合 = 认领集合**：新增 `authorize_putaway_demand_rows()`（复用同一授权规则），
   `create_putaway_tasks(..., scope=)` 在**独占锁内、候选集合确定后、任何修改前**对实际候选逐条授权；

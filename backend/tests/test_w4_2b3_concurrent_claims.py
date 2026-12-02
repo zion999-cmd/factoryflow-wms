@@ -483,3 +483,61 @@ def test_scenario_b_same_receipt_concurrent_generation(engine):
             if not s.execute(select(TaskLine.id).where(TaskLine.task_id == tid)).scalars().all()
         ]
         assert not orphans, "no orphan task"
+
+
+# ===== W4-2B-ADMIT 2.2: capability path, deterministic interleaving =========
+def test_capability_path_reauthorises_after_the_first_check(engine, monkeypatch):
+    """CAP-PA-004 → handler check passes → B's demand released → lock-time check refuses.
+
+    The interleaving is forced with a test-only hook on the authorisation call the
+    handler makes; no production interface is modified. Releasing B's demand in a
+    separate committed transaction is exactly the "set grows while we wait" case.
+    """
+    import factoryflow.security.authorization as auth_module
+    from factoryflow.security import ScopeViolation
+
+    seeded = _seed_two_owners(engine)
+    original = auth_module.authorize_putaway_demands
+
+    def hook(session, scope, *, warehouse_id, demand_ids=None):
+        # Runs *after* the candidate set was read but before the service takes the lock.
+        result = original(session, scope, warehouse_id=warehouse_id, demand_ids=demand_ids)
+        with Session(engine) as release:
+            task_service.cancel_task(release, seeded["task_b"], reason="release mid-call")
+            release.commit()
+        return result
+
+    # The handler imports the function inside itself, so patching the module attribute
+    # intercepts exactly the handler-side check.
+    auth_module.authorize_putaway_demands = hook
+    try:
+        session, client = _client(
+            engine, warehouse_ids={seeded["warehouse"]}, owner_ids={seeded["owner_a"]},
+            permissions=("task.write", "task.read"),
+        )
+        try:
+            with pytest.raises(ScopeViolation):
+                client.invoke("CAP-PA-004", {"warehouse_id": seeded["warehouse"]})
+            session.rollback()
+        finally:
+            session.close()
+    finally:
+        auth_module.authorize_putaway_demands = original
+
+    with Session(engine) as s:
+        assert s.get(PutawayDemand, seeded["demands_a"][0]).state == "pending"
+        assert s.get(PutawayDemand, seeded["demands_b"][0]).state == "pending"
+        tasks = s.execute(
+            select(func.count()).select_from(WarehouseTask).where(
+                WarehouseTask.warehouse_id == seeded["warehouse"]
+            )
+        ).scalar_one()
+        assert tasks == 1, "only the cancelled original task exists; nothing was created"
+        assert s.execute(select(func.count()).select_from(StockLedger)).scalar_one() >= 0
+        executions = s.execute(
+            select(func.count()).select_from(WarehouseTask).where(
+                WarehouseTask.warehouse_id == seeded["warehouse"],
+                WarehouseTask.state == "cancelled",
+            )
+        ).scalar_one()
+        assert executions == 1

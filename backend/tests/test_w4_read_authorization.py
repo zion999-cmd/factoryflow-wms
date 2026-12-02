@@ -493,7 +493,7 @@ def test_the_six_are_formally_admitted_after_independent_review():
     """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
         assert capability_id in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 22
+    assert len(ADMITTED_CAPABILITIES) == 26
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -577,7 +577,7 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert len(security.ADMITTED_CAPABILITIES) == 22, "13 W3 + 6 reads + 3 writes"
+    assert len(security.ADMITTED_CAPABILITIES) == 26, "13 + 6 + 3 + 4"
     for capability_id in SIX:
         assert capability_id in security.ADMITTED_CAPABILITIES
 
@@ -1082,7 +1082,7 @@ def test_admit_twenty_six_remain_unadmitted(db, world):
 
     everything = {c.capability_id for c in _reg().all()}
     unadmitted = sorted(everything - ADMITTED_CAPABILITIES)
-    assert len(unadmitted) == 23
+    assert len(unadmitted) == 19
     # One representative of each kind must still be refused on the plain path.
     client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id,
                   permissions={"stock.read", "stock.reconcile", "outbound.reserve"})
