@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-3.1 资源归属与集合一致性整改（本轮，未准入）
+## RP-01 W4-3.2 事务内授权（本轮，未准入）
+
+- **F03**：四个出库 Service 接受可信 `scope`，在**既有锁内**重新读取（`with_for_update` +
+  `populate_existing` + `expire_all`）并执行共用授权后才做任何修改；handler 不再自带重复查询。
+  加锁/授权位置与对应关系见矩阵 §二之十八。
+- **F02**：`authorize_task_outbound_resources()` 校验 `task.source_type/source_id` 指向真实订单、
+  仓库一致、每行 allocation 属于该订单；不再以"所有 allocation 同属一单"作为充分条件。
+- **F01**：补 allocation/binding 的 `hu_id` 经 `authorize_hu()` 校验，以及
+  `binding.outbound_line_id == allocation.order_line_id`。
+- 新增 4 项真实 PG 测试（任务来源替换、来源订单不存在、allocation HU 跨货主、binding HU 跨仓）。
+- **未完成（如实登记）**：§4 要求的双事务交错测试本轮**未产出通过用例**，Service 侧锁内二次授权
+  源码可见但测试未稳定复现 → 作为待补验证缺口提交裁决。
+- 全量 **backend 787 passed**、contract 83、docs-check C1–C26；准入保持 **26 项**。
+
+## RP-01 W4-3.1 资源归属与集合一致性整改（上轮，未准入）
 
 - **共用授权函数**：新增 `authorize_outbound_resources()`（order→line→allocation→group→slice + binding），
   由 `CAP-OUT-003/004/008` 共用；`authorize_task_outbound_resources()` 供拣货使用（逐任务行解析

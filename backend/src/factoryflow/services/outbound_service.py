@@ -349,6 +349,7 @@ def reserve_order(
     *,
     order_id: int,
     command_ref: str,
+    scope=None,
     actor: str = "system",
 ) -> dict[str, Any]:
     """Turn allocations into reservations, pinned to the allocated balance keys.
@@ -369,10 +370,41 @@ def reserve_order(
             ),
         )
     ).all()
+    if scope is not None:
+        # Authorise even when there is nothing to pin: a caller outside the order's
+        # scope must not learn or "succeed" (W4-3.2 F03).
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        authorize_outbound_resources(session, scope, order_id=order.id)
+
     if not pending:
         return {"order_id": order.id, "reserved": "0", "replayed": True, "groups": []}
 
     acquire_scope_lock(session, order.warehouse_id)
+
+    # W4-3.2 F03: authorise the *actual* objects under the lock, after this transaction
+    # re-read the pending allocations (row-locked), so a set that grew while we waited is
+    # authorised too. Nothing is written before this point.
+    pending = session.scalars(
+        select(OutboundAllocation)
+        .where(
+            OutboundAllocation.state == "allocated",
+            OutboundAllocation.order_line_id.in_(
+                select(OutboundLine.id).where(OutboundLine.order_id == order.id)
+            ),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        # Everything this transaction is about to touch is re-read from the database
+        # (populate_existing) and then authorised; stale ORM identity-map entries cannot
+        # stand in for the current rows.
+        session.expire_all()
+        authorize_outbound_resources(session, scope, order_id=order.id)
+
     groups: list[int] = []
     reserved_total = Decimal(0)
     for allocation in pending:
@@ -621,6 +653,7 @@ def confirm_pick_line(
     actor: str = "system",
     device: str | None = None,
     note: str | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Record the physical pick. Still no stock movement (CAP-TASK-003 rule)."""
     from factoryflow.domain.task import TaskEvidence, TaskExecution
@@ -630,6 +663,12 @@ def confirm_pick_line(
         raise TaskStateError(f"task {task.task_no} is a {task.kind} task")
     if task.state in ("posted", "closed", "cancelled", "abandoned"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_task_outbound_resources
+
+        acquire_scope_lock(session, task.warehouse_id)
+        session.expire_all()
+        authorize_task_outbound_resources(session, scope, task)
     line = session.scalar(
         select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
     )
@@ -686,7 +725,9 @@ def confirm_pick_line(
     }
 
 
-def post_pick_task(session: Session, task_id: int, *, actor: str = "system") -> dict[str, Any]:
+def post_pick_task(
+    session: Session, task_id: int, *, actor: str = "system", scope=None
+) -> dict[str, Any]:
     """Move picked stock BIN → STAGE and bind it to its outbound line.
 
     One transaction: the conserving posting, the reservation relocation and the
@@ -700,6 +741,15 @@ def post_pick_task(session: Session, task_id: int, *, actor: str = "system") -> 
         raise TaskStateError(f"task {task.task_no} has no confirmed line")
 
     acquire_scope_lock(session, task.warehouse_id)
+
+    # W4-3.2 F03: re-read and authorise the real resource set under the lock, before
+    # any posting or reservation change.
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_task_outbound_resources
+
+        session.expire_all()
+        authorize_task_outbound_resources(session, scope, task)
+
     posted: list[dict[str, Any]] = []
     for line in actionable:
         allocation = (
@@ -1243,6 +1293,7 @@ def cancel_outbound_order(
     *,
     reason: str,
     actor: str = "system",
+    scope=None,
 ) -> dict[str, Any]:
     """Give up on the order, honestly separating the three cases.
 
@@ -1265,6 +1316,15 @@ def cancel_outbound_order(
         )
 
     acquire_scope_lock(session, order.warehouse_id)
+
+    # W4-3.2 F03: authorise the resources this cancellation will actually touch, after
+    # the lock and with fresh reads; nothing is posted or released before this.
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        session.expire_all()
+        authorize_outbound_resources(session, scope, order_id=order.id)
+
     released_groups: list[int] = []
     returned: list[dict[str, Any]] = []
 

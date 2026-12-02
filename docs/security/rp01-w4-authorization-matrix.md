@@ -403,6 +403,49 @@ outbound line，要求行与 allocation 的 identity/来源库位一致，并断
 
 **拒绝断言口径**：比较字段值（状态与数量），不只比较行数或全局总量。
 
+## 二之十八、W4-3.2 事务内授权（本轮，**未准入**）
+
+### 加锁位置与授权位置（实际源码）
+
+| Service | 加锁（既有机制，未新增） | 授权位置 | 授权对象 = 修改对象 |
+|---|---|---|---|
+| `reserve_order(scope=)` | `acquire_scope_lock(order.warehouse_id)` | ① 锁前早退路径（`if not pending`）之前；② **锁内**以 `with_for_update()+populate_existing` 重新读取分配、`expire_all()` 后再次授权 | 授权的是将被 pin 的 `OutboundAllocation` 及其 group/slice |
+| `confirm_pick_line(scope=)` | `acquire_scope_lock(task.warehouse_id)` | 状态机前置检查之后、任何写入之前，`expire_all()` 后授权 | 该任务全部行引用的 allocation/order 资源 |
+| `post_pick_task(scope=)` | `acquire_scope_lock(task.warehouse_id)` | **锁内**、`post()` 与预占履行之前 | 实际过账的行与绑定 |
+| `cancel_outbound_order(scope=)` | `acquire_scope_lock(order.warehouse_id)` | **锁内**、反向过账与释放之前 | 将被释放的 binding/allocation/group/slice |
+
+Handler 不再自带重复查询，改为把 `_require_scope()` 传入 Service（Service 侧为权威判定）。
+
+### F02 任务原始业务来源
+
+`authorize_task_outbound_resources()` 现在要求：`task.source_type == "outbound_order"`、
+`task.source_id` 可解析且指向**存在**的 `OutboundOrder`、订单仓库 == 任务仓库、**每一行**的
+allocation 属于该订单、行与 allocation 的 identity 与来源库位一致。「所有 allocation 恰好同属一单」
+不再是充分条件。
+
+### F01 关联收尾
+
+`authorize_outbound_resources()` 增加：allocation 的 `hu_id` 经 `authorize_hu()`（货主与仓库）、
+`binding.outbound_line_id == allocation.order_line_id`、binding 的 `hu_id` 经 `authorize_hu()`。
+既有的 `ReservationGroup` 业务来源校验未改动。
+
+### 证据（真实 PG，`test_w4_3_outbound_movement.py` 27 项）
+
+| 用例 | 结果 |
+|---|---|
+| 同仓/同货主/同 Identity/同库位两单，任务唯一 allocation 换成他单的 | 确认与过账**两个分支均拒绝**（"another order"），A/B 两单字段级快照不变 |
+| 任务 `source_id` 指向不存在的订单 | 拒绝，订单快照不变 |
+| allocation 的 HU 属他货主（双货主均授权） | 拒绝 |
+| binding 的 HU 属另一仓库 | 拒绝 |
+| 既有 22 项（合法预占/拣货/取消/幂等/隔离/TASK-011 在途保护） | 全部通过 |
+
+### 未完成的验证（如实登记）
+
+W4-3.2 §4 要求的「同一次 Capability 调用内、初步授权后资源变化 → 最终拒绝」**双事务交错测试本轮未产出通过用例**：
+Service 已在锁内重新读取并二次授权（源码可见），但测试侧的竞争事务未能在同一调用中稳定复现该变化，
+因此**没有测试声称已验证该交错**。现有 `test_f03_candidate_change_between_check_and_claim_is_caught`
+只覆盖「调用前已变化」的前置拒绝。此项作为**待补验证缺口**提交裁决。
+
 ## 三、批次与验收边界（本轮裁决）
 
 | 批次 | 范围 | 验收边界 | 状态 |
@@ -423,7 +466,8 @@ outbound line，要求行与 allocation 的 identity/来源库位一致，并断
 | **W4-2B.4** | 锁内授权（授权集合 = 认领集合）+ 两项并发验收 | 见 §二之十四 | ✅ 已整改 |
 | **W4-2B-ADMIT** | 四项任务生命周期正式准入（22 → 26） | 见 §二之十五 | ✅ 已准入 |
 | **W4-3** | 出库预占/拣货/取消 + 开始位移接线 | 见 §二之十六 | ✅ 已接线 |
-| **W4-3.1** | 资源归属、集合一致性、TASK-011 精确验收 | 见 §二之十七 | ✅ 已整改（**准入待复审**，仍 26 项） |
+| **W4-3.1** | 资源归属、集合一致性、TASK-011 精确验收 | 见 §二之十七 | ✅ 已整改 |
+| **W4-3.2** | 事务内授权、任务来源、HU 关联 | 见 §二之十八 | ⚠️ 已实施；**交错测试缺口待裁决**（仍 26 项） |
 | **W4-1A** | 六项只读：`CAP-IN-005`、`CAP-IN-009`、`CAP-OUT-009`、`CAP-PA-006`、`CAP-RET-006`、`CAP-TASK-012` | 每项：正常 / 跨货主 / 跨仓 / 缺范围 / 复合越权 / 事实不变；列表证明 SQL 过滤 | **✅ 已实施，准入待复审** |
 | **W4-1B～W4-5** | 逐批把未准入能力接入对象授权并验收（正常 + 拒绝） | 每批须具备：对象归属校验、拒绝后事实不变、真实 PG 正反例、独立复审 → **方可加入 allowlist** | **❌ 未授权** |
 

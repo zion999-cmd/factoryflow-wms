@@ -766,6 +766,17 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
         location = session.get(Location, allocation.location_id)
         if location is None or location.warehouse_id != order.warehouse_id:
             raise ScopeViolation("allocation location is not in this order's warehouse")
+        from factoryflow.domain.outbound import OutboundLine as _OutLine
+
+        _line = session.get(_OutLine, allocation.order_line_id)
+        if _line is None or _line.order_id != order.id:
+            raise ScopeViolation("allocation does not belong to this order")
+        if allocation.hu_id is not None:
+            authorize_hu(
+                session, scope, hu_id=allocation.hu_id,
+                expected_owner=identity.owner_id,
+                expected_warehouse=order.warehouse_id,
+            )
         if allocation.reservation_group_id is not None:
             group = session.get(ReservationGroup, allocation.reservation_group_id)
             if group is None:
@@ -797,6 +808,15 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
             raise ScopeViolation("staging binding belongs to another order")
         if allocation.identity_id != binding.identity_id:
             raise ScopeViolation("staging binding disagrees with its allocation")
+        # F01: the binding must describe the *same* outbound line as its allocation.
+        if binding.outbound_line_id != allocation.order_line_id:
+            raise ScopeViolation("staging binding is for another outbound line")
+        if binding.hu_id is not None:
+            authorize_hu(
+                session, scope, hu_id=binding.hu_id,
+                expected_owner=order.owner_id,
+                expected_warehouse=order.warehouse_id,
+            )
         staging = session.get(Location, binding.staging_location_id)
         if staging is None or staging.warehouse_id != order.warehouse_id:
             raise ScopeViolation("staging location is outside this order's warehouse")
@@ -812,11 +832,31 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
 
 
 def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
-    """Authorise the outbound resources a pick task actually operates on (W4-3.1 F02)."""
-    from factoryflow.domain.outbound import OutboundAllocation
+    """Authorise the outbound resources a pick task actually operates on (W4-3.1 F02 / 3.2).
+
+    The task's own business origin is checked first: a pick task must name a real,
+    authorised `OutboundOrder` as its source, in the task's warehouse, and every line's
+    allocation must belong to that order. "All allocations happen to share one order" is
+    not sufficient evidence of lineage.
+    """
+    from factoryflow.domain.outbound import OutboundAllocation, OutboundOrder
     from factoryflow.domain.task import TaskLine
 
-    order_ids: set[int] = set()
+    if task.source_type != "outbound_order":
+        raise ScopeViolation("task is not an outbound pick task")
+    if task.source_id is None:
+        raise ScopeViolation("task has no outbound source")
+    try:
+        source_order_id = int(task.source_id)
+    except (TypeError, ValueError):
+        raise ScopeViolation("task source is not an outbound order reference") from None
+    source_order = session.get(OutboundOrder, source_order_id)
+    if source_order is None:
+        raise ScopeViolation("task source order does not exist")
+    if source_order.warehouse_id != task.warehouse_id:
+        raise ScopeViolation("task warehouse disagrees with its source order")
+
+    order_ids: set[int] = {source_order.id}
     for line in session.execute(
         select(TaskLine).where(TaskLine.task_id == task.id)
     ).scalars():
@@ -834,6 +874,8 @@ def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
         out_line = session.get(OutboundLine, allocation.order_line_id)
         if out_line is None:
             raise ScopeViolation("pick task line allocation has no outbound line")
+        if out_line.order_id != source_order.id:
+            raise ScopeViolation("pick task line allocation belongs to another order")
         order_ids.add(out_line.order_id)
     if not order_ids:
         raise ScopeViolation("pick task has no outbound resources")

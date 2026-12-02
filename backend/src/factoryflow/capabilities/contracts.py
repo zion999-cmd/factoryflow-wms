@@ -2971,9 +2971,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.security.authorization import authorize_outbound_resources
         from factoryflow.services import outbound_service
 
-        authorize_outbound_resources(session, _require_scope(), order_id=payload["order_id"])
         result = outbound_service.reserve_order(
-            session, order_id=payload["order_id"], command_ref=payload["command_ref"]
+            session, order_id=payload["order_id"], command_ref=payload["command_ref"],
+            # The service re-reads and authorises under its own lock (W4-3.2).
+            scope=_require_scope(),
         )
         session.flush()
         return result
@@ -2994,7 +2995,6 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
-        resources = authorize_task_outbound_resources(session, _require_scope(), task)
 
         if payload.get("line_no") is not None:
             result = outbound_service.confirm_pick_line(
@@ -3007,9 +3007,12 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     (item["kind"], item["value"])
                     for item in payload.get("evidence") or []
                 ],
+                scope=_require_scope(),
             )
         else:
-            result = outbound_service.post_pick_task(session, payload["task_id"])
+            result = outbound_service.post_pick_task(
+                session, payload["task_id"], scope=_require_scope()
+            )
         session.flush()
         return result
 
@@ -3035,18 +3038,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         Both release paths are covered by the shared check: staged bindings that will be
         posted back, and unpicked allocations whose claims will be released.
         """
-        from factoryflow.security.authorization import authorize_outbound_resources
         from factoryflow.services import outbound_service
 
-        resources = authorize_outbound_resources(
-            session, _require_scope(), order_id=payload["order_id"]
-        )
-        order = resources["order"]
-        if order.state in ("shipped", "closed"):
-            from factoryflow.domain.outbound import OutboundOrder  # noqa: F401
-
         result = outbound_service.cancel_outbound_order(
-            session, payload["order_id"], reason=payload["reason"]
+            session, payload["order_id"], reason=payload["reason"],
+            scope=_require_scope(),
         )
         session.flush()
         return result

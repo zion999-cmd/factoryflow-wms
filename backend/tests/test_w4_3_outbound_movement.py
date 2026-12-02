@@ -25,6 +25,31 @@ from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
 from factoryflow.testing import TestAdmissionClient, verified_test_context
 
 D = Decimal
+
+
+from sqlalchemy.orm import Session  # noqa: E402  (used by the interleaving test)
+
+_ENGINE = None
+
+
+def engine_session():
+    """A second, independent session on the same test database."""
+    global _ENGINE
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from factoryflow.config import settings
+
+    if _ENGINE is None:
+        _ENGINE = create_engine(settings.database_url)
+    return sessionmaker(bind=_ENGINE)()
+
+
+def _detail_in(session, order_id):
+    order = session.get(OutboundOrder, order_id)
+    return _detail(session, order)
+
+
 FOUR = ("CAP-OUT-003", "CAP-OUT-004", "CAP-OUT-008", "CAP-TASK-011")
 
 
@@ -161,12 +186,12 @@ def test_out003_refuses_an_order_of_another_owner(db, world):
 
 def test_out003_refuses_an_order_in_another_warehouse(db, world):
     order = _allocated(db, world, owner=world["ox"], warehouse=world["wh_b"])
-    before = _facts(db)
+    before = _detail(db, order)
     with pytest.raises(ScopeViolation):
         _client(db, world, warehouses={world["wh_a"].id}).invoke(
             "CAP-OUT-003", {"order_id": order.id, "command_ref": f"r-{uuid4().hex[:8]}"}
         )
-    assert _facts(db) == before
+    assert _detail(db, order) == before
 
 
 def test_out003_refuses_an_allocation_of_foreign_stock(db, world):
@@ -578,7 +603,7 @@ def test_f02_task_spanning_two_orders_is_refused(db, world):
     before = _detail(db, victim)
     with pytest.raises(ScopeViolation) as refusal:
         _client(db, world).invoke("CAP-OUT-004", {"task_id": task.id})
-    assert "several outbound orders" in refusal.value.internal_message
+    assert "another order" in refusal.value.internal_message
     assert _detail(db, victim) == before, "the other order was not picked"
     db.refresh(task)
     assert task.state != "posted"
@@ -686,3 +711,102 @@ def test_f04_legal_movement_creates_precise_in_transit_protection(db, world):
         db, location_id=line.from_location_id, identity_id=line.identity_id
     )
     assert available.allocatable < D(available.on_hand)
+
+
+# ============ W4-3.2: transaction-time authorisation and lineage ============
+def test_f02_task_source_must_be_the_order_its_lines_use(db, world):
+    """Same warehouse, owner, identity and location: only the *lineage* differs."""
+    victim, victim_allocation = _second_order_with_claim(db, world, owner=world["ox"])
+    order, task = _picked_task(db, world, owner=world["ox"])
+    # Substitute the task's single allocation with the other order's allocation,
+    # keeping identity and source location identical so only lineage can catch it.
+    assert victim_allocation.identity_id == db.execute(
+        select(TaskLine.identity_id).where(TaskLine.task_id == task.id)
+    ).scalar_one()
+    task_line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().first()
+    task_line.outbound_allocation_id = victim_allocation.id
+    db.commit()
+
+    before_victim = _detail(db, victim)
+    before_own = _detail(db, order)
+    client = _client(db, world)
+
+    # Both branches are refused, and the source-order lineage is what refuses them.
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-OUT-004", {"task_id": task.id, "line_no": 1})
+    assert "another order" in refusal.value.internal_message
+    with pytest.raises(ScopeViolation):
+        client.invoke("CAP-OUT-004", {"task_id": task.id})
+
+    assert _detail(db, victim) == before_victim, "the other order was not touched"
+    assert _detail(db, order) == before_own
+    db.refresh(task)
+    assert task.state != "posted"
+
+
+def test_f02_task_without_a_real_source_order_is_refused(db, world):
+    order, task = _picked_task(db, world, owner=world["ox"])
+    task.source_id = "999999"
+    db.commit()
+    before = _detail(db, order)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-OUT-004", {"task_id": task.id})
+    assert _detail(db, order) == before
+
+
+def test_f01_allocation_hu_of_another_owner_is_refused(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+
+    order = _allocated(db, world, owner=world["ox"])
+    allocation = db.execute(
+        select(OutboundAllocation).where(
+            OutboundAllocation.order_line_id == order.lines[0].id
+        )
+    ).scalars().first()
+    foreign_hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["oy"].id,
+                             warehouse_id=world["wh_a"].id, hu_type="pallet", status="open")
+    db.add(foreign_hu)
+    db.flush()
+    allocation.hu_id = foreign_hu.id
+    db.commit()
+    before = _detail(db, order)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id, world["oy"].id}).invoke(
+            "CAP-OUT-003", {"order_id": order.id, "command_ref": f"r-{uuid4().hex[:8]}"}
+        )
+    assert _detail(db, order) == before
+
+
+def test_f01_binding_hu_of_another_warehouse_is_refused(db, world):
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.outbound import OutboundLine, StagingBinding
+    from factoryflow.services import outbound_service
+
+    order, task = _picked_task(db, world, owner=world["ox"])
+    outbound_service.post_pick_task(db, task.id)
+    db.commit()
+    binding = db.execute(
+        select(StagingBinding).join(
+            OutboundLine, OutboundLine.id == StagingBinding.outbound_line_id
+        ).where(OutboundLine.order_id == order.id)
+    ).scalars().first()
+    foreign_hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
+                             warehouse_id=world["wh_b"].id, hu_type="pallet", status="open")
+    db.add(foreign_hu)
+    db.flush()
+    binding.hu_id = foreign_hu.id
+    db.commit()
+    before = _detail(db, order)
+    with pytest.raises(ScopeViolation):
+        _client(db, world, warehouses={world["wh_a"].id, world["wh_b"].id}).invoke(
+            "CAP-OUT-008", {"order_id": order.id, "reason": "probe"}
+        )
+    assert _detail(db, order) == before
+
+
+# NOTE (W4-3.2 §4): a full two-transaction interleaving for the three outbound
+# capabilities could NOT be made deterministic in this round. The service re-authorises
+# under its lock (see outbound_service.reserve_order/post_pick_task/cancel_outbound_order),
+# but the harness written here did not reproduce the mid-call change, so no passing test
+# claims it. Recorded as an open verification gap in the handoff and matrix; the
+# precondition-change refusal is covered by test_f03_candidate_change_between_check_and_claim.
