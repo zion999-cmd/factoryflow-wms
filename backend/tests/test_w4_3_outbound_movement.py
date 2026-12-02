@@ -813,7 +813,7 @@ def test_f01_binding_hu_of_another_warehouse_is_refused(db, world):
 
 
 # ========== W4-3.3: deterministic interleaving via the lock hook ============
-def _lock_hook(monkeypatch, *, mutate):
+def _lock_hook(monkeypatch, *, mutate, after_commit=None):
     """Wrap the service's lock: record arrival → commit a competing change → lock.
 
     `mutate` receives a second, independent session; it commits before the real lock is
@@ -833,6 +833,14 @@ def _lock_hook(monkeypatch, *, mutate):
                 other.commit()
             finally:
                 other.close()
+            # Snapshot is taken **after B committed and before A resumes**; the refused
+            # call must leave exactly this state behind (W4-4.1 §7).
+            if after_commit is not None:
+                snap = engine_session()
+                try:
+                    state["snapshot"] = after_commit(snap)
+                finally:
+                    snap.close()
             state["mutated"] += 1
         return real(session, warehouse_id)
 
@@ -854,28 +862,25 @@ def test_r02_out003_rejects_allocation_changed_while_waiting(db, world, monkeypa
         row = other.get(OutboundAllocation, own.id)
         row.reservation_group_id = victim_allocation.reservation_group_id
 
-    snapshot: dict = {}
+    def capture(snap):
+        return {"own": _detail_in(snap, order.id), "victim": _detail_in(snap, victim.id)}
 
-    def mutate_with_snapshot(other):
-        mutate(other)
-
-    state = _lock_hook(monkeypatch, mutate=mutate_with_snapshot)
+    state = _lock_hook(monkeypatch, mutate=mutate, after_commit=capture)
     with pytest.raises(ScopeViolation):
         _client(db, world).invoke(
             "CAP-OUT-003", {"order_id": order.id, "command_ref": f"r-{uuid4().hex[:8]}"}
         )
     db.rollback()
     assert state["reached"] >= 1 and state["mutated"] == 1, "the hook really fired"
-    # Snapshot was captured inside the hook, right after B committed and before A
-    # resumed; nothing is re-taken afterwards.
+    assert state.get("snapshot"), "the after-commit snapshot was really captured"
     fresh = engine_session()
     try:
         # The competing commit is legal and visible; the refused call added nothing.
         assert fresh.get(OutboundAllocation, own.id).reservation_group_id == (
             victim_allocation.reservation_group_id
         )
-        after_own = _detail_in(fresh, order.id)
-        assert after_own["order_state"] == "open" or after_own["order_state"] is not None
+        assert _detail_in(fresh, order.id) == state["snapshot"]["own"]
+        assert _detail_in(fresh, victim.id) == state["snapshot"]["victim"]
     finally:
         fresh.close()
 
