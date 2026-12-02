@@ -547,12 +547,19 @@ def close_plan(
     actor: str = "system",
     reason: str | None = None,
     allow_open_variances: bool = False,
+    scope=None,
 ) -> dict[str, Any]:
     """Finish the plan, release its freezes, and prove the book is right."""
     plan = session.get(CountPlan, plan_id)
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
     if plan.state == "closed":
+        if scope is not None:
+            # Early return still authorises: a foreign principal must not learn or
+            # "succeed" from the already-closed state (W4-4.1 F03).
+            from factoryflow.security.authorization import authorize_count_plan
+
+            authorize_count_plan(session, scope, plan_id)
         return {"plan_id": plan.id, "state": plan.state, "released": []}
 
     unposted = session.scalar(
@@ -583,22 +590,34 @@ def close_plan(
 
     # E-2: release only the freezes this plan opened. Another plan, or an
     # unrelated quality hold at the same location, must survive.
+    if scope is not None:
+        from factoryflow.security.authorization import (
+            authorize_count_freezes,
+            authorize_count_plan,
+        )
+
+        acquire_scope_lock(session, plan.warehouse_id)
+        session.expire_all()
+        plan = session.get(CountPlan, plan_id)
+        authorize_count_plan(session, scope, plan_id)
+        authorize_count_freezes(session, scope, plan_id)
+
     released: list[dict[str, Any]] = []
-    for scope in session.scalars(
+    for scope_row in session.scalars(
         select(CountScope).where(
             CountScope.plan_id == plan.id, CountScope.state == "active"
         )
     ).all():
         for hold in session.scalars(
             select(StockHold).where(
-                StockHold.count_scope_id == scope.id,
+                StockHold.count_scope_id == scope_row.id,
                 StockHold.state == "open",
             )
         ).all():
             reservation_service.release_hold(session, hold_id=hold.id)
-            released.append({"hold_id": hold.id, "location_id": scope.location_id})
-        scope.state = "released"
-        scope.released_at = _now()
+            released.append({"hold_id": hold.id, "location_id": scope_row.location_id})
+        scope_row.state = "released"
+        scope_row.released_at = _now()
 
     plan.state = "closed"
     plan.closed_at = _now()
@@ -615,7 +634,7 @@ def close_plan(
 
 
 def cancel_plan(
-    session: Session, plan_id: int, *, reason: str, actor: str = "system"
+    session: Session, plan_id: int, *, reason: str, actor: str = "system", scope=None
 ) -> dict[str, Any]:
     """Abandon the plan without leaving freezes behind (E §4.5)."""
     plan = session.get(CountPlan, plan_id)
@@ -628,7 +647,8 @@ def cancel_plan(
     # Cancelling is the explicit path for a plan whose differences will not be
     # adjusted; it is audited with a reason, unlike a normal close.
     result = close_plan(
-        session, plan_id, actor=actor, reason=reason, allow_open_variances=True
+        session, plan_id, actor=actor, reason=reason, allow_open_variances=True,
+        scope=scope,
     )
     plan.state = "cancelled"
     session.flush()

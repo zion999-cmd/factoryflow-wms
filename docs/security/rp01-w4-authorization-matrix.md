@@ -541,16 +541,27 @@ OUT-003 交错用例中无效的 `ReservationGroup count >= 1` 断言已替换�
 `state["snapshot"]` 非空（快照确已采集），并与拒绝后的事实**逐字段比较**（订单/行/分配/绑定/组/切片/
 按 `location_id+identity_id` 的余额/流水）。不再修改注释充数。
 
-### 未实施：F01–F06（本轮明确未做）
+### W4-4.1 第一批（F01 + F03）已完成
+
+| 项 | 实施 |
+|---|---|
+| **F01 统一计划授权** | `authorize_count_plan()` 改为**依据持久化事实**授权：`CountPlan`/`CountScope` 的仓库与库位、`CountResult`/`CountVariance`/`CountAdjustment` 的 identity 与库位、`StockHold`/`StockHoldAllocation` 的 identity 与库位。**不再依赖 `CountScope.identity_id`**（整库位盘点时为空）。任一越权 → 整单拒绝 |
+| **F03 冻结资源授权** | 新增 `authorize_count_freezes()`：hold 必须属于本计划的 scope、位于该 scope 的库位与仓库、其切片 identity 与库位合法。`close_plan(scope=)` / `cancel_plan(scope=)` 在**既有仓库独占锁内**刷新后执行计划授权 + 冻结授权，再释放；已关闭的提前返回路径同样先授权 |
+| 事务边界 | 锁内 `expire_all()` → 重读计划 → `authorize_count_plan` → `authorize_count_freezes` → 释放/关闭；未新增锁层级、未加内部 `commit()` |
+
+**验证**（`tests/test_w4_4_counting_returns.py`，16 项，本轮 +7）：单货主计划合法查询/关闭/取消；
+混合货主计划在部分货主权限下查询、关闭、取消**均拒绝**且计划/范围/冻结/冻结分配/余额/流水不变；
+全货主权限正常关闭；**历史计划在库存变化后仍按持久化事实拒绝**部分授权主体；
+**无关质量冻结**在合法关闭后保持 `open`；错位冻结（属于本 scope 但库位不符）不会被释放。
+
+### 未实施：F02、F04、F05、F06（本轮明确未做）
 
 | 项 | 状态 |
 |---|---|
-| F01 统一盘点计划授权（`CountScope.identity_id` 可为空的补强） | **未实施** |
 | F02 CNT-002/003/009/010 关联链授权 | **未实施**（仅前一提交的接线） |
-| F03 CNT-010/011 冻结资源与事务边界 | **未实施** |
 | F04 RET-003 退货收货链 | **未实施**（仅前一提交的接线） |
 | F05 RET-005 质量处理来源/目标继承 | **未实施**（仅前一提交的接线） |
-| F06 九项专项验收矩阵 | **未实施**（仅 CNT-001/008 有 9 项用例） |
+| F06 九项专项验收矩阵 | **部分**（CNT-001/008/011 与冻结归属已覆盖） |
 
 因此九项**全部保持未准入**，`ADMITTED_CAPABILITIES` 仍为 **30 项**。上一提交登记的"其余七项缺专项用例"
 状态**未改变**。F01–F06 的授权边界与事务位置**无可报告结果**。

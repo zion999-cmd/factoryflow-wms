@@ -3233,12 +3233,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.services import count_service
 
         if payload.get("close", True):
-            _authorize_plan(payload["plan_id"])
-            result = count_service.close_plan(session, payload["plan_id"])
+            result = count_service.close_plan(
+                session, payload["plan_id"], scope=_require_scope()
+            )
         else:
-            _authorize_plan(payload["plan_id"])
             result = count_service.cancel_plan(
-                session, payload["plan_id"], reason=payload.get("reason") or "cancelled"
+                session, payload["plan_id"], reason=payload.get("reason") or "cancelled",
+                scope=_require_scope(),
             )
         session.flush()
         return result

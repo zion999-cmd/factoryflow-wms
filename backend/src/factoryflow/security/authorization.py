@@ -936,8 +936,94 @@ def authorize_count_range(session: Session, scope: DataScope, *, warehouse_id: i
 
 
 def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
-    """Authorise a plan through its real range, then return it (W4-4)."""
+    """Authorise a whole counting plan from its **persisted** facts (W4-4.1 F01).
+
+    A whole-location plan leaves `CountScope.identity_id` empty, so the scope must be
+    derived from everything the plan persisted - its scopes' locations, the identities on
+    its results, variances and adjustments, and the freezes it opened - not from the
+    current stock in the location, which may since have changed. Anything unauthorised
+    refuses the whole plan; nothing is filtered out.
+    """
+    from factoryflow.domain.counting import (
+        CountAdjustment,
+        CountPlan,
+        CountResult,
+        CountScope,
+        CountVariance,
+    )
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.reservation import StockHold, StockHoldAllocation
+
+    plan = session.get(CountPlan, plan_id)
+    if plan is None:
+        raise ScopeViolation("count plan is not available")
+    scope.assert_warehouse(plan.warehouse_id)
+
+    scopes = list(
+        session.execute(select(CountScope).where(CountScope.plan_id == plan.id)).scalars()
+    )
+    if not scopes:
+        raise ScopeViolation("count plan has no scope: ownership unprovable")
+
+    scope_ids = [row.id for row in scopes]
+    locations: dict[int, Location] = {}
+    for scope_row in scopes:
+        location = session.get(Location, scope_row.location_id)
+        if location is None or location.warehouse_id != plan.warehouse_id:
+            raise ScopeViolation("count scope location is not available")
+        scope.assert_warehouse(location.warehouse_id)
+        locations[location.id] = location
+        if scope_row.identity_id is not None:
+            _assert_identity_owner(session, scope, scope_row.identity_id)
+
+    # Persisted counting facts: results, variances and adjustments all name an identity.
+    for model in (CountResult, CountVariance, CountAdjustment):
+        for row in session.execute(
+            select(model).where(model.plan_id == plan.id)
+        ).scalars():
+            if row.identity_id is not None:
+                _assert_identity_owner(session, scope, row.identity_id)
+            row_location = session.get(Location, row.location_id)
+            if row_location is None or row_location.warehouse_id != plan.warehouse_id:
+                raise ScopeViolation("counting record points at a foreign location")
+
+    # Freezes this plan opened are part of the authorised set, including their slices.
+    for hold in session.execute(
+        select(StockHold).where(StockHold.count_scope_id.in_(scope_ids))
+    ).scalars():
+        location = session.get(Location, hold.location_id)
+        if location is None or location.warehouse_id != plan.warehouse_id:
+            raise ScopeViolation("count hold is not in this plan's warehouse")
+        _assert_identity_owner(session, scope, hold.identity_id)
+        for slice_row in session.execute(
+            select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold.id)
+        ).scalars():
+            _assert_identity_owner(session, scope, slice_row.identity_id)
+            slice_location = session.get(Location, slice_row.location_id)
+            if slice_location is None or slice_location.warehouse_id != plan.warehouse_id:
+                raise ScopeViolation("count hold allocation is in another warehouse")
+    return plan
+
+
+def _assert_identity_owner(session: Session, scope: DataScope, identity_id: int) -> None:
+    from factoryflow.domain.models import InventoryIdentity
+
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        raise ScopeViolation("counting identity is not available")
+    scope.assert_owner(identity.owner_id)
+
+
+def authorize_count_freezes(session: Session, scope: DataScope, plan_id: int):
+    """Authorise the freezes a close/cancel/adjustment would release (W4-4.1 F03).
+
+    Each open hold must belong to this plan's own scope, sit in the scope's location and
+    warehouse, and its slices must carry authorised identities. Anything else refuses the
+    operation - unrelated quality holds are never released.
+    """
     from factoryflow.domain.counting import CountPlan, CountScope
+    from factoryflow.domain.models import Location
+    from factoryflow.domain.reservation import StockHold, StockHoldAllocation
 
     plan = session.get(CountPlan, plan_id)
     if plan is None:
@@ -946,20 +1032,25 @@ def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
     scopes = list(
         session.execute(select(CountScope).where(CountScope.plan_id == plan.id)).scalars()
     )
-    if not scopes:
-        raise ScopeViolation("count plan has no scope: ownership unprovable")
+    holds = []
     for scope_row in scopes:
-        from factoryflow.domain.models import InventoryIdentity, Location
-
-        location = session.get(Location, scope_row.location_id)
-        if location is None or location.warehouse_id != plan.warehouse_id:
-            raise ScopeViolation("count scope location is not available")
-        if scope_row.identity_id is not None:
-            identity = session.get(InventoryIdentity, scope_row.identity_id)
-            if identity is None:
-                raise ScopeViolation("count scope identity is not available")
-            scope.assert_owner(identity.owner_id)
-    return plan
+        for hold in session.execute(
+            select(StockHold).where(
+                StockHold.count_scope_id == scope_row.id, StockHold.state == "open"
+            )
+        ).scalars():
+            if hold.location_id != scope_row.location_id:
+                raise ScopeViolation("count hold is not at its scope's location")
+            _assert_identity_owner(session, scope, hold.identity_id)
+            for slice_row in session.execute(
+                select(StockHoldAllocation).where(StockHoldAllocation.hold_id == hold.id)
+            ).scalars():
+                _assert_identity_owner(session, scope, slice_row.identity_id)
+                slice_location = session.get(Location, slice_row.location_id)
+                if slice_location is None or slice_location.id != scope_row.location_id:
+                    raise ScopeViolation("count hold allocation is at another location")
+            holds.append(hold)
+    return holds
 
 
 def authorize_return_resources(session: Session, scope: DataScope, *, order_id: int):

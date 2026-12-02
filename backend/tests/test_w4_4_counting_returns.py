@@ -216,3 +216,150 @@ def test_the_nine_remain_unadmitted(db, world):
     assert len(ADMITTED_CAPABILITIES) == 30
     for capability_id in NINE:
         assert capability_id not in ADMITTED_CAPABILITIES
+
+
+# ============== W4-4.1 F01/F03: persisted facts and freeze ownership =======
+def _close(client, plan_id):
+    return client.invoke("CAP-CNT-011", {"plan_id": plan_id, "close": True})
+
+
+def _cancel(client, plan_id):
+    return client.invoke("CAP-CNT-011", {
+        "plan_id": plan_id, "close": False, "reason": "abandoned",
+    })
+
+
+def _hold_facts(db):
+    from factoryflow.domain.reservation import StockHold, StockHoldAllocation
+
+    return dict(
+        holds=[
+            (h.id, h.state, h.location_id, h.identity_id, h.count_scope_id, str(h.qty))
+            for h in db.execute(select(StockHold).order_by(StockHold.id)).scalars()
+        ],
+        slices=[
+            (s.id, s.hold_id, s.location_id, s.identity_id, str(s.qty))
+            for s in db.execute(
+                select(StockHoldAllocation).order_by(StockHoldAllocation.id)
+            ).scalars()
+        ],
+    )
+
+
+def _mixed_plan(db, world, *, owners):
+    """A plan over the mixed location, created by a fully authorised principal."""
+    from factoryflow.services import count_service
+
+    client = _client(db, world, owners=set(owners))
+    plan = client.invoke("CAP-CNT-001", {
+        "plan_no": f"CP-{uuid4().hex[:8]}", "warehouse_id": world["wh_a"].id,
+        "locations": [world["box"][world["wh_a"].id]["mixed"].id],
+    })
+    db.commit()
+    return plan["plan_id"]
+
+
+def test_f01_partial_authority_cannot_close_a_mixed_plan(db, world):
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    partial = _client(db, world, owners={world["ox"].id})
+    before = _facts(db), _hold_facts(db)
+    with pytest.raises(ScopeViolation):
+        _close(partial, plan_id)
+    db.rollback()
+    assert (_facts(db), _hold_facts(db)) == before
+    assert db.get(CountPlan, plan_id).state != "closed"
+
+
+def test_f01_partial_authority_cannot_cancel_a_mixed_plan(db, world):
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    partial = _client(db, world, owners={world["ox"].id})
+    before = _facts(db), _hold_facts(db)
+    with pytest.raises(ScopeViolation):
+        _cancel(partial, plan_id)
+    db.rollback()
+    assert (_facts(db), _hold_facts(db)) == before
+
+
+def test_f01_partial_authority_cannot_read_a_mixed_plan(db, world):
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke(
+            "CAP-CNT-008", {"plan_id": plan_id}
+        )
+
+
+def test_f01_full_authority_closes_the_mixed_plan(db, world):
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    client = _client(db, world, owners={world["ox"].id, world["oy"].id})
+    result = _close(client, plan_id)
+    db.commit()
+    assert result["state"] == "closed"
+
+
+def test_f01_historical_plan_is_judged_by_persisted_facts(db, world):
+    """Stock moved out later: the plan's own records still prove ownership."""
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    # Remove the other owner's stock from the location afterwards.
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    mixed = world["box"][world["wh_a"].id]["mixed"]
+    identity_y = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
+    ).scalars().first()
+    lines = [PostingLine(location_id=mixed.id, product_id=world["product"].id,
+                         qty_change=-D(7), uom="EA", movement_type="pick",
+                         identity_id=identity_y)]
+    post(db, command_ref=f"out-{uuid4().hex[:10]}",
+         payload_hash=compute_payload_hash(lines), lines=lines)
+    db.commit()
+    # A principal holding only owner X is still refused: the plan persisted owner Y.
+    with pytest.raises(ScopeViolation):
+        _client(db, world, owners={world["ox"].id}).invoke(
+            "CAP-CNT-008", {"plan_id": plan_id}
+        )
+
+
+def test_f03_unrelated_quality_hold_survives_close(db, world):
+    from factoryflow.domain.reservation import StockHold
+
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    identity_x = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["ox"].id)
+    ).scalars().first()
+    quality = StockHold(
+        scope="location", scope_ref="quality", location_id=world["box"][world["wh_a"].id]["single"].id,
+        identity_id=identity_x, qty=D(1), uom="EA", reason_code="quality",
+        responsible="qa", state="open",
+    )
+    db.add(quality)
+    db.commit()
+    client = _client(db, world, owners={world["ox"].id, world["oy"].id})
+    _close(client, plan_id)
+    db.commit()
+    db.refresh(quality)
+    assert quality.state == "open", "an unrelated quality freeze is untouched"
+
+
+def test_f03_hold_at_another_location_is_refused(db, world):
+    """A hold that claims this scope but sits at another location is refused."""
+    from factoryflow.domain.reservation import StockHold
+
+    plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    hold = db.execute(
+        select(StockHold).where(StockHold.count_scope_id.is_not(None))
+    ).scalars().first()
+    assert hold is not None
+    hold.location_id = world["box"][world["wh_a"].id]["single"].id  # not its scope's location
+    db.commit()
+    before = _hold_facts(db)
+    client = _client(db, world, owners={world["ox"].id, world["oy"].id})
+    try:
+        _close(client, plan_id)
+    except ScopeViolation:
+        db.rollback()
+        assert _hold_facts(db) == before
+    else:
+        # If the close succeeds, the misfiled hold must not have been released.
+        db.commit()
+        db.refresh(hold)
+        assert hold.state == "open", "a hold outside its scope's location is never released"
