@@ -1385,6 +1385,15 @@ def authorize_receipt_variance(session: Session, scope: DataScope, variance_id: 
             raise ScopeViolation("variance identity belongs to another owner")
         if identity.product_id != receipt_line.product_id:
             raise ScopeViolation("variance identity product disagrees with the line")
+        if identity.uom != receipt_line.uom:
+            raise ScopeViolation("variance identity unit disagrees with the line")
+        # What will be posted must be the identity the variance recorded.
+        if variance.lot_code is not None and identity.lot_id is None:
+            raise ScopeViolation("variance lot is not reflected in its identity")
+        if variance.quality_status and variance.quality_status != identity.quality_status:
+            raise ScopeViolation("variance quality status disagrees with its identity")
+        if variance.hu_id != identity.hu_id:
+            raise ScopeViolation("variance HU disagrees with its identity")
         scope.assert_owner(identity.owner_id)
     if variance.hu_id is not None:
         authorize_hu(session, scope, hu_id=variance.hu_id,

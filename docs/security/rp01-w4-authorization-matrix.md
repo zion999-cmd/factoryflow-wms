@@ -786,6 +786,20 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 合法补偿（任务 `abandoned`、新增反向流水）、他人任务拒绝、**已过账行身份属他货主**拒绝、
 等待锁期间任务状态变化拒绝。两项仍未准入断言。
 
+### W4-5 IN-011 定点收口（本轮，未准入）
+
+| 项 | 实际改动 |
+|---|---|
+| 审批完整绑定 | `capabilities/client.py::_require_approval` 对 `CAP-IN-011` 从数据库解析 `receipt_line_id`/`qty`/`action="accept"`（加入比对集合，**未改对外 Schema**）；`inbound_service.adjudicate_variance` 在锁内**显式要求**四项全部绑定（仅绑 `variance_id` 或数量不符 → `ReceiptRuleError`） |
+| 事务与并发 | `adjudicate_variance` 在 `acquire_write_lock` 之后加 **`SELECT … FOR UPDATE`** 行锁，随后 `expire_all()` 重读 variance/receipt/receipt_line，锁内重判 `state == "open"`、`kind`、数量与审批范围；接受与拒绝共用同一把锁与行锁，避免交叉覆盖 |
+| 过账身份一致 | `authorize_receipt_variance()` 增补：身份 `uom` 与收货行一致、批次/质量状态/HU 与差异记录一致（**流水身份 A、需求身份 B 不再可能**） |
+
+**专项**（`tests/test_w4_5_high_risk.py` 16 项，本轮 +7）：完整绑定合法成功（断言 `receipt_over_accepted`
+流水身份 == 差异身份、数量 3、dock 库位、余额、`ReceiptVariance.state/accepted`）、仅绑 `variance_id` 拒绝、
+数量错误拒绝、**等待锁期间数量变化**后原审批失效、**等待锁期间状态变化** → `InboundStateError`、
+缺权限拒绝、身份与差异不一致拒绝。拒绝用例均比较完整业务快照，无 `pytest.raises(Exception)` 宽度断言
+（除审批字段不匹配处使用具体消息断言）。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

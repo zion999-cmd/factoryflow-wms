@@ -179,11 +179,17 @@ def variance_of(session, receipt_id) -> ReceiptVariance | None:
 
 
 def grant_for(variance: ReceiptVariance, *, capability="CAP-IN-011", approver="duty-manager"):
+    """A grant bound to the whole acceptance: variance, line, quantity and action."""
     return ApprovalGrant(
         grant_id=uniq("grant"),
         capability_id=capability,
         approver=approver,
-        scope={"variance_id": variance.id, "action": "accept"},
+        scope={
+            "variance_id": variance.id,
+            "receipt_line_id": variance.receipt_line_id,
+            "qty": str(variance.qty),
+            "action": "accept",
+        },
     )
 
 
@@ -407,7 +413,12 @@ def test_case_c_accept_requires_authority(db, yard):
         grant_id=uniq("g"),
         capability_id="CAP-IN-011",
         approver="duty-manager",
-        scope={"variance_id": variance.id, "action": "accept"},
+        scope={
+            "variance_id": variance.id,
+            "receipt_line_id": variance.receipt_line_id,
+            "qty": str(variance.qty),
+            "action": "accept",
+        },
         expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
     )
     with pytest.raises(ReceiptRuleError, match="does not cover"):
@@ -1490,3 +1501,12 @@ def test_five_part_evidence_agrees_after_over_receipt(db, yard):
     assert "receipt.variance_raised" in actions
     assert "variance.accept" in [a["action"] for a in report["audit"]]
     assert any(a["reason_code"] == "over_receipt" for a in report["audit"])
+
+
+def _acceptance_scope(db, variance_id):
+    """The acceptance grant must bind the variance, its line, quantity and action."""
+    from factoryflow.domain.inbound import ReceiptVariance
+
+    variance = db.get(ReceiptVariance, variance_id)
+    return {"variance_id": variance.id, "receipt_line_id": variance.receipt_line_id,
+            "qty": str(variance.qty), "action": "accept"}

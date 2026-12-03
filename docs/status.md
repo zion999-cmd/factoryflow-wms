@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 超额收货与移动补偿接线（本轮，未准入）
+## RP-01 W4-5 / IN-011 定点收口（本轮，未准入）
+
+- **审批完整绑定**：客户端为 `CAP-IN-011` 从数据库解析 `receipt_line_id`/`qty`/`action="accept"`；
+  `adjudicate_variance` 锁内显式要求四项全部绑定（仅绑 `variance_id` 或数量不符均拒绝），审批体系与
+  `covers()` 语义未改，对外 Schema 未变。
+- **事务与并发**：仓库锁后加 **`SELECT … FOR UPDATE`** 行锁，`expire_all()` 重读后锁内重判状态与审批范围；
+  接受与拒绝共用同一锁与行锁。
+- **过账身份一致**：`authorize_receipt_variance` 补齐 UOM/批次/质量状态/HU 与差异记录一致。
+- 测试 `test_w4_5_high_risk.py` **16 项**（+7），`test_inbound_receiving.py` 的审批夹具同步为完整绑定。
+- 全量 **backend 880 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**（未改 MV-002）。
+
+## RP-01 W4-5 超额收货与移动补偿接线（上轮，未准入）
 
 - `CAP-IN-011`：新增 `authorize_receipt_variance()`（差异→收货行→收货→入库行→入库单全链、
   dock 库位、差异身份与 HU），在 `adjudicate_variance` 的 `acquire_write_lock` **之后**执行，

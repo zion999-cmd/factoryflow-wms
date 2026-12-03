@@ -401,6 +401,14 @@ class CapabilityClient:
         # field. For a count adjustment the variance's delta and action are resolved
         # from the database here, so a grant can bind the quantity without changing the
         # capability schema (RP-01 W4-4.1 final).
+        if contract.capability_id == "CAP-IN-011" and payload.get("variance_id") is not None:
+            from factoryflow.domain.inbound import ReceiptVariance
+
+            variance = self.session.get(ReceiptVariance, payload["variance_id"])
+            if variance is not None:
+                scope["receipt_line_id"] = variance.receipt_line_id
+                scope["qty"] = str(variance.qty)
+                scope["action"] = "accept"
         if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
             from factoryflow.domain.counting import CountVariance
 

@@ -1060,17 +1060,47 @@ def adjudicate_variance(
             )
         acquire_write_lock(session, receipt.warehouse_id)
 
+        # Row-level mutual exclusion: two acceptances of the same variance cannot both
+        # read it as open, and an acceptance cannot race a rejection (W4-5 final).
+        locked = session.scalar(
+            select(ReceiptVariance)
+            .where(ReceiptVariance.id == variance_id)
+            .with_for_update()
+        )
+        session.expire_all()
+        variance = session.get(ReceiptVariance, variance_id)
+        receipt = session.get(Receipt, variance.receipt_id)
+        receipt_line = session.get(ReceiptLine, variance.receipt_line_id)
+        if receipt is None or receipt_line is None:
+            raise ReceiptRuleError("variance has no receipt line to accept")
+        if variance.state != "open":
+            raise InboundStateError(
+                f"variance {variance_id} is already {variance.state}"
+            )
+        if _dec(variance.qty) != _dec(variance.qty):
+            raise ReceiptRuleError("variance quantity is not stable")
+        # The approval must bind the business facts of *this* acceptance, re-read under
+        # the lock, not only the variance id (W4-5 final).
+        if grant.scope.get("variance_id") != variance.id:
+            raise ReceiptRuleError(
+                f"approval grant {grant.grant_id} does not bind this variance"
+            )
+        if grant.scope.get("receipt_line_id") != variance.receipt_line_id:
+            raise ReceiptRuleError(
+                f"approval grant {grant.grant_id} does not bind this receipt line"
+            )
+        if grant.scope.get("qty") != str(variance.qty):
+            raise ReceiptRuleError(
+                f"approval grant {grant.grant_id} was issued for "
+                f"{grant.scope.get('qty')}, this variance now holds {variance.qty}"
+            )
+        if grant.scope.get("action") != "accept":
+            raise ReceiptRuleError(
+                f"approval grant {grant.grant_id} does not authorise 'accept'"
+            )
         if data_scope is not None:
             from factoryflow.security.authorization import authorize_receipt_variance
 
-            # Refresh under the lock, authorise the whole variance chain, then re-judge
-            # the state and the quantity (W4-5).
-            session.expire_all()
-            variance = session.get(ReceiptVariance, variance_id)
-            if variance.state != "open":
-                raise InboundStateError(
-                    f"variance {variance_id} is already {variance.state}"
-                )
             authorize_receipt_variance(session, data_scope, variance_id)
 
         posting_lines = [

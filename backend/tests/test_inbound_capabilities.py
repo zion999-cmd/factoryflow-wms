@@ -258,6 +258,15 @@ def test_over_receipt_accept_is_unreachable_without_a_verified_grant(client_fixt
 _TEST_ADMISSION = {}
 
 
+def _acceptance_scope(db, variance_id):
+    """The grant must bind the facts of this acceptance, not only the variance id."""
+    from factoryflow.domain.inbound import ReceiptVariance
+
+    variance = db.get(ReceiptVariance, variance_id)
+    return {"receipt_line_id": variance.receipt_line_id, "qty": str(variance.qty),
+            "action": "accept"}
+
+
 def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
     db, yard = client_fixture
     receipt, variance_id = _variance_setup(db, yard)
@@ -266,7 +275,7 @@ def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
     token = registry.issue(
         capability_id="CAP-IN-011",
         approver="duty-manager",
-        scope={"variance_id": variance_id},
+        scope={**{"variance_id": variance_id}, **_acceptance_scope(db, variance_id)},
     )
     from factoryflow.testing import TestAdmissionClient
 
