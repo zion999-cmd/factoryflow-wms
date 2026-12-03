@@ -139,7 +139,21 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 最后定点收尾（本轮，未准入）
+## RP-01 W4-4-ADMIT 九项正式准入（本轮）
+
+- `ADMITTED_CAPABILITIES` **30 → 39**：`CAP-CNT-001/002/003/008/009/010/011`、`CAP-RET-003/005`；
+  **未准入 6**。
+- CNT-001 并发用例重写：盘点范围为 `single` + 收货码头；竞争事务经真实
+  `inbound_service.confirm_receipt_line`（先取仓库共享锁）写入第二货主库存并提交；断言竞争前后
+  货主集合（1 → 2），原调用独占锁内整范围授权拒绝，并以 `plans/scopes/holds/balances/ledger`
+  快照证明零副作用。
+- 九项专项测试切换为**普通生产 `CapabilityClient`**；准入闸门代表改为 `CAP-INV-015`/`CAP-MV-002`/
+  `CAP-INV-016`（均未准入），无 `skip`。
+- F06：七项盘点闭环 + 退货收货入 QUARANTINE + 质量放行/拒绝 + 原始发货关联 + 授权/审批/幂等/
+  事务重判/拒绝无副作用，证据已映射入矩阵。
+- 全量 **backend 864 passed**、contract 83、docs-check C1–C26。
+
+## RP-01 W4-4.1 最后定点收尾（上轮，未准入）
 
 - **HU 一致性**：`authorize_return_receipt_resources` 改为 `allocation.hu_id != binding.hu_id` 即拒绝
   （链为 Identity→Allocation→TaskLine→Binding→ShipmentLine，无拣货换装）；替换为真实 HU 不一致反例。

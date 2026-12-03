@@ -97,10 +97,10 @@ def _facts(db):
 # ---------------------------------------------------------------- the gate
 def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
     """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
-    assert len(ADMITTED_CAPABILITIES) == 30
+    assert len(ADMITTED_CAPABILITIES) == 39
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
-    assert len(_unadmitted()) == 15
+    assert len(_unadmitted()) == 6
 
 
 def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
@@ -111,7 +111,7 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, {})
         refused.append(capability_id)
-    assert len(refused) == 15
+    assert len(refused) == 6
     assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES | set(refused)
 
 
@@ -120,9 +120,9 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
     [
         # a READ, a WRITE and a HIGH_RISK, each with permissions satisfied
         ("CAP-INV-015", {"warehouse_id": 1}, {"stock.read", "stock.reconcile"}),
-        ("CAP-CNT-002", {"plan_id": 1, "location_id": 1, "identity_id": 1,
-                         "counted_qty": "1", "command_ref": "cmd-1"},
-         {"count.execute"}),
+        ("CAP-INV-016", {"warehouse_id": 1, "reason": "x", "approved_run_id": "r",
+                         "approved_digest": "d", "approved_mismatch_count": 0},
+         {"stock.reconcile", "stock.reconcile.apply"}),
         ("CAP-IN-011", {"variance_id": 1, "reason": "x"}, {"inbound.decide.over_receipt"}),
     ],
 )
@@ -141,14 +141,12 @@ def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id
 def test_refusal_is_audited_without_leaking_other_owners(db, yard):
     client = _client(db, yard, permissions={"count.write"})
     with pytest.raises(CapabilityNotAdmitted):
-        client.invoke("CAP-CNT-001", {
-            "plan_no": "p1", "warehouse_id": yard["warehouse"].id, "locations": [],
-        })
+        client.invoke("CAP-MV-002", {"task_id": 1, "reason": "probe"})
 
     rows = db.execute(
         text(
             "SELECT actor_id, reason_code, sanitized_metadata FROM audit_event "
-            "WHERE action = 'CAP-CNT-001.refused' ORDER BY id DESC LIMIT 1"
+            "WHERE action = 'CAP-MV-002.refused' ORDER BY id DESC LIMIT 1"
         )
     ).all()
     assert rows, "an admission refusal must be audited"
@@ -188,11 +186,11 @@ def test_caller_cannot_extend_the_allowlist(db, yard):
     # Neither a payload field, nor a permission, nor an attribute changes the gate.
     with pytest.raises(CapabilityNotAdmitted):
         client.invoke(
-            "CAP-CNT-001",
-            {"plan_no": "p1", "warehouse_id": yard["warehouse"].id, "locations": [],
-             "admitted": True, "capability_admitted": True},
+            "CAP-MV-002",
+            {"task_id": 1, "reason": "probe", "admitted": True,
+             "capability_admitted": True},
         )
-    assert "CAP-CNT-001" not in ADMITTED_CAPABILITIES
+    assert "CAP-MV-002" not in ADMITTED_CAPABILITIES
     assert isinstance(ADMITTED_CAPABILITIES, frozenset), "the allowlist is immutable"
 
 

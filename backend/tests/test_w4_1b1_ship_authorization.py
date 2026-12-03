@@ -452,7 +452,7 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     from factoryflow.security import ADMITTED_CAPABILITIES, CapabilityNotAdmitted
 
     assert "CAP-OUT-005" in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 30
+    assert len(ADMITTED_CAPABILITIES) == 39, "30 + the nine admitted in W4-4-ADMIT"
 
     order, binding, shipment = _order_and_bindings(db, world, owner=world["oy"])
     with pytest.raises(ScopeViolation):
@@ -463,12 +463,10 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     other = CapabilityClient(
         db,
         context=verified_test_context(
-            permissions={"count.write"},
+            permissions={"task.compensate"},
             warehouse_ids={world["wh_a"].id}, owner_ids={world["ox"].id},
         ),
         registry=build_registry(),
     )
     with pytest.raises(CapabilityNotAdmitted):
-        other.invoke("CAP-CNT-001", {
-            "plan_no": "p1", "warehouse_id": world["wh_a"].id, "locations": [],
-        })
+        other.invoke("CAP-MV-002", {"task_id": 1, "reason": "probe"})

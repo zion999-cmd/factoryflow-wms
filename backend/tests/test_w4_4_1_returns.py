@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.hu import HandlingUnit
 from factoryflow.domain.models import (
@@ -65,8 +66,8 @@ def world(db):
 
 def _client(db, world, *, warehouses=None, owners=None,
             permissions=("return.write", "return.receive", "return.quality")):
-    return TestAdmissionClient(
-        db, admitted=set(PAIR),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses or {world["wh_a"].id}),
@@ -351,10 +352,10 @@ def test_f05_non_quarantine_identity_is_refused(db, world):
     assert _facts(db) == before
 
 
-def test_pair_remains_unadmitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 30
+def test_pair_is_formally_admitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 39
     for capability_id in PAIR:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
 
 
 # ============ W4-4.1 final: idempotent replay and lock-time re-judging ======

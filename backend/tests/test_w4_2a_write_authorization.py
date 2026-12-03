@@ -422,12 +422,12 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 # ------------------------------------------------------------ 准入未变更
 def test_the_three_are_formally_admitted_after_independent_review():
-    assert len(ADMITTED_CAPABILITIES) == 30
+    assert len(ADMITTED_CAPABILITIES) == 39
     for capability_id in THREE:
         assert capability_id in ADMITTED_CAPABILITIES
     # Isolation test assembly still exists and is still not usable for a probe of
     # an unadmitted capability: those three are no longer valid representatives.
-    assert len({c.capability_id for c in build_registry().all()} - ADMITTED_CAPABILITIES) == 15
+    assert len({c.capability_id for c in build_registry().all()} - ADMITTED_CAPABILITIES) == 6
 
 
 # ============== W4-2A.1 R01/R02: shipment linkage completeness ==============
@@ -833,7 +833,7 @@ def test_admit_other_twenty_three_stay_unadmitted(db, world):
     from factoryflow.security import CapabilityNotAdmitted
 
     everything = {c.capability_id for c in build_registry().all()}
-    assert len(everything - ADMITTED_CAPABILITIES) == 15
+    assert len(everything - ADMITTED_CAPABILITIES) == 6
     client = _production_client(
         db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
         permissions={"stock.read", "stock.reconcile", "outbound.reserve",
@@ -841,10 +841,8 @@ def test_admit_other_twenty_three_stay_unadmitted(db, world):
     )
     for capability_id, payload in (
         ("CAP-INV-015", {"warehouse_id": world["wh_a"].id}),
-        ("CAP-CNT-001", {"plan_no": "p1", "warehouse_id": world["wh_a"].id,
-                         "locations": []}),
-        ("CAP-CNT-001", {"plan_no": "p1", "warehouse_id": world["wh_a"].id,
-                         "locations": []}),
+        ("CAP-MV-002", {"task_id": 1, "reason": "probe"}),
+        ("CAP-MV-002", {"task_id": 1, "reason": "probe"}),
     ):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, payload)
@@ -857,7 +855,7 @@ def test_admit_previous_nineteen_still_work(db, world):
     earlier = ADMITTED_CAPABILITIES - set(THREE)
     # 13 W3 + 6 reads = 19 capabilities admitted before W4-2A; the task lifecycle
     # batch (W4-2B-ADMIT) added four more, which is why the count is checked below.
-    assert len(earlier) in (19, 23, 27), "the earlier batches remain admitted"
+    assert len(earlier) in (19, 23, 27, 36), "the earlier batches remain admitted"
     result = _production_client(
         db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
         permissions={"stock.read"},

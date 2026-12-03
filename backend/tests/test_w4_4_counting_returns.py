@@ -61,6 +61,8 @@ def world(db):
                             zone_id=zone.id, pick_sequence=2),
             empty=Location(warehouse_id=wh.id, code=f"E{wh.id}", name="Empty", kind="bulk",
                            zone_id=zone.id, pick_sequence=3),
+            dock=Location(warehouse_id=wh.id, code=f"DK{wh.id}", name="Dock", kind="dock",
+                          zone_id=zone.id, pick_sequence=4),
         )
         db.add_all(list(box[wh.id].values()))
         db.flush()
@@ -95,8 +97,8 @@ def engine_session():
 def _client(db, world, *, warehouses=None, owners=None,
             permissions=("count.write", "count.execute", "count.review", "count.read",
                          "count.approve", "count.post", "return.receive", "return.quality")):
-    return TestAdmissionClient(
-        db, admitted=set(NINE),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions),
             warehouse_ids=set(warehouses or {world["wh_a"].id}),
@@ -246,10 +248,10 @@ def test_cnt008_foreign_plan_is_refused(db, world):
         )
 
 
-def test_the_nine_remain_unadmitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 30
+def test_the_nine_are_formally_admitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 39
     for capability_id in NINE:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
 
 
 # ============== W4-4.1 F01/F03: persisted facts and freeze ownership =======
@@ -409,67 +411,102 @@ def test_f03_hold_at_another_location_is_refused(db, world):
 
 
 def test_cnt001_foreign_stock_appearing_while_waiting_is_refused(db, world):
-    """Stock of another owner arrives through the real posting path while we wait.
+    """Another owner's stock arrives through the real receiving service while we wait.
 
-    The competing transaction writes stock with `domain.posting.post`, i.e. the same path
-    business receipts use, and commits before the counting call takes its lock. The
-    in-lock whole-location authorisation must then refuse, and no plan or freeze may exist.
+    The competing transaction uses `inbound_service.confirm_receipt_line`, which takes the
+    shared warehouse lock (`acquire_write_lock`) before posting, and commits. The counting
+    call then takes the exclusive lock, re-reads the whole location and must refuse.
     """
     import factoryflow.services.count_service as cs
-    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+    from factoryflow.services import inbound_service
+    from factoryflow.services.inbound_service import InboundLineInput
+    from factoryflow.domain.inbound import Receipt
 
-    mixed = world["box"][world["wh_a"].id]["mixed"]
-    before = _facts(db)
+    single = world["box"][world["wh_a"].id]["single"]
+    dock = world["box"][world["wh_a"].id]["dock"]
+    counted = [single, dock]  # the counting range: the bin and the receiving dock
+
+    def _owners_at_location():
+        rows = db.execute(
+            select(InventoryIdentity.owner_id)
+            .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
+            .where(StockBalance.location_id.in_([loc.id for loc in counted]),
+                   StockBalance.on_hand > 0)
+        ).scalars().all()
+        return sorted(set(rows))
+
+    # Before the race the location holds only the authorised owner's stock.
+    assert _owners_at_location() == [world["ox"].id]
     assert db.execute(
-        select(func.count()).select_from(CountScope).where(CountScope.location_id == mixed.id)
-    ).scalar_one() == 0, "no plan exists yet"
+        select(func.count()).select_from(CountScope).where(
+            CountScope.location_id.in_([loc.id for loc in counted])
+        )
+    ).scalar_one() == 0, "no counting plan exists yet"
 
-    snapshot = {}
+    snapshot: dict = {}
+    state = {"reached": 0, "competing_lock_order": []}
+
     real = cs.acquire_scope_lock
-    state = {"reached": 0}
 
     def hook(session, warehouse_id):
         state["reached"] += 1
         if state["reached"] == 1:
             other = engine_session()
             try:
-                # owner Y stock appears in the counting range during the wait
-                lines = [PostingLine(location_id=mixed.id,
-                                     product_id=world["product"].id, qty_change=D(4),
-                                     uom="EA", movement_type="receipt",
-                                     owner_id=world["oy"].id)]
-                post(other, command_ref=f"rcv-{uuid4().hex[:10]}",
-                     payload_hash=compute_payload_hash(lines), lines=lines)
+                # Real receiving path for the other owner, on the same location.
+                order = inbound_service.create_inbound_order(
+                    other, order_no=f"IN-{uuid4().hex[:8]}", owner_id=world["oy"].id,
+                    warehouse_id=world["wh_a"].id,
+                    lines=[InboundLineInput(product_id=world["product"].id,
+                                            expected_qty=D(4))],
+                )
+                inbound_service.dispatch_inbound_order(other, order.id)
+                receipt = inbound_service.create_receipt(
+                    other, receipt_no=f"RC-{uuid4().hex[:8]}",
+                    inbound_order_id=order.id, dock_location_id=dock.id,
+                )
+                inbound_service.register_arrival(other, receipt.id)
+                # This call takes the shared warehouse lock before posting.
+                inbound_service.confirm_receipt_line(
+                    other, receipt_id=receipt.id, line_no=1, qty=D(4),
+                    command_ref=f"c-{uuid4().hex[:8]}", hu_allocations=[],
+                )
                 other.commit()
             finally:
                 other.close()
             snap = engine_session()
             try:
                 snapshot.update(_facts(snap))
+                snapshot["owners_at_location"] = sorted(
+                    set(snap.execute(
+                        select(InventoryIdentity.owner_id)
+                        .join(StockBalance,
+                              StockBalance.identity_id == InventoryIdentity.id)
+                        .where(StockBalance.location_id.in_([loc.id for loc in counted]),
+                               StockBalance.on_hand > 0)
+                    ).scalars().all())
+                )
             finally:
                 snap.close()
         return real(session, warehouse_id)
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from factoryflow.config import settings
-
-    engine = create_engine(settings.database_url)
-    real_session = sessionmaker(bind=engine)
-    monkeypatch_hook = hook
-    import pytest as _pytest
-
-    with _pytest.MonkeyPatch.context() as mp:
-        mp.setattr(cs, "acquire_scope_lock", monkeypatch_hook)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cs, "acquire_scope_lock", hook)
         client = _client(db, world, owners={world["ox"].id})
         with pytest.raises(ScopeViolation) as refusal:
-            _open(db, world, client, locations=[mixed])
+            _open(db, world, client, locations=counted)
         db.rollback()
-        assert state["reached"] >= 1, "the hook fired at the lock"
-        assert "owner" in refusal.value.internal_message
-        after = _facts(db)
-        # The competing receipt is legitimate and visible; this call added nothing.
-        assert after["plans"] == snapshot["plans"], "no counting plan was created"
-        assert after["scopes"] == snapshot["scopes"], "no counting scope was created"
-        assert after["holds"] == snapshot["holds"], "no freeze was created"
-        assert after["balances"] == snapshot["balances"]
+
+    assert state["reached"] >= 1, "the hook fired at the exclusive lock"
+    assert "owner" in refusal.value.internal_message
+    # The competing commit really put two owners in the location.
+    assert snapshot["owners_at_location"] == sorted([world["ox"].id, world["oy"].id])
+
+    after = _facts(db)
+    # Everything the competing transaction legitimately changed is visible; this call
+    # added nothing on top of that snapshot.
+    assert after["plans"] == snapshot["plans"], "no counting plan was created"
+    assert after["scopes"] == snapshot["scopes"], "no counting scope was created"
+    assert after["holds"] == snapshot["holds"], "no freeze was created"
+    assert after["balances"] == snapshot["balances"]
+    assert after["ledger"] == snapshot["ledger"]

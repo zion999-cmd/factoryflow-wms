@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import func, select
 
 from factoryflow.capabilities.approval import InMemoryApprovalRegistry
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.counting import (
     CountAdjustment,
@@ -70,8 +71,8 @@ def world(db):
 
 
 def _client(db, world):
-    return TestAdmissionClient(
-        db, admitted=set(NINE),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id},
@@ -290,8 +291,8 @@ def _partial_grant(variance, registry=None):
 def test_partial_approval_binding_the_variance_only_is_refused(db, world):
     plan, variance = _reviewed(db, world)
     token, registry = _partial_grant(variance)
-    client = TestAdmissionClient(
-        db, admitted=set(NINE),
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id},
@@ -315,8 +316,8 @@ def test_approval_bound_to_a_different_quantity_is_refused(db, world):
         capability_id="CAP-CNT-009", approver="qa-lead",
         scope={"variance_id": variance.id, "delta": "-1.0000", "action": "adjust"},
     )
-    client = TestAdmissionClient(
-        db, admitted=set(NINE),
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id},
@@ -344,8 +345,8 @@ def test_fully_bound_approval_succeeds(db, world):
         scope={"variance_id": variance.id, "delta": str(variance.delta),
                "action": "adjust"},
     )
-    client = TestAdmissionClient(
-        db, admitted=set(NINE),
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id},

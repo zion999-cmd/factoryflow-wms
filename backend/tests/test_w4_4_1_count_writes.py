@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from factoryflow.capabilities.approval import InMemoryApprovalRegistry
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.config import settings
 from factoryflow.domain.counting import (
@@ -71,8 +72,8 @@ def world(db):
 
 
 def _client(db, world, *, owners=None):
-    return TestAdmissionClient(
-        db, admitted=set(NINE),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["owner"].id}),

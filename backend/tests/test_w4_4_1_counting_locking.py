@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.config import settings
 from factoryflow.domain.counting import (
@@ -74,8 +75,8 @@ def world(db):
 
 
 def _client(db, world, *, owners=None):
-    return TestAdmissionClient(
-        db, admitted=set(NINE),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS),
             warehouse_ids={world["wh"].id},
@@ -176,8 +177,8 @@ def test_posted_adjustment_replay_is_refused_for_an_outsider(db, world):
     client = _client(db, world)
     client.invoke("CAP-CNT-010", {"adjustment_id": adjustment.id})
     db.commit()
-    outsider = TestAdmissionClient(
-        db, admitted=set(NINE),
+    outsider = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id + 999},

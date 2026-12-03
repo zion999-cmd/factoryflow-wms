@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import func, select
 
 from factoryflow.capabilities.approval import InMemoryApprovalRegistry
+from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.domain.counting import CountAdjustment, CountPlan, CountScope, CountVariance
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, StockLedger, Warehouse
@@ -64,8 +65,8 @@ def world(db):
 
 
 def _client(db, world, *, owners=None, permissions=PERMS, verifier=None):
-    return TestAdmissionClient(
-        db, admitted=set(SEVEN),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions), warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["owner"].id}),
@@ -312,7 +313,7 @@ def test_idempotent_replay_and_its_refusal(db, world):
         })
 
 
-def test_capabilities_remain_unadmitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 30
+def test_capabilities_are_formally_admitted(db, world):
+    assert len(ADMITTED_CAPABILITIES) == 39
     for capability_id in SEVEN:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES

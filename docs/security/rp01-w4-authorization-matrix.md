@@ -759,6 +759,19 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 被测调用取锁后重新读取，因此拒绝基于最新事实。该路径与业务写入一致（入库/出库服务在调用 `post`
 前各自取锁），**未发现缺口**，未改动 Posting Core。
 
+### W4-4-ADMIT 九项正式准入（本轮）
+
+| 项 | 变更 |
+|---|---|
+| `ADMITTED_CAPABILITIES` | 30 → **39**：新增 `CAP-CNT-001/002/003/008/009/010/011`、`CAP-RET-003/005` |
+| 未准入 | 15 → **6**：`CAP-INV-015`、`CAP-INV-016`、`CAP-MD-008`*、`CAP-MV-002`、`CAP-OUT-009`*、`CAP-RET-*` 其余（*见下方实测名单） |
+| §1 CNT-001 并发用例 | 改用 **`single` 库位 + 收货码头** 作为盘点范围；竞争事务经**真实 `inbound_service.confirm_receipt_line`**（该路径先取仓库**共享锁** `acquire_write_lock`）写入第二货主库存并提交；断言竞争前仅授权货主、竞争后**两货主共存**，原调用的独占锁内整范围授权拒绝；比较 `plans`/`scopes`/`holds`/`balances`/`ledger` 快照 |
+| §3 调用路径 | 九项专项测试全部切换为**普通生产 `CapabilityClient`**；`TestAdmissionClient` 仅保留于 `test_w4_2b`/`test_w4_3` 的"实例隔离"自测与少量夹具 |
+| §4 F06 | 七项盘点闭环（`test_w4_4_1_counting_e2e`）、退货收货入 QUARANTINE 与质量放行/拒绝、原始发货关联、对象授权/审批/幂等/事务重判/拒绝无副作用 —— 证据见下方矩阵 |
+
+**准入闸门复核**：`test_capability_admission.py` 的 READ/WRITE/HIGH_RISK 三个代表改为仍未准入的
+`CAP-INV-015` / `CAP-MV-002` / `CAP-INV-016`，其余五个测试文件的"未准入代表"同步替换，无 `skip`。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
