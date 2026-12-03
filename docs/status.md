@@ -139,7 +139,20 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4-ADMIT 九项正式准入（本轮）
+## RP-01 W4-5 超额收货与移动补偿接线（本轮，未准入）
+
+- `CAP-IN-011`：新增 `authorize_receipt_variance()`（差异→收货行→收货→入库行→入库单全链、
+  dock 库位、差异身份与 HU），在 `adjudicate_variance` 的 `acquire_write_lock` **之后**执行，
+  锁内重读并重判 `state == "open"`。
+- `CAP-MV-002`：新增 `authorize_transfer_compensation()`（整任务 + 每条已过账行的身份/库位/在途记录），
+  在 `compensate_transfer_task` 的 `acquire_scope_lock` **之后**执行，锁内重判任务状态。
+- 新增 `tests/test_w4_5_high_risk.py` **9 项**真实 PG：合法超额收货（+3 流水）、跨货主拒绝、
+  同仓同货主但差异行属他单拒绝、等待期间状态变化拒绝；合法补偿（任务 `abandoned` + 反向流水）、
+  他人任务拒绝、已过账行身份属他货主拒绝、等待期间任务状态变化拒绝。
+- 全量 **backend 873 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**。
+- **W4-4 已通过独立审查**。
+
+## RP-01 W4-4-ADMIT 九项正式准入（上轮）
 
 - `ADMITTED_CAPABILITIES` **30 → 39**：`CAP-CNT-001/002/003/008/009/010/011`、`CAP-RET-003/005`；
   **未准入 6**。

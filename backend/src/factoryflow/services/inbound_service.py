@@ -1012,6 +1012,7 @@ def adjudicate_variance(
     reason_code: str | None = None,
     note: str | None = None,
     at: datetime | None = None,
+    data_scope=None,
 ) -> ReceiptVariance:
     """Accept or refuse the excess. Accepting posts it; refusing records why.
 
@@ -1058,6 +1059,19 @@ def adjudicate_variance(
                 "stocked without knowing which HU / lot / quality it was"
             )
         acquire_write_lock(session, receipt.warehouse_id)
+
+        if data_scope is not None:
+            from factoryflow.security.authorization import authorize_receipt_variance
+
+            # Refresh under the lock, authorise the whole variance chain, then re-judge
+            # the state and the quantity (W4-5).
+            session.expire_all()
+            variance = session.get(ReceiptVariance, variance_id)
+            if variance.state != "open":
+                raise InboundStateError(
+                    f"variance {variance_id} is already {variance.state}"
+                )
+            authorize_receipt_variance(session, data_scope, variance_id)
 
         posting_lines = [
             PostingLine(

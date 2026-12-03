@@ -1322,3 +1322,109 @@ def authorize_quality_release(session: Session, scope: DataScope, *, identity_id
         authorize_hu(session, scope, hu_id=identity.hu_id,
                      expected_owner=identity.owner_id,
                      expected_warehouse=location.warehouse_id)
+
+
+def authorize_receipt_variance(session: Session, scope: DataScope, variance_id: int):
+    """Authorise a receipt variance through its real business chain (W4-5).
+
+    ReceiptVariance → ReceiptLine → Receipt → InboundLine → InboundOrder, plus the
+    receiving dock, the identity the excess arrived with and any HU on it. Same
+    warehouse and owner is not enough: the links themselves must hold.
+    """
+    from factoryflow.domain.inbound import (
+        InboundLine,
+        InboundOrder,
+        Receipt,
+        ReceiptLine,
+        ReceiptVariance,
+    )
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    variance = session.get(ReceiptVariance, variance_id)
+    if variance is None:
+        raise ScopeViolation("receipt variance is not available")
+    receipt = session.get(Receipt, variance.receipt_id)
+    if receipt is None:
+        raise ScopeViolation("receipt variance has no receipt")
+    scope.assert_warehouse(receipt.warehouse_id)
+    scope.assert_owner(receipt.owner_id)
+
+    receipt_line = session.get(ReceiptLine, variance.receipt_line_id)
+    if receipt_line is None:
+        raise ScopeViolation("receipt variance has no receipt line")
+    if receipt_line.receipt_id != receipt.id:
+        raise ScopeViolation("receipt variance line belongs to another receipt")
+    if variance.kind == "over_receipt" and receipt_line.product_id is None:
+        raise ScopeViolation("receipt variance line has no product")
+
+    if receipt_line.inbound_line_id is not None:
+        inbound_line = session.get(InboundLine, receipt_line.inbound_line_id)
+        if inbound_line is None:
+            raise ScopeViolation("receipt line has no inbound line")
+        order = session.get(InboundOrder, inbound_line.order_id)
+        if order is None:
+            raise ScopeViolation("inbound line has no order")
+        if order.id != receipt.inbound_order_id:
+            raise ScopeViolation("receipt line belongs to another inbound order")
+        if (order.warehouse_id, order.owner_id) != (receipt.warehouse_id, receipt.owner_id):
+            raise ScopeViolation("inbound order disagrees with its receipt")
+        if inbound_line.product_id != receipt_line.product_id:
+            raise ScopeViolation("receipt line product disagrees with its inbound line")
+
+    if receipt.dock_location_id is not None:
+        dock = session.get(Location, receipt.dock_location_id)
+        if dock is None or dock.warehouse_id != receipt.warehouse_id:
+            raise ScopeViolation("receipt dock is not in this warehouse")
+
+    # The excess keeps the identity it arrived with; that stock is part of the object.
+    if variance.identity_id is not None:
+        identity = session.get(InventoryIdentity, variance.identity_id)
+        if identity is None:
+            raise ScopeViolation("variance identity is not available")
+        if identity.owner_id != receipt.owner_id:
+            raise ScopeViolation("variance identity belongs to another owner")
+        if identity.product_id != receipt_line.product_id:
+            raise ScopeViolation("variance identity product disagrees with the line")
+        scope.assert_owner(identity.owner_id)
+    if variance.hu_id is not None:
+        authorize_hu(session, scope, hu_id=variance.hu_id,
+                     expected_owner=receipt.owner_id,
+                     expected_warehouse=receipt.warehouse_id)
+    return variance
+
+
+def authorize_transfer_compensation(session: Session, scope: DataScope, task):
+    """Authorise a posted movement before it is compensated (W4-5).
+
+    The compensation targets the *posted* lines and their confirmed transit rows, so the
+    task, every posted line's identity, its HU, and both locations are authorised - a
+    task id or the current task state is not evidence of the compensation's scope.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.transfer import TaskTransit
+
+    authorize_task(session, scope, task)
+    posted = [ln for ln in task.lines if ln.state == "posted"]
+    if not posted:
+        raise ScopeViolation("task has no posted line to compensate")
+    for line in posted:
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is None:
+            raise ScopeViolation("posted line has no resolvable identity")
+        scope.assert_owner(identity.owner_id)
+        for location_id in (line.from_location_id, line.actual_to_location_id,
+                            line.suggested_location_id):
+            if location_id is None:
+                continue
+            location = session.get(Location, location_id)
+            if location is None:
+                raise ScopeViolation("posted line location does not exist")
+            scope.assert_warehouse(location.warehouse_id)
+        for transit in session.execute(
+            select(TaskTransit).where(TaskTransit.task_line_id == line.id)
+        ).scalars():
+            transit_identity = session.get(InventoryIdentity, transit.identity_id)
+            if transit_identity is None:
+                raise ScopeViolation("transit row has no resolvable identity")
+            scope.assert_owner(transit_identity.owner_id)
+    return posted

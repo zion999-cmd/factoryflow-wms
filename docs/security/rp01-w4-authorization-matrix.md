@@ -772,6 +772,20 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 **准入闸门复核**：`test_capability_admission.py` 的 READ/WRITE/HIGH_RISK 三个代表改为仍未准入的
 `CAP-INV-015` / `CAP-MV-002` / `CAP-INV-016`，其余五个测试文件的"未准入代表"同步替换，无 `skip`。
 
+### W4-5 超额收货与移动补偿（本轮，未准入）
+
+| Capability | 授权位置 | 加锁位置 | 状态重判 |
+|---|---|---|---|
+| `CAP-IN-011` | `authorization.authorize_receipt_variance()`：`ReceiptVariance → ReceiptLine → Receipt → InboundLine → InboundOrder` 全链一致（含产品一致、订单与收货仓库/货主一致）、dock 库位、差异身份（货主/产品）与非空 HU（`authorize_hu`） | `inbound_service.adjudicate_variance` 的 `acquire_write_lock(receipt.warehouse_id)` **之后** | 锁内 `expire_all()` 重读差异并重判 `state == "open"` |
+| `CAP-MV-002` | `authorization.authorize_transfer_compensation()`：`authorize_task()` + **每条已过账行**的 identity 货主、来源/实际/建议库位仓库、以及该行 `TaskTransit` 的身份货主 | `transfer_service.compensate_transfer_task` 的 `acquire_scope_lock(task.warehouse_id)` **之后** | 锁内重读任务并重判 `posted/partially_posted` |
+
+审批不替代对象授权（`CAP-IN-011` 的 grant 与 `CAP-MV-002` 的 grant 均由既有客户端校验，随后仍执行对象授权）。
+
+**专项**（`tests/test_w4_5_high_risk.py`，9 项真实 PG）：合法超额收货（`receipt_over_accepted` 流水 +3）、
+跨货主拒绝、**同仓同货主但差异行属另一收货单**拒绝、等待锁期间差异状态变化拒绝（快照比较）；
+合法补偿（任务 `abandoned`、新增反向流水）、他人任务拒绝、**已过账行身份属他货主**拒绝、
+等待锁期间任务状态变化拒绝。两项仍未准入断言。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

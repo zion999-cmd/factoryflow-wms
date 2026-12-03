@@ -255,6 +255,9 @@ def test_over_receipt_accept_is_unreachable_without_a_verified_grant(client_fixt
     ) == D("100")
 
 
+_TEST_ADMISSION = {}
+
+
 def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
     db, yard = client_fixture
     receipt, variance_id = _variance_setup(db, yard)
@@ -265,11 +268,15 @@ def test_over_receipt_accept_works_with_a_real_grant(client_fixture):
         approver="duty-manager",
         scope={"variance_id": variance_id},
     )
-    client = CapabilityClient(
-        db,
-        # CAP-IN-011 is not admitted yet (W4-0); the approval binding is exercised
-        # on the legacy in-process path (internal regression, not production proof).
-        granted={"inbound.decide.over_receipt", "inbound.read"},
+    from factoryflow.testing import TestAdmissionClient
+
+    client = TestAdmissionClient(
+        db, admitted={"CAP-IN-011"},
+        context=verified_test_context(
+            permissions={"inbound.decide.over_receipt", "inbound.read"},
+            warehouse_ids={yard.warehouse.id}, owner_ids={yard.owner.id},
+        ),
+
         registry=build_registry(),
         approval_verifier=registry,
     )

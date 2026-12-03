@@ -1233,6 +1233,7 @@ def compensate_transfer_task(
     *,
     reason: str,
     actor: str = "system",
+    data_scope=None,
 ) -> dict[str, Any]:
     """Undo posted movements by moving the stock back — never by editing history.
 
@@ -1252,6 +1253,20 @@ def compensate_transfer_task(
         raise TaskStateError(f"task {task.task_no} has no posted line to compensate")
 
     acquire_scope_lock(session, task.warehouse_id)
+
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_transfer_compensation
+
+        # Refresh, authorise the real compensation set, then re-judge the conditions
+        # under the lock (W4-5).
+        session.expire_all()
+        task = _task(session, task_id)
+        if task.state not in ("posted", "partially_posted"):
+            raise TaskStateError(
+                f"task {task.task_no} is {task.state}; only posted work can be compensated"
+            )
+        authorize_transfer_compensation(session, data_scope, task)
+
     compensated: list[dict[str, Any]] = []
     for line in posted:
         transit = session.scalar(

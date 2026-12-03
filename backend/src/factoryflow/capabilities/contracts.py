@@ -2565,6 +2565,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             session,
             payload["variance_id"],
             accept=True,
+            data_scope=_require_scope(),
             # The verified grant object, injected by CapabilityClient. A payload
             # string is never accepted as proof of authority.
             grant=grant,
@@ -2849,7 +2850,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.services import transfer_service
 
         result = transfer_service.compensate_transfer_task(
-            session, payload["task_id"], reason=payload["reason"]
+            session, payload["task_id"], reason=payload["reason"],
+            data_scope=_require_scope(),
         )
         session.flush()
         return result
