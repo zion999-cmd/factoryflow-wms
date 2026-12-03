@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 退货最终收口（本轮，未准入）
+## RP-01 W4-4.1 退货定点修复（本轮，未准入）
+
+- **RET-005**：`release_quarantine` 的加锁、`expire_all()`、身份与余额重读、
+  `QUARANTINE`/数量/`held`/`reserved` 校验改为**无条件执行**，仅对象授权依赖 `scope`；
+  删除锁前冗余余额查询与无效 `ScopeGate` 导入。
+- **RET-003**：`authorize_return_receipt_resources` 补齐 `binding → OutboundLine → 订单`、
+  `allocation → 同一行`、staging 库位仓库归属（复用现有出库关联规则）。
+- 新增 2 项真实 PG：无 scope 内部调用仍拒绝冻结库存、仍拒绝数量不足。
+- 全量 **backend 855 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **待补缺口（据实）**：RET-003 "Binding 属另一订单"反例未产出通过用例（测试夹具构造问题），已登记。
+
+## RP-01 W4-4.1 退货最终收口（上轮，未准入）
 
 - **RET-003**：`receive_return` 的加锁/刷新/状态/授权**前移到幂等返回之前**（重放也必须授权）；
   `authorize_return_receipt_resources` 补齐 shipment↔origin 仓库一致、ShipmentLine 身份/货主/产品、

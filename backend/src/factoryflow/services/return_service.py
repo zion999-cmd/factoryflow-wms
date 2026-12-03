@@ -477,48 +477,44 @@ def release_quarantine(
             f"quality decision only applies to QUARANTINE stock; identity "
             f"{identity.id} is {identity.quality_status}"
         )
+    # The lock, the refresh and the re-read are unconditional: internal callers that
+    # pass no scope still get the same transaction coordination (W4-4.1 final).
+    acquire_scope_lock(session, _warehouse_of(session, location_id))
+    session.expire_all()
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        raise ValidationError(f"unknown identity {identity_id}")
+    if identity.quality_status != "QUARANTINE":
+        raise ReturnError(
+            f"quality decision only applies to QUARANTINE stock; identity "
+            f"{identity.id} is {identity.quality_status}"
+        )
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_quality_release
+
+        authorize_quality_release(session, scope, identity_id=identity_id,
+                                  location_id=location_id)
+
+    # Quantity, held and reserved are re-read inside the lock: a freeze or a
+    # reservation created while we waited must stop the transition.
     balance = session.scalar(
         select(StockBalance).where(
             StockBalance.location_id == location_id,
             StockBalance.identity_id == identity_id,
         )
     )
-    acquire_scope_lock(session, _warehouse_of(session, location_id))
-
-    if scope is not None:
-        from factoryflow.security.authorization import authorize_quality_release
-
-        session.expire_all()
-        identity = session.get(InventoryIdentity, identity_id)
-        if identity is None:
-            raise ValidationError(f"unknown identity {identity_id}")
-        if identity.quality_status != "QUARANTINE":
-            raise ReturnError(
-                f"identity {identity_id} is {identity.quality_status}, not QUARANTINE"
-            )
-        # Quantity, held and reserved are re-read inside the lock: a freeze or a
-        # reservation created while we waited must stop the transition (W4-4.1 final).
-        balance = session.scalar(
-            select(StockBalance).where(
-                StockBalance.location_id == location_id,
-                StockBalance.identity_id == identity_id,
-            )
+    if balance is None or _dec(balance.on_hand) < amount:
+        raise ReturnError(
+            f"identity {identity_id} holds "
+            f"{_dec(balance.on_hand) if balance else 0} at this location; "
+            f"cannot release {amount}"
         )
-        if balance is None or _dec(balance.on_hand) < amount:
-            raise ReturnError(
-                f"identity {identity_id} holds "
-                f"{_dec(balance.on_hand) if balance else 0} at this location; "
-                f"cannot release {amount}"
-            )
-        if _dec(balance.held) > 0 or _dec(balance.reserved) > 0:
-            from factoryflow.services.inventory_service import ScopeGate  # noqa: F401
-
-            raise ReturnError(
-                "stock at this location is held or reserved; a quality change would "
-                "break the claim"
-            )
-        authorize_quality_release(session, scope, identity_id=identity_id,
-                                  location_id=location_id)
+    if _dec(balance.held) > 0 or _dec(balance.reserved) > 0:
+        raise ReturnError(
+            "stock at this location is held or reserved; a quality change would "
+            "break the claim"
+        )
     target_quality = "AVAILABLE" if approve else "BLOCKED"
     lines = [
         PostingLine(

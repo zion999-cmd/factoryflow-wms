@@ -677,6 +677,23 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 `test_f05_freeze_appearing_while_waiting_stops_the_transition`（等待期间出现冻结 → 拒绝，快照于竞争事务提交后采集）、
 `test_f05_quantity_dropping_while_waiting_stops_the_transition`（等待期间数量降至不足 → 拒绝）。
 
+### W4-4.1 退货定点修复（本轮）已完成
+
+| 项 | 实际位置与修复 |
+|---|---|
+| **RET-005 内部调用** | `return_service.release_quarantine`：`acquire_scope_lock` + `expire_all()` + 重读 `InventoryIdentity`/`StockBalance` + `QUARANTINE`/数量/`held`/`reserved` 校验**改为无条件执行**；仅 `authorize_quality_release()` 依赖 `scope`。删除锁前冗余余额查询与无效 `ScopeGate` 导入 |
+| **RET-003 原始发货关联** | `authorize_return_receipt_resources`：`binding.outbound_line_id → OutboundLine.order_id == origin.id`；`binding.allocation_id → OutboundAllocation.order_line_id == out_line.id` 且身份一致；`staging_location.warehouse_id == origin.warehouse_id`。复用现有出库关联规则，无原始发货的退货仍合法 |
+
+**专项测试**（`tests/test_w4_4_1_returns.py` 增至 18 项，本轮 +2 并通过）：
+`test_f05_internal_call_without_scope_still_refuses_a_frozen_identity`（无 scope 内部调用仍拒绝
+冻结库存，`ReturnError: held or reserved`）、
+`test_f05_internal_call_without_scope_still_refuses_insufficient_stock`（数量不足仍拒绝）。
+
+**未完成的验证（如实登记）**：RET-003 的"同仓同货主同身份但 Binding 属于另一订单"反例
+**未产出通过用例**——在测试夹具内构造真实已发运 consignment 时命中
+`create_pick_task: order has nothing to pick`（夹具问题，非生产路径），故该反例已删除，
+仅保留代码中的血缘校验。作为待补验证缺口提交裁决。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

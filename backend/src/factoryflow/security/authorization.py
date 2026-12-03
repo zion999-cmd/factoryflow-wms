@@ -1266,12 +1266,27 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
             if identity.product_id != line.product_id:
                 raise ScopeViolation("shipment line does not match the return line")
             scope.assert_owner(identity.owner_id)
-            # The original staging binding must still describe this shipment line.
+            # The original staging binding must still describe this shipment line, and
+            # its own chain must lead back to the same outbound order (W4-4.1 final).
+            from factoryflow.domain.models import Location as _Loc
+            from factoryflow.domain.outbound import OutboundAllocation, OutboundLine
+
             binding = session.get(StagingBinding, shipment_line.binding_id)
             if binding is None:
                 raise ScopeViolation("shipment line has no staging binding")
             if binding.identity_id != shipment_line.identity_id:
                 raise ScopeViolation("shipment line disagrees with its staging binding")
+            out_line = session.get(OutboundLine, binding.outbound_line_id)
+            if out_line is None or out_line.order_id != origin.id:
+                raise ScopeViolation("staging binding belongs to another outbound order")
+            allocation = session.get(OutboundAllocation, binding.allocation_id)
+            if allocation is None or allocation.order_line_id != out_line.id:
+                raise ScopeViolation("staging binding allocation belongs elsewhere")
+            if allocation.identity_id != binding.identity_id:
+                raise ScopeViolation("staging binding disagrees with its allocation")
+            staging = session.get(_Loc, binding.staging_location_id)
+            if staging is None or staging.warehouse_id != origin.warehouse_id:
+                raise ScopeViolation("staging location is outside the origin warehouse")
             if identity.hu_id is not None:
                 authorize_hu(session, scope, hu_id=identity.hu_id,
                              expected_owner=identity.owner_id,

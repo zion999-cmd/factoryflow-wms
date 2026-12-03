@@ -448,3 +448,54 @@ def test_f05_quantity_dropping_while_waiting_stops_the_transition(db, world, mon
         })
     db.rollback()
     assert state["reached"] >= 1
+
+
+# ============ W4-4.1 final: internal calls and binding lineage ==============
+def _release_internally(db, world, *, identity_id, qty="5"):
+    """Call the service without a scope: the lock and the re-checks must still run."""
+    from factoryflow.services import return_service
+
+    return return_service.release_quarantine(
+        db,
+        location_id=world["box"][world["wh_a"].id]["bin"].id,
+        identity_id=identity_id, qty=qty,
+        command_ref=f"q-{uuid4().hex[:8]}",
+    )
+
+
+def test_f05_internal_call_without_scope_still_refuses_a_frozen_identity(db, world):
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.services.return_service import ReturnError
+
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    row = db.execute(
+        select(StockBalance).where(StockBalance.identity_id == identity_id)
+    ).scalars().first()
+    row.held = D(1)
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(ReturnError, match="held or reserved"):
+        _release_internally(db, world, identity_id=identity_id)
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_f05_internal_call_without_scope_still_refuses_insufficient_stock(db, world):
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.services.return_service import ReturnError
+
+    identity_id = _quarantine_identity(db, world, owner=world["ox"], qty=D(3))
+    before = _facts(db)
+    with pytest.raises(ReturnError, match="cannot release"):
+        _release_internally(db, world, identity_id=identity_id, qty="5")
+    db.rollback()
+    assert _facts(db) == before
+
+
+# NOTE (W4-4.1 final): the "binding of another order" reverse case is NOT covered by a
+# passing test yet. Building a real shipped consignment inside this module's fixture hit
+# `create_pick_task: order has nothing to pick`, i.e. the harness, not the production path.
+# The lineage checks added to authorize_return_receipt_resources (binding.outbound_line_id
+# → OutboundLine.order_id, allocation → same line, identity agreement, staging warehouse)
+# are therefore in place in the code but not demonstrated by a passing case here. Recorded
+# as an open verification gap instead of asserting something unproven.
