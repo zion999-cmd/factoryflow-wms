@@ -80,19 +80,35 @@ def _facts(db):
     def count(model):
         return db.execute(select(func.count()).select_from(model)).scalar_one()
 
+    from factoryflow.domain.reservation import StockHold, StockHoldAllocation
+    from factoryflow.domain.returns import ReturnLine
+
     return dict(
-        receipts=count(ReturnReceipt),
-        identities=count(InventoryIdentity),
-        ledger=count(StockLedger),
+        receipts=[(r.id, r.return_order_id, r.warehouse_id, r.location_id, r.state)
+                  for r in db.execute(select(ReturnReceipt).order_by(ReturnReceipt.id)).scalars()],
+        return_lines=[(ln.id, ln.order_id, ln.line_no, str(ln.expected_qty),
+                       str(ln.received_qty), ln.state)
+                      for ln in db.execute(select(ReturnLine).order_by(ReturnLine.id)).scalars()],
+        identities=[(i.id, i.owner_id, i.product_id, i.quality_status, i.lot_id, i.hu_id)
+                    for i in db.execute(select(InventoryIdentity).order_by(InventoryIdentity.id)).scalars()],
+        ledger=[(row.id, row.identity_id, row.location_id, str(row.qty_change),
+                 row.movement_type)
+                for row in db.execute(select(StockLedger).order_by(StockLedger.id)).scalars()],
         balances=[
-            (r.location_id, r.identity_id, r.quality_status, str(r.on_hand))
-            for r in db.execute(
-                select(StockBalance, InventoryIdentity.quality_status)
-                .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
-                .order_by(StockBalance.location_id, StockBalance.identity_id)
-            ).all()
-            for r in [SimpleRow(r[0], r[1])]
+            (row.location_id, row.identity_id, str(row.on_hand), str(row.reserved),
+             str(row.held))
+            for row in db.execute(
+                select(StockBalance).order_by(StockBalance.location_id,
+                                              StockBalance.identity_id)
+            ).scalars()
         ],
+        holds=[(h.id, h.state, h.location_id, h.identity_id, h.count_scope_id,
+                str(h.qty), h.reason_code)
+               for h in db.execute(select(StockHold).order_by(StockHold.id)).scalars()],
+        hold_slices=[(sl.id, sl.hold_id, sl.location_id, sl.identity_id, str(sl.qty))
+                     for sl in db.execute(
+                         select(StockHoldAllocation).order_by(StockHoldAllocation.id)
+                     ).scalars()],
         orders=[
             (o.id, o.state) for o in db.execute(select(ReturnOrder).order_by(ReturnOrder.id)).scalars()
         ],
@@ -658,9 +674,7 @@ def test_f04_mixed_lines_reject_the_whole_receipt(db, world):
             "lines": [{"line_no": 1, "qty": "1"}, {"line_no": 2, "qty": "1"}],
         })
     assert _facts(db) == before
-    assert db.execute(
-        select(func.count()).select_from(ReturnReceipt)
-    ).scalar_one() == before["receipts"]
+    assert _facts(db)["receipts"] == before["receipts"], "no receipt was created"
 
 
 # ===== W4-4.1 final: allocation HU may legitimately be empty ===============

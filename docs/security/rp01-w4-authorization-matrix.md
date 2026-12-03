@@ -733,6 +733,17 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 | RET-003 | `test_f04_legal_lineage_receipt_succeeds`、`test_f04_legal_receipt_enters_quarantine` | `test_f04_binding_of_another_order_is_refused`、`test_f04_mixed_lines_reject_the_whole_receipt`、`test_f04_other_owner_order_is_refused` | `test_f05_*` 交错（同族锁） | `test_f04_idempotent_replay_of_a_receipt`、越权重放拒绝 |
 | RET-005 | `test_f05_legal_release_changes_only_the_quality_status`、`..._quality_rejection_goes_to_blocked` | `test_f05_other_owner_identity_is_refused`、`..._location_of_another_warehouse`、`..._hu_of_another_owner` | `test_f05_freeze_appearing_while_waiting...`、`..._quantity_dropping_while_waiting...`、内部调用两项 | 拒绝后身份/余额/流水不变 |
 
+### W4-4.1 测试证据定点整改（本轮，仅测试）
+
+| 文件 | 实际改动（`git diff --stat`） |
+|---|---|
+| `backend/tests/test_w4_4_1_returns.py` | +40/-… ：`_facts()` 现含 `ReturnReceipt`/`ReturnLine`/`InventoryIdentity`/`StockLedger`/`StockBalance(on_hand, reserved, held)`/`StockHold`/`StockHoldAllocation` 关键字段；收货与质量用例改用字段级比较 |
+| `backend/tests/test_w4_4_1_counting_locking.py` | +19 ：`_facts()` 增加余额 `reserved`/`held`、流水字段与冻结 `allocated_qty`；调整交错改为 `assert _facts(db) == state["snapshot"]`；取消交错终态 `== "closed"` |
+| `backend/tests/test_w4_4_counting_returns.py` | +39 ：`test_cnt001_existing_freeze_of_foreign_stock_still_blocks` 改为**质量冻结 + 明确 `ScopeViolation`**，断言拒绝信息含 `owner`，并先证明该库位**不存在任何盘点计划**（排除计划冲突作为通过原因） |
+
+**专项结果**：三个文件 `43 passed`；全量 `backend 862 passed`、contract 83、docs-check C1–C26。
+**未改生产代码**（三个 Service、授权函数、契约均未改动）。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

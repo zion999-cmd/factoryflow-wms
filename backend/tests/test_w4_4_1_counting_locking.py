@@ -135,15 +135,19 @@ def _facts(db):
         return db.execute(select(func.count()).select_from(model)).scalar_one()
 
     return dict(
-        ledger=count(StockLedger),
-        holds=[(h.id, h.state, str(h.qty)) for h in db.execute(
-            select(StockHold).order_by(StockHold.id)).scalars()],
+        ledger=[(row.id, row.identity_id, row.location_id, str(row.qty_change),
+                 row.movement_type)
+                for row in db.execute(select(StockLedger).order_by(StockLedger.id)).scalars()],
+        ledger_count=count(StockLedger),
+        holds=[(h.id, h.state, h.location_id, h.identity_id, h.count_scope_id,
+                str(h.qty), str(h.allocated_qty), h.reason_code)
+               for h in db.execute(select(StockHold).order_by(StockHold.id)).scalars()],
         adjustments=[(a.id, a.state) for a in db.execute(
             select(CountAdjustment).order_by(CountAdjustment.id)).scalars()],
         plans=[(p.id, p.state) for p in db.execute(
             select(CountPlan).order_by(CountPlan.id)).scalars()],
         balances=[
-            (r.location_id, r.identity_id, str(r.on_hand))
+            (r.location_id, r.identity_id, str(r.on_hand), str(r.reserved), str(r.held))
             for r in db.execute(
                 select(StockBalance).order_by(StockBalance.location_id,
                                               StockBalance.identity_id)
@@ -235,7 +239,8 @@ def test_adjustment_changed_while_waiting_is_refused(db, world, monkeypatch):
     db.rollback()
     assert state["reached"] >= 1, "the hook fired"
     assert state["snapshot"] is not None, "snapshot taken after the competing commit"
-    assert _facts(db)["ledger"] == before["ledger"], "nothing was posted"
+    # Compare the whole business snapshot taken right after B committed, before A resumed.
+    assert _facts(db) == state["snapshot"], "the refused call wrote nothing"
 
 
 def test_close_refused_when_a_variance_appears_while_waiting(db, world, monkeypatch):
@@ -323,4 +328,6 @@ def test_cancel_refused_when_plan_closed_while_waiting(db, world, monkeypatch):
         })
     db.rollback()
     assert state["reached"] >= 1
-    assert db.get(CountPlan, plan.id).state in ("closed", "cancelled")
+    assert db.get(CountPlan, plan.id).state == "closed", (
+        "the competing close stands; this call did not cancel it"
+    )

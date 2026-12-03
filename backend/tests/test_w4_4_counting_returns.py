@@ -159,22 +159,41 @@ def test_cnt001_one_unauthorised_location_rejects_the_whole_plan(db, world):
 
 
 def test_cnt001_existing_freeze_of_foreign_stock_still_blocks(db, world):
-    """Foreign stock already held in the location cannot slip through by 'no new hold'."""
-    from factoryflow.domain.counting import CountPlan as PlanModel
-    from factoryflow.services import count_service
+    """Foreign stock already frozen in the location cannot slip through.
+
+    The refusal must come from the *owner scope*, not from an existing plan: the
+    foreign stock is frozen by a quality hold, and no counting plan exists on that
+    location, so the only reason left is that the caller is not authorised for the
+    other owner's stock.
+    """
+    from factoryflow.domain.reservation import StockHold
 
     mixed = world["box"][world["wh_a"].id]["mixed"]
-    first = count_service.create_count_plan(
-        db, plan_no=f"CP-{uuid4().hex[:8]}", warehouse_id=world["wh_a"].id,
-        locations=[mixed.id],
+    identity_y = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
+    ).scalars().first()
+    assert identity_y is not None
+    hold = StockHold(
+        scope="location", scope_ref="quality", location_id=mixed.id,
+        identity_id=identity_y, qty=D(1), uom="EA", reason_code="quality",
+        responsible="qa", state="open",
     )
+    db.add(hold)
     db.commit()
-    assert first.id is not None  # a full-authority plan already froze the mixed location
-    client = _client(db, world, owners={world["ox"].id})
+    # No plan exists on this location yet, so an active-scope conflict cannot be the cause.
+    assert db.execute(
+        select(func.count()).select_from(CountScope).where(CountScope.location_id == mixed.id)
+    ).scalar_one() == 0
+
     before = _facts(db)
-    with pytest.raises(Exception):
-        _open(db, world, client, locations=[mixed.id])
+    client = _client(db, world, owners={world["ox"].id})
+    with pytest.raises(ScopeViolation) as refusal:
+        _open(db, world, client, locations=[mixed])
+    # The message must be about the owner scope, not about a plan.
+    assert "owner" in refusal.value.internal_message
     assert _facts(db) == before
+    db.refresh(hold)
+    assert hold.state == "open"
 
 
 def test_cnt001_empty_location_needs_an_explicit_range(db, world):

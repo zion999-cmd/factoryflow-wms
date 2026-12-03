@@ -139,7 +139,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 准入前最终收口（本轮，未准入）
+## RP-01 W4-4.1 测试证据定点整改（本轮，仅测试，未准入）
+
+- 仅修改三个测试文件（**未改生产代码**）：
+  `test_w4_4_1_returns.py`（`_facts()` 增加余额 held/reserved、流水、退货单行、冻结与冻结分配）、
+  `test_w4_4_1_counting_locking.py`（调整交错与竞争提交后快照**整表比较**、取消交错终态严格 `closed`）、
+  `test_w4_4_counting_returns.py`（CNT-001 反例改为质量冻结 + 显式 `ScopeViolation` + 断言含 `owner`，
+  并先证明该库位无盘点计划）。
+- 专项三文件 **43 passed**；全量 **backend 862 passed**、contract 83、docs-check C1–C26。
+- 准入保持 **30 项**。
+
+## RP-01 W4-4.1 准入前最终收口（上轮，未准入）
 
 - **CNT-009 审批数量绑定已闭合**：客户端为 `CAP-CNT-009` 从数据库解析 `delta`/`action`
   参与审批比对（未改对外 Schema）；Service 锁内要求显式绑定数量与动作，**仅绑 `variance_id`
