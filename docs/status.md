@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 退货定点修复（本轮，未准入）
+## RP-01 W4-4.1 退货专项证据收口（本轮，未准入）
+
+- **RET-003 关联补齐**：HU 血缘（`ShipmentLine.hu_id` = `StagingBinding.hu_id` =
+  `OutboundAllocation.hu_id` = `InventoryIdentity.hu_id`，非空 HU 经 `authorize_hu()` 校验货主与原始仓库）；
+  **关联存在但 `shipment_line_id` 缺失不再静默跳过**，直接拒绝。
+- **夹具裁决落实**：不再重放出库生命周期，改为**直接持久化**符合真实约束的
+  `OutboundOrder/OutboundLine/OutboundAllocation/StagingBinding/Shipment/ShipmentLine`。
+- 新增 3 项真实 PG：合法血缘收货成功（断言实际 `ReturnReceipt`、QUARANTINE 身份、库位、`+2` 流水）、
+  Binding 属另一订单 → `ScopeViolation: another outbound order`、
+  混合合法行 + 错误关联行 → 整批拒绝且无收货记录。
+- 全量 **backend 858 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+
+## RP-01 W4-4.1 退货定点修复（上轮，未准入）
 
 - **RET-005**：`release_quarantine` 的加锁、`expire_all()`、身份与余额重读、
   `QUARANTINE`/数量/`held`/`reserved` 校验改为**无条件执行**，仅对象授权依赖 `scope`；

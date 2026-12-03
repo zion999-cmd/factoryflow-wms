@@ -1252,6 +1252,10 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
         line = order_lines.get(item["line_no"])
         if line is None:
             raise ScopeViolation("return line does not belong to this order")
+        if order.shipment_id is not None and line.shipment_line_id is None:
+            # The order names a shipment but this line does not name a shipment line:
+            # the lineage is incomplete, which must not be silently skipped.
+            raise ScopeViolation("return line has no shipment line for its shipment")
         if order.shipment_id is not None and line.shipment_line_id is not None:
             from factoryflow.domain.outbound import StagingBinding
 
@@ -1287,10 +1291,18 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
             staging = session.get(_Loc, binding.staging_location_id)
             if staging is None or staging.warehouse_id != origin.warehouse_id:
                 raise ScopeViolation("staging location is outside the origin warehouse")
-            if identity.hu_id is not None:
-                authorize_hu(session, scope, hu_id=identity.hu_id,
+            # HU lineage: identity, binding and allocation must agree, and a non-empty
+            # HU must be authorised on its own (W4-4.1 final).
+            if shipment_line.hu_id != binding.hu_id:
+                raise ScopeViolation("shipment line HU disagrees with its binding")
+            if allocation.hu_id is not None and allocation.hu_id != binding.hu_id:
+                raise ScopeViolation("allocation HU disagrees with its binding")
+            if identity.hu_id != binding.hu_id:
+                raise ScopeViolation("staging binding HU disagrees with its identity")
+            if binding.hu_id is not None:
+                authorize_hu(session, scope, hu_id=binding.hu_id,
                              expected_owner=identity.owner_id,
-                             expected_warehouse=order.warehouse_id)
+                             expected_warehouse=origin.warehouse_id)
 
 
 def authorize_quality_release(session: Session, scope: DataScope, *, identity_id: int,

@@ -499,3 +499,165 @@ def test_f05_internal_call_without_scope_still_refuses_insufficient_stock(db, wo
 # → OutboundLine.order_id, allocation → same line, identity agreement, staging warehouse)
 # are therefore in place in the code but not demonstrated by a passing case here. Recorded
 # as an open verification gap instead of asserting something unproven.
+
+
+# ======== W4-4.1 final: direct shipped facts, three listed cases ============
+def _shipped_facts(db, world, *, owner, qty=D(4)):
+    """Persist a shipped consignment directly (no outbound life-cycle replay).
+
+    The target of these tests is RET-003, not the outbound module, so the rows are
+    built to satisfy the real constraints and business links directly.
+    """
+    from factoryflow.domain.outbound import (
+        OutboundAllocation,
+        OutboundLine,
+        OutboundOrder,
+        Shipment,
+        ShipmentLine,
+        StagingBinding,
+    )
+
+    u = uuid4().hex[:6]
+    identity_id = db.execute(
+        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner.id)
+    ).scalars().first()
+    if identity_id is None:
+        # This fixture has no stock yet; create the identity the consignment moved.
+        lines = [PostingLine(location_id=world["box"][world["wh_a"].id]["bin"].id,
+                             product_id=world["product"].id, qty_change=qty, uom="EA",
+                             movement_type="receipt", owner_id=owner.id)]
+        post(db, command_ref=f"rcv-{u}",
+             payload_hash=compute_payload_hash(lines), lines=lines)
+        db.flush()
+        identity_id = db.execute(
+            select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner.id)
+        ).scalars().first()
+    stage_zone = Zone(warehouse_id=world["wh_a"].id, code=f"SF{u}", name="Stage",
+                      kind="staging")
+    db.add(stage_zone)
+    db.flush()
+    stage = Location(warehouse_id=world["wh_a"].id, code=f"SF{u}", name="Stage",
+                     kind="staging", zone_id=stage_zone.id, pick_sequence=9)
+    db.add(stage)
+    db.flush()
+
+    order = OutboundOrder(order_no=f"OUT-{u}", warehouse_id=world["wh_a"].id,
+                          owner_id=owner.id, state="shipped")
+    db.add(order)
+    db.flush()
+    line = OutboundLine(order_id=order.id, line_no=1, product_id=world["product"].id,
+                        qty=qty, uom="EA", state="shipped", allocated_qty=qty,
+                        picked_qty=qty, shipped_qty=qty)
+    db.add(line)
+    db.flush()
+    allocation = OutboundAllocation(
+        order_line_id=line.id, identity_id=identity_id,
+        location_id=world["box"][world["wh_a"].id]["bin"].id, qty=qty, uom="EA",
+        state="shipped", command_ref=f"c-{u}", shipped_qty=qty, picked_qty=qty,
+    )
+    db.add(allocation)
+    db.flush()
+    binding = StagingBinding(
+        outbound_line_id=line.id, allocation_id=allocation.id,
+        identity_id=identity_id, staging_location_id=stage.id, qty=qty, uom="EA",
+        shipped_qty=qty, state="fulfilled",
+    )
+    db.add(binding)
+    db.flush()
+    shipment = Shipment(shipment_no=f"SH-{u}", outbound_order_id=order.id,
+                        warehouse_id=world["wh_a"].id, state="shipped")
+    db.add(shipment)
+    db.flush()
+    shipment_line = ShipmentLine(shipment_id=shipment.id, line_no=1,
+                                binding_id=binding.id, identity_id=identity_id,
+                                qty=qty, uom="EA", state="shipped")
+    db.add(shipment_line)
+    db.commit()
+    return dict(order=order, line=line, allocation=allocation, binding=binding,
+                shipment=shipment, shipment_line=shipment_line, identity=identity_id)
+
+
+def _return_for_shipment(db, world, *, owner, facts, qty=D(2), with_line=True):
+    from factoryflow.domain.returns import ReturnLine, ReturnOrder
+
+    order = ReturnOrder(order_no=f"RT-{uuid4().hex[:6]}", warehouse_id=world["wh_a"].id,
+                        owner_id=owner.id, shipment_id=facts["shipment"].id,
+                        state="open")
+    db.add(order)
+    db.flush()
+    db.add(ReturnLine(order_id=order.id, line_no=1, product_id=world["product"].id,
+                      shipment_line_id=facts["shipment_line"].id if with_line else None,
+                      expected_qty=qty, received_qty=D(0), uom="EA", state="open"))
+    db.commit()
+    return order
+
+
+def test_f04_legal_lineage_receipt_succeeds(db, world):
+    from factoryflow.domain.returns import ReturnReceipt
+
+    facts = _shipped_facts(db, world, owner=world["ox"])
+    ret = _return_for_shipment(db, world, owner=world["ox"], facts=facts)
+    client = _client(db, world)
+    result = client.invoke("CAP-RET-003", {
+        "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
+        "location_id": world["box"][world["wh_a"].id]["dock"].id,
+        "lines": [{"line_no": 1, "qty": "2"}],
+    })
+    db.commit()
+    receipt = db.get(ReturnReceipt, result["receipt_id"])
+    assert receipt is not None and receipt.return_order_id == ret.id
+    quarantined = db.execute(
+        select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == world["ox"].id,
+            InventoryIdentity.quality_status == "QUARANTINE",
+            InventoryIdentity.product_id == world["product"].id,
+        )
+    ).scalars().first()
+    assert quarantined is not None, "the returned stock exists as a quarantine identity"
+    moved = db.execute(
+        select(StockLedger.qty_change, StockLedger.location_id).where(
+            StockLedger.identity_id == quarantined
+        )
+    ).all()
+    assert moved and sum(D(q) for q, _ in moved) == D(2)
+    assert moved[-1][1] == world["box"][world["wh_a"].id]["dock"].id
+
+
+def test_f04_binding_of_another_order_is_refused(db, world):
+    facts = _shipped_facts(db, world, owner=world["ox"])
+    other = _shipped_facts(db, world, owner=world["ox"])
+    ret = _return_for_shipment(db, world, owner=world["ox"], facts=facts)
+    facts["binding"].outbound_line_id = other["line"].id
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world).invoke("CAP-RET-003", {
+            "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_a"].id]["dock"].id,
+            "lines": [{"line_no": 1, "qty": "2"}],
+        })
+    assert "another outbound order" in refusal.value.internal_message
+    assert _facts(db) == before
+
+
+def test_f04_mixed_lines_reject_the_whole_receipt(db, world):
+    from factoryflow.domain.returns import ReturnLine
+
+    facts = _shipped_facts(db, world, owner=world["ox"])
+    other = _shipped_facts(db, world, owner=world["ox"])
+    ret = _return_for_shipment(db, world, owner=world["ox"], facts=facts)
+    db.add(ReturnLine(order_id=ret.id, line_no=2, product_id=world["product"].id,
+                      shipment_line_id=other["shipment_line"].id,
+                      expected_qty=D(1), received_qty=D(0), uom="EA", state="open"))
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        _client(db, world).invoke("CAP-RET-003", {
+            "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_a"].id]["dock"].id,
+            "lines": [{"line_no": 1, "qty": "1"}, {"line_no": 2, "qty": "1"}],
+        })
+    assert _facts(db) == before
+    assert db.execute(
+        select(func.count()).select_from(ReturnReceipt)
+    ).scalar_one() == before["receipts"]

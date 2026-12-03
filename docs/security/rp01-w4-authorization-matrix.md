@@ -689,10 +689,18 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 冻结库存，`ReturnError: held or reserved`）、
 `test_f05_internal_call_without_scope_still_refuses_insufficient_stock`（数量不足仍拒绝）。
 
-**未完成的验证（如实登记）**：RET-003 的"同仓同货主同身份但 Binding 属于另一订单"反例
-**未产出通过用例**——在测试夹具内构造真实已发运 consignment 时命中
-`create_pick_task: order has nothing to pick`（夹具问题，非生产路径），故该反例已删除，
-仅保留代码中的血缘校验。作为待补验证缺口提交裁决。
+**缺口已关闭（本轮）**：改用**直接持久化**的已发运事实（`OutboundOrder`/`OutboundLine`/
+`OutboundAllocation`/`StagingBinding`/`Shipment`/`ShipmentLine`，满足真实约束与业务关联），
+不再重放出库生命周期。同时补齐 `authorize_return_receipt_resources` 的 **HU 血缘**：
+`ShipmentLine.hu_id`、`StagingBinding.hu_id`、`OutboundAllocation.hu_id` 与 `InventoryIdentity.hu_id`
+必须一致，非空 HU 经 `authorize_hu()`（货主 + 原始仓库）；**关联存在但 `shipment_line_id` 缺失
+不再静默跳过**（`ScopeViolation: return line has no shipment line for its shipment`）。
+
+新增 3 项真实 PG：`test_f04_legal_lineage_receipt_succeeds`（合法血缘收货成功，断言实际
+`ReturnReceipt`、QUARANTINE 身份、库位与 `+2` 流水）、
+`test_f04_binding_of_another_order_is_refused`（同仓同货主同身份、Binding 属另一订单 →
+`ScopeViolation: another outbound order`，事实不变）、
+`test_f04_mixed_lines_reject_the_whole_receipt`（合法行 + 错误关联行 → 整批拒绝，无收货记录）。
 
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
