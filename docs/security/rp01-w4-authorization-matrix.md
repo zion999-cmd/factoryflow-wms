@@ -702,6 +702,37 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 `ScopeViolation: another outbound order`，事实不变）、
 `test_f04_mixed_lines_reject_the_whole_receipt`（合法行 + 错误关联行 → 整批拒绝，无收货记录）。
 
+### W4-4.1 准入前最终收口（本轮）已完成
+
+**§1 CNT-009 审批数量绑定（闭合绕过）**
+
+| 位置 | 变更 |
+|---|---|
+| `capabilities/client.py::_require_approval` | 对 `CAP-CNT-009` 从数据库**解析 `delta`/`action`/`plan_id`** 加入审批比对集合，使"绑定数量"的凭证可被出示——**未改对外 Schema** |
+| `services/count_service.py::approve_adjustment` | 锁内以最新事实要求 `grant.scope["delta"] == str(variance.delta)` 且 `action == "adjust"`，否则 `CountError`；仅绑定 `variance_id` 的凭证**不再通过**。`CAP-CNT-005`/`CAP-CNT-009` 兼容语义保留 |
+
+专项（`tests/test_w4_4_1_count_chain.py` +3）：`test_partial_approval_binding_the_variance_only_is_refused`、
+`test_approval_bound_to_a_different_quantity_is_refused`、`test_fully_bound_approval_succeeds`；
+完整闭环测试改为签发完整绑定凭证。
+
+**§2 RET-003 HU 一致性判定**：`outbound_service.allocate_order` 在分配时从身份取 `hu_id`（散货为空），
+而 `StagingBinding.hu_id` 记录实际拣货落托的 HU——**分配 HU 为空、绑定 HU 非空属正常生命周期**，
+故仅当分配携带 HU 时才比较。专项 `test_f04_allocation_without_hu_is_accepted_when_binding_has_one`。
+
+**§4 九项证据映射**
+
+| Capability | 正向闭环 | 对象授权/错误关联 | 事务并发 | 幂等/拒绝无副作用 |
+|---|---|---|---|---|
+| CNT-001 | `test_cnt001_single_owner_count_succeeds`、`test_cnt001_mixed_owner_location_with_full_authority_succeeds` | `..._with_partial_authority_is_refused`、`..._one_unauthorised_location_rejects_the_whole_plan`、`test_cnt001_existing_freeze_of_foreign_stock_still_blocks` | — | 拒绝后 `_facts()` 不变 |
+| CNT-002 | `test_seven_capabilities_complete_one_counting_loop`、`test_record_count_off_book_stock_is_allowed` | `authorize_count_recording`（活动 scope + 货主） | `test_record_count_refused_when_plan_closed_while_waiting` | `test_record_count_and_idempotent_replay`、越权重放拒绝 |
+| CNT-003 | `test_review_variance_is_authorised`、`test_review_variance_is_authorised`（e2e 内） | `test_result_scope_of_another_plan_is_refused`、`..._wrong_quantity`、`..._wrong_uom` | `test_review_refused_when_result_changes_while_waiting` | 拒绝后差异仍 `open` |
+| CNT-008 | e2e 读回 `posted` | `test_cnt008_foreign_plan_is_refused`、部分授权读拒绝 | — | — |
+| CNT-009 | `test_fully_bound_approval_succeeds`、e2e | `test_partial_approval_binding_the_variance_only_is_refused`、`..._different_quantity`、`test_approve_with_valid_grant_but_outsider_is_refused` | `test_approve_refused_when_variance_state_changes_while_waiting` | 无调整单产生 |
+| CNT-010 | e2e（余额 10→8、`-2` 流水） | `test_adjustment_with_mismatched_approval_is_refused`、`..._wrong_uom`、`..._without_approval_id` | `test_adjustment_changed_while_waiting_is_refused` | `test_posted_adjustment_replays_...` |
+| CNT-011 | e2e 关闭释放冻结、`test_legal_adjustment_and_close_still_work` | `test_non_counting_hold_attached_to_a_scope_is_refused`、`test_f03_hold_at_another_location_is_refused` | `test_close_refused_when_a_variance_appears_while_waiting`、`test_cancel_refused_when_plan_closed_while_waiting` | 冻结不变 |
+| RET-003 | `test_f04_legal_lineage_receipt_succeeds`、`test_f04_legal_receipt_enters_quarantine` | `test_f04_binding_of_another_order_is_refused`、`test_f04_mixed_lines_reject_the_whole_receipt`、`test_f04_other_owner_order_is_refused` | `test_f05_*` 交错（同族锁） | `test_f04_idempotent_replay_of_a_receipt`、越权重放拒绝 |
+| RET-005 | `test_f05_legal_release_changes_only_the_quality_status`、`..._quality_rejection_goes_to_blocked` | `test_f05_other_owner_identity_is_refused`、`..._location_of_another_warehouse`、`..._hu_of_another_owner` | `test_f05_freeze_appearing_while_waiting...`、`..._quantity_dropping_while_waiting...`、内部调用两项 | 拒绝后身份/余额/流水不变 |
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

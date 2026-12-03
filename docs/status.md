@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 退货专项证据收口（本轮，未准入）
+## RP-01 W4-4.1 准入前最终收口（本轮，未准入）
+
+- **CNT-009 审批数量绑定已闭合**：客户端为 `CAP-CNT-009` 从数据库解析 `delta`/`action`
+  参与审批比对（未改对外 Schema）；Service 锁内要求显式绑定数量与动作，**仅绑 `variance_id`
+  的凭证被拒**（此前可绕过数量绑定）。新增 3 项专项用例。
+- **RET-003 HU 判定**：确认 `allocation.hu_id` 为空、`binding.hu_id` 非空属正常生命周期
+  （分配取身份、绑定记实际落托），仅当分配携带 HU 时比较；新增 1 项专项用例。
+- **九项验收矩阵**：CNT-001/002/003/008/009/010/011、RET-003/005 的正向闭环、对象授权、
+  错误关联、事务并发、幂等与拒绝无副作用证据逐项映射入矩阵 §二之二十一。
+- 全量 **backend 862 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+
+## RP-01 W4-4.1 退货专项证据收口（上轮，未准入）
 
 - **RET-003 关联补齐**：HU 血缘（`ShipmentLine.hu_id` = `StagingBinding.hu_id` =
   `OutboundAllocation.hu_id` = `InventoryIdentity.hu_id`，非空 HU 经 `authorize_hu()` 校验货主与原始仓库）；

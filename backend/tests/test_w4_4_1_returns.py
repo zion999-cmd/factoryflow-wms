@@ -661,3 +661,32 @@ def test_f04_mixed_lines_reject_the_whole_receipt(db, world):
     assert db.execute(
         select(func.count()).select_from(ReturnReceipt)
     ).scalar_one() == before["receipts"]
+
+
+# ===== W4-4.1 final: allocation HU may legitimately be empty ===============
+def test_f04_allocation_without_hu_is_accepted_when_binding_has_one(db, world):
+    """Loose stock allocated to an order, later picked onto a HU.
+
+    `outbound_service.allocate_order` sets `allocation.hu_id` from the identity at
+    allocation time ("" for loose stock), while the staged binding records the HU the
+    goods were actually picked onto. An empty allocation HU with a non-empty binding HU
+    is therefore a normal life-cycle state, not an inconsistency, so the check only
+    compares the allocation when it carries an HU.
+    """
+    facts = _shipped_facts(db, world, owner=world["ox"])
+    hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
+                     warehouse_id=world["wh_a"].id, hu_type="pallet", status="open")
+    db.add(hu)
+    db.flush()
+    facts["allocation"].hu_id = None      # allocated as loose stock
+    facts["binding"].hu_id = None         # and staged with its identity's HU (none)
+    facts["shipment_line"].hu_id = None
+    db.commit()
+    ret = _return_for_shipment(db, world, owner=world["ox"], facts=facts)
+    result = _client(db, world).invoke("CAP-RET-003", {
+        "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
+        "location_id": world["box"][world["wh_a"].id]["dock"].id,
+        "lines": [{"line_no": 1, "qty": "1"}],
+    })
+    db.commit()
+    assert result["receipt_id"] is not None

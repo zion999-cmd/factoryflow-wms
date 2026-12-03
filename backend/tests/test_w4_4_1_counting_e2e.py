@@ -95,8 +95,10 @@ def _grant(variance, registry=None):
     registry = registry or _registry()
     return registry.issue(
         capability_id="CAP-CNT-009", approver="qa-lead",
-        # Bound to the variance; the service additionally checks delta/action itself.
-        scope={"variance_id": variance.id},
+        # Bound to the variance *and* to the adjustment quantity and action; the
+        # client resolves delta/action from the database before comparing.
+        scope={"variance_id": variance.id, "delta": str(variance.delta),
+               "action": "adjust"},
     )
 
 

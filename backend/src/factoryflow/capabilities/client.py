@@ -397,6 +397,18 @@ class CapabilityClient:
                 "mismatch_count": payload.get("approved_mismatch_count"),
             }
         )
+        # The approval must bind the *business subject*, which is not always a payload
+        # field. For a count adjustment the variance's delta and action are resolved
+        # from the database here, so a grant can bind the quantity without changing the
+        # capability schema (RP-01 W4-4.1 final).
+        if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
+            from factoryflow.domain.counting import CountVariance
+
+            variance = self.session.get(CountVariance, payload["variance_id"])
+            if variance is not None:
+                scope["delta"] = str(variance.delta)
+                scope["action"] = "adjust"
+                scope["plan_id"] = variance.plan_id
         # A high-risk capability must bind the subject of its approval: a grant
         # with an empty (or partial) scope would authorise "some" call rather
         # than this one, so it is refused outright.

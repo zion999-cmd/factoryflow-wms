@@ -126,6 +126,18 @@ def _facts(db):
     )
 
 
+def _reviewed(db, world, *, location="a"):
+    """A plan with one recorded and reviewed variance (delta != 0)."""
+    plan, result, identity_id = _plan_with_result(db, world, location=location)
+    variance = db.execute(
+        select(CountVariance).where(CountVariance.plan_id == plan.id)
+    ).scalars().first()
+    _review(db, world, variance=variance)
+    db.commit()
+    db.refresh(variance)
+    return plan, variance
+
+
 def _review(db, world, *, variance):
     return _client(db, world).invoke("CAP-CNT-003", {
         "variance_id": variance.id, "reviewed_by": "qa",
@@ -265,3 +277,84 @@ def test_legal_adjustment_and_close_still_work(db, world):
     closed = client.invoke("CAP-CNT-011", {"plan_id": plan.id, "close": True})
     db.commit()
     assert closed["state"] == "closed"
+
+
+# ============== W4-4.1 final: the approval must bind the quantity ===========
+def _partial_grant(variance, registry=None):
+    """A grant bound only to the variance id - the shape the review flagged."""
+    registry = registry or InMemoryApprovalRegistry(secret=b"k" * 32)
+    return registry.issue(capability_id="CAP-CNT-009", approver="qa-lead",
+                          scope={"variance_id": variance.id}), registry
+
+
+def test_partial_approval_binding_the_variance_only_is_refused(db, world):
+    plan, variance = _reviewed(db, world)
+    token, registry = _partial_grant(variance)
+    client = TestAdmissionClient(
+        db, admitted=set(NINE),
+        context=verified_test_context(
+            permissions=set(PERMS), warehouse_ids={world["wh"].id},
+            owner_ids={world["owner"].id},
+        ),
+        registry=build_registry(), approval_verifier=registry,
+    )
+    before = _facts(db)
+    with pytest.raises(CountError, match="does not bind the adjustment quantity"):
+        client.invoke("CAP-CNT-009", {
+            "variance_id": variance.id, "command_ref": f"a-{uuid4().hex[:8]}",
+            "reason": "short",
+        }, approval=token)
+    db.rollback()
+    assert _facts(db) == before, "no adjustment was created"
+
+
+def test_approval_bound_to_a_different_quantity_is_refused(db, world):
+    plan, variance = _reviewed(db, world)
+    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+    token = registry.issue(
+        capability_id="CAP-CNT-009", approver="qa-lead",
+        scope={"variance_id": variance.id, "delta": "-1.0000", "action": "adjust"},
+    )
+    client = TestAdmissionClient(
+        db, admitted=set(NINE),
+        context=verified_test_context(
+            permissions=set(PERMS), warehouse_ids={world["wh"].id},
+            owner_ids={world["owner"].id},
+        ),
+        registry=build_registry(), approval_verifier=registry,
+    )
+    with pytest.raises(Exception):
+        client.invoke("CAP-CNT-009", {
+            "variance_id": variance.id, "command_ref": f"a-{uuid4().hex[:8]}",
+            "reason": "short",
+        }, approval=token)
+    db.rollback()
+    assert db.execute(
+        select(func.count()).select_from(CountAdjustment).where(
+            CountAdjustment.variance_id == variance.id
+        )
+    ).scalar_one() == 0
+
+
+def test_fully_bound_approval_succeeds(db, world):
+    plan, variance = _reviewed(db, world)
+    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+    token = registry.issue(
+        capability_id="CAP-CNT-009", approver="qa-lead",
+        scope={"variance_id": variance.id, "delta": str(variance.delta),
+               "action": "adjust"},
+    )
+    client = TestAdmissionClient(
+        db, admitted=set(NINE),
+        context=verified_test_context(
+            permissions=set(PERMS), warehouse_ids={world["wh"].id},
+            owner_ids={world["owner"].id},
+        ),
+        registry=build_registry(), approval_verifier=registry,
+    )
+    result = client.invoke("CAP-CNT-009", {
+        "variance_id": variance.id, "command_ref": f"a-{uuid4().hex[:8]}",
+        "reason": "short",
+    }, approval=token)
+    db.commit()
+    assert result["state"] == "approved"
