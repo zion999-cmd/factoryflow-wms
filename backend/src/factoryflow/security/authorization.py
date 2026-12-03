@@ -1295,7 +1295,7 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
             # HU must be authorised on its own (W4-4.1 final).
             if shipment_line.hu_id != binding.hu_id:
                 raise ScopeViolation("shipment line HU disagrees with its binding")
-            if allocation.hu_id is not None and allocation.hu_id != binding.hu_id:
+            if allocation.hu_id != binding.hu_id:
                 raise ScopeViolation("allocation HU disagrees with its binding")
             if identity.hu_id != binding.hu_id:
                 raise ScopeViolation("staging binding HU disagrees with its identity")

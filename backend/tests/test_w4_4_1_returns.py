@@ -228,7 +228,7 @@ def test_f05_legal_release_changes_only_the_quality_status(db, world):
     before = db.get(InventoryIdentity, identity_id)
     before_owner, before_product, before_lot = before.owner_id, before.product_id, before.lot_id
     client = _client(db, world)
-    client.invoke("CAP-RET-005", {
+    result = client.invoke("CAP-RET-005", {
         "location_id": world["box"][world["wh_a"].id]["bin"].id,
         "identity_id": identity_id, "qty": "5",
         "command_ref": f"q-{uuid4().hex[:8]}", "approve": True,
@@ -236,15 +236,28 @@ def test_f05_legal_release_changes_only_the_quality_status(db, world):
     db.commit()
     after = db.get(InventoryIdentity, identity_id)
     assert after.quality_status == "QUARANTINE", "the source identity keeps its history"
-    new_identity = db.execute(
-        select(InventoryIdentity).where(
-            InventoryIdentity.owner_id == before_owner,
-            InventoryIdentity.quality_status == "AVAILABLE",
-            InventoryIdentity.product_id == before_product,
-        )
-    ).scalars().first()
-    assert new_identity is not None, "a paired AVAILABLE identity exists"
-    assert new_identity.lot_id == before_lot, "lot is inherited, not invented"
+    # The returned target identity is what the transition actually created.
+    target_id = result["to_identity_id"]
+    assert result["from_identity_id"] == identity_id
+    assert result["quality_status"] == "AVAILABLE"
+    assert D(result["qty"]) == D(5)
+    target = db.get(InventoryIdentity, target_id)
+    assert target.quality_status == "AVAILABLE"
+    assert (target.owner_id, target.product_id, target.lot_id, target.hu_id, target.uom) == (
+        before.owner_id, before.product_id, before.lot_id, before.hu_id, before.uom
+    ), "owner, product, lot, HU and unit are inherited"
+
+    def _at_location(identity):
+        row = db.execute(
+            select(StockBalance).where(
+                StockBalance.location_id == world["box"][world["wh_a"].id]["bin"].id,
+                StockBalance.identity_id == identity,
+            )
+        ).scalars().first()
+        return D(row.on_hand) if row else D(0)
+
+    assert _at_location(identity_id) == D(0), "the source balance drops to zero"
+    assert _at_location(target_id) == D(5), "the target balance receives the quantity"
 
 
 def test_f05_quality_rejection_goes_to_blocked(db, world):
@@ -416,8 +429,7 @@ def test_f05_freeze_appearing_while_waiting_stops_the_transition(db, world, monk
         return real(session, warehouse_id)
 
     monkeypatch.setattr(rs, "acquire_scope_lock", hook)
-    before = _facts(db)
-    with pytest.raises(Exception):
+    with pytest.raises(rs.ReturnError, match="held or reserved"):
         _client(db, world).invoke("CAP-RET-005", {
             "location_id": world["box"][world["wh_a"].id]["bin"].id,
             "identity_id": identity_id, "qty": "5",
@@ -425,7 +437,7 @@ def test_f05_freeze_appearing_while_waiting_stops_the_transition(db, world, monk
         })
     db.rollback()
     assert state["reached"] >= 1 and state["snapshot"] is not None
-    assert _facts(db)["identities"] == before["identities"], "no identity transition"
+    assert _facts(db) == state["snapshot"], "the refused call wrote nothing"
 
 
 def test_f05_quantity_dropping_while_waiting_stops_the_transition(db, world, monkeypatch):
@@ -437,7 +449,7 @@ def test_f05_quantity_dropping_while_waiting_stops_the_transition(db, world, mon
     identity_id = _quarantine_identity(db, world, owner=world["ox"])
     engine = create_engine(settings.database_url)
     real = rs.acquire_scope_lock
-    state = {"reached": 0}
+    state = {"reached": 0, "snapshot": None}
 
     def hook(session, warehouse_id):
         state["reached"] += 1
@@ -453,17 +465,23 @@ def test_f05_quantity_dropping_while_waiting_stops_the_transition(db, world, mon
                 other.commit()
             finally:
                 other.close()
+            snap = sessionmaker(bind=engine)()
+            try:
+                state["snapshot"] = _facts(snap)
+            finally:
+                snap.close()
         return real(session, warehouse_id)
 
     monkeypatch.setattr(rs, "acquire_scope_lock", hook)
-    with pytest.raises(Exception):
+    with pytest.raises(rs.ReturnError, match="cannot release"):
         _client(db, world).invoke("CAP-RET-005", {
             "location_id": world["box"][world["wh_a"].id]["bin"].id,
             "identity_id": identity_id, "qty": "5",
             "command_ref": f"q-{uuid4().hex[:8]}",
         })
     db.rollback()
-    assert state["reached"] >= 1
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert _facts(db) == state["snapshot"], "the refused call wrote nothing"
 
 
 # ============ W4-4.1 final: internal calls and binding lineage ==============
@@ -678,29 +696,35 @@ def test_f04_mixed_lines_reject_the_whole_receipt(db, world):
 
 
 # ===== W4-4.1 final: allocation HU may legitimately be empty ===============
-def test_f04_allocation_without_hu_is_accepted_when_binding_has_one(db, world):
-    """Loose stock allocated to an order, later picked onto a HU.
+def test_f04_hu_mismatch_between_allocation_and_binding_is_refused(db, world):
+    """A real HU difference between allocation and binding is refused.
 
-    `outbound_service.allocate_order` sets `allocation.hu_id` from the identity at
-    allocation time ("" for loose stock), while the staged binding records the HU the
-    goods were actually picked onto. An empty allocation HU with a non-empty binding HU
-    is therefore a normal life-cycle state, not an inconsistency, so the check only
-    compares the allocation when it carries an HU.
+    The life-cycle chain is Identity → Allocation → TaskLine → Binding → ShipmentLine,
+    so allocation and binding must carry the same HU; there is no picking re-pack step
+    that would make them differ legitimately.
     """
     facts = _shipped_facts(db, world, owner=world["ox"])
     hu = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
                      warehouse_id=world["wh_a"].id, hu_type="pallet", status="open")
     db.add(hu)
     db.flush()
-    facts["allocation"].hu_id = None      # allocated as loose stock
-    facts["binding"].hu_id = None         # and staged with its identity's HU (none)
-    facts["shipment_line"].hu_id = None
+    # Assert the fixture really carries the difference before invoking.
+    facts["binding"].hu_id = hu.id
+    facts["shipment_line"].hu_id = hu.id
+    facts["allocation"].hu_id = None
     db.commit()
+    db.refresh(facts["allocation"])
+    db.refresh(facts["binding"])
+    assert facts["allocation"].hu_id is None
+    assert facts["binding"].hu_id == hu.id
+
     ret = _return_for_shipment(db, world, owner=world["ox"], facts=facts)
-    result = _client(db, world).invoke("CAP-RET-003", {
-        "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
-        "location_id": world["box"][world["wh_a"].id]["dock"].id,
-        "lines": [{"line_no": 1, "qty": "1"}],
-    })
-    db.commit()
-    assert result["receipt_id"] is not None
+    before = _facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        _client(db, world).invoke("CAP-RET-003", {
+            "return_order_id": ret.id, "receipt_no": f"RR-{uuid4().hex[:6]}",
+            "location_id": world["box"][world["wh_a"].id]["dock"].id,
+            "lines": [{"line_no": 1, "qty": "1"}],
+        })
+    assert "HU" in refusal.value.internal_message
+    assert _facts(db) == before

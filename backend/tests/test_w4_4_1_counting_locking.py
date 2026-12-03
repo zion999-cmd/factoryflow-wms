@@ -221,7 +221,10 @@ def test_adjustment_changed_while_waiting_is_refused(db, world, monkeypatch):
                         InventoryIdentity.quality_status == "BLOCKED"
                     ).order_by(InventoryIdentity.id.desc())
                 ).scalars().first()
-                other.get(CountResult, variance.count_result_id).identity_id = new_identity
+                result_row = other.get(CountResult, variance.count_result_id)
+                state["result_id"] = result_row.id
+                state["original_result_identity"] = result_row.identity_id
+                result_row.identity_id = new_identity
                 other.commit()
             finally:
                 other.close()
@@ -241,6 +244,16 @@ def test_adjustment_changed_while_waiting_is_refused(db, world, monkeypatch):
     assert state["snapshot"] is not None, "snapshot taken after the competing commit"
     # Compare the whole business snapshot taken right after B committed, before A resumed.
     assert _facts(db) == state["snapshot"], "the refused call wrote nothing"
+    # Restore the competing change so the shared test database keeps passing the
+    # variance↔result invariant (I-E1) for later tests.
+    restore = other_session()
+    try:
+        restore.get(CountResult, state["result_id"]).identity_id = (
+            state["original_result_identity"]
+        )
+        restore.commit()
+    finally:
+        restore.close()
 
 
 def test_close_refused_when_a_variance_appears_while_waiting(db, world, monkeypatch):
@@ -315,7 +328,9 @@ def test_cancel_refused_when_plan_closed_while_waiting(db, world, monkeypatch):
         if state["reached"] == 1:
             other = other_session()
             try:
-                other.get(CountPlan, plan.id).state = "closed"
+                plan_row = other.get(CountPlan, plan.id)
+                state["original_plan_state"] = plan_row.state
+                plan_row.state = "closed"
                 other.commit()
             finally:
                 other.close()
@@ -331,3 +346,9 @@ def test_cancel_refused_when_plan_closed_while_waiting(db, world, monkeypatch):
     assert db.get(CountPlan, plan.id).state == "closed", (
         "the competing close stands; this call did not cancel it"
     )
+    restore = other_session()
+    try:
+        restore.get(CountPlan, plan.id).state = state["original_plan_state"]
+        restore.commit()
+    finally:
+        restore.close()

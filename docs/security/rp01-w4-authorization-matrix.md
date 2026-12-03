@@ -744,6 +744,21 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 **专项结果**：三个文件 `43 passed`；全量 `backend 862 passed`、contract 83、docs-check C1–C26。
 **未改生产代码**（三个 Service、授权函数、契约均未改动）。
 
+### W4-4.1 最后定点收尾（本轮）已完成
+
+| 项 | 实际改动 |
+|---|---|
+| §1 HU 一致性 | `authorization.py`：`if allocation.hu_id is not None and …` → **`if allocation.hu_id != binding.hu_id`**（分配与绑定必须同 HU；无拣货换装步骤）；删除 `test_f04_allocation_without_hu_is_accepted_when_binding_has_one`，替换为 `test_f04_hu_mismatch_between_allocation_and_binding_is_refused`，**调用前断言夹具确有 HU 差异** |
+| §2 冻结交错 | `pytest.raises(rs.ReturnError, match="held or reserved")`；拒绝回滚后 **`assert _facts(db) == state["snapshot"]`**（整表比较竞争提交后快照） |
+| §2 数量交错 | `pytest.raises(rs.ReturnError, match="cannot release")`；补采竞争提交后快照并 **整表比较** |
+| §2 正向质量转换 | 使用返回的 `from_identity_id`/`to_identity_id`/`qty`/`quality_status`；断言来源余额 **5→0**、目标余额 **0→5**，以及货主/产品/批次/HU/UOM **继承** |
+| §3 CNT-001 并发 | 新增 `test_cnt001_foreign_stock_appearing_while_waiting_is_refused`：竞争事务经**真实 `domain.posting.post`** 写入他货主库存并提交 → 锁内整范围授权 `ScopeViolation`，并比较快照证明**未创建计划/范围/冻结** |
+| §4 审批绑定 | `approve_adjustment` 现显式要求 `grant.scope["variance_id"] == variance.id` **且** `delta`、`action`；新增反例 `test_approval_without_variance_binding_is_refused` |
+
+**锁协议核实**：`domain.posting.post` 本身不取仓库 advisory 锁；本用例的竞争写入在**提交后**才释放，
+被测调用取锁后重新读取，因此拒绝基于最新事实。该路径与业务写入一致（入库/出库服务在调用 `post`
+前各自取锁），**未发现缺口**，未改动 Posting Core。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

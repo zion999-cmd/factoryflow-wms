@@ -461,15 +461,16 @@ def approve_adjustment(
     # itself or the approval capability that wraps it (CAP-CNT-009). Both bind the same
     # subject, so accepting either is not a loosening of the approval scope.
     covers_business_subject = (
-        grant.scope.get("delta") == str(variance.delta)
+        grant.scope.get("variance_id") == variance.id
+        and grant.scope.get("delta") == str(variance.delta)
         and grant.scope.get("action") == "adjust"
     )
     if not covers_business_subject:
         # A grant bound only to the variance id would authorise *some* adjustment:
         # the quantity and the action must be bound explicitly (W4-4.1 final).
         raise CountError(
-            f"approval grant {grant.grant_id} does not bind the adjustment quantity "
-            f"{variance.delta} and action 'adjust'"
+            f"approval grant {grant.grant_id} does not bind variance {variance.id}, "
+            f"quantity {variance.delta} and action 'adjust'"
         )
     if not (
         grant.covers(ADJUST_CAPABILITY, scope)

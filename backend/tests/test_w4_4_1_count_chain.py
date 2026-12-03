@@ -299,7 +299,7 @@ def test_partial_approval_binding_the_variance_only_is_refused(db, world):
         registry=build_registry(), approval_verifier=registry,
     )
     before = _facts(db)
-    with pytest.raises(CountError, match="does not bind the adjustment quantity"):
+    with pytest.raises(CountError, match="does not bind variance"):
         client.invoke("CAP-CNT-009", {
             "variance_id": variance.id, "command_ref": f"a-{uuid4().hex[:8]}",
             "reason": "short",
@@ -358,3 +358,28 @@ def test_fully_bound_approval_succeeds(db, world):
     }, approval=token)
     db.commit()
     assert result["state"] == "approved"
+
+
+def test_approval_without_variance_binding_is_refused(db, world):
+    """A grant that binds delta/action but not the variance cannot authorise *this* one."""
+    plan, variance = _reviewed(db, world)
+    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+    token = registry.issue(
+        capability_id="CAP-CNT-005", approver="qa-lead",
+        scope={"delta": str(variance.delta), "action": "adjust"},
+    )
+    from factoryflow.services import count_service
+    from factoryflow.security.authorization import DataScope
+
+    before = _facts(db)
+    with pytest.raises(CountError, match="does not bind variance"):
+        count_service.approve_adjustment(
+            db, variance.id, grant=registry.verify(token),
+            command_ref=f"a-{uuid4().hex[:8]}",
+            data_scope=DataScope(
+                warehouse_ids=frozenset({world["wh"].id}),
+                owner_ids=frozenset({world["owner"].id}),
+            ),
+        )
+    db.rollback()
+    assert _facts(db) == before

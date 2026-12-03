@@ -139,7 +139,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 测试证据定点整改（本轮，仅测试，未准入）
+## RP-01 W4-4.1 最后定点收尾（本轮，未准入）
+
+- **HU 一致性**：`authorize_return_receipt_resources` 改为 `allocation.hu_id != binding.hu_id` 即拒绝
+  （链为 Identity→Allocation→TaskLine→Binding→ShipmentLine，无拣货换装）；替换为真实 HU 不一致反例。
+- **退货测试**：冻结/数量交错改为明确 `ReturnError` + **竞争提交后整表快照比较**；正向质量转换用返回的
+  `to_identity_id` 验证来源 5→0、目标 0→5 与货主/产品/批次/HU/UOM 继承。
+- **CNT-001 并发**：新增用例经**真实 `post()` 写入路径**注入他货主库存 → 锁内整范围拒绝，快照证明未建计划/冻结。
+- **审批绑定**：`approve_adjustment` 显式要求 `variance_id`+`delta`+`action`，新增缺 `variance_id` 反例。
+- 全量 **backend 864 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+
+## RP-01 W4-4.1 测试证据定点整改（上轮，仅测试，未准入）
 
 - 仅修改三个测试文件（**未改生产代码**）：
   `test_w4_4_1_returns.py`（`_facts()` 增加余额 held/reserved、流水、退货单行、冻结与冻结分配）、

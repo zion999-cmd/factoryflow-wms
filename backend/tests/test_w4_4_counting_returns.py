@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from factoryflow.capabilities.client import CapabilityClient
 from factoryflow.capabilities.contracts import build_registry
@@ -75,6 +76,20 @@ def world(db):
              payload_hash=compute_payload_hash(lines), lines=lines)
     db.commit()
     return dict(site=site, wh_a=wh_a, wh_b=wh_b, ox=ox, oy=oy, product=product, box=box)
+
+
+_ENGINE = None
+
+
+def engine_session():
+    global _ENGINE
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from factoryflow.config import settings
+
+    if _ENGINE is None:
+        _ENGINE = create_engine(settings.database_url)
+    return sessionmaker(bind=_ENGINE)()
 
 
 def _client(db, world, *, warehouses=None, owners=None,
@@ -391,3 +406,70 @@ def test_f03_hold_at_another_location_is_refused(db, world):
     db.rollback()
     assert _hold_facts(db) == before
     assert db.get(CountPlan, plan_id).state != "closed"
+
+
+def test_cnt001_foreign_stock_appearing_while_waiting_is_refused(db, world):
+    """Stock of another owner arrives through the real posting path while we wait.
+
+    The competing transaction writes stock with `domain.posting.post`, i.e. the same path
+    business receipts use, and commits before the counting call takes its lock. The
+    in-lock whole-location authorisation must then refuse, and no plan or freeze may exist.
+    """
+    import factoryflow.services.count_service as cs
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    mixed = world["box"][world["wh_a"].id]["mixed"]
+    before = _facts(db)
+    assert db.execute(
+        select(func.count()).select_from(CountScope).where(CountScope.location_id == mixed.id)
+    ).scalar_one() == 0, "no plan exists yet"
+
+    snapshot = {}
+    real = cs.acquire_scope_lock
+    state = {"reached": 0}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = engine_session()
+            try:
+                # owner Y stock appears in the counting range during the wait
+                lines = [PostingLine(location_id=mixed.id,
+                                     product_id=world["product"].id, qty_change=D(4),
+                                     uom="EA", movement_type="receipt",
+                                     owner_id=world["oy"].id)]
+                post(other, command_ref=f"rcv-{uuid4().hex[:10]}",
+                     payload_hash=compute_payload_hash(lines), lines=lines)
+                other.commit()
+            finally:
+                other.close()
+            snap = engine_session()
+            try:
+                snapshot.update(_facts(snap))
+            finally:
+                snap.close()
+        return real(session, warehouse_id)
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from factoryflow.config import settings
+
+    engine = create_engine(settings.database_url)
+    real_session = sessionmaker(bind=engine)
+    monkeypatch_hook = hook
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cs, "acquire_scope_lock", monkeypatch_hook)
+        client = _client(db, world, owners={world["ox"].id})
+        with pytest.raises(ScopeViolation) as refusal:
+            _open(db, world, client, locations=[mixed])
+        db.rollback()
+        assert state["reached"] >= 1, "the hook fired at the lock"
+        assert "owner" in refusal.value.internal_message
+        after = _facts(db)
+        # The competing receipt is legitimate and visible; this call added nothing.
+        assert after["plans"] == snapshot["plans"], "no counting plan was created"
+        assert after["scopes"] == snapshot["scopes"], "no counting scope was created"
+        assert after["holds"] == snapshot["holds"], "no freeze was created"
+        assert after["balances"] == snapshot["balances"]
