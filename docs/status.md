@@ -139,7 +139,18 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-4.1 盘点完整闭环验收（本轮，未准入）
+## RP-01 W4-4.1 退货最终收口（本轮，未准入）
+
+- **RET-003**：`receive_return` 的加锁/刷新/状态/授权**前移到幂等返回之前**（重放也必须授权）；
+  `authorize_return_receipt_resources` 补齐 shipment↔origin 仓库一致、ShipmentLine 身份/货主/产品、
+  StagingBinding 归属与 HU。
+- **RET-005**：`release_quarantine` 的 `QUARANTINE`/数量/`held`/`reserved` 检查改为**锁内重读**后判断
+  （清理锁前死代码），守恒转换规则未变。
+- 新增 4 项真实 PG：合法重放、**越权重放拒绝**、等待期间出现冻结拒绝、等待期间数量不足拒绝。
+- 全量 **backend 853 passed**、contract 83、docs-check C1–C26；准入保持 **30 项**。
+- **仍未实施**：F06 跨能力整体矩阵。
+
+## RP-01 W4-4.1 盘点完整闭环验收（上轮，未准入）
 
 - **§1**：三个写 Service 的**加锁与刷新始终执行**，授权仅在提供 `DataScope` 时执行（内部调用
   同样受事务协调）；未新增锁层级。

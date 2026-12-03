@@ -326,3 +326,125 @@ def test_pair_remains_unadmitted(db, world):
     assert len(ADMITTED_CAPABILITIES) == 30
     for capability_id in PAIR:
         assert capability_id not in ADMITTED_CAPABILITIES
+
+
+# ============ W4-4.1 final: idempotent replay and lock-time re-judging ======
+def _receipt_args(world, order, receipt_no, qty="3"):
+    return {
+        "return_order_id": order.id,
+        "receipt_no": receipt_no,
+        "location_id": world["box"][world["wh_a"].id]["dock"].id,
+        "lines": [{"line_no": 1, "qty": qty}],
+    }
+
+
+def test_f04_idempotent_replay_of_a_receipt(db, world):
+    order = _return_order(db, world, owner=world["ox"])
+    client = _client(db, world)
+    receipt_no = f"RR-{uuid4().hex[:6]}"
+    first = client.invoke("CAP-RET-003", _receipt_args(world, order, receipt_no))
+    db.commit()
+    before = _facts(db)
+    replay = client.invoke("CAP-RET-003", _receipt_args(world, order, receipt_no))
+    db.commit()
+    assert replay["receipt_id"] == first["receipt_id"] and replay["replayed"] is True
+    assert _facts(db) == before, "a replay posts nothing again"
+
+
+def test_f04_replay_from_an_outsider_is_refused(db, world):
+    from factoryflow.security import ScopeViolation
+
+    order = _return_order(db, world, owner=world["ox"])
+    client = _client(db, world)
+    receipt_no = f"RR-{uuid4().hex[:6]}"
+    client.invoke("CAP-RET-003", _receipt_args(world, order, receipt_no))
+    db.commit()
+    before = _facts(db)
+    outsider = _client(db, world, owners={world["oy"].id})
+    with pytest.raises(ScopeViolation):
+        outsider.invoke("CAP-RET-003", _receipt_args(world, order, receipt_no))
+    assert _facts(db) == before
+
+
+def test_f05_freeze_appearing_while_waiting_stops_the_transition(db, world, monkeypatch):
+    import factoryflow.services.return_service as rs
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from factoryflow.config import settings
+    from factoryflow.domain.reservation import StockHold
+
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    engine = create_engine(settings.database_url)
+    real = rs.acquire_scope_lock
+    state = {"reached": 0, "snapshot": None}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = sessionmaker(bind=engine)()
+            try:
+                from factoryflow.domain.models import StockBalance
+
+                row = other.execute(
+                    select(StockBalance).where(StockBalance.identity_id == identity_id)
+                ).scalars().first()
+                row.held = D(1)  # a freeze appears while we wait
+                other.commit()
+            finally:
+                other.close()
+            snap = sessionmaker(bind=engine)()
+            try:
+                state["snapshot"] = _facts(snap)
+            finally:
+                snap.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(rs, "acquire_scope_lock", hook)
+    before = _facts(db)
+    with pytest.raises(Exception):
+        _client(db, world).invoke("CAP-RET-005", {
+            "location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "identity_id": identity_id, "qty": "5",
+            "command_ref": f"q-{uuid4().hex[:8]}",
+        })
+    db.rollback()
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert _facts(db)["identities"] == before["identities"], "no identity transition"
+
+
+def test_f05_quantity_dropping_while_waiting_stops_the_transition(db, world, monkeypatch):
+    import factoryflow.services.return_service as rs
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from factoryflow.config import settings
+
+    identity_id = _quarantine_identity(db, world, owner=world["ox"])
+    engine = create_engine(settings.database_url)
+    real = rs.acquire_scope_lock
+    state = {"reached": 0}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = sessionmaker(bind=engine)()
+            try:
+                from factoryflow.domain.models import StockBalance
+
+                row = other.execute(
+                    select(StockBalance).where(StockBalance.identity_id == identity_id)
+                ).scalars().first()
+                row.on_hand = D(1)  # less than the requested 5
+                other.commit()
+            finally:
+                other.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(rs, "acquire_scope_lock", hook)
+    with pytest.raises(Exception):
+        _client(db, world).invoke("CAP-RET-005", {
+            "location_id": world["box"][world["wh_a"].id]["bin"].id,
+            "identity_id": identity_id, "qty": "5",
+            "command_ref": f"q-{uuid4().hex[:8]}",
+        })
+    db.rollback()
+    assert state["reached"] >= 1

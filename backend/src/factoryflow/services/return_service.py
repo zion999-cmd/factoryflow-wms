@@ -285,6 +285,23 @@ def receive_return(
         location_id=location_id,
         lines=[(item["line_no"], item["qty"], item["lot_code"]) for item in items],
     )
+    # Lock, refresh and authorise **before** the idempotent return: a replay is still a
+    # request from some principal and must not succeed without object authority
+    # (RP-01 W4-4.1 final).
+    acquire_scope_lock(session, order.warehouse_id)
+    session.expire_all()
+    order = session.get(ReturnOrder, return_order_id)
+    if order.state in ("closed", "cancelled"):
+        raise ReturnError(
+            f"return order {order.order_no} is {order.state}; nothing may be received"
+        )
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_return_receipt_resources
+
+        authorize_return_receipt_resources(
+            session, scope, order_id=return_order_id, lines=items, location_id=location_id
+        )
+
     existing = session.scalar(
         select(ReturnReceipt).where(ReturnReceipt.receipt_no == receipt_no)
     )
@@ -303,23 +320,6 @@ def receive_return(
             )
         return {"receipt_id": existing.id, "replayed": True, "lines": []}
 
-    acquire_scope_lock(session, order.warehouse_id)
-
-    if scope is not None:
-        from factoryflow.security.authorization import authorize_return_receipt_resources
-
-        # Refresh and authorise the real set inside the lock, before the receipt row,
-        # the quantities or any posting exist (W4-4.1 F04).
-        session.expire_all()
-        order = session.get(ReturnOrder, return_order_id)
-        if order.state in ("closed", "cancelled"):
-            raise ReturnError(
-                f"return order {order.order_no} is {order.state}; nothing may be received"
-            )
-
-        authorize_return_receipt_resources(
-            session, scope, order_id=return_order_id, lines=items, location_id=location_id
-        )
     receipt = ReturnReceipt(
         receipt_no=receipt_no,
         return_order_id=order.id,
@@ -483,16 +483,6 @@ def release_quarantine(
             StockBalance.identity_id == identity_id,
         )
     )
-    if balance is None or _dec(balance.on_hand) < amount:
-        raise ReturnError(
-            f"identity {identity_id} holds {_dec(balance.on_hand) if balance else 0} "
-            f"at location {location_id}, not {amount}"
-        )
-    if _dec(balance.held) > 0 or _dec(balance.reserved) > 0:
-        raise ReturnError(
-            "quarantine stock with a live reservation or freeze cannot change quality state"
-        )
-
     acquire_scope_lock(session, _warehouse_of(session, location_id))
 
     if scope is not None:
@@ -505,6 +495,27 @@ def release_quarantine(
         if identity.quality_status != "QUARANTINE":
             raise ReturnError(
                 f"identity {identity_id} is {identity.quality_status}, not QUARANTINE"
+            )
+        # Quantity, held and reserved are re-read inside the lock: a freeze or a
+        # reservation created while we waited must stop the transition (W4-4.1 final).
+        balance = session.scalar(
+            select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity_id,
+            )
+        )
+        if balance is None or _dec(balance.on_hand) < amount:
+            raise ReturnError(
+                f"identity {identity_id} holds "
+                f"{_dec(balance.on_hand) if balance else 0} at this location; "
+                f"cannot release {amount}"
+            )
+        if _dec(balance.held) > 0 or _dec(balance.reserved) > 0:
+            from factoryflow.services.inventory_service import ScopeGate  # noqa: F401
+
+            raise ReturnError(
+                "stock at this location is held or reserved; a quality change would "
+                "break the claim"
             )
         authorize_quality_release(session, scope, identity_id=identity_id,
                                   location_id=location_id)

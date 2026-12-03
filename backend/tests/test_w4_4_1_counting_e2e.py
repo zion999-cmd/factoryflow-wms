@@ -158,11 +158,13 @@ def test_seven_capabilities_complete_one_counting_loop(db, world):
     assert posted["state"] == "posted"
     assert _on_hand(db, world) == D(8), "the book now matches the count"
     movements = db.execute(
-        select(StockLedger.qty_change, StockLedger.movement_type).where(
-            StockLedger.movement_type == "count_adjustment"
+        select(StockLedger.qty_change).where(
+            StockLedger.movement_type == "count_adjustment",
+            StockLedger.identity_id == world["identity"],
+            StockLedger.location_id == world["bin"].id,
         )
-    ).all()
-    assert movements and movements[-1][0] == D(-2)
+    ).scalars().all()
+    assert movements == [D(-2)], "exactly one -2 adjustment movement for this stock"
 
     # ⑥ CNT-008 read the facts back through the capability.
     view = client.invoke("CAP-CNT-008", {"plan_id": plan_id})["plan"]

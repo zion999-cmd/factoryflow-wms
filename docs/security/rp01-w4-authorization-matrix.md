@@ -663,6 +663,20 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 `test_missing_permission_is_refused`、`test_idempotent_replay_and_its_refusal`（合法重放同一 `result_id`；
 越权重放 `ScopeViolation`）、`test_capabilities_remain_unadmitted`。
 
+### W4-4.1 退货最终收口（本轮）已完成
+
+| 项 | 实际位置与修复 |
+|---|---|
+| **RET-003 幂等授权** | `return_service.receive_return`：**加锁 + `expire_all()` + 重读订单 + 状态检查 + 对象授权全部移到幂等查询之前**；已有 `ReturnReceipt` 的重放现在也必须通过授权才返回。响应结构未变 |
+| **RET-003 关联补齐** | `authorize_return_receipt_resources`：新增 `shipment.warehouse_id == origin.warehouse_id`；`ShipmentLine → InventoryIdentity` 必须存在、货主等于退货单货主、产品等于退货行产品；`StagingBinding` 必须存在且 `identity_id` 与 ShipmentLine 一致；非空 HU 经 `authorize_hu()`。无原始发货的退货路径保持合法 |
+| **RET-005 锁内重判** | `release_quarantine`：删除锁前的数量/held/reserved 检查（其中含无效死代码，已清理），改为**锁内重读 `StockBalance`** 后检查 `QUARANTINE`、`on_hand >= qty`、`held == 0`、`reserved == 0`，再执行既有守恒转换 |
+
+**专项测试**（`tests/test_w4_4_1_returns.py` 增至 16 项）：
+`test_f04_idempotent_replay_of_a_receipt`（合法重放同一 `receipt_id`、事实不变）、
+`test_f04_replay_from_an_outsider_is_refused`（**越权重放拒绝**）、
+`test_f05_freeze_appearing_while_waiting_stops_the_transition`（等待期间出现冻结 → 拒绝，快照于竞争事务提交后采集）、
+`test_f05_quantity_dropping_while_waiting_stops_the_transition`（等待期间数量降至不足 → 拒绝）。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

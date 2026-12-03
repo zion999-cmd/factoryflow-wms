@@ -1239,6 +1239,10 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
         origin = session.get(OutboundOrder, shipment.outbound_order_id)
         if origin is None:
             raise ScopeViolation("return order shipment has no outbound order")
+        # The shipment's own warehouse must agree with its order, not only with the
+        # return (W4-4.1 final).
+        if shipment.warehouse_id != origin.warehouse_id:
+            raise ScopeViolation("shipment disagrees with its outbound order warehouse")
         if origin.warehouse_id != order.warehouse_id or origin.owner_id != order.owner_id:
             raise ScopeViolation("return order shipment belongs elsewhere")
         scope.assert_warehouse(origin.warehouse_id)
@@ -1249,12 +1253,29 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
         if line is None:
             raise ScopeViolation("return line does not belong to this order")
         if order.shipment_id is not None and line.shipment_line_id is not None:
+            from factoryflow.domain.outbound import StagingBinding
+
             shipment_line = session.get(ShipmentLine, line.shipment_line_id)
             if shipment_line is None or shipment_line.shipment_id != order.shipment_id:
                 raise ScopeViolation("return line references another shipment")
             identity = session.get(InventoryIdentity, shipment_line.identity_id)
-            if identity is not None:
-                scope.assert_owner(identity.owner_id)
+            if identity is None:
+                raise ScopeViolation("shipment line has no resolvable inventory identity")
+            if identity.owner_id != order.owner_id:
+                raise ScopeViolation("shipment line holds another owner's stock")
+            if identity.product_id != line.product_id:
+                raise ScopeViolation("shipment line does not match the return line")
+            scope.assert_owner(identity.owner_id)
+            # The original staging binding must still describe this shipment line.
+            binding = session.get(StagingBinding, shipment_line.binding_id)
+            if binding is None:
+                raise ScopeViolation("shipment line has no staging binding")
+            if binding.identity_id != shipment_line.identity_id:
+                raise ScopeViolation("shipment line disagrees with its staging binding")
+            if identity.hu_id is not None:
+                authorize_hu(session, scope, hu_id=identity.hu_id,
+                             expected_owner=identity.owner_id,
+                             expected_warehouse=order.warehouse_id)
 
 
 def authorize_quality_release(session: Session, scope: DataScope, *, identity_id: int,
