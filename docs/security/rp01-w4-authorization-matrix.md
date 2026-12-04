@@ -800,6 +800,22 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 缺权限拒绝、身份与差异不一致拒绝。拒绝用例均比较完整业务快照，无 `pytest.raises(Exception)` 宽度断言
 （除审批字段不匹配处使用具体消息断言）。
 
+### W4-5 IN-011 最终局部修复（本轮，未准入）
+
+| 项 | 实际改动 |
+|---|---|
+| 接受/拒绝共用事务保护 | `inbound_service.adjudicate_variance`：`acquire_write_lock` + `SELECT … FOR UPDATE` + `expire_all()` 重读 `variance`/`receipt`/`receipt_line` **提升到 `if accept` 之外**，两条路径共用；锁内重判 `state`；接受分支补 `kind == "over_receipt"` 校验；执行使用**锁后重读的 `line`**；删除 `qty != qty` 无效比较 |
+| 批次完整一致性 | `authorize_receipt_variance`：经 `identity.lot_id → Lot.code` 与 `variance.lot_code` **实际比较**（有/无批次不一致同样拒绝） |
+
+**专项**（`test_w4_5_high_risk.py` 20 项，本轮 +4）：
+`test_in011_reject_and_accept_share_the_same_lock`（竞争事务经**真实拒绝路径**提交 → 接受被
+`InboundStateError: is already rejected` 拒绝，最终状态为 `rejected`，未产生该身份的验收流水）、
+`test_in011_identity_in_another_lot_is_refused`（同货主同产品不同真实批次 → `ScopeViolation` 含 `lot`）、
+`test_in011_variance_of_another_kind_cannot_increase_stock`（`short_receipt` 不得经 IN-011 增库存）、
+`test_in011_positive_path_adds_exactly_the_excess`（余额**恰好 +3**、流水身份/数量/dock 一致、
+`ReceiptLine.accepted_qty` 记录、`PutawayDemand.identity_id` 与流水身份一致）。
+`_facts()` 补齐 `ReceiptLine`（arrived/accepted/state）、`PutawayDemand`、差异审批字段。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

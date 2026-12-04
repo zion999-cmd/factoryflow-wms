@@ -1027,12 +1027,28 @@ def adjudicate_variance(
     variance = session.get(ReceiptVariance, variance_id)
     if variance is None:
         raise ValidationError(f"unknown variance {variance_id}")
+    receipt = _receipt(session, variance.receipt_id)
+
+    # Both decisions — accepting and refusing — take the same warehouse lock and the
+    # same row lock, so one decision cannot overwrite the other (W4-5 final).
+    acquire_write_lock(session, receipt.warehouse_id)
+    session.scalar(
+        select(ReceiptVariance).where(ReceiptVariance.id == variance_id).with_for_update()
+    )
+    session.expire_all()
+    variance = session.get(ReceiptVariance, variance_id)
+    receipt = session.get(Receipt, variance.receipt_id)
+    line = session.get(ReceiptLine, variance.receipt_line_id)
+    if receipt is None or line is None:
+        raise ReceiptRuleError("variance has no receipt line")
     if variance.state != "open":
         raise InboundStateError(
             f"variance {variance_id} is already {variance.state}"
         )
-    line = session.get(ReceiptLine, variance.receipt_line_id)
-    receipt = _receipt(session, variance.receipt_id)
+    if receipt.dock_location_id is None:
+        receipt_dock = None
+    else:
+        receipt_dock = session.get(Location, receipt.dock_location_id)
 
     if accept:
         required = OVER_RECEIPT_CAPABILITY
@@ -1051,34 +1067,18 @@ def adjudicate_variance(
                 f"approval grant {grant.grant_id} does not cover accepting "
                 f"{variance.qty} on variance {variance.id}"
             )
-        if receipt.dock_location_id is None:
+        if variance.kind != "over_receipt":
+            raise ReceiptRuleError(
+                f"variance {variance.id} is {variance.kind}; only an over-receipt can "
+                "be accepted into stock"
+            )
+        if receipt_dock is None:
             raise ReceiptRuleError("receipt has no receiving location; cannot stock the excess")
         if variance.identity_id is None:
             raise ReceiptRuleError(
                 f"variance {variance.id} has no arrival identity; the excess cannot be "
                 "stocked without knowing which HU / lot / quality it was"
             )
-        acquire_write_lock(session, receipt.warehouse_id)
-
-        # Row-level mutual exclusion: two acceptances of the same variance cannot both
-        # read it as open, and an acceptance cannot race a rejection (W4-5 final).
-        locked = session.scalar(
-            select(ReceiptVariance)
-            .where(ReceiptVariance.id == variance_id)
-            .with_for_update()
-        )
-        session.expire_all()
-        variance = session.get(ReceiptVariance, variance_id)
-        receipt = session.get(Receipt, variance.receipt_id)
-        receipt_line = session.get(ReceiptLine, variance.receipt_line_id)
-        if receipt is None or receipt_line is None:
-            raise ReceiptRuleError("variance has no receipt line to accept")
-        if variance.state != "open":
-            raise InboundStateError(
-                f"variance {variance_id} is already {variance.state}"
-            )
-        if _dec(variance.qty) != _dec(variance.qty):
-            raise ReceiptRuleError("variance quantity is not stable")
         # The approval must bind the business facts of *this* acceptance, re-read under
         # the lock, not only the variance id (W4-5 final).
         if grant.scope.get("variance_id") != variance.id:

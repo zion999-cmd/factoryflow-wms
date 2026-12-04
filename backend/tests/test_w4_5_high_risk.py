@@ -16,7 +16,13 @@ from sqlalchemy.orm import sessionmaker
 from factoryflow.capabilities.approval import InMemoryApprovalRegistry
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.config import settings
-from factoryflow.domain.inbound import InboundOrder, Receipt, ReceiptVariance
+from factoryflow.domain.inbound import (
+    InboundOrder,
+    PutawayDemand,
+    Receipt,
+    ReceiptLine,
+    ReceiptVariance,
+)
 from factoryflow.domain.models import (
     InventoryIdentity,
     Location,
@@ -106,6 +112,13 @@ def _facts(db):
                                                     StockBalance.identity_id)).scalars()],
         tasks=[(t.id, t.state) for t in db.execute(
             select(WarehouseTask).order_by(WarehouseTask.id)).scalars()],
+        receipt_lines=[(ln.id, str(ln.arrived_qty), str(ln.accepted_qty), ln.state)
+                       for ln in db.execute(select(ReceiptLine).order_by(ReceiptLine.id)).scalars()],
+        demands=[(d.id, d.receipt_line_id, d.identity_id, str(d.qty), d.state)
+                 for d in db.execute(select(PutawayDemand).order_by(PutawayDemand.id)).scalars()],
+        variance_approvals=[(v.id, v.state, v.approval_grant_id)
+                            for v in db.execute(
+                                select(ReceiptVariance).order_by(ReceiptVariance.id)).scalars()],
     )
 
 
@@ -496,10 +509,19 @@ def test_in011_quantity_change_during_the_wait_invalidates_the_grant(db, world, 
     with pytest.raises(Exception) as refusal:
         client.invoke("CAP-IN-011", {"variance_id": variance.id,
                                      "reason": "supplier over-shipped"}, approval=token)
-    assert "was issued for" in str(refusal.value)
+    assert "does not cover accepting" in str(refusal.value), (
+        "the grant no longer covers the changed quantity"
+    )
     db.rollback()
     assert state["snapshot"] is not None
     assert _facts(db) == state["snapshot"], "no acceptance movement was posted"
+    # Restore the competing change so the shared test database keeps its invariants.
+    restore = other_session()
+    try:
+        restore.get(ReceiptVariance, variance.id).qty = D(3)
+        restore.commit()
+    finally:
+        restore.close()
 
 
 def test_in011_state_change_during_the_wait_raises_inbound_state_error(db, world, monkeypatch):
@@ -519,6 +541,7 @@ def test_in011_state_change_during_the_wait_raises_inbound_state_error(db, world
             try:
                 other.get(ReceiptVariance, variance.id).state = "accepted"
                 other.commit()
+                state["original_state"] = "open"
             finally:
                 other.close()
         return real(session, warehouse_id)
@@ -529,6 +552,12 @@ def test_in011_state_change_during_the_wait_raises_inbound_state_error(db, world
                                      "reason": "supplier over-shipped"}, approval=token)
     db.rollback()
     assert state["reached"] >= 1
+    restore = other_session()
+    try:
+        restore.get(ReceiptVariance, variance.id).state = state["original_state"]
+        restore.commit()
+    finally:
+        restore.close()
 
 
 def test_in011_missing_permission_is_refused(db, world):
@@ -598,3 +627,134 @@ def test_in011_positive_path_posts_the_recorded_identity(db, world):
     assert on_dock >= D(3), "the excess is stocked on the dock as that identity"
     row = db.get(ReceiptVariance, variance.id)
     assert row.state == "accepted" and row.approval_grant_id
+
+
+# ===== W4-5 final: shared decision lock, real batch, no false acceptances =====
+def test_in011_variance_of_another_kind_cannot_increase_stock(db, world):
+    """A short-receipt variance must not be accepted through IN-011."""
+    from factoryflow.domain.inbound import ReceiptVariance as RV
+
+    receipt, variance = _variance(db, world)
+    variance.kind = "short_receipt"
+    db.commit()
+    token, registry = _grant(db, variance)
+    client = _in011_client(db, world, registry=registry)
+    before = _facts(db)
+    with pytest.raises(Exception) as refusal:
+        client.invoke("CAP-IN-011", {"variance_id": variance.id,
+                                     "reason": "supplier over-shipped"}, approval=token)
+    assert "only an over-receipt can be accepted" in str(refusal.value)
+    assert _facts(db) == before
+
+
+def test_in011_identity_in_another_lot_is_refused(db, world):
+    """Same owner and product, different real lot: the posting identity disagrees."""
+    from factoryflow.domain.masterdata import Lot
+    from factoryflow.domain.models import InventoryIdentity as Identity
+
+    receipt, variance = _variance(db, world)
+    lot = Lot(code=f"L{uuid4().hex[:6]}", product_id=world["product"].id)
+    db.add(lot)
+    db.flush()
+    db.add(Identity(owner_id=world["ox"].id, product_id=world["product"].id,
+                    uom="EA", quality_status="AVAILABLE", lot_id=lot.id))
+    db.flush()
+    other_identity = db.execute(
+        select(Identity.id).where(Identity.lot_id == lot.id)
+    ).scalars().first()
+    variance.identity_id = other_identity
+    variance.lot_code = None
+    db.commit()
+    token, registry = _grant(db, variance)
+    client = _in011_client(db, world, registry=registry)
+    before = _facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-IN-011", {"variance_id": variance.id,
+                                     "reason": "supplier over-shipped"}, approval=token)
+    assert "lot" in refusal.value.internal_message
+    assert _facts(db) == before
+
+
+def test_in011_reject_and_accept_share_the_same_lock(db, world, monkeypatch):
+    """A refusal committed while an acceptance waits is not overwritten."""
+    import factoryflow.services.inbound_service as svc
+    from factoryflow.services.inbound_service import InboundStateError
+
+    receipt, variance = _variance(db, world)
+    token, registry = _grant(db, variance)
+    client = _in011_client(db, world, registry=registry)
+    real = svc.acquire_write_lock
+    state = {"reached": 0}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = other_session()
+            try:
+                # The other client *refuses* the variance through the real path.
+                svc.adjudicate_variance(other, variance.id, accept=False, grant=None,
+                                        reason_code="supplier_error")
+                other.commit()
+            finally:
+                other.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_write_lock", hook)
+    with pytest.raises(InboundStateError, match="is already rejected"):
+        client.invoke("CAP-IN-011", {"variance_id": variance.id,
+                                     "reason": "supplier over-shipped"}, approval=token)
+    db.rollback()
+    assert state["reached"] >= 1
+    fresh = other_session()
+    try:
+        assert fresh.get(ReceiptVariance, variance.id).state == "rejected", (
+            "the first decision stands; the acceptance did not overwrite it"
+        )
+        movement = fresh.execute(
+            select(func.count()).select_from(StockLedger).where(
+                StockLedger.movement_type == "receipt_over_accepted",
+                StockLedger.identity_id == variance.identity_id,
+            )
+        ).scalar_one()
+        assert movement == 0, "the refused acceptance posted nothing for this variance"
+    finally:
+        fresh.close()
+
+
+def test_in011_positive_path_adds_exactly_the_excess(db, world):
+    """Strengthened: the dock balance grows by exactly the accepted quantity."""
+    receipt, variance = _variance(db, world)
+
+    def dock_total():
+        return D(db.execute(
+            select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                StockBalance.location_id == receipt.dock_location_id,
+                StockBalance.identity_id == variance.identity_id,
+            )
+        ).scalar_one())
+
+    before = dock_total()
+    token, registry = _grant(db, variance)
+    client = _in011_client(db, world, registry=registry)
+    client.invoke("CAP-IN-011", {"variance_id": variance.id,
+                                 "reason": "supplier over-shipped"}, approval=token)
+    db.commit()
+    assert dock_total() == before + D(3), "exactly the 3 excess units were added"
+    ledger_row = db.execute(
+        select(StockLedger.identity_id, StockLedger.qty_change, StockLedger.location_id)
+        .where(StockLedger.movement_type == "receipt_over_accepted")
+        .order_by(StockLedger.id.desc())
+    ).all()[0]
+    assert ledger_row[0] == variance.identity_id
+    assert D(ledger_row[1]) == D(3)
+    line = db.execute(
+        select(ReceiptLine).where(ReceiptLine.id == variance.receipt_line_id)
+    ).scalars().first()
+    assert D(line.accepted_qty) >= D(3), "the receipt line records the acceptance"
+    demand = db.execute(
+        select(PutawayDemand).where(PutawayDemand.receipt_line_id == line.id)
+    ).scalars().first()
+    if demand is not None:
+        assert demand.identity_id == variance.identity_id, (
+            "the demand refers to the same identity the ledger posted"
+        )

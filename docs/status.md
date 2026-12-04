@@ -139,7 +139,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 / IN-011 定点收口（本轮，未准入）
+## RP-01 W4-5 / IN-011 最终局部修复（本轮，未准入）
+
+- **共用事务保护**：`adjudicate_variance` 的仓库锁 + `FOR UPDATE` 行锁 + `expire_all()` 重读
+  提升到 `if accept` **之外**，接受与拒绝共用；锁内重判 `state`；接受分支补 `kind == "over_receipt"`；
+  使用锁后重读的 `ReceiptLine`；删除 `qty != qty` 无效比较。
+- **批次完整一致性**：`authorize_receipt_variance` 通过 `identity.lot_id → Lot.code` 与
+  `variance.lot_code` **实际比较**（有/无批次不一致均拒绝）。
+- 新增 4 项真实 PG：接受与拒绝竞争（先完成的裁决不被覆盖、无该身份验收流水）、同货主同产品不同批次拒绝、
+  非 `over_receipt` 差异不得增库存、正向路径余额**恰好 +3** 且流水/`ReceiptLine`/`PutawayDemand` 一致。
+  `_facts()` 补齐 `ReceiptLine`/`PutawayDemand`/审批字段。
+- 全量 **backend 884 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**。
+
+## RP-01 W4-5 / IN-011 定点收口（上轮，未准入）
 
 - **审批完整绑定**：客户端为 `CAP-IN-011` 从数据库解析 `receipt_line_id`/`qty`/`action="accept"`；
   `adjudicate_variance` 锁内显式要求四项全部绑定（仅绑 `variance_id` 或数量不符均拒绝），审批体系与

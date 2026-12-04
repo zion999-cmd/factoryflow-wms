@@ -1388,8 +1388,18 @@ def authorize_receipt_variance(session: Session, scope: DataScope, variance_id: 
         if identity.uom != receipt_line.uom:
             raise ScopeViolation("variance identity unit disagrees with the line")
         # What will be posted must be the identity the variance recorded.
-        if variance.lot_code is not None and identity.lot_id is None:
-            raise ScopeViolation("variance lot is not reflected in its identity")
+        # Batch agreement is decided on the *real* lot row, not just on a null check:
+        # a variance with lot "L1" must not post against an identity in lot "L2", and
+        # having a lot versus having none is likewise a mismatch.
+        from factoryflow.domain.masterdata import Lot
+
+        lot = session.get(Lot, identity.lot_id) if identity.lot_id is not None else None
+        lot_code = lot.code if lot is not None else None
+        if lot_code != (variance.lot_code or None):
+            raise ScopeViolation(
+                f"variance lot {variance.lot_code!r} disagrees with its identity lot "
+                f"{lot_code!r}"
+            )
         if variance.quality_status and variance.quality_status != identity.quality_status:
             raise ScopeViolation("variance quality status disagrees with its identity")
         if variance.hu_id != identity.hu_id:
