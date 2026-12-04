@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import sessionmaker
 
-from factoryflow.capabilities.approval import InMemoryApprovalRegistry
+from factoryflow.capabilities.approval import ApprovalError, InMemoryApprovalRegistry
 from factoryflow.capabilities.contracts import build_registry
 from factoryflow.config import settings
 from factoryflow.domain.inbound import (
@@ -650,28 +650,23 @@ def test_mv002_refuses_an_approval_issued_for_other_facts(db, world):
     assert _facts(db) == before
 
 
-def test_mv002_compensates_all_transit_segments_of_one_line(db, world):
-    """RESERVED + FREE segments of one line arrive together and reverse together."""
+def test_mv002_mixed_reserved_move_is_refused(db, world):
+    """A move carrying reserved claim has no provable reservation link, so it is refused.
+
+    W4-5 §1: the model records no reservation history, so the original claim of a
+    RESERVED (or mixed RESERVED/FREE) move cannot be told apart from a later one.
+    """
     task = _posted_transfer_task(db, world, segments=[("RESERVED", D(1)), ("FREE", D(1))])
-    identity_id = _identity(db, world)
     before = _facts(db)
-    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().one()
-    own = [t for t in before["task_transits"] if t[1] == line.id]
-    assert len(own) == 2 and {t[4] for t in own} == {"RESERVED", "FREE"}, own
     token, registry = _mv_grant(db, task)
-    result = _mv_client(db, world, verifier=registry).invoke(
-        "CAP-MV-002", {"task_id": task.id, "reason": "multi segment"}, approval=token)
-    db.commit()
-    after = _facts(db)
-    assert result["compensated_lines"] == [
-        {"line_no": 1, "qty": "2.0000", "from_location_id": world["bin2"].id,
-         "to_location_id": world["bin"].id}
-    ]
-    assert after["ledger_count"] == before["ledger_count"] + 2
-    balances = {(row[0], row[1]): row for row in after["balances"]}
-    # The whole line (both segments) returns to the source, and the destination is empty.
-    assert str(balances[(world["bin"].id, identity_id)][2]) == "10.0000"
-    assert str(balances[(world["bin2"].id, identity_id)][2]) == "0.0000"
+    with pytest.raises(TransitError, match="no reservation history") as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "multi segment"}, approval=token)
+    assert "mixed reserved/free" in refusal.value.internal_message
+    db.rollback()
+    assert _facts(db) == before
+    db.refresh(task)
+    assert task.state == "posted"
 
 
 def test_mv002_releases_unposted_protection_and_cancels_the_transfer_line(db, world):
@@ -685,6 +680,9 @@ def test_mv002_releases_unposted_protection_and_cancels_the_transfer_line(db, wo
                          from_location_id=world["bin"].id,
                          to_location_id=world["bin2"].id, state="in_progress")
     db.add(tline)
+    db.flush()
+    task.source_type = "transfer_order"
+    task.source_id = str(order.id)
     db.flush()
     pending = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
                        identity_id=_identity(db, world), qty=D(1), uom="EA",
@@ -1098,7 +1096,7 @@ def test_in011_positive_path_adds_exactly_the_excess(db, world):
 
 
 # ===== W4-5 final: the compensation set is decided inside the lock ==========
-def test_mv002_transit_identity_of_another_owner_is_refused(db, world):
+def test_mv002_transit_identity_of_another_owner_is_refused_prelock(db, world):
     """Same warehouse and owner, but the transit row carries another identity."""
     from factoryflow.domain.models import InventoryIdentity as Identity
     from factoryflow.domain.transfer import TaskTransit
@@ -1178,7 +1176,7 @@ def test_mv002_posted_set_changing_while_waiting_is_not_used(db, world, monkeypa
     assert _facts(db) == state["snapshot"], "the second compensation wrote nothing"
 
 
-def test_mv002_repeat_compensation_adds_no_movement(db, world):
+def test_mv002_repeat_compensation_adds_no_movement_prelock(db, world):
     task = _posted_transfer_task(db, world)
     token, registry = _mv_grant(db, task)
     client = _mv_client(db, world, verifier=registry)
@@ -1398,3 +1396,173 @@ def test_mv002_free_move_cannot_carry_back_a_later_reservation(db, world):
     with pytest.raises(TransitError, match="cannot be attributed"):
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"}, approval=token)
+
+
+# ===== W4-5 §1/§2/§3 safety boundary (this batch) ===========================
+def test_mv002_reserved_move_is_refused_without_reservation_history(db, world):
+    """A purely RESERVED move is refused: no history links the slice to the move."""
+    task = _posted_transfer_task(db, world, segments=[("RESERVED", D(2))])
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(TransitError, match="no reservation history"):
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "reserved"}, approval=token)
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_cross_warehouse_transit_is_refused(db, world):
+    """A transit whose source sits in another warehouse is not a same-warehouse move."""
+    from factoryflow.domain.models import Location as Loc
+
+    task = _posted_transfer_task(db, world)
+    other_zone = Zone(warehouse_id=world["wh2"].id, code=f"ZK{uuid4().hex[:4]}",
+                      name="Z", kind="bulk")
+    db.add(other_zone)
+    db.flush()
+    far = Loc(warehouse_id=world["wh2"].id, code=f"F{uuid4().hex[:4]}", name="Far",
+              kind="bulk", zone_id=other_zone.id, pick_sequence=1)
+    db.add(far)
+    db.flush()
+    _mv_transit(db, task).from_location_id = far.id
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(ScopeViolation) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"}, approval=token)
+    assert "warehouse outside the authorised scope" in refusal.value.internal_message
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_pending_transit_of_same_owner_but_other_identity_is_refused(db, world):
+    """Same owner is not the same object: a PENDING transit must name the line's identity."""
+    from factoryflow.domain.models import InventoryIdentity as Identity
+
+    task = _posted_transfer_task(db, world)
+    # Resolve the line's identity *before* the sibling exists: `_identity` has no
+    # ORDER BY, so asking after the insert could return the wrong row.
+    line_identity_id = _identity(db, world)
+    sibling = Identity(owner_id=world["ox"].id, product_id=world["product"].id,
+                       uom="EA", quality_status="QUARANTINE")
+    db.add(sibling)
+    db.flush()
+    assert sibling.id != line_identity_id
+    pending = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                       identity_id=line_identity_id, qty=D(1), uom="EA",
+                       from_location_id=world["bin"].id, state="confirmed",
+                       confirmed_qty=D(1))
+    db.add(pending)
+    db.flush()
+    db.add(TaskTransit(task_line_id=pending.id, identity_id=sibling.id, qty=D(1),
+                       quantity_source="FREE", from_location_id=world["bin"].id,
+                       to_location_id=world["bin2"].id, state="PENDING"))
+    db.commit()
+    before = _facts(db)
+    # Called at the service boundary so the check under test is the production one,
+    # independent of any ambient client state.
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import transfer_service
+
+    with pytest.raises(ScopeViolation) as refusal:
+        transfer_service.compensate_transfer_task(
+            db, task.id, reason="partial",
+            data_scope=DataScope(warehouse_ids=frozenset({world["wh"].id}),
+                                 owner_ids=frozenset({world["ox"].id})),
+        )
+    assert refusal.value.internal_message == (
+        "pending transit identity disagrees with its line "
+        "(a same-owner identity is still a different object)"
+    )
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_transfer_line_of_another_order_is_refused(db, world):
+    """A task line naming a transfer line of a different order is refused."""
+    task = _posted_transfer_task(db, world)
+    mine = TransferOrder(order_no=f"TO{uuid4().hex[:6]}", kind="internal",
+                         warehouse_id=world["wh"].id, state="in_progress")
+    other = TransferOrder(order_no=f"TO{uuid4().hex[:6]}", kind="internal",
+                          warehouse_id=world["wh"].id, state="in_progress")
+    db.add_all([mine, other])
+    db.flush()
+    foreign_line = TransferLine(order_id=other.id, line_no=1,
+                                product_id=world["product"].id,
+                                identity_id=_identity(db, world), qty=D(1), uom="EA",
+                                from_location_id=world["bin"].id,
+                                to_location_id=world["bin2"].id, state="in_progress")
+    db.add(foreign_line)
+    db.flush()
+    task.source_type = "transfer_order"
+    task.source_id = str(mine.id)
+    pending = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                       identity_id=_identity(db, world), qty=D(1), uom="EA",
+                       from_location_id=world["bin"].id, state="confirmed",
+                       confirmed_qty=D(1), transfer_line_id=foreign_line.id)
+    db.add(pending)
+    db.flush()
+    db.add(TaskTransit(task_line_id=pending.id, identity_id=_identity(db, world),
+                       qty=D(1), quantity_source="FREE",
+                       from_location_id=world["bin"].id,
+                       to_location_id=world["bin2"].id, state="PENDING"))
+    db.commit()
+    before = _facts(db)
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import transfer_service
+
+    with pytest.raises(ScopeViolation) as refusal:
+        transfer_service.compensate_transfer_task(
+            db, task.id, reason="partial",
+            data_scope=DataScope(warehouse_ids=frozenset({world["wh"].id}),
+                                 owner_ids=frozenset({world["ox"].id})),
+        )
+    assert "another transfer order" in refusal.value.internal_message
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_grant_is_void_when_the_release_set_changes(db, world):
+    """An approval names the protection that will be released, not just the task."""
+    task = _posted_transfer_task(db, world)
+    pending = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                       identity_id=_identity(db, world), qty=D(1), uom="EA",
+                       from_location_id=world["bin"].id, state="confirmed",
+                       confirmed_qty=D(1))
+    db.add(pending)
+    db.flush()
+    db.add(TaskTransit(task_line_id=pending.id, identity_id=_identity(db, world),
+                       qty=D(1), quantity_source="FREE",
+                       from_location_id=world["bin"].id,
+                       to_location_id=world["bin2"].id, state="PENDING"))
+    db.commit()
+    token, registry = _mv_grant(db, task)         # approval for one released transit
+    # The protection changes after the approval (its quantity): the bound facts are stale.
+    existing = db.execute(
+        select(TaskTransit).where(TaskTransit.task_line_id == pending.id)
+    ).scalars().one()
+    existing.qty = D(2)
+    db.commit()
+    before = _facts(db)
+    # The client re-resolves the scope before the call and refuses to present a grant
+    # whose digest no longer describes the release set.
+    with pytest.raises(ApprovalError, match="must bind digest") as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "partial"}, approval=token)
+    assert refusal.value  # typed refusal, no generic Exception
+    # The service checks the same binding again under its lock, so a caller that
+    # bypasses the client is still refused.
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import transfer_service
+
+    with pytest.raises(TransitError, match="does not bind digest"):
+        transfer_service.compensate_transfer_task(
+            db, task.id, reason="partial", grant=registry.verify(token),
+            data_scope=DataScope(warehouse_ids=frozenset({world["wh"].id}),
+                                 owner_ids=frozenset({world["ox"].id})),
+        )
+    db.rollback()
+    assert _facts(db) == before, "the service refuses the stale grant before writing"
+    db.rollback()
+    assert _facts(db) == before, "a stale approval changes nothing"

@@ -838,6 +838,22 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 **专项**（`test_w4_5_high_risk.py` 27 项，本轮 +3）：他行命令流水不可作为证据（`has no original movement`）、
 FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 项全部保留通过。
 
+### W4-5 MV-002 安全边界收口（本轮，未准入）
+
+**支持边界（据实）**：`CAP-MV-002` 只对**纯 FREE 迁出且目标无活动预占**的已过账移动提供自动补偿。
+`RESERVED` 及 `RESERVED/FREE` 混合移动一律拒绝——模型无预占历史，原始预占与后来新增预占不可区分。
+
+| 位置 | 实际改动 |
+|---|---|
+| `transfer_service._compensation_plan` | `reserved_moved > 0` → `TransitError`（记录"无预占历史"依据）；FREE + 目标有活动预占 → `TransitError` |
+| `security.authorization.authorize_transfer_compensation` | 未过账部分真实关联授权：`PENDING` transit 身份**必须等于**所在 `TaskLine.identity_id`；起止库位与行一致且 ∈ 任务仓库；行 HU 经 `authorize_hu`；`TransferLine` 必须属于任务的实际 `TransferOrder`（`_order_for_task`）、身份/来源库位与行一致、其起止库位 ∈ scope |
+| `transfer_service._release_facts` / `_cancelled_line_facts` | 摘要覆盖待解除 Transit 的 id/状态/身份/数量/来源类型/起止库位/HU，以及待取消行的 TransferLine（id、order、状态、身份、行号、数量）；无 PENDING 的未过账行单列 `cancelled_lines` |
+| `transfer_service._require_compensation_grant` | 显式绑定 `task_id` + `task_no` + `action` + `digest`；`unresolvable:` 摘要不得形成可执行审批 |
+
+**专项**：RESERVED 拒绝、混合 RESERVED/FREE 拒绝、跨仓 transit 拒绝、同货主异身份 PENDING transit 拒绝、
+他单 TransferLine 拒绝、审批后解除事实变化（客户端 `ApprovalError` + 服务锁内 `TransitError`）拒绝；
+另修正 `test_w4_5_high_risk.py` 中两处同名测试覆盖（改名 `_prelock`）。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

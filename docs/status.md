@@ -161,7 +161,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 / MV-002 最终定点修复（本轮，未准入）
+## RP-01 W4-5 / MV-002 安全边界收口（本轮，未准入）
+
+- **支持边界**：`CAP-MV-002` 仅对**纯 FREE 迁出、目标无活动预占**的已过账移动自动补偿；
+  `RESERVED`/混合移动一律拒绝（模型无预占历史，无法证明原始关联）。
+- **解除集合授权**：`PENDING` transit 身份 == 行身份、起止库位与行一致且 ∈ 任务仓库、行 HU、
+  `TransferLine` 属于任务真实 `TransferOrder`；授权/摘要/执行同一锁内集合。
+- **审批摘要**：`releases` 覆盖 id/状态/身份/数量/来源/起止库位/HU/TransferLine 事实，另含
+  `cancelled_lines`；显式绑定 `task_id`+`task_no`+`action`+`digest`，`unresolvable:` 不可执行。
+- 新增 6 项反例；修正 `test_w4_5_high_risk.py` 两处同名测试从未被收集的缺陷。
+- 全量 **backend 910 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**。
+- 测试使用独立库 `factoryflow_test_w45`。
+
+## RP-01 W4-5 / MV-002 最终定点修复（上轮，未准入）
 
 - **精确原始流水**：`_compensation_plan` 以确定性 `command_ref = transfer:<task_no>:<line_no>` 定位，
   删除 LIKE 与 `task_ref` 兜底；校验恰为一对守恒流水、`movement_type`、来源 `-q`/目标 `+q`、

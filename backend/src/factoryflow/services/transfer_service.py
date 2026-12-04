@@ -1424,20 +1424,13 @@ def _compensation_plan(
         if lock:
             pinned_stmt = pinned_stmt.with_for_update()
         pinned = tuple(session.scalars(pinned_stmt).all())
-        # Reservation compensation must be traceable. The only evidence the model
-        # offers is the *quantity*: a RESERVED transit moved exactly that much claim,
-        # so the target may hold exactly that much active claim and nothing more.
-        # Anything else is a later reservation, which this compensation must not carry
-        # back (W4-5 final); there is no reservation history table to consult.
+        # Reservation compensation must be traceable. The model records no link
+        # between a reservation slice and the movement that carried it, so only the
+        # quantity is available as evidence - and a quantity is not a link (§1).
         reserved_moved = sum(
             (_dec(t.qty) for t in confirmed if t.quantity_source == "RESERVED"), D0
         )
         active_pinned = sum((_dec(a.qty) - _dec(a.fulfilled_qty) for a in pinned), D0)
-        if reserved_moved == 0 and active_pinned > 0:
-            raise TransitError(
-                f"line {line.line_no} moved free stock but {active_pinned} of reserved "
-                "claim now sits at the target; it cannot be attributed to this movement"
-            )
         if reserved_moved == 0:
             # A free move carries no claim, so any reservation sitting at the target
             # was created afterwards and must not be relocated.
@@ -1448,11 +1441,18 @@ def _compensation_plan(
                     "this movement"
                 )
             pinned = ()
-        # For a RESERVED move the claim quantity is the only evidence the model offers
-        # (there is no reservation history table), so the active slices at the target
-        # are carried back with the stock. Known limitation, recorded in the handoff:
-        # a reservation added later at the same key cannot be distinguished. Closing
-        # that would need a reservation-history model, which is out of scope here.
+        # A move that carried reserved claim cannot be compensated safely: nothing in
+        # the model ties a reservation slice to the movement that carried it (there is
+        # no reservation history), so the active slices at the target may equally be
+        # later additions. Refusing is the only honest answer; relocating them would
+        # guess (RP-01 W4-5 decision, support boundary recorded in the handoff).
+        if reserved_moved > 0:
+            raise TransitError(
+                f"line {line.line_no} moved {reserved_moved} of reserved (or mixed "
+                "reserved/free) claim; the model records no reservation history, so the "
+                "original reservation cannot be told apart from a later one and the "
+                "compensation scope cannot be proven"
+            )
         plan.append(
             CompensationLine(
                 line=line,
@@ -1493,6 +1493,71 @@ def _pending_releases(
     return releases
 
 
+def _release_facts(session: Session, line: TaskLine, transit: TaskTransit) -> list:
+    """The business facts of one released protection (W4-5 §3)."""
+    from factoryflow.domain.transfer import TransferLine
+
+    transfer_line = (
+        session.get(TransferLine, line.transfer_line_id)
+        if line.transfer_line_id is not None
+        else None
+    )
+    return [
+        line.id,
+        line.line_no,
+        line.state,
+        transit.id,
+        transit.state,
+        transit.identity_id,
+        str(transit.qty),
+        transit.quantity_source,
+        transit.from_location_id,
+        transit.to_location_id,
+        transit.hu_id if hasattr(transit, "hu_id") else None,
+        line.hu_id,
+        None if transfer_line is None else transfer_line.id,
+        None if transfer_line is None else transfer_line.order_id,
+        None if transfer_line is None else transfer_line.state,
+        None if transfer_line is None else transfer_line.identity_id,
+        None if transfer_line is None else transfer_line.line_no,
+        None if transfer_line is None else str(transfer_line.qty),
+    ]
+
+
+def _cancelled_line_facts(
+    session: Session, task: WarehouseTask, releases: list[tuple[TaskLine, TaskTransit]]
+) -> list[list]:
+    """Unposted lines whose cancellation this compensation performs (no PENDING row)."""
+    from factoryflow.domain.transfer import TransferLine
+
+    released = {line.id for line, _ in releases}
+    facts: list[list] = []
+    for line in sorted(task.lines, key=lambda ln: ln.line_no):
+        if line.state == "posted" or line.id in released:
+            continue
+        transfer_line = (
+            session.get(TransferLine, line.transfer_line_id)
+            if line.transfer_line_id is not None
+            else None
+        )
+        facts.append(
+            [
+                line.id,
+                line.line_no,
+                line.state,
+                line.identity_id,
+                str(line.qty),
+                line.from_location_id,
+                line.actual_to_location_id,
+                line.hu_id,
+                None if transfer_line is None else transfer_line.id,
+                None if transfer_line is None else transfer_line.order_id,
+                None if transfer_line is None else transfer_line.state,
+            ]
+        )
+    return facts
+
+
 def _require_compensation_grant(grant, scope: dict[str, Any]) -> None:
     """The approval must name *this* compensation, not merely a task (W4-5 §4).
 
@@ -1500,7 +1565,14 @@ def _require_compensation_grant(grant, scope: dict[str, Any]) -> None:
     quantities or transit segments changed after the approval, so the facts it
     binds (task number, action and the fact digest) are required separately.
     """
-    for field in ("task_no", "action", "digest"):
+    # An unresolvable plan must never become an executable approval: the digest of a
+    # plan that could not be built is a placeholder, not evidence (§3).
+    if str(scope.get("digest", "")).startswith("unresolvable:"):
+        raise TransitError(
+            f"compensation of task {scope.get('task_no')} cannot be resolved "
+            f"({scope['digest']}); no approval may authorise it"
+        )
+    for field in ("task_id", "task_no", "action", "digest"):
         if grant.scope.get(field) != scope[field]:
             raise TransitError(
                 f"approval grant {getattr(grant, 'grant_id', '?')} does not bind "
@@ -1567,9 +1639,16 @@ def compensation_scope(
         "task_state": task.state,
         "action": "compensate",
         "lines": lines,
+        # The released protection is part of the subject: its id, state, identity, the
+        # quantity and where that claim came from, the endpoints, the HU, and the
+        # transfer line whose cancellation rides along with it (§3).
         "releases": [
-            [line.id, transit.id, str(transit.qty), transit.quantity_source]
-            for line, transit in releases
+            _release_facts(session, line, transit) for line, transit in releases
+        ],
+        # Unposted lines without a PENDING transit are still cancelled (the original
+        # cancel semantics), so their transfer lines change too and must be bound.
+        "cancelled_lines": [
+            facts for facts in _cancelled_line_facts(session, task, releases)
         ],
     }
     digest = sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

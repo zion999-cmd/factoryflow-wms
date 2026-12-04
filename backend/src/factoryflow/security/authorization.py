@@ -1574,7 +1574,14 @@ def authorize_transfer_compensation(session: Session, scope: DataScope, task, *,
                 raise ScopeViolation("ledger row location does not exist")
             scope.assert_warehouse(row_location.warehouse_id)
 
-    # Unposted remainder: the PENDING protection and its TransferLine also change.
+    # Unposted remainder: the PENDING protection and its TransferLine also change, and
+    # both are objects in their own right - "same warehouse" is not their authorisation
+    # (§2). Everything below runs on the *same* locked set the caller executes.
+    from factoryflow.services.transfer_service import _order_for_task
+
+    order = _order_for_task(session, task)
+    if order is not None:
+        scope.assert_warehouse(order.warehouse_id)
     for line in session.scalars(
         select(TaskLine).where(TaskLine.task_id == task.id).order_by(TaskLine.line_no)
     ):
@@ -1585,17 +1592,70 @@ def authorize_transfer_compensation(session: Session, scope: DataScope, task, *,
                 TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
             )
         ):
+            if transit.task_line_id != line.id:
+                raise ScopeViolation("pending transit belongs to another line")
+            if transit.identity_id != line.identity_id:
+                raise ScopeViolation(
+                    "pending transit identity disagrees with its line (a same-owner "
+                    "identity is still a different object)"
+                )
             transit_identity = session.get(InventoryIdentity, transit.identity_id)
             if transit_identity is None:
                 raise ScopeViolation("pending transit has no resolvable identity")
             scope.assert_owner(transit_identity.owner_id)
-            if transit.from_location_id is not None:
-                location = session.get(Location, transit.from_location_id)
+            if transit.from_location_id != line.from_location_id:
+                raise ScopeViolation(
+                    "pending transit source disagrees with the line it protects"
+                )
+            if (
+                line.actual_to_location_id is not None
+                and transit.to_location_id != line.actual_to_location_id
+            ):
+                raise ScopeViolation(
+                    "pending transit target disagrees with the line it protects"
+                )
+            for location_id in (transit.from_location_id, transit.to_location_id):
+                if location_id is None:
+                    raise ScopeViolation("pending transit has no source/target location")
+                location = session.get(Location, location_id)
                 if location is None:
-                    raise ScopeViolation("pending transit source does not exist")
+                    raise ScopeViolation("pending transit location does not exist")
                 scope.assert_warehouse(location.warehouse_id)
+                if location.warehouse_id != task.warehouse_id:
+                    raise ScopeViolation(
+                        "pending transit leaves the task's warehouse; the release is "
+                        "not a same-warehouse compensation"
+                    )
+            if getattr(transit, "hu_id", None) is not None and transit.hu_id != line.hu_id:
+                raise ScopeViolation("pending transit HU disagrees with its line")
+        if line.hu_id is not None:
+            authorize_hu(
+                session,
+                scope,
+                hu_id=line.hu_id,
+                expected_owner=session.get(InventoryIdentity, line.identity_id).owner_id,
+                expected_warehouse=task.warehouse_id,
+            )
         if line.transfer_line_id is not None:
             transfer_line = session.get(TransferLine, line.transfer_line_id)
-            if transfer_line is not None:
-                scope.assert_warehouse(task.warehouse_id)
+            if transfer_line is None:
+                raise ScopeViolation("cancelled task line names a missing transfer line")
+            if order is None or transfer_line.order_id != order.id:
+                raise ScopeViolation(
+                    "task line names a transfer line of another transfer order"
+                )
+            if transfer_line.identity_id != line.identity_id:
+                raise ScopeViolation(
+                    "transfer line identity disagrees with the task line it cancelled"
+                )
+            if transfer_line.from_location_id != line.from_location_id:
+                raise ScopeViolation("transfer line source disagrees with the task line")
+            for transfer_location_id in (
+                transfer_line.from_location_id,
+                transfer_line.to_location_id,
+            ):
+                transfer_location = session.get(Location, transfer_location_id)
+                if transfer_location is None:
+                    raise ScopeViolation("transfer line location does not exist")
+                scope.assert_warehouse(transfer_location.warehouse_id)
     return plan
