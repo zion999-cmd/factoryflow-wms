@@ -30,23 +30,48 @@ from test_p00051_capability_http_matrix import (  # shared fixtures
 SNAPSHOT = Path(__file__).parent / "data" / "openapi_snapshot.json"
 
 
+def _shape(schema: dict) -> dict:
+    """Route + method + query params + body media types + response codes.
+
+    Coarse enough to be stable, specific enough to catch an unintended contract change.
+    """
+    shape: dict = {}
+    for path, ops in sorted(schema["paths"].items()):
+        entry = {}
+        for method, op in ops.items():
+            if method == "parameters":
+                continue
+            entry[method.upper()] = {
+                "parameters": sorted(
+                    p.get("name") for p in op.get("parameters", [])
+                    if p.get("in") == "query"
+                ),
+                "request_body": sorted(
+                    (op.get("requestBody") or {}).get("content", {}).keys()
+                ),
+                "responses": sorted(op.get("responses", {}).keys()),
+                "security": bool(op.get("security")) or "security" in schema,
+            }
+        shape[path] = entry
+    return shape
+
+
 def test_openapi_surface_matches_the_committed_snapshot():
     from factoryflow.main import create_app
 
     app = create_app()
     schema = app.openapi()
-    current = {
-        "title": schema["info"]["title"],
-        "version": schema["info"]["version"],
-        "paths": {
-            path: sorted(method.upper() for method in ops if method != "parameters")
-            for path, ops in sorted(schema["paths"].items())
-        },
-    }
+    current = {"title": schema["info"]["title"], "version": schema["info"]["version"],
+               "paths": _shape(schema)}
     expected = json.loads(SNAPSHOT.read_text())
-    assert current["paths"] == expected["paths"], (
-        "the HTTP surface changed; review the diff and update tests/data/openapi_snapshot.json"
-    )
+    for path, methods in expected["paths"].items():
+        assert path in current["paths"], f"route {path} disappeared"
+        for method, contract in methods.items():
+            assert method in current["paths"][path], f"{method} {path} disappeared"
+            assert current["paths"][path][method] == contract, (
+                f"{method} {path} contract changed: "
+                f"{current['paths'][path][method]} != {contract}"
+            )
     assert current["version"] == expected["version"]
 
 

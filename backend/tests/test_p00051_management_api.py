@@ -200,18 +200,32 @@ def test_approval_lifecycle_over_http_with_separation_of_duties(db, world):
         client.post(f"/v1/admin/principals/{code}/scopes", headers=admin_headers_,
                     json={"warehouse_ids": [world["wh"].id],
                           "owner_ids": [world["ox"].id]})
+    requester_role = uniq("req")
+    client.post("/v1/admin/roles", headers=admin_headers_,
+                json={"code": requester_role, "permissions": ["task.compensate"]})
+    client.post(f"/v1/admin/principals/{requester}/roles", headers=admin_headers_,
+                json={"role_code": requester_role})
     requester_headers = headers_for(db, requester)
     approver_headers = headers_for(db, approver)
 
+    # The approver needs the approval authority (a platform permission, not a business one).
+    approval_role = uniq("appr")
+    client.post("/v1/admin/roles", headers=admin_headers_,
+                json={"code": approval_role, "permissions": ["approval.decide"]})
+    client.post(f"/v1/admin/principals/{approver}/roles", headers=admin_headers_,
+                json={"role_code": approval_role})
+    approver_headers = headers_for(db, approver)
+
+    # The subject is resolved server-side from the business payload.
     created = client.post("/v1/approvals", headers=requester_headers, json={
         "capability_id": "CAP-MV-002",
-        "scope": {"task_id": 1, "action": "compensate"},
-        "warehouse_id": world["wh"].id, "owner_id": world["ox"].id,
+        "payload": {"task_id": 999_999, "reason": "compensate"},
     })
     assert created.status_code == 200, created.text
     approval_id = created.json()["approval_id"]
 
-    # The requester cannot approve its own request.
+    # The requester cannot approve its own request, even before the SoD check runs it
+    # lacks the approval authority (403 either way, and nothing is approved).
     self_approve = client.post(f"/v1/approvals/{approval_id}/decide",
                                headers=requester_headers, json={"approve": True})
     assert self_approve.status_code == 403, self_approve.text

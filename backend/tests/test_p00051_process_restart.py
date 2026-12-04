@@ -94,6 +94,8 @@ def server():
         "FFWMS_AUTH": "database",
         "FFWMS_ENVIRONMENT": "development",
         "FFWMS_MAX_BODY_BYTES": "1048576",
+        # Deterministic fault: the server commits, then stalls before answering.
+        "FFWMS_FAULT_AFTER_COMMIT": "sleep:3",
     }
     process = subprocess.Popen(
         [str(BACKEND / ".venv" / "bin" / "uvicorn"), "factoryflow.main:app",
@@ -189,10 +191,12 @@ def test_committed_command_survives_a_real_restart(db, server):
     body = {"payload": {"location_id": bin_a.id, "identity_id": identity_id},
             "command_ref": command_ref}
 
-    # Fault injection: the server commits, then we kill it before reading the response.
+    # Fault injection: the commit happens, then the server stalls before answering
+    # (FFWMS_FAULT_AFTER_COMMIT=sleep:3). The client gives up first, so the response is
+    # lost deterministically rather than by racing a short timeout.
     with pytest.raises(Exception):
         _post(f"{server['base']}/v1/capabilities/CAP-INV-014",
-              json_body=body, headers=headers, timeout=0.05)
+              json_body=body, headers=headers, timeout=1.0)
     _restart(server)
 
     # After the restart: the session still authenticates, and the committed command is

@@ -50,6 +50,8 @@ class ApprovalRequest(Base):
     consumed_by: Mapped[str | None] = mapped_column(String(64))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     request_id: Mapped[str | None] = mapped_column(String(64))
+    #: The principal the grant was issued *to*; another principal cannot present it.
+    approved_for: Mapped[str | None] = mapped_column(String(64))
 
 
 class ApiCommand(Base):
@@ -63,6 +65,10 @@ class ApiCommand(Base):
     principal_id: Mapped[str] = mapped_column(String(64))
     payload_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="succeeded")
+    #: Authority snapshot for re-authorising a replay without re-executing it.
+    required_permissions: Mapped[list | None] = mapped_column(JSON)
+    warehouse_id: Mapped[int | None] = mapped_column(Integer)
+    owner_id: Mapped[int | None] = mapped_column(Integer)
     result: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -83,15 +89,37 @@ def request_approval(
     session: Session,
     *,
     capability_id: str,
-    scope: dict[str, Any],
+    scope: dict[str, Any] | None = None,
     requested_by: str,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     request_id: str | None = None,
     ttl: timedelta | None = None,
+    payload: dict[str, Any] | None = None,
+    approved_for: str | None = None,
 ) -> ApprovalRequest:
+    """Record an approval request.
+
+    New callers pass the *business payload* and let the server resolve the subject; the
+    pre-resolved `scope` form is kept for the service-level helpers that already have the
+    facts in hand. `approved_for` binds the grant to the principal that may execute it.
+    """
     if not capability_id.startswith("CAP-"):
         raise ValidationError(f"unknown capability id {capability_id!r}")
+    if payload is not None:
+        from factoryflow.approvals.subject import (
+            resolve_approval_scope,
+            scope_warehouse_owner,
+        )
+
+        scope = resolve_approval_scope(
+            session, capability_id=capability_id, payload=payload
+        )
+        resolved_warehouse, resolved_owner = scope_warehouse_owner(
+            session, capability_id=capability_id, scope=scope
+        )
+        warehouse_id = warehouse_id if warehouse_id is not None else resolved_warehouse
+        owner_id = owner_id if owner_id is not None else resolved_owner
     if not scope:
         raise ValidationError("an approval request must bind the business subject")
     row = ApprovalRequest(
@@ -105,6 +133,7 @@ def request_approval(
         owner_id=owner_id,
         expires_at=_now() + (ttl or DEFAULT_TTL),
         request_id=request_id,
+        approved_for=approved_for,
     )
     session.add(row)
     session.flush()
@@ -124,6 +153,7 @@ def decide(
     note: str | None = None,
     approver_warehouse_ids: frozenset[int] | set[int] | None = None,
     approver_owner_ids: frozenset[int] | set[int] | None = None,
+    approved_for: str | None = None,
 ) -> ApprovalRequest:
     """Approve or reject. Approval authority is the approver's *own* scope.
 
@@ -148,6 +178,7 @@ def decide(
             if int(row.owner_id) not in {int(x) for x in approver_owner_ids}:
                 raise PermissionDenied("approver scope does not cover this owner")
     row.status = "approved" if approve else "rejected"
+    row.approved_for = approved_for if approve else None
     row.decided_by = approver
     row.decided_at = _now()
     row.decision_note = note
@@ -212,7 +243,8 @@ class DatabaseApprovalVerifier:
     def __init__(self, session: Session):
         self._session = session
 
-    def verify(self, token: ApprovalToken | str | None) -> ApprovalGrant:
+    def verify(self, token: ApprovalToken | str | None,
+               executor: str | None = None) -> ApprovalGrant:
         approval_id = (
             token.token if isinstance(token, ApprovalToken) else str(token or "")
         )
@@ -223,6 +255,10 @@ class DatabaseApprovalVerifier:
             raise ApprovalError("approval was already consumed")
         if row.status != "approved":
             raise ApprovalError(f"approval is {row.status}, not approved")
+        if row.approved_for is not None and executor is not None \
+                and row.approved_for != executor:
+            # The grant belongs to the principal it was issued to.
+            raise ApprovalError("approval was issued to another principal")
         if row.expires_at is not None and row.expires_at <= _now():
             row.status = "expired"
             self._session.flush()
@@ -235,7 +271,7 @@ class DatabaseApprovalVerifier:
             expires_at=row.expires_at,
         )
 
-    def consume(self, grant: ApprovalGrant) -> None:
+    def consume(self, grant: ApprovalGrant, executor: str | None = None) -> None:
         result = self._session.execute(
             update(ApprovalRequest)
             .where(
@@ -243,7 +279,8 @@ class DatabaseApprovalVerifier:
                 ApprovalRequest.status == "approved",
                 ApprovalRequest.consumed_at.is_(None),
             )
-            .values(status="consumed", consumed_at=_now(), consumed_by=grant.approver)
+            .values(status="consumed", consumed_at=_now(),
+                    consumed_by=executor or grant.approver)
         )
         if result.rowcount != 1:
             raise ApprovalError(
@@ -266,6 +303,42 @@ def payload_digest(payload: dict[str, Any]) -> str:
 
 def lookup_command(session: Session, command_ref: str) -> ApiCommand | None:
     return session.scalar(select(ApiCommand).where(ApiCommand.command_ref == command_ref))
+
+
+def claim_command(
+    session: Session,
+    *,
+    command_ref: str,
+    capability_id: str,
+    principal_id: str,
+    payload: dict[str, Any],
+    required_permissions: list[str],
+    warehouse_id: int | None,
+    owner_id: int | None,
+) -> tuple[ApiCommand, bool]:
+    """Insert the command row *before* executing (P0005.1 rework §2).
+
+    The unique index on `command_ref` is what makes "one business effect" true: two
+    concurrent callers cannot both insert, so the loser is answered as a replay/conflict
+    instead of executing the write a second time.
+    """
+    existing = lookup_command(session, command_ref)
+    digest = payload_digest(payload)
+    if existing is not None:
+        if existing.payload_hash != digest or existing.capability_id != capability_id:
+            raise ConflictError(
+                f"command_ref {command_ref!r} was already used for a different request"
+            )
+        return existing, True
+    row = ApiCommand(
+        command_ref=command_ref, capability_id=capability_id, principal_id=principal_id,
+        payload_hash=digest, status="succeeded",
+        required_permissions=list(required_permissions),
+        warehouse_id=warehouse_id, owner_id=owner_id,
+    )
+    session.add(row)
+    session.flush()
+    return row, False
 
 
 def record_command(

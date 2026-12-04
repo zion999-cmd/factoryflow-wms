@@ -384,85 +384,18 @@ class CapabilityClient:
             raise ApprovalError(
                 f"{contract.capability_id} is high risk: a server-side approval token is required"
             )
-        grant = self.approval_verifier.verify(approval)
+        grant = self._verify_approval(approval)
         # The request's scope is whatever the caller actually asked for: every
         # payload field, plus the historical rebuild aliases so an existing
         # grant keeps working. A grant may only constrain fields that appear
         # here, so an approval for one variance cannot authorise another.
-        scope = dict(payload)
-        scope.update(
-            {
-                "run_id": payload.get("approved_run_id"),
-                "digest": payload.get("approved_digest"),
-                "mismatch_count": payload.get("approved_mismatch_count"),
-            }
+        from factoryflow.approvals.subject import resolve_approval_scope
+
+        # The subject is resolved from the payload *and the persisted business facts*
+        # by one shared resolver, used here and by the approval API (P0005.1 rework).
+        scope = resolve_approval_scope(
+            self.session, capability_id=contract.capability_id, payload=dict(payload)
         )
-        # The approval must bind the *business subject*, which is not always a payload
-        # field. For a count adjustment the variance's delta and action are resolved
-        # from the database here, so a grant can bind the quantity without changing the
-        # capability schema (RP-01 W4-4.1 final).
-        if contract.capability_id == "CAP-IN-011" and payload.get("variance_id") is not None:
-            from factoryflow.domain.inbound import ReceiptVariance
-
-            variance = self.session.get(ReceiptVariance, payload["variance_id"])
-            if variance is not None:
-                scope["receipt_line_id"] = variance.receipt_line_id
-                scope["qty"] = str(variance.qty)
-                scope["action"] = "accept"
-        if contract.capability_id == "CAP-MV-002" and payload.get("task_id") is not None:
-            # The compensation's subject is the *set* that will be reversed (lines,
-            # quantities, transit segments, locations, reservations), not the task id.
-            # It is resolved here so a grant can bind those facts without changing the
-            # capability schema; the service re-resolves it again under its lock, so a
-            # post-approval change is refused (RP-01 W4-5 final).
-            from factoryflow.domain.task import WarehouseTask
-            from factoryflow.services import transfer_service
-
-            task = self.session.get(WarehouseTask, payload["task_id"])
-            if task is not None:
-                scope.update(transfer_service.compensation_scope(self.session, task))
-        if contract.capability_id in ("CAP-RET-002", "CAP-RET-004"):
-            # The subject is the document's business facts, resolved here from the
-            # request (the row does not exist yet); the service re-derives the same
-            # digest from the persisted document, so a changed document cannot reuse
-            # this approval (W4-5 batch 2 §3).
-            from decimal import Decimal
-
-            from factoryflow.services import return_service
-
-            kind = "supplier_return" if contract.capability_id == "CAP-RET-002" else "scrap"
-            facts = return_service.reverse_document_facts(
-                kind=kind,
-                warehouse_id=payload["warehouse_id"],
-                receipt_id=payload.get("receipt_id"),
-                source_ref=payload.get("source_ref"),
-                reason=payload.get("reason"),
-                lines=[
-                    {
-                        "identity_id": item["identity_id"],
-                        "location_id": item["location_id"],
-                        "qty": Decimal(item["qty"]),
-                    }
-                    for item in payload["lines"]
-                ],
-                session=self.session,
-            )
-            scope.update(
-                return_service.reverse_document_scope(
-                    doc_no=payload["doc_no"], action=kind, facts=facts
-                )
-            )
-            # The subject includes the execution mode: a voucher for "approve only"
-            # must not authorise the create-approve-post call (§4).
-            scope["mode"] = "post" if payload.get("post", True) else "approve"
-        if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
-            from factoryflow.domain.counting import CountVariance
-
-            variance = self.session.get(CountVariance, payload["variance_id"])
-            if variance is not None:
-                scope["delta"] = str(variance.delta)
-                scope["action"] = "adjust"
-                scope["plan_id"] = variance.plan_id
         # A high-risk capability must bind the subject of its approval: a grant
         # with an empty (or partial) scope would authorise "some" call rather
         # than this one, so it is refused outright.
@@ -494,6 +427,16 @@ class CapabilityClient:
         # failed execution does not burn the approval without a trace.
         return grant
 
+    def _verify_approval(self, approval):
+        """Verify the token as *this* caller: a grant issued to another principal fails."""
+        executor = self.context.principal.principal_id if self.context else None
+        verifier = self.approval_verifier
+        try:
+            return verifier.verify(approval, executor=executor)
+        except TypeError:
+            # Verifiers that predate executor binding (test doubles) keep working.
+            return verifier.verify(approval)
+
     def finalise_approval(self) -> str | None:
         """Consume the pending high-risk approval — call this AFTER `commit()`.
 
@@ -505,7 +448,11 @@ class CapabilityClient:
         if grant is None:
             return None
         if hasattr(self.approval_verifier, "consume"):
-            self.approval_verifier.consume(grant)
+            executor = self.context.principal.principal_id if self.context else None
+            try:
+                self.approval_verifier.consume(grant, executor=executor)
+            except TypeError:
+                self.approval_verifier.consume(grant)
         self._pending_approval = None
         return grant.grant_id
 

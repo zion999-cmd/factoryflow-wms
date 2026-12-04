@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,6 +25,8 @@ from factoryflow.api.deps import get_context
 from factoryflow.audit.security import audit_business, audit_refusal
 from factoryflow.approvals import (
     ApiCommand,
+    claim_command,
+    ApprovalRequest as ApprovalRequestRow,
     DatabaseApprovalVerifier,
     decide as approval_decide,
     describe as approval_describe,
@@ -116,6 +119,31 @@ def login(body: LoginRequest, db: Session = Depends(get_session)) -> dict:
     return result
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+@router.post("/v1/auth/password")
+def change_own_password(
+    body: PasswordChangeRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    from factoryflow.identity import change_password
+    from factoryflow.security import Unauthenticated
+
+    try:
+        change_password(db, code=context.principal.principal_id,
+                        current_password=body.current_password,
+                        new_password=body.new_password)
+    except Unauthenticated:
+        db.commit()          # keep the refusal audit
+        raise
+    db.commit()
+    return {"changed": True, "sessions_revoked": True}
+
+
 @router.post("/v1/auth/logout")
 def logout(
     context: AuthorizationContext = Depends(get_context),
@@ -181,6 +209,7 @@ def invoke_capability(
         )
 
     replay: ApiCommand | None = None
+    claimed: ApiCommand | None = None
     if body.command_ref:
         existing = lookup_command(db, body.command_ref)
         if existing is not None:
@@ -195,6 +224,7 @@ def invoke_capability(
                     status_code=409,
                     detail="command_ref already used for a different request",
                 )
+            _authorize_stored_command(existing, context, capability_id, contract)
             replay = existing
     if replay is not None:
         audit_refusal(action="capability.idempotent_replay", entity="api_command",
@@ -210,6 +240,25 @@ def invoke_capability(
             "command_ref": replay.command_ref,
             "replayed": True,
         }
+
+    _command_scope = _resolve_command_scope(db, body.payload)
+    if body.command_ref and replay is None:
+        # Claim the reference *before* executing: the unique index decides who runs.
+        try:
+            claimed, _ = claim_command(
+                db,
+                command_ref=body.command_ref,
+                capability_id=capability_id,
+                principal_id=context.principal.principal_id,
+                payload=body.payload,
+                required_permissions=sorted(contract.permissions),
+                warehouse_id=_command_scope[0],
+                owner_id=_command_scope[1],
+            )
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="conflict") from None
 
     client = CapabilityClient(
         db,
@@ -227,21 +276,15 @@ def invoke_capability(
         # Consume inside the business transaction: approval consumption, business facts
         # and audit commit together or not at all (decision 3 closes the old window).
         client.finalise_approval()
-        record = None
-        if body.command_ref:
-            record, _ = record_command(
-                db,
-                command_ref=body.command_ref,
-                capability_id=capability_id,
-                principal_id=context.principal.principal_id,
-                payload=body.payload,
-            )
+        record = claimed
+        if record is not None:
             record.result = result
         audit_business(db, action="capability.invoked", entity="capability",
                        entity_id=capability_id, actor=context.principal.principal_id,
                        metadata={"command_ref": body.command_ref or "",
                                  "approval_used": bool(token)})
         db.commit()
+        _fault_after_commit()
     except IntegrityError:
         # Two callers raced on the same natural key (document number, command ref):
         # the database is the last word, and the answer is a defined conflict, not a 500.
@@ -327,9 +370,10 @@ class StatusRequest(BaseModel):
 
 class ApprovalRequestIn(BaseModel):
     capability_id: str
-    scope: dict[str, Any]
-    warehouse_id: int | None = None
-    owner_id: int | None = None
+    #: The business request being approved. The subject is resolved from this by the
+    #: server; a caller-supplied `scope` is accepted for compatibility but never trusted.
+    payload: dict[str, Any] | None = None
+    scope: dict[str, Any] | None = None
     request_id: str | None = None
 
 
@@ -359,6 +403,7 @@ def admin_create_principal(
     principal = create_principal(
         db, code=body.code, kind=body.kind, display_name=body.display_name,
         password=body.password, delegator_code=body.delegator_code,
+        actor=context.principal.principal_id,
     )
     db.commit()
     return {"code": principal.code, "kind": principal.kind, "status": principal.status}
@@ -372,7 +417,8 @@ def admin_set_status(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    principal = set_status(db, code=code, status=body.status)
+    principal = set_status(db, code=code, status=body.status,
+                           actor=context.principal.principal_id)
     db.commit()
     return {"code": principal.code, "status": principal.status}
 
@@ -398,7 +444,8 @@ def admin_grant_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    grant_role(db, code=code, role_code=body.role_code)
+    grant_role(db, code=code, role_code=body.role_code,
+               actor=context.principal.principal_id)
     db.commit()
     return {"code": code, "role": body.role_code, "granted": True}
 
@@ -411,7 +458,8 @@ def admin_revoke_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    revoke_role(db, code=code, role_code=role_code)
+    revoke_role(db, code=code, role_code=role_code,
+                actor=context.principal.principal_id)
     db.commit()
     return {"code": code, "role": role_code, "granted": False}
 
@@ -426,7 +474,8 @@ def admin_set_scopes(
     _require_admin(context)
     set_scopes(db, code=code,
                warehouse_ids=None if body.warehouse_ids is None else set(body.warehouse_ids),
-               owner_ids=None if body.owner_ids is None else set(body.owner_ids))
+               owner_ids=None if body.owner_ids is None else set(body.owner_ids),
+               actor=context.principal.principal_id)
     db.commit()
     return {"code": code, "warehouse_ids": body.warehouse_ids, "owner_ids": body.owner_ids}
 
@@ -457,24 +506,63 @@ def admin_describe_principal(
 
 
 # ----------------------------------------------------------------- approval REST
+ADMIN_PERMISSION_APPROVAL = "approval.decide"
+
+
+def _require_approval_authority(context: AuthorizationContext) -> None:
+    if ADMIN_PERMISSION_APPROVAL not in set(context.permissions):
+        from factoryflow.security import PermissionDenied
+
+        raise PermissionDenied("approving requires the approval.decide permission")
+
+
 @router.post("/v1/approvals")
 def create_approval(
     body: ApprovalRequestIn,
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> dict:
+    """Ask for approval of a business request, with the subject resolved server-side."""
+    contract = _contract(body.capability_id, context)   # registered, admitted, permitted
+    if not contract.approval_scope_fields:
+        raise HTTPException(status_code=422,
+                            detail="this capability does not take approvals")
+    if body.payload is None:
+        raise HTTPException(status_code=422,
+                            detail="the business payload is required to bind the subject")
+    if body.scope is not None and body.scope != {}:
+        # Not an authorisation input: the server resolves the subject from facts.
+        raise HTTPException(
+            status_code=422,
+            detail="scope is resolved by the server; send the business payload instead",
+        )
     row = request_approval(
         db,
         capability_id=body.capability_id,
-        scope=body.scope,
+        payload=body.payload,
         requested_by=context.principal.principal_id,
-        warehouse_id=body.warehouse_id,
-        owner_id=body.owner_id,
         request_id=body.request_id,
+        approved_for=context.principal.principal_id,
     )
     db.commit()
     return {"approval_id": row.approval_id, "status": row.status,
-            "scope_digest": row.scope_digest}
+            "scope_digest": row.scope_digest, "warehouse_id": row.warehouse_id,
+            "owner_id": row.owner_id, "approved_for": row.approved_for}
+
+
+def approval_request_row(db: Session, approval_id: str) -> ApprovalRequestRow:
+    row = db.scalar(select(ApprovalRequestRow).where(
+        ApprovalRequestRow.approval_id == approval_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return row
+
+
+def _may_view_approval(row, context: AuthorizationContext) -> bool:
+    principal = context.principal.principal_id
+    return (principal in (row.requested_by, row.decided_by, row.approved_for)
+            or ADMIN_PERMISSION in set(context.permissions)
+            or ADMIN_PERMISSION_APPROVAL in set(context.permissions))
 
 
 @router.post("/v1/approvals/{approval_id}/decide")
@@ -484,14 +572,19 @@ def decide_approval(
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> dict:
-    row = approval_decide(
+    _require_approval_authority(context)
+    row = approval_describe(db, approval_id)          # 404 for an unknown id
+    _ = row
+    decided = approval_decide(
         db, approval_id=approval_id, approver=context.principal.principal_id,
         approve=body.approve, note=body.note,
         approver_warehouse_ids=context.warehouse_ids,
         approver_owner_ids=context.owner_ids,
+        approved_for=approval_request_row(db, approval_id).approved_for,
     )
     db.commit()
-    return {"approval_id": row.approval_id, "status": row.status}
+    return {"approval_id": decided.approval_id, "status": decided.status,
+            "approved_for": decided.approved_for}
 
 
 @router.post("/v1/approvals/{approval_id}/revoke")
@@ -500,10 +593,18 @@ def revoke_approval(
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> dict:
-    row = approval_revoke(db, approval_id=approval_id,
-                          actor=context.principal.principal_id)
+    row = approval_request_row(db, approval_id)
+    if not _may_view_approval(row, context):
+        raise HTTPException(status_code=404, detail="not found")
+    if context.principal.principal_id not in (row.requested_by, row.decided_by) \
+            and ADMIN_PERMISSION not in set(context.permissions):
+        from factoryflow.security import PermissionDenied
+
+        raise PermissionDenied("only the requester or the approver may revoke")
+    revoked = approval_revoke(db, approval_id=approval_id,
+                              actor=context.principal.principal_id)
     db.commit()
-    return {"approval_id": row.approval_id, "status": row.status}
+    return {"approval_id": revoked.approval_id, "status": revoked.status}
 
 
 @router.get("/v1/approvals/{approval_id}")
@@ -512,10 +613,88 @@ def get_approval(
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> dict:
-    return approval_describe(db, approval_id)
+    row = approval_request_row(db, approval_id)
+    if not _may_view_approval(row, context):
+        raise HTTPException(status_code=404, detail="not found")
+    described = approval_describe(db, approval_id)
+    # Expiry is presented consistently with execution: an elapsed approval is not shown
+    # as executable, even though the row still says approved.
+    from datetime import datetime, timezone
+
+    expires_at = row.expires_at
+    if described["status"] == "approved" and expires_at is not None \
+            and expires_at <= datetime.now(timezone.utc):
+        described["status"] = "expired"
+        described["executable"] = False
+    else:
+        described["executable"] = described["status"] == "approved"
+    return described
 
 
 # ------------------------------------------------------- confirmed result lookup
+def _payload_ref(payload: dict[str, Any], key: str) -> int | None:
+    value = payload.get(key)
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_command_scope(db: Session, payload: dict[str, Any]) -> tuple[int | None, int | None]:
+    """The warehouse/owner a command really touched, resolved from the business keys.
+
+    Without this the replay authorisation would have nothing to compare against: a caller
+    that later loses a warehouse would still be able to read its old result.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.task import WarehouseTask
+
+    warehouse_id = _payload_ref(payload, "warehouse_id")
+    owner_id = _payload_ref(payload, "owner_id")
+
+    location_id = _payload_ref(payload, "location_id")
+    if location_id is not None and db is not None:
+        location = db.get(Location, location_id)
+        if location is not None:
+            warehouse_id = warehouse_id or location.warehouse_id
+    identity_id = _payload_ref(payload, "identity_id")
+    if identity_id is not None and db is not None:
+        identity = db.get(InventoryIdentity, identity_id)
+        if identity is not None:
+            owner_id = owner_id or identity.owner_id
+    task_id = _payload_ref(payload, "task_id")
+    if task_id is not None and db is not None:
+        task = db.get(WarehouseTask, task_id)
+        if task is not None:
+            warehouse_id = warehouse_id or task.warehouse_id
+    return warehouse_id, owner_id
+
+
+def _authorize_stored_command(
+    record: ApiCommand, context: AuthorizationContext, capability_id: str, contract
+) -> None:
+    """Re-authorise a stored command *without* re-running the business write.
+
+    Conservative: the caller must still hold the capability permission, still be inside
+    the warehouse/owner the command operated on, and (for a replay) still be the
+    principal that ran it. Anything unprovable is refused.
+    """
+    from factoryflow.security import PermissionDenied, ScopeViolation
+
+    if record.principal_id != context.principal.principal_id:
+        # A command reference is not a shared handle: it belongs to the principal
+        # that ran it (P0005.1 rework §2).
+        raise HTTPException(status_code=404, detail="not found")
+    if not set(contract.permissions) <= set(context.permissions):
+        raise PermissionDenied("capability permission was revoked")
+    if record.warehouse_id is not None and not context.global_scope:
+        if int(record.warehouse_id) not in set(context.warehouse_ids):
+            raise ScopeViolation("command is outside the current warehouse scope")
+    if record.owner_id is not None and not context.global_scope:
+        if int(record.owner_id) not in set(context.owner_ids):
+            raise ScopeViolation("command is outside the current owner scope")
+
+
 @router.get("/v1/commands/{command_ref}")
 def get_command(
     command_ref: str,
@@ -525,6 +704,8 @@ def get_command(
     record = lookup_command(db, command_ref)
     if record is None or record.principal_id != context.principal.principal_id:
         raise HTTPException(status_code=404, detail="not found")
+    contract = _contract(record.capability_id, context)
+    _authorize_stored_command(record, context, record.capability_id, contract)
     return {
         "command_ref": record.command_ref,
         "capability_id": record.capability_id,
@@ -575,9 +756,13 @@ def admin_reset_password(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    set_password(db, code=code, password=body.password)
+    principal = set_password(db, code=code, password=body.password,
+                             actor=context.principal.principal_id)
     db.commit()
-    return {"code": code, "password_reset": True}
+    audit_business(db, action="identity.password_reset_by_admin", entity="app_principal",
+                   entity_id=principal.code, actor=context.principal.principal_id)
+    db.commit()
+    return {"code": code, "password_reset": True, "sessions_revoked": True}
 
 
 @router.post("/v1/admin/service-principals")
@@ -591,7 +776,8 @@ def admin_create_service_principal(
     kind = body.kind if body.kind in ("service", "device") else "service"
     secret = secrets.token_urlsafe(32)
     principal = create_principal(db, code=body.code, kind=kind,
-                                 display_name=body.display_name, password=secret)
+                                 display_name=body.display_name, password=secret,
+                                 actor=context.principal.principal_id)
     db.commit()
     return {"code": principal.code, "kind": principal.kind, "secret": secret,
             "note": "the secret is shown once and never again"}
@@ -605,6 +791,8 @@ def admin_rotate_credential(
 ) -> dict:
     _require_admin(context)
     secret = rotate_service_credential(db, code=code)
+    audit_business(db, action="identity.credential_rotated", entity="app_principal",
+                   entity_id=code, actor=context.principal.principal_id)
     db.commit()
     return {"code": code, "secret": secret, "note": "the previous secret is invalid now"}
 
@@ -672,3 +860,22 @@ def admin_revoke_delegation(
     db.commit()
     return {"agent_code": agent_code, "delegator_code": delegator_code,
             "revoked": revoked}
+
+
+def _fault_after_commit() -> None:
+    """Deterministic fault injection for recovery tests (P0005.1 §5.3).
+
+    `FFWMS_FAULT_AFTER_COMMIT=sleep:<seconds>` commits the business fact and *then* stalls
+    before the response, so a test can lose the response without guessing at timing. No
+    effect unless the variable is set, and it never rolls anything back.
+    """
+    import os
+    import time
+
+    spec = os.environ.get("FFWMS_FAULT_AFTER_COMMIT", "")
+    if not spec.startswith("sleep:"):
+        return
+    try:
+        time.sleep(float(spec.split(":", 1)[1]))
+    except (ValueError, OSError):
+        return

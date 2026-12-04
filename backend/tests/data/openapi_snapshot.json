@@ -1,87 +1,371 @@
 {
   "paths": {
-    "/health": [
-      "GET"
-    ],
-    "/health/live": [
-      "GET"
-    ],
-    "/health/ready": [
-      "GET"
-    ],
-    "/v1/admin/delegations": [
-      "DELETE",
-      "GET",
-      "POST"
-    ],
-    "/v1/admin/principals": [
-      "GET",
-      "POST"
-    ],
-    "/v1/admin/principals/{code}": [
-      "GET"
-    ],
-    "/v1/admin/principals/{code}/password": [
-      "POST"
-    ],
-    "/v1/admin/principals/{code}/roles": [
-      "POST"
-    ],
-    "/v1/admin/principals/{code}/roles/{role_code}": [
-      "DELETE"
-    ],
-    "/v1/admin/principals/{code}/rotate": [
-      "POST"
-    ],
-    "/v1/admin/principals/{code}/scopes": [
-      "POST"
-    ],
-    "/v1/admin/principals/{code}/status": [
-      "POST"
-    ],
-    "/v1/admin/roles": [
-      "POST"
-    ],
-    "/v1/admin/service-principals": [
-      "POST"
-    ],
-    "/v1/admin/sessions": [
-      "GET"
-    ],
-    "/v1/admin/sessions/{session_id}": [
-      "DELETE"
-    ],
-    "/v1/approvals": [
-      "POST"
-    ],
-    "/v1/approvals/{approval_id}": [
-      "GET"
-    ],
-    "/v1/approvals/{approval_id}/decide": [
-      "POST"
-    ],
-    "/v1/approvals/{approval_id}/revoke": [
-      "POST"
-    ],
-    "/v1/auth/login": [
-      "POST"
-    ],
-    "/v1/auth/logout": [
-      "POST"
-    ],
-    "/v1/capabilities": [
-      "GET"
-    ],
-    "/v1/capabilities/{capability_id}": [
-      "GET",
-      "POST"
-    ],
-    "/v1/commands/{command_ref}": [
-      "GET"
-    ],
-    "/v1/stock/balances": [
-      "GET"
-    ]
+    "/health": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200"
+        ],
+        "security": false
+      }
+    },
+    "/health/live": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200"
+        ],
+        "security": false
+      }
+    },
+    "/health/ready": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/delegations": {
+      "DELETE": {
+        "parameters": [
+          "agent_code",
+          "delegator_code"
+        ],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      },
+      "GET": {
+        "parameters": [
+          "agent_code"
+        ],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      },
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      },
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/password": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/roles": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/roles/{role_code}": {
+      "DELETE": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/rotate": {
+      "POST": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/scopes": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/principals/{code}/status": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/roles": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/service-principals": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/sessions": {
+      "GET": {
+        "parameters": [
+          "code"
+        ],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/admin/sessions/{session_id}": {
+      "DELETE": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/approvals": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/approvals/{approval_id}": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/approvals/{approval_id}/decide": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/approvals/{approval_id}/revoke": {
+      "POST": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/auth/login": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/auth/logout": {
+      "POST": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/auth/password": {
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/capabilities": {
+      "GET": {
+        "parameters": [
+          "limit",
+          "offset"
+        ],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/capabilities/{capability_id}": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      },
+      "POST": {
+        "parameters": [],
+        "request_body": [
+          "application/json"
+        ],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/commands/{command_ref}": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    },
+    "/v1/stock/balances": {
+      "GET": {
+        "parameters": [],
+        "request_body": [],
+        "responses": [
+          "200",
+          "422"
+        ],
+        "security": false
+      }
+    }
   },
   "title": "FactoryFlow WMS",
   "version": "0.1.0"

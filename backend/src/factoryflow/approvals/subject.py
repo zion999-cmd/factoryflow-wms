@@ -1,0 +1,122 @@
+"""Server-side resolution of an approval subject (P0005.1 rework §1).
+
+The client must never be the one that says *what* is being approved: otherwise a caller
+can omit or forge the scope fields and the grant binds nothing meaningful. This module
+derives the subject from the request payload plus the persisted business facts, and it is
+used by both the approval API and the execution path, so "what was approved" and "what is
+executed" are computed by the same code.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from factoryflow.errors import ValidationError
+
+
+def resolve_approval_scope(
+    session: Session, *, capability_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """The binding facts of `capability_id` for this payload (server-derived)."""
+    if not isinstance(payload, dict) or not payload:
+        raise ValidationError("a high-risk capability needs its business payload")
+    scope: dict[str, Any] = dict(payload)
+    # Historical rebuild aliases: an existing grant keeps working.
+    scope.update(
+        {
+            "run_id": payload.get("approved_run_id"),
+            "digest": payload.get("approved_digest"),
+            "mismatch_count": payload.get("approved_mismatch_count"),
+        }
+    )
+
+    if capability_id == "CAP-IN-011" and payload.get("variance_id") is not None:
+        from factoryflow.domain.inbound import ReceiptVariance
+
+        variance = session.get(ReceiptVariance, payload["variance_id"])
+        if variance is not None:
+            scope["receipt_line_id"] = variance.receipt_line_id
+            scope["qty"] = str(variance.qty)
+            scope["action"] = "accept"
+
+    if capability_id == "CAP-MV-002" and payload.get("task_id") is not None:
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.services import transfer_service
+
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is not None:
+            scope.update(transfer_service.compensation_scope(session, task))
+
+    if capability_id in ("CAP-RET-002", "CAP-RET-004"):
+        from decimal import Decimal
+
+        from factoryflow.services import return_service
+
+        kind = "supplier_return" if capability_id == "CAP-RET-002" else "scrap"
+        facts = return_service.reverse_document_facts(
+            kind=kind,
+            warehouse_id=payload["warehouse_id"],
+            receipt_id=payload.get("receipt_id"),
+            source_ref=payload.get("source_ref"),
+            reason=payload.get("reason"),
+            lines=[
+                {
+                    "identity_id": item["identity_id"],
+                    "location_id": item["location_id"],
+                    "qty": Decimal(item["qty"]),
+                }
+                for item in payload["lines"]
+            ],
+            session=session,
+        )
+        scope.update(
+            return_service.reverse_document_scope(
+                doc_no=payload["doc_no"], action=kind, facts=facts
+            )
+        )
+        scope["mode"] = "post" if payload.get("post", True) else "approve"
+
+    if capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
+        from factoryflow.domain.counting import CountVariance
+
+        variance = session.get(CountVariance, payload["variance_id"])
+        if variance is not None:
+            scope["delta"] = str(variance.delta)
+            scope["action"] = "adjust"
+            scope["plan_id"] = variance.plan_id
+
+    return scope
+
+
+def scope_warehouse_owner(
+    session: Session, *, capability_id: str, scope: dict[str, Any]
+) -> tuple[int | None, int | None]:
+    """The warehouse/owner the subject actually touches, resolved from facts."""
+    warehouse_id = scope.get("warehouse_id")
+    owner_id = scope.get("owner_id")
+
+    if capability_id == "CAP-MV-002" and scope.get("task_id") is not None:
+        from factoryflow.domain.task import WarehouseTask
+
+        task = session.get(WarehouseTask, int(scope["task_id"]))
+        if task is not None and warehouse_id is None:
+            warehouse_id = task.warehouse_id
+    if capability_id in ("CAP-RET-002", "CAP-RET-004") and scope.get("doc_no"):
+        # The document may not exist yet: the warehouse comes from the request facts,
+        # and the owner from the stock identities it names.
+        identities = [line.get("identity_id") for line in scope.get("lines", [])]
+        from factoryflow.domain.models import InventoryIdentity
+
+        owners = {
+            identity.owner_id
+            for identity in (
+                session.get(InventoryIdentity, int(i)) for i in identities if i
+            )
+            if identity is not None
+        }
+        if len(owners) == 1 and owner_id is None:
+            owner_id = owners.pop()
+    return (int(warehouse_id) if warehouse_id is not None else None,
+            int(owner_id) if owner_id is not None else None)
