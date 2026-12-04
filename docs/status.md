@@ -161,7 +161,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 / IN-011 最终局部修复（本轮，未准入）
+## RP-01 W4-5 / MV-002 定点收口（本轮，未准入）
+
+- **锁内执行集合**：`compensate_transfer_task` 在 `acquire_scope_lock` + `expire_all()` 重读后
+  重新判断状态并**在锁内构建 `posted` 集合**，授权与执行使用同一集合。
+- **实际资源关联**：`authorize_transfer_compensation(..., posted=)` 补 `CONFIRMED_ARRIVAL` 存在性、
+  transit 身份与行一致、transit 起止库位仓库、行 HU（`authorize_hu`）、未过账行 `PENDING` 保护身份。
+- 新增 5 项真实 PG：transit 身份他货主拒绝、等待期间任务状态变化拒绝（快照比较）、重复补偿零流水、
+  他人 owner scope 拒绝、多 transit（FREE+RESERVED）合法补偿。
+- **测试环境**：先恢复测试库 `public` schema 属主（此前的故障根因），连续两次 `make ci` 通过，
+  未改测试基础设施代码。
+- 全量 **backend 902 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**。
+
+## RP-01 W4-5 / IN-011 最终局部修复（上轮，未准入）
 
 - **共用事务保护**：`adjudicate_variance` 的仓库锁 + `FOR UPDATE` 行锁 + `expire_all()` 重读
   提升到 `if accept` **之外**，接受与拒绝共用；锁内重判 `state`；接受分支补 `kind == "over_receipt"`；

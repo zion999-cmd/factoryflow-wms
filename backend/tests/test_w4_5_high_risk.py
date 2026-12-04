@@ -1192,3 +1192,140 @@ def test_mv002_missing_scope_is_refused(db, world):
                                  owner_ids=frozenset({world["oy"].id})),
         )
     assert _facts(db) == before
+
+
+# ===== W4-5 final: the compensation set is decided inside the lock ==========
+def _mv_transit(db, task):
+    from factoryflow.domain.transfer import TaskTransit
+
+    line_id = db.execute(
+        select(TaskLine.id).where(TaskLine.task_id == task.id)
+    ).scalars().first()
+    return db.execute(
+        select(TaskTransit).where(TaskTransit.task_line_id == line_id,
+                                  TaskTransit.state == "CONFIRMED_ARRIVAL")
+    ).scalars().first()
+
+
+def test_mv002_transit_identity_of_another_owner_is_refused(db, world):
+    from factoryflow.domain.models import InventoryIdentity as Identity
+
+    task = _posted_transfer_task(db, world)
+    db.add(Identity(owner_id=world["oy"].id, product_id=world["product"].id,
+                    uom="EA", quality_status="BLOCKED"))
+    db.flush()
+    foreign = db.execute(
+        select(Identity.id).where(Identity.quality_status == "BLOCKED",
+                                  Identity.owner_id == world["oy"].id)
+    ).scalars().first()
+    _mv_transit(db, task).identity_id = foreign
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(ScopeViolation) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"}, approval=token)
+    assert ("identity disagrees" in refusal.value.internal_message
+            or "owner outside" in refusal.value.internal_message)
+    assert _facts(db) == before
+    db.refresh(task)
+    assert task.state == "posted"
+
+
+def test_mv002_state_change_while_waiting_is_not_compensated(db, world, monkeypatch):
+    import factoryflow.services.transfer_service as svc
+    from factoryflow.services.task_service import TaskStateError
+
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    real = svc.acquire_scope_lock
+    state = {"reached": 0, "snapshot": None}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = other_session()
+            try:
+                other.get(WarehouseTask, task.id).state = "in_progress"
+                other.commit()
+            finally:
+                other.close()
+            snap = other_session()
+            try:
+                state["snapshot"] = _facts(snap)
+            finally:
+                snap.close()
+            state["original_state"] = "posted"
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_scope_lock", hook)
+    with pytest.raises(TaskStateError, match="only posted work can be compensated"):
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
+                      approval=token)
+    db.rollback()
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert _facts(db) == state["snapshot"], "the refused call wrote nothing"
+    restore = other_session()
+    try:
+        restore.get(WarehouseTask, task.id).state = state["original_state"]
+        restore.commit()
+    finally:
+        restore.close()
+
+
+def test_mv002_repeat_compensation_adds_no_movement(db, world):
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
+                  approval=token)
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(Exception):
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "again"},
+                      approval=_mv_grant(db, task)[0])
+    assert _facts(db) == before, "a repeat compensation posts nothing"
+
+
+def test_mv002_foreign_owner_scope_is_refused(db, world):
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import transfer_service
+
+    task = _posted_transfer_task(db, world)
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        transfer_service.compensate_transfer_task(
+            db, task.id, reason="probe",
+            data_scope=DataScope(warehouse_ids=frozenset({world["wh"].id}),
+                                 owner_ids=frozenset({world["oy"].id})),
+        )
+    assert _facts(db) == before
+
+
+def test_mv002_multi_transit_line_compensates_fully(db, world):
+    """A line with two confirmed transits (RESERVED + FREE) is reversed once."""
+    from factoryflow.domain.transfer import TaskTransit
+    from factoryflow.services.task_service import _now
+
+    task = _posted_transfer_task(db, world)
+    transit = _mv_transit(db, task)
+    line_id = transit.task_line_id
+    transit.qty = D(1)  # split the original 2 into 1 FREE + 1 RESERVED
+    db.add(TaskTransit(task_line_id=line_id, identity_id=transit.identity_id,
+                       qty=D(1), quantity_source="RESERVED",
+                       from_location_id=transit.from_location_id,
+                       to_location_id=transit.to_location_id,
+                       state="CONFIRMED_ARRIVAL", confirmed_at=_now()))
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    result = client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
+                           approval=token)
+    db.commit()
+    assert result is not None
+    after = _facts(db)
+    assert after["ledger_count"] > before["ledger_count"], "reverse rows were posted"
+    db.refresh(task)
+    assert task.state == "abandoned"

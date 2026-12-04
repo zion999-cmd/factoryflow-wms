@@ -816,6 +816,18 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 `ReceiptLine.accepted_qty` 记录、`PutawayDemand.identity_id` 与流水身份一致）。
 `_facts()` 补齐 `ReceiptLine`（arrived/accepted/state）、`PutawayDemand`、差异审批字段。
 
+### W4-5 MV-002 定点收口（本轮，未准入）
+
+| 项 | 实际改动 |
+|---|---|
+| 锁内执行集合 | `transfer_service.compensate_transfer_task`：`acquire_scope_lock` + `expire_all()` + 重读任务**之后**才重判 `posted/partially_posted`、构建 `posted` 集合并执行；实际执行与授权使用**同一集合**（`posted=` 传入） |
+| 实际资源关联 | `authorize_transfer_compensation(..., posted=)` 增补：每条已过账行**必须存在 `CONFIRMED_ARRIVAL`**；`transit.identity_id == line.identity_id`；transit 起止库位属于授权仓库；行 HU 经 `authorize_hu`；**未过账行的 `PENDING` transit 身份**同样授权（其保护将被解除） |
+
+**专项**（`tests/test_w4_5_high_risk.py` 25 项，本轮 +5）：transit 身份属他货主拒绝、**等待锁期间任务
+状态变化**（`TaskStateError: only posted work can be compensated`，与竞争提交后快照整表比较）、
+重复补偿不产生额外流水、他人 owner scope 拒绝、**多 transit 行（FREE+RESERVED）**合法补偿
+（任务 `abandoned`、新增反向流水）。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
