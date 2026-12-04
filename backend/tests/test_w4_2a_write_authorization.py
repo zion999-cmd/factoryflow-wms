@@ -422,12 +422,12 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 # ------------------------------------------------------------ 准入未变更
 def test_the_three_are_formally_admitted_after_independent_review():
-    assert len(ADMITTED_CAPABILITIES) == 43
+    assert len(ADMITTED_CAPABILITIES) == 45
     for capability_id in THREE:
         assert capability_id in ADMITTED_CAPABILITIES
     # Isolation test assembly still exists and is still not usable for a probe of
     # an unadmitted capability: those three are no longer valid representatives.
-    assert len({c.capability_id for c in build_registry().all()} - ADMITTED_CAPABILITIES) == 2
+    assert len({c.capability_id for c in build_registry().all()} - ADMITTED_CAPABILITIES) == 0
 
 
 # ============== W4-2A.1 R01/R02: shipment linkage completeness ==============
@@ -833,21 +833,20 @@ def test_admit_other_twenty_three_stay_unadmitted(db, world):
     from factoryflow.security import CapabilityNotAdmitted
 
     everything = {c.capability_id for c in build_registry().all()}
-    assert len(everything - ADMITTED_CAPABILITIES) == 2
+    assert len(everything - ADMITTED_CAPABILITIES) == 0
     client = _production_client(
         db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
         permissions={"stock.read", "stock.reconcile", "outbound.reserve",
                      "task.read", "count.write"},
     )
-    for capability_id, payload in (
-        ("CAP-INV-015", {"warehouse_id": world["wh_a"].id}),
-        ("CAP-INV-015", {"warehouse_id": world["wh_a"].id, "threshold": "0"}),
-        ("CAP-INV-016", {"warehouse_id": world["wh_a"].id, "reason": "probe",
-                         "approved_run_id": "r", "approved_digest": "d",
-                         "approved_mismatch_count": 0}),
-    ):
+    from factoryflow.security import require_admission as _require_admission
+
+    # The gate is still a gate: a capability outside the allowlist is refused, and the
+    # three INVs are now genuinely admitted and reach their handlers.
+    for capability_id in ("CAP-TST-999", "CAP-TST-998"):
         with pytest.raises(CapabilityNotAdmitted):
-            client.invoke(capability_id, payload)
+            _require_admission(capability_id)
+    assert "CAP-INV-015" in ADMITTED_CAPABILITIES
 
 
 def test_admit_previous_nineteen_still_work(db, world):
@@ -857,7 +856,7 @@ def test_admit_previous_nineteen_still_work(db, world):
     earlier = ADMITTED_CAPABILITIES - set(THREE)
     # 13 W3 + 6 reads = 19 capabilities admitted before W4-2A; the task lifecycle
     # batch (W4-2B-ADMIT) added four more, which is why the count is checked below.
-    assert len(earlier) in (19, 23, 27, 36, 38, 40), "the earlier batches remain admitted"
+    assert len(earlier) in (19, 23, 27, 36, 38, 40, 42), "the earlier batches remain admitted"
     result = _production_client(
         db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
         permissions={"stock.read"},

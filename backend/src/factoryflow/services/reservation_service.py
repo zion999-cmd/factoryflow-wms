@@ -842,12 +842,16 @@ class RebuildReport:
 
 def _snapshot_digest(mismatches: list[dict]) -> str:
     """Stable digest of a mismatch snapshot (order-independent)."""
+    # Explicitly string-typed and fault-tagged so that a mix of mismatch and fatal
+    # entries, or a None value, still sorts and serialises deterministically instead of
+    # comparing None with a string (W4-5 batch 3 §3).
     canonical = sorted(
         (
-            m.get("location_id"),
-            m.get("identity_id"),
-            m.get("current"),
-            m.get("expected"),
+            str(m.get("location_id")),
+            str(m.get("identity_id")),
+            str(m.get("current")),
+            str(m.get("expected")),
+            str(m.get("fatal") or ""),
         )
         for m in mismatches
     )
@@ -881,6 +885,88 @@ def _expected_reserved(
     return {(loc, ident): Decimal(total) for loc, ident, total in rows}
 
 
+
+def _assert_rebuild_findings_safe(
+    session: Session,
+    *,
+    warehouse_id: int,
+    expected: dict[tuple[int, int], Decimal],
+    balances,
+) -> list[dict]:
+    """Whole-warehouse integrity of the rebuild inputs (W4-5 batch 3 §3).
+
+    Nothing here repairs anything: every finding is returned so the caller can abort
+    the whole run without writing a single balance.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.services.inventory_service import protected_free_of
+
+    findings: list[dict] = []
+    balance_keys = {
+        (b.location_id, b.identity_id) for b in balances if b.identity_id is not None
+    }
+    # Every key that takes part must resolve to a real identity, a real location and a
+    # non-negative expectation.
+    for location_id, identity_id in sorted(set(expected) | balance_keys):
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            findings.append({"location_id": location_id, "identity_id": identity_id,
+                             "fatal": "unresolvable_identity"})
+            continue
+        location = session.get(Location, location_id)
+        if location is None:
+            findings.append({"location_id": location_id, "identity_id": identity_id,
+                             "fatal": "unresolvable_location"})
+            continue
+        if location.warehouse_id != warehouse_id:
+            findings.append({"location_id": location_id, "identity_id": identity_id,
+                             "fatal": "location_outside_warehouse"})
+            continue
+        if expected.get((location_id, identity_id), Decimal(0)) < 0:
+            findings.append({"location_id": location_id, "identity_id": identity_id,
+                             "fatal": "negative_expected"})
+    return findings
+
+
+def _assert_rebuild_protections_safe(
+    session: Session,
+    *,
+    expected: dict[tuple[int, int], Decimal],
+    balances,
+) -> list[dict]:
+    """A repaired `reserved` must not exceed what the stock and protections allow.
+
+    `held` and the derived in-transit protection are already part of the balance's
+    other claims, so they are compared - never subtracted twice.
+    """
+    from factoryflow.services.inventory_service import protected_free_of
+
+    findings: list[dict] = []
+    for balance in balances:
+        if balance.identity_id is None:
+            continue
+        key = (balance.location_id, balance.identity_id)
+        want = expected.get(key, Decimal(0))
+        on_hand = balance.on_hand or Decimal(0)
+        held = balance.held or Decimal(0)
+        protected = protected_free_of(
+            session, location_id=key[0], identity_id=key[1]
+        )
+        if want < 0:
+            findings.append({"location_id": key[0], "identity_id": key[1],
+                             "expected": str(want), "fatal": "negative_expected"})
+            continue
+        if want + held + protected > on_hand:
+            findings.append(
+                {
+                    "location_id": key[0], "identity_id": key[1],
+                    "expected": str(want), "on_hand": str(on_hand),
+                    "fatal": "expected_with_protections_exceeds_on_hand",
+                }
+            )
+    return findings
+
+
 def rebuild_reserved(
     session: Session,
     *,
@@ -907,13 +993,36 @@ def rebuild_reserved(
     """
     if mode not in ("dry_run", "apply"):
         raise ValidationError(f"unknown mode {mode!r}")
+    if threshold is None or int(threshold) < 0:
+        raise ValidationError("threshold cannot be negative")
     # §二: the lock protocol must not be bypassable by omitting warehouse_id.
     if warehouse_id is None:
         raise ValidationError(
             "rebuild requires an explicit warehouse_id; the advisory lock cannot be skipped"
         )
     if mode == "apply":
-        if grant is None and data_scope is not None:
+        if grant is not None:
+            # The grant is the authority: the caller's own claim of who authorised it is
+            # never trusted, and the subject must be this warehouse and this run.
+            scope = {
+                "warehouse_id": warehouse_id,
+                "run_id": approved_run_id,
+                "digest": approved_digest,
+                "mismatch_count": approved_mismatch_count,
+            }
+            for field, wanted in scope.items():
+                if grant.scope.get(field) != wanted:
+                    raise PermissionError(
+                        f"approval grant {getattr(grant, 'grant_id', '?')} does not bind "
+                        f"{field} of this apply"
+                    )
+            if not grant.covers("CAP-INV-016", scope):
+                raise PermissionError(
+                    f"approval grant {getattr(grant, 'grant_id', '?')} does not cover "
+                    f"this apply of run {approved_run_id}"
+                )
+            authorized_by = grant.approver
+        elif data_scope is not None:
             raise ValidationError(
                 "apply needs the verified approval grant, not a caller-supplied name"
             )
@@ -961,7 +1070,16 @@ def rebuild_reserved(
         )
 
     mismatches: list[dict] = []
-    fatal: list[dict] = []
+    fatal: list[dict] = list(
+        _assert_rebuild_findings_safe(
+            session, warehouse_id=warehouse_id, expected=expected, balances=balances
+        )
+    )
+    fatal.extend(
+        _assert_rebuild_protections_safe(
+            session, expected=expected, balances=balances
+        )
+    )
     keys_checked = 0
     for key in orphan_keys:
         fatal.append(
@@ -1005,8 +1123,13 @@ def rebuild_reserved(
             "a reservation exists without a stock balance; the data is not "
             "self-consistent and a balance will not be invented"
         )
-    elif fatal:
+    elif any(item["fatal"] == "expected_exceeds_on_hand" for item in fatal):
         blocked_reason = "expected > on_hand (data corruption, not a difference)"
+    elif fatal:
+        blocked_reason = (
+            f"{len(fatal)} key(s) cannot be repaired safely "
+            f"({', '.join(sorted({item['fatal'] for item in fatal}))})"
+        )
     elif mode == "apply":
         # §3: the approval must reference a *persisted* dry run for this
         # warehouse whose snapshot matches. An in-memory or foreign run is not
@@ -1050,6 +1173,20 @@ def rebuild_reserved(
             blocked_reason = (
                 f"approval ({approved_mismatch_count}) does not match observed "
                 f"mismatches ({len(mismatches)})"
+            )
+        elif approved_run.threshold and approved_run.threshold > 0 and (
+            int(threshold) == 0 or int(threshold) > int(approved_run.threshold)
+        ):
+            # A positive threshold is a configuration limit: an apply may tighten it but
+            # never loosen it, and 0 does not mean "unlimited" (W4-5 §2).
+            blocked_reason = (
+                f"threshold ({threshold}) is looser than the reviewed run "
+                f"({approved_run.threshold})"
+            )
+        elif approved_run.outcome != "ok":
+            blocked_reason = (
+                f"the reviewed run ended {approved_run.outcome}, not ok; it cannot be "
+                "executed"
             )
         elif threshold > 0 and len(mismatches) > threshold:
             # Threshold is an *automatic* gate. With threshold = 0 (default) an

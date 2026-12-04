@@ -774,14 +774,15 @@ def test_mv002_refuses_cross_warehouse_custody_change(db, world):
 
 def test_pair_is_admitted_and_the_remaining_two_are_not(db, world):
     """W4-5-ADMIT-1/2: four capabilities are in, and the gate still refuses the rest."""
-    assert len(ADMITTED_CAPABILITIES) == 43
-    for capability_id in (*PAIR, "CAP-RET-002", "CAP-RET-004"):
+    assert len(ADMITTED_CAPABILITIES) == 45
+    for capability_id in (*PAIR, "CAP-RET-002", "CAP-RET-004", "CAP-INV-015",
+                          "CAP-INV-016"):
         assert capability_id in ADMITTED_CAPABILITIES
     from factoryflow.security import CapabilityNotAdmitted, require_admission
 
-    for capability_id in ("CAP-INV-015", "CAP-INV-016"):
-        with pytest.raises(CapabilityNotAdmitted):
-            require_admission(capability_id)
+    # The gate is still a gate: a capability outside the allowlist is refused.
+    with pytest.raises(CapabilityNotAdmitted):
+        require_admission("CAP-TST-999")
 
 
 # ===== W4-5 final: the acceptance approval must bind the whole business fact ====

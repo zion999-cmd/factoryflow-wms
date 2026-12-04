@@ -515,7 +515,8 @@ def test_high_risk_forged_approval_scope_is_refused(db, structure):
     token = registry.issue(
         capability_id="CAP-INV-016",
         approver="qa-lead",
-        scope={"run_id": "run-other", "digest": "b" * 64, "mismatch_count": 0},
+        scope={"run_id": "run-other", "digest": "b" * 64, "warehouse_id": structure.warehouse.id,
+               "mismatch_count": 0},
     )
     # The rejection now happens at the *binding* check (the grant must name the
     # reviewed run), which is stricter and more explicit than a scope-comparison
@@ -538,7 +539,8 @@ def test_approval_token_cannot_be_reused(db, structure):
     registry = InMemoryApprovalRegistry(secret=b"k" * 32)
     token = registry.issue(
         capability_id="CAP-INV-016", approver="qa-lead",
-        scope={"run_id": "run-12345678", "digest": "a" * 64, "mismatch_count": 0},
+        scope={"run_id": "run-12345678", "digest": "a" * 64, "warehouse_id": structure.warehouse.id,
+               "mismatch_count": 0},
     )
     first = registry.verify(token)
     registry.consume(first)
@@ -954,7 +956,8 @@ def test_approval_is_not_consumed_when_the_business_run_aborts(db, structure):
         scope={
             "run_id": dry["run_id"],
             "digest": dry["snapshot_digest"],
-            "mismatch_count": dry["mismatch_count"],
+            "warehouse_id": structure.warehouse.id,
+               "mismatch_count": dry["mismatch_count"],
         },
     )
     payload = {
@@ -1273,6 +1276,7 @@ def test_approval_consumed_only_after_commit(db, structure):
     token = registry.issue(
         capability_id="CAP-INV-016", approver="qa-lead",
         scope={"run_id": dry["run_id"], "digest": dry["snapshot_digest"],
+               "warehouse_id": structure.warehouse.id,
                "mismatch_count": dry["mismatch_count"]},
     )
     payload = {
@@ -1318,6 +1322,7 @@ def test_approval_survives_a_rolled_back_transaction(db, structure):
     token = registry.issue(
         capability_id="CAP-INV-016", approver="qa",
         scope={"run_id": dry["run_id"], "digest": dry["snapshot_digest"],
+               "warehouse_id": structure.warehouse.id,
                "mismatch_count": dry["mismatch_count"]},
     )
     payload = {

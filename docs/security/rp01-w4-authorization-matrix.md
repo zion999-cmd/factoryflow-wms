@@ -916,6 +916,16 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 | `reservation_service.rebuild_reserved(data_scope=, grant=)` | 取仓库排他锁后 `expire_all()` 再读取余额与预占；计算集合 = balance keys ∪ allocation keys；`reservation_without_balance` 作为 fatal 报告（`aborted`），不新建余额、不清零；apply 仅改 `reserved`；apply 需 `grant`（可信注入），不再依赖调用方 `authorized_by` |
 | `capabilities.contracts` | INV-015/INV-016 handler 传 `_require_scope()`；apply 传已验证 `_approval_grant` |
 
+### W4-5-ADMIT-3：CAP-INV-015 / CAP-INV-016 正式准入（43 → 45）
+
+| 位置 | 收口改动 |
+|---|---|
+| `reservation_service.rebuild_reserved` | apply 时锁内显式校验 `grant` 绑定 `warehouse_id`/`run_id`/`digest`/`mismatch_count` 与 `grant.covers("CAP-INV-016", scope)`；`authorized_by = grant.approver`（不再信任调用方） |
+| 同上（Run 条件） | 原始 Run 必须 `mode=="dry_run"`、`outcome=="ok"`、同仓库、摘要与差异数量一致；原始正数 `threshold` 不得放宽或用 0 绕过；`threshold` 不得为负 |
+| `_snapshot_digest` | 显式字符串化 + `fatal` 入序，消除 `None` 与字符串混排的不确定性 |
+| `_assert_rebuild_findings_safe` / `_assert_rebuild_protections_safe` | 锁内整仓完整性：身份/库位/仓库可解析、`expected >= 0`、`reserved + held + FREE 在途 <= on_hand`；任何异常 → 整仓 `aborted`，不写余额 |
+| 准入 | 注册表 45 与 `ADMITTED_CAPABILITIES` **完全一致**；闸门仍以隔离测试能力 `CAP-TST-999` 证伪 |
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

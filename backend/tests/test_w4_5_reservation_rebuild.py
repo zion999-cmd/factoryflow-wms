@@ -30,7 +30,8 @@ from factoryflow.domain.reservation import ReservationRebuildRun
 from factoryflow.security import ScopeViolation
 from factoryflow.services import inbound_service, reservation_service, task_service
 from factoryflow.services.inbound_service import InboundLineInput
-from factoryflow.testing import TestAdmissionClient, verified_test_context
+from factoryflow.capabilities.client import CapabilityClient
+from factoryflow.testing import verified_test_context
 
 D = Decimal
 DRY = "CAP-INV-015"
@@ -125,8 +126,8 @@ def snapshot(db):
 def client(db, scene, *, owners=None, permissions=("stock.read", "stock.reconcile",
                                                   "stock.reconcile.apply"),
            verifier=None):
-    return TestAdmissionClient(
-        db, admitted={DRY, APPLY},
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions), warehouse_ids={scene["wh"].id},
             owner_ids=set(owners or {scene["ox"].id})),
@@ -141,21 +142,22 @@ def _scope(scene):
                      owner_ids=frozenset({scene["ox"].id}))
 
 
-def _grant_obj(run, *, digest, count):
+def _grant_obj(run, *, digest, count, warehouse_id):
     """An already-verified grant object (the service re-checks the persisted run)."""
     registry = InMemoryApprovalRegistry(secret=b"k" * 32)
     token = registry.issue(capability_id=APPLY, approver="qa",
                            scope={"run_id": run["run_id"], "digest": digest,
-                                  "mismatch_count": count})
+                                  "mismatch_count": count,
+                                  "warehouse_id": warehouse_id})
     return registry.verify(token)
 
 
-def apply_grant(run, *, count, digest, registry=None):
+def apply_grant(run, *, count, digest, warehouse_id, registry=None):
     registry = registry or InMemoryApprovalRegistry(secret=b"k" * 32)
     token = registry.issue(
         capability_id=APPLY, approver="qa-lead",
         scope={"run_id": run["run_id"], "digest": digest, "mismatch_count": count,
-               "warehouse_id": run.get("warehouse_id")},
+               "warehouse_id": warehouse_id},
         )
     return token, registry
 
@@ -174,8 +176,9 @@ def test_dry_run_reports_the_real_difference_and_writes_nothing(db, site):
     assert (D(entry["current"]), D(entry["expected"])) == (D(0), D(4))
     after = snapshot(db)
     assert after["balances"] == before["balances"], "dry run never touches balances"
-    assert len(after["runs"]) == len(before["runs"]) + 1, "the run is persisted"
-    assert after["runs"][-1][1] == "dry_run"
+    mine = [r for r in after["runs"] if r[0] == report["run_id"]]
+    assert mine and mine[0][1] == "dry_run", "this run is persisted as a dry run"
+    assert len(after["runs"]) == len(before["runs"]) + 1
 
 
 def test_apply_repairs_reserved_and_leaves_everything_else(db, site):
@@ -185,7 +188,7 @@ def test_apply_repairs_reserved_and_leaves_everything_else(db, site):
     db.commit()
     before = snapshot(db)
     token, registry = apply_grant(dry, count=dry["mismatch_count"],
-                                  digest=dry["snapshot_digest"])
+                                  digest=dry["snapshot_digest"], warehouse_id=site["wh"].id)
     result = client(db, site, verifier=registry).invoke(
         APPLY, {"warehouse_id": site["wh"].id, "reason": "repair",
                 "approved_run_id": dry["run_id"],
@@ -210,7 +213,7 @@ def test_apply_is_idempotent(db, site):
     dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
     db.commit()
     token, registry = apply_grant(dry, count=dry["mismatch_count"],
-                                  digest=dry["snapshot_digest"])
+                                  digest=dry["snapshot_digest"], warehouse_id=site["wh"].id)
     payload = {"warehouse_id": site["wh"].id, "reason": "repair",
                "approved_run_id": dry["run_id"], "approved_digest": dry["snapshot_digest"],
                "approved_mismatch_count": dry["mismatch_count"]}
@@ -302,7 +305,8 @@ def test_run_of_another_warehouse_is_refused(db, site):
     dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
     db.commit()
     token, registry = apply_grant(dry, count=dry["mismatch_count"],
-                                  digest=dry["snapshot_digest"])
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh2"].id)
     from factoryflow.security.authorization import DataScope
 
     wide = DataScope(warehouse_ids=frozenset({site["wh"].id, site["wh2"].id}),
@@ -335,7 +339,8 @@ def test_wrong_count_or_digest_is_refused(db, site):
             approved_digest=digest, approved_mismatch_count=count,
             data_scope=DataScope(warehouse_ids=frozenset({site["wh"].id}),
                                  owner_ids=frozenset({site["ox"].id})),
-            grant=_grant_obj(dry, digest=digest, count=count))
+            grant=_grant_obj(dry, digest=digest, count=count,
+                                  warehouse_id=site["wh"].id))
         assert report.outcome == "aborted" and needle in report.aborted_reason
         db.rollback()
     assert snapshot(db)["balances"] == before["balances"]
@@ -350,7 +355,7 @@ def test_stale_approval_after_the_data_changed_is_refused(db, site):
     reserve(db, site, identity, 3)
     before = snapshot(db)
     token, registry = apply_grant(dry, count=dry["mismatch_count"],
-                                  digest=dry["snapshot_digest"])
+                                  digest=dry["snapshot_digest"], warehouse_id=site["wh"].id)
     report = reservation_service.rebuild_reserved(
         db, mode="apply", warehouse_id=site["wh"].id, reason="probe",
         authorized_by="qa", approved_run_id=dry["run_id"],
@@ -361,3 +366,196 @@ def test_stale_approval_after_the_data_changed_is_refused(db, site):
     assert "changed since the dry run" in report.aborted_reason
     db.rollback()
     assert snapshot(db)["balances"] == before["balances"]
+
+
+# ===== W4-5 batch 3 final evidence =========================================
+def full_snapshot(db):
+    from factoryflow.domain.reservation import StockHold, StockHoldAllocation
+
+    return {
+        **snapshot(db),
+        "groups": sorted((g.id, g.state, str(g.total_qty), str(g.allocated_qty))
+                         for g in db.scalars(select(ReservationGroup)).all()),
+        "allocations": sorted((a.id, a.location_id, a.identity_id, str(a.qty),
+                               str(a.fulfilled_qty), a.state)
+                              for a in db.scalars(select(ReservationAllocation)).all()),
+        "holds": sorted((h.id, h.scope, str(h.qty), str(h.allocated_qty), h.state,
+                         h.reason_code)
+                        for h in db.scalars(select(StockHold)).all()),
+    }
+
+
+def _scope_of(scene):
+    from factoryflow.security.authorization import DataScope
+
+    return DataScope(warehouse_ids=frozenset({scene["wh"].id}),
+                     owner_ids=frozenset({scene["ox"].id, scene["oy"].id}))
+
+
+def _apply(db, scene, dry, *, registry, token=None, threshold=0, digest=None, count=None):
+    token = token or apply_grant(dry, count=dry["mismatch_count"],
+                                 digest=dry["snapshot_digest"],
+                                 warehouse_id=scene["wh"].id)[0]
+    return reservation_service.rebuild_reserved(
+        db, mode="apply", warehouse_id=scene["wh"].id, reason="repair",
+        authorized_by="qa", approved_run_id=dry["run_id"],
+        approved_digest=digest or dry["snapshot_digest"],
+        approved_mismatch_count=count if count is not None else dry["mismatch_count"],
+        threshold=threshold, data_scope=_scope_of(scene),
+        grant=registry.verify(token))
+
+
+def test_multi_owner_warehouse_dry_run_and_apply_with_full_scope(db, site):
+    mine = stock(db, site, qty=10)
+    theirs = stock(db, site, owner=site["oy"], qty=10)
+    reserve(db, site, mine, 2)
+    reserve(db, site, theirs, 3)
+    before = full_snapshot(db)
+    dry = client(db, site, owners={site["ox"].id, site["oy"].id}).invoke(
+        DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert dry["mismatch_count"] == 2
+    assert full_snapshot(db)["balances"] == before["balances"]
+    token, registry = apply_grant(dry, count=dry["mismatch_count"],
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh"].id)
+    result = client(db, site, owners={site["ox"].id, site["oy"].id},
+                    verifier=registry).invoke(
+        APPLY, {"warehouse_id": site["wh"].id, "reason": "repair",
+                "approved_run_id": dry["run_id"],
+                "approved_digest": dry["snapshot_digest"],
+                "approved_mismatch_count": dry["mismatch_count"]},
+        approval=token)
+    db.commit()
+    assert result["keys_changed"] == 2
+    after = full_snapshot(db)
+    assert after["allocations"] == before["allocations"], "allocations untouched"
+    assert after["groups"] == before["groups"], "groups untouched"
+    assert after["ledger"] == before["ledger"]
+    reserved = {(b[0], b[1]): b[3] for b in after["balances"]}
+    assert reserved[(site["bin"].id, mine.id)] == "2.0000"
+    assert reserved[(site["bin"].id, theirs.id)] == "3.0000"
+
+
+def test_apply_with_partial_owner_scope_is_refused(db, site):
+    mine = stock(db, site, qty=10)
+    theirs = stock(db, site, owner=site["oy"], qty=10)
+    reserve(db, site, mine, 2)
+    reserve(db, site, theirs, 3)
+    dry = client(db, site, owners={site["ox"].id, site["oy"].id}).invoke(
+        DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    before = full_snapshot(db)
+    token, registry = apply_grant(dry, count=dry["mismatch_count"],
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh"].id)
+    with pytest.raises(ScopeViolation):
+        client(db, site, owners={site["ox"].id}, verifier=registry).invoke(
+            APPLY, {"warehouse_id": site["wh"].id, "reason": "repair",
+                    "approved_run_id": dry["run_id"],
+                    "approved_digest": dry["snapshot_digest"],
+                    "approved_mismatch_count": dry["mismatch_count"]},
+            approval=token)
+    db.rollback()
+    assert full_snapshot(db) == before
+
+
+def test_grant_missing_the_warehouse_binding_is_refused(db, site):
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 2)
+    dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+    token = registry.issue(capability_id=APPLY, approver="qa",
+                           scope={"run_id": dry["run_id"],
+                                  "digest": dry["snapshot_digest"],
+                                  "mismatch_count": dry["mismatch_count"]})
+    before = full_snapshot(db)
+    with pytest.raises(PermissionError, match="warehouse_id"):
+        _apply(db, site, dry, registry=registry, token=token)
+    db.rollback()
+    assert full_snapshot(db) == before
+
+
+def test_aborted_run_cannot_be_executed(db, site):
+    """A dry run that itself aborted is not evidence an apply may execute."""
+    identity = stock(db, site, qty=10)
+    other = Location(warehouse_id=site["wh"].id, code=uniq("BX"), name="X", kind="bulk")
+    db.add(other)
+    db.flush()
+    reserve(db, site, identity, 2, location=other)     # no balance: dry run aborts
+    db.commit()
+    dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert dry["outcome"] == "aborted"
+    before = full_snapshot(db)
+    token, registry = apply_grant(dry, count=dry["mismatch_count"],
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh"].id)
+    report = _apply(db, site, dry, registry=registry, token=token)
+    assert report.outcome == "aborted"
+    db.rollback()
+    assert full_snapshot(db) == before
+
+
+def test_threshold_cannot_be_loosened_or_negative(db, site):
+    from factoryflow.domain.errors import ValidationError
+
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 2)
+    dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id, "threshold": 1})
+    db.commit()
+    before = full_snapshot(db)
+    token, registry = apply_grant(dry, count=dry["mismatch_count"],
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh"].id)
+    report = _apply(db, site, dry, registry=registry, token=token, threshold=0)
+    assert report.outcome == "aborted" and "looser" in report.aborted_reason
+    db.rollback()
+    with pytest.raises(ValidationError, match="threshold cannot be negative"):
+        reservation_service.rebuild_reserved(
+            db, mode="dry_run", warehouse_id=site["wh"].id, threshold=-1,
+            data_scope=_scope_of(site))
+    assert full_snapshot(db) == before
+
+
+def test_repaired_reserved_may_not_exceed_on_hand_with_protections(db, site):
+    """held + free transit stay part of the balance: a repair may not overrun them."""
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 9)
+    from factoryflow.domain.models import StockBalance as _Balance
+
+    balance = db.scalar(select(_Balance).where(_Balance.identity_id == identity.id))
+    balance.held = D(4)                     # 9 + 4 > 10: cannot be repaired safely
+    db.commit()
+    before = full_snapshot(db)
+    report = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert report["outcome"] == "aborted"
+    assert "holds" in report["aborted_reason"] or "exceeds" in report["aborted_reason"]
+    assert full_snapshot(db)["balances"] == before["balances"]
+
+
+def test_fatal_and_mismatch_on_one_key_produce_a_stable_report(db, site):
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 20)          # expected 20 > on_hand 10
+    db.commit()
+    first = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    second = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert first["outcome"] == second["outcome"] == "aborted"
+    assert first["snapshot_digest"] == second["snapshot_digest"], "digest is stable"
+    assert first["mismatch_count"] == second["mismatch_count"] == 1
+
+
+def test_missing_permission_is_refused(db, site):
+    from factoryflow.capabilities import ContractError
+
+    identity = stock(db, site, qty=5)
+    reserve(db, site, identity, 1)
+    with pytest.raises(ContractError, match="missing permissions"):
+        client(db, site, permissions={"stock.read"}).invoke(
+            APPLY, {"warehouse_id": site["wh"].id, "reason": "repair",
+                    "approved_run_id": "0" * 36, "approved_digest": "a" * 64,
+                    "approved_mismatch_count": 0})

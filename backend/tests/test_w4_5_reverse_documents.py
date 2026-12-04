@@ -767,7 +767,9 @@ def test_cross_location_accumulation_over_the_receipt_is_refused(db, scene):
 
 def test_duplicate_identity_location_lines_are_refused(db, scene):
     identity, receipt = stock(db, scene, 20)
-    with pytest.raises(Exception) as refusal:
+    from factoryflow.domain.errors import ValidationError
+
+    with pytest.raises(ValidationError) as refusal:
         return_service.create_reverse_document(
             db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
             receipt_id=receipt.id, reason="dup", data_scope=_scope(scene),
@@ -886,12 +888,13 @@ def test_real_pending_free_transit_blocks_the_document(db, scene):
         requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
                         lines=[(identity.id, scene["bin"].id, D(5))]), SCRAP)
     before = facts(db)
-    with pytest.raises(Exception) as refusal:
+    from factoryflow.domain.errors import InsufficientStock
+
+    with pytest.raises(InsufficientStock):
         client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
             SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
                     "lines": [{"identity_id": identity.id,
                                "location_id": scene["bin"].id, "qty": "5"}]},
             approval=token)
-    assert type(refusal.value).__name__ in ("InsufficientStock", "ReturnError")
     db.rollback()
     assert facts(db) == before

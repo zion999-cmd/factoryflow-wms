@@ -452,25 +452,19 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     from factoryflow.security import ADMITTED_CAPABILITIES, CapabilityNotAdmitted
 
     assert "CAP-OUT-005" in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 43, "39 + the two admitted in W4-5-ADMIT-1"
+    assert len(ADMITTED_CAPABILITIES) == 45, "39 + the two admitted in W4-5-ADMIT-1"
 
     order, binding, shipment = _order_and_bindings(db, world, owner=world["oy"])
     with pytest.raises(ScopeViolation):
         _client(db, world, owners={world["ox"].id}).invoke(
             "CAP-OUT-005", {"shipment_id": shipment.id}
         )
-    # An unadmitted capability is still refused by the gate.
-    other = CapabilityClient(
-        db,
-        context=verified_test_context(
-            permissions={"stock.reconcile"},
-            warehouse_ids={world["wh_a"].id}, owner_ids={world["ox"].id},
-        ),
-        registry=build_registry(),
-    )
+    # Every registered capability is admitted now, so the gate is proven with an
+    # isolated capability that is deliberately outside the allowlist (W4-5-ADMIT-3).
+    from factoryflow.security import ADMITTED_CAPABILITIES
+
+    assert "CAP-TST-999" not in ADMITTED_CAPABILITIES
+    from factoryflow.security import require_admission
+
     with pytest.raises(CapabilityNotAdmitted):
-        # CAP-INV-015 is still unadmitted: a real stock-reconciliation read.
-        other.invoke(
-            "CAP-INV-015",
-            {"warehouse_id": world["wh_a"].id, "threshold": "0"},
-        )
+        require_admission("CAP-TST-999")

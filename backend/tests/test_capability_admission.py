@@ -68,7 +68,7 @@ def yard(db):
     return dict(site=site, warehouse=wh, owner=owner, loc=loc, dock=dock, product=product)
 
 
-def _client(db, yard, *, permissions):
+def _client(db, yard, *, permissions, registry=None):
     return CapabilityClient(
         db,
         context=verified_test_context(
@@ -76,8 +76,23 @@ def _client(db, yard, *, permissions):
             warehouse_ids={yard["warehouse"].id},
             owner_ids={yard["owner"].id},
         ),
-        registry=build_registry(),
+        registry=registry or build_registry(),
     )
+
+
+def _isolated_registry(base_capability="CAP-INV-015", new_id="CAP-TST-999"):
+    """A registry with one extra capability that is **not** in the allowlist.
+
+    Every registered capability is admitted now, so the admission gate can only be
+    proven with an isolated test capability: it goes through the same lookup,
+    permission and admission path, and the gate must refuse it (W4-5-ADMIT-3).
+    """
+    import dataclasses
+
+    registry = build_registry()
+    clone = dataclasses.replace(registry.get(base_capability), capability_id=new_id)
+    registry.register(clone)
+    return registry
 
 
 def _unadmitted():
@@ -97,10 +112,11 @@ def _facts(db):
 # ---------------------------------------------------------------- the gate
 def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
     """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
-    assert len(ADMITTED_CAPABILITIES) == 43
+    assert len(ADMITTED_CAPABILITIES) == 45
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
-    assert len(_unadmitted()) == 2, "W4-5-ADMIT-1 admitted CAP-IN-011 and CAP-MV-002"
+    # W4-5-ADMIT-3 admitted the last two: the registry and the allowlist now agree.
+    assert len(_unadmitted()) == 0, sorted(_unadmitted())
 
 
 def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
@@ -111,46 +127,31 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, {})
         refused.append(capability_id)
-    assert len(refused) == 2
-    assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES | set(refused)
+    assert refused == []
+    assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES
 
 
-@pytest.mark.parametrize(
-    "capability_id,payload,permissions",
-    [
-        # a READ, a WRITE and a HIGH_RISK, each with permissions satisfied
-        ("CAP-INV-015", {"warehouse_id": 1}, {"stock.read", "stock.reconcile"}),
-        ("CAP-INV-016", {"warehouse_id": 1, "reason": "x", "approved_run_id": "r",
-                         "approved_digest": "d", "approved_mismatch_count": 0},
-         {"stock.reconcile", "stock.reconcile.apply"}),
-        # CAP-RET-002/004 are admitted (W4-5-ADMIT-2); the remaining unadmitted set
-        # is INV-015 and INV-016, both real stock-reconciliation capabilities.
-        ("CAP-INV-016", {"warehouse_id": 1, "threshold": "0", "reason": "x",
-                         "approved_run_id": "r", "approved_digest": "d",
-                         "approved_mismatch_count": 0},
-         {"stock.reconcile", "stock.reconcile.apply"}),
-    ],
-)
-def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id, payload, permissions):
-    # Representative of each kind that is still unadmitted after W4-1A-ADMIT:
-    # CAP-IN-005 moved to the allowlist, so an unadmitted read is used instead.
-    client = _client(db, yard, permissions=permissions)
+def test_an_isolated_capability_is_refused_before_any_business_fact(db, yard):
+    """Every registered capability is admitted; the gate must still refuse this one."""
+    client = _client(db, yard, permissions={"stock.read", "stock.reconcile"},
+                     registry=_isolated_registry())
     before = _facts(db)
     with pytest.raises(CapabilityNotAdmitted):
-        client.invoke(capability_id, payload)
+        client.invoke("CAP-TST-999", {"warehouse_id": 1, "threshold": "0"})
     assert _facts(db) == before, "refusal must precede any business fact change"
 
 
 def test_refusal_is_audited_without_leaking_other_owners(db, yard):
     # CAP-INV-015 is the remaining read-shaped capability outside the gate.
-    client = _client(db, yard, permissions={"stock.read", "stock.reconcile"})
+    client = _client(db, yard, permissions={"stock.read", "stock.reconcile"},
+                     registry=_isolated_registry())
     with pytest.raises(CapabilityNotAdmitted):
-        client.invoke("CAP-INV-015", {"warehouse_id": 1, "threshold": "0"})
+        client.invoke("CAP-TST-999", {"warehouse_id": 1, "threshold": "0"})
 
     rows = db.execute(
         text(
             "SELECT actor_id, reason_code, sanitized_metadata FROM audit_event "
-            "WHERE action = 'CAP-INV-015.refused' ORDER BY id DESC LIMIT 1"
+            "WHERE action = 'CAP-TST-999.refused' ORDER BY id DESC LIMIT 1"
         )
     ).all()
     assert rows, "an admission refusal must be audited"
@@ -186,16 +187,16 @@ def test_admission_does_not_replace_object_authorisation(db, yard):
 
 # ------------------------------------------------- client cannot self-extend
 def test_caller_cannot_extend_the_allowlist(db, yard):
-    client = _client(db, yard, permissions={"stock.reconcile", "stock.reconcile.apply"})
+    client = _client(db, yard, permissions={"stock.read", "stock.reconcile"},
+                     registry=_isolated_registry())
     # Neither a payload field, nor a permission, nor an attribute changes the gate.
     with pytest.raises(CapabilityNotAdmitted):
         client.invoke(
-            "CAP-INV-016",
-            {"warehouse_id": 1, "reason": "probe", "approved_run_id": "r",
-             "approved_digest": "d", "approved_mismatch_count": 0,
+            "CAP-TST-999",
+            {"warehouse_id": 1, "threshold": "0",
              "admitted": True, "capability_admitted": True},
         )
-    assert "CAP-INV-016" not in ADMITTED_CAPABILITIES
+    assert "CAP-TST-999" not in ADMITTED_CAPABILITIES
     assert isinstance(ADMITTED_CAPABILITIES, frozenset), "the allowlist is immutable"
 
 

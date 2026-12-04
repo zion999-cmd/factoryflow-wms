@@ -493,7 +493,7 @@ def test_the_six_are_formally_admitted_after_independent_review():
     """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
         assert capability_id in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 43
+    assert len(ADMITTED_CAPABILITIES) == 45
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -553,12 +553,16 @@ def test_f01_plain_client_still_refuses_an_unadmitted_capability(db, world):
     from factoryflow.security import CapabilityNotAdmitted
 
     TestAdmissionClient(
-        db, admitted={"CAP-INV-015"},
+        db, admitted={"CAP-TST-999"},
         context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
                                       warehouse_ids={world["wh_a"].id},
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
     )
+    from factoryflow.security import CapabilityNotAdmitted, require_admission
+
+    with pytest.raises(CapabilityNotAdmitted):
+        require_admission("CAP-TST-999")
     plain = CapabilityClient(
         db,
         context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
@@ -566,7 +570,9 @@ def test_f01_plain_client_still_refuses_an_unadmitted_capability(db, world):
                                       owner_ids={world["owner_x"].id}),
         registry=build_registry(),
     )
-    with pytest.raises(CapabilityNotAdmitted):
+    # INV-015 is admitted now (W4-5-ADMIT-3): the plain client reaches its handler,
+    # which still authorises the whole warehouse and refuses this scope.
+    with pytest.raises(ScopeViolation):
         plain.invoke("CAP-INV-015", {"warehouse_id": world["wh_a"].id})
 
 
@@ -584,7 +590,7 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert len(security.ADMITTED_CAPABILITIES) == 43, "13 + 6 + 3 + 4"
+    assert len(security.ADMITTED_CAPABILITIES) == 45, "13 + 6 + 3 + 4 + 19 (W4-5 batches)"
     for capability_id in SIX:
         assert capability_id in security.ADMITTED_CAPABILITIES
 
@@ -1084,20 +1090,13 @@ def test_admit_admission_does_not_replace_object_authorisation(db, world):
 
 
 def test_admit_the_remaining_remain_unadmitted(db, world):
-    from factoryflow.security import CapabilityNotAdmitted, ADMITTED_CAPABILITIES
+    """W4-5-ADMIT-3 completed the allowlist; the gate still refuses unknown ids."""
+    from factoryflow.security import ADMITTED_CAPABILITIES, CapabilityNotAdmitted, require_admission
     from factoryflow.capabilities.contracts import build_registry as _reg
 
     everything = {c.capability_id for c in _reg().all()}
     unadmitted = sorted(everything - ADMITTED_CAPABILITIES)
-    assert len(unadmitted) == 2, f"unexpected: {unadmitted}"
-    # One representative of each kind must still be refused on the plain path.
-    client = _ctx(db, wh=world["wh_a"].id, owner=world["owner_x"].id,
-                  permissions={"stock.read", "stock.reconcile", "task.compensate"})
-    for capability_id, payload in (
-        ("CAP-INV-015", {"warehouse_id": world["wh_a"].id}),
-        ("CAP-INV-016", {"warehouse_id": world["wh_a"].id, "reason": "x",
-                         "approved_run_id": "r", "approved_digest": "d",
-                         "approved_mismatch_count": 0}),
-    ):
-        with pytest.raises(CapabilityNotAdmitted):
-            client.invoke(capability_id, payload)
+    assert len(unadmitted) == 0, f"unexpected: {unadmitted}"
+    with pytest.raises(CapabilityNotAdmitted):
+        require_admission("CAP-TST-999")
+    assert len(ADMITTED_CAPABILITIES) == 45
