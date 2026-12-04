@@ -1735,7 +1735,10 @@
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": [
-      "task_id"
+      "task_id",
+      "task_no",
+      "action",
+      "digest"
     ]
   },
   {

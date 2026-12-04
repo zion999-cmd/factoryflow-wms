@@ -409,6 +409,18 @@ class CapabilityClient:
                 scope["receipt_line_id"] = variance.receipt_line_id
                 scope["qty"] = str(variance.qty)
                 scope["action"] = "accept"
+        if contract.capability_id == "CAP-MV-002" and payload.get("task_id") is not None:
+            # The compensation's subject is the *set* that will be reversed (lines,
+            # quantities, transit segments, locations, reservations), not the task id.
+            # It is resolved here so a grant can bind those facts without changing the
+            # capability schema; the service re-resolves it again under its lock, so a
+            # post-approval change is refused (RP-01 W4-5 final).
+            from factoryflow.domain.task import WarehouseTask
+            from factoryflow.services import transfer_service
+
+            task = self.session.get(WarehouseTask, payload["task_id"])
+            if task is not None:
+                scope.update(transfer_service.compensation_scope(self.session, task))
         if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
             from factoryflow.domain.counting import CountVariance
 

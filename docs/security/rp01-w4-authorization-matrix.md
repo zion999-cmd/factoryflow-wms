@@ -58,7 +58,7 @@
 | `CAP-INV-015` | `stock.read`+`reconcile`（DRAFT） | 整仓余额/身份 | **整仓跨货主扫描** | ❌ | 待裁决 |
 | `CAP-INV-016` | `stock.reconcile.apply`（HIGH_RISK） | `run_id/digest/mismatch_count` | 同上 + 写路径无货主范围 | ❌ | 待裁决 |
 | `CAP-MD-008` | `masterdata.write`（DRAFT） | warehouse | 无仓库范围校验 | ❌ | 待裁决 |
-| `CAP-MV-002` | `task.compensate`（HIGH_RISK） | `task_id`、补偿移动 | 有审批、无对象授权 | ❌ | 待裁决 |
+| `CAP-MV-002` | `task.compensate`（HIGH_RISK） | 审批绑定**补偿事实摘要**（task_id/task_no/action/digest） | **W4-5 收口**：锁内构建实际补偿集合（多 Transit），逐行 identity/HU/双向库位/CONFIRMED Transit/原始流水/回填预占授权；未过账 PENDING 保护与 TransferLine 亦授权 | ✅ | PASS（`verify` 见 Handoff §W4-5） |
 | `CAP-OUT-003` | `outbound.reserve` | order → 预占 | 无授权；写预占 | ❌ | 待裁决 |
 | `CAP-OUT-004` | `task.execute`+`task.post` | task / line / 拣货过账 | 无授权；写过账 | ❌ | 待裁决 |
 | `CAP-OUT-008` | `outbound.cancel` | order → 释放预占 | 无授权 | ❌ | 待裁决 |

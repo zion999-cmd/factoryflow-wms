@@ -1074,7 +1074,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
                          "TRANSIT_RULE_VIOLATION"),
             audit_events=("move.compensate",),
-            approval_scope_fields=("task_id",),
+            approval_scope_fields=("task_id", "task_no", "action", "digest"),
             documentation_ref="help/capabilities/cap-mv-002-compensate.md",
         )
     )
@@ -2852,6 +2852,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         result = transfer_service.compensate_transfer_task(
             session, payload["task_id"], reason=payload["reason"],
             data_scope=_require_scope(),
+            # The verified grant object (never a payload string). The service requires
+            # it to cover the compensation facts it re-reads under the lock (W4-5 §4).
+            grant=payload.get("_approval_grant"),
         )
         session.flush()
         return result

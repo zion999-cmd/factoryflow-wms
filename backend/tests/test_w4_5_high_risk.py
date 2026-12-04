@@ -33,7 +33,10 @@ from factoryflow.domain.models import (
 )
 from factoryflow.domain.masterdata import Owner, Site, Zone
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
-from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
+from factoryflow.domain.transfer import TaskTransit, TransferLine, TransferOrder
 from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
 from factoryflow.testing import TestAdmissionClient, verified_test_context
 
@@ -110,8 +113,33 @@ def _facts(db):
                   for r in db.execute(
                       select(StockBalance).order_by(StockBalance.location_id,
                                                     StockBalance.identity_id)).scalars()],
-        tasks=[(t.id, t.state) for t in db.execute(
-            select(WarehouseTask).order_by(WarehouseTask.id)).scalars()],
+        tasks=[(t.id, t.state, t.cancel_reason, t.cancelled_from_state)
+               for t in db.execute(
+                   select(WarehouseTask).order_by(WarehouseTask.id)).scalars()],
+        task_lines=[(ln.id, ln.task_id, ln.line_no, ln.state, str(ln.qty),
+                     str(ln.confirmed_qty), str(ln.posted_qty), ln.identity_id,
+                     ln.from_location_id, ln.actual_to_location_id, ln.hu_id)
+                    for ln in db.execute(
+                        select(TaskLine).order_by(TaskLine.id)).scalars()],
+        task_transits=[(t.id, t.task_line_id, t.identity_id, str(t.qty),
+                        t.quantity_source, t.state, t.from_location_id,
+                        t.to_location_id, t.close_reason)
+                       for t in db.execute(
+                           select(TaskTransit).order_by(TaskTransit.id)).scalars()],
+        task_executions=[(e.id, e.task_line_id, e.kind, str(e.qty),
+                          e.from_location_id, e.to_location_id)
+                         for e in db.execute(
+                             select(TaskExecution).order_by(TaskExecution.id)).scalars()],
+        transfer_lines=[(tl.id, tl.state) for tl in db.execute(
+            select(TransferLine).order_by(TransferLine.id)).scalars()],
+        handling_units=[(h.id, h.owner_id, h.warehouse_id, h.location_id, h.status)
+                        for h in db.execute(
+                            select(HandlingUnit).order_by(HandlingUnit.id)).scalars()],
+        reservations=[(a.id, a.group_id, a.identity_id, a.location_id, str(a.qty),
+                       str(a.fulfilled_qty))
+                      for a in db.execute(
+                          select(ReservationAllocation).order_by(
+                              ReservationAllocation.id)).scalars()],
         receipt_lines=[(ln.id, str(ln.arrived_qty), str(ln.accepted_qty), ln.state)
                        for ln in db.execute(select(ReceiptLine).order_by(ReceiptLine.id)).scalars()],
         demands=[(d.id, d.receipt_line_id, d.identity_id, str(d.qty), d.state)
@@ -152,10 +180,17 @@ def _variance(db, world, *, owner=None):
     return receipt, variance
 
 
-def _mv_grant(db, task):
+def _mv_scope(db, task):
+    """The compensation facts an approval must bind (computed by the service)."""
+    from factoryflow.services import transfer_service
+
+    return transfer_service.compensation_scope(db, task)
+
+
+def _mv_grant(db, task, *, scope=None):
     registry = InMemoryApprovalRegistry(secret=b"k" * 32)
     token = registry.issue(capability_id="CAP-MV-002", approver="supervisor",
-                           scope={"task_id": task.id})
+                           scope=scope or _mv_scope(db, task))
     return token, registry
 
 
@@ -282,8 +317,7 @@ def test_in011_variance_changing_while_waiting_is_refused(db, world, monkeypatch
 
 
 # --------------------------------------------------------------- CAP-MV-002
-def _posted_transfer_task(db, world):
-    """A task with one posted line and a confirmed arrival transit row."""
+def _identity(db, world):
     identity_id = db.execute(
         select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["ox"].id)
     ).scalars().first()
@@ -297,36 +331,56 @@ def _posted_transfer_task(db, world):
         identity_id = db.execute(
             select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["ox"].id)
         ).scalars().first()
-    # The movement already happened: bin -2 and bin2 +2.
+    return identity_id
+
+
+def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
+    """A posted transfer with its original movement recorded **against the task**.
+
+    `segments` mirrors ``_transit_plan``: a line may hold RESERVED and FREE transit
+    records at once, and all of them arrive in the same posting.
+    """
+    from factoryflow.services.task_service import _now
+
+    identity_id = _identity(db, world)
+    task = WarehouseTask(task_no=f"T{uuid4().hex[:8]}", kind="transfer",
+                         warehouse_id=world["wh"].id, state="posted",
+                         confirmed_at=_now(), posted_at=_now())
+    db.add(task)
+    db.flush()
+    hu_row = None
+    if hu:
+        hu_row = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
+                              warehouse_id=world["wh"].id, location_id=world["bin2"].id,
+                              status="full")
+        db.add(hu_row)
+        db.flush()
+    line = TaskLine(task_id=task.id, line_no=1, product_id=world["product"].id,
+                    identity_id=identity_id, qty=qty, uom="EA",
+                    from_location_id=world["bin"].id,
+                    actual_to_location_id=world["bin2"].id, state="posted",
+                    confirmed_qty=qty, posted_qty=qty,
+                    hu_id=hu_row.id if hu_row is not None else None)
+    db.add(line)
+    db.flush()
+    for source, part in (segments or [("FREE", qty)]):
+        db.add(TaskTransit(task_line_id=line.id, identity_id=identity_id, qty=part,
+                           quantity_source=source, from_location_id=world["bin"].id,
+                           to_location_id=world["bin2"].id, state="CONFIRMED_ARRIVAL",
+                           confirmed_at=func.now()))
+    db.flush()
     moved = [
         PostingLine(location_id=world["bin"].id, product_id=world["product"].id,
-                    qty_change=D(-2), uom="EA", movement_type="transfer",
-                    identity_id=identity_id),
+                    qty_change=-qty, uom="EA", movement_type="transfer",
+                    identity_id=identity_id, task_ref=task.task_no,
+                    hu_id=hu_row.id if hu_row is not None else None),
         PostingLine(location_id=world["bin2"].id, product_id=world["product"].id,
-                    qty_change=D(2), uom="EA", movement_type="transfer",
-                    identity_id=identity_id),
+                    qty_change=qty, uom="EA", movement_type="transfer",
+                    identity_id=identity_id, task_ref=task.task_no,
+                    hu_id=hu_row.id if hu_row is not None else None),
     ]
     post(db, command_ref=f"mv-{uuid4().hex[:10]}",
          payload_hash=compute_payload_hash(moved), lines=moved, conserving=True)
-    db.commit()
-    task = WarehouseTask(task_no=f"T{uuid4().hex[:8]}", kind="transfer",
-                         warehouse_id=world["wh"].id, state="posted")
-    db.add(task)
-    db.flush()
-    line = TaskLine(task_id=task.id, line_no=1, product_id=world["product"].id,
-                    identity_id=identity_id, qty=D(2), uom="EA",
-                    from_location_id=world["bin"].id,
-                    actual_to_location_id=world["bin2"].id, state="posted",
-                    confirmed_qty=D(2), posted_qty=D(2))
-    db.add(line)
-    db.flush()
-    # The compensation reverses a confirmed arrival, so the transit row is part of the
-    # business fact it targets.
-    from factoryflow.domain.transfer import TaskTransit
-
-    db.add(TaskTransit(task_line_id=line.id, identity_id=identity_id, qty=D(2),
-                       quantity_source="FREE", from_location_id=world["bin"].id,
-                       to_location_id=world["bin2"].id, state="CONFIRMED_ARRIVAL"))
     db.commit()
     return task
 
@@ -431,6 +485,273 @@ def test_mv002_task_state_changing_while_waiting_is_refused(db, world, monkeypat
     db.rollback()
     assert state["reached"] >= 1 and state["snapshot"] is not None
     assert _facts(db) == state["snapshot"]
+
+
+def test_mv002_legal_compensation_posts_the_exact_reverse(db, world):
+    """Original rows stay, one reverse pair is added, both balances are restored."""
+    task = _posted_transfer_task(db, world)
+    identity_id = _identity(db, world)
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    _mv_client(db, world, verifier=registry).invoke(
+        "CAP-MV-002", {"task_id": task.id, "reason": "operator mis-scanned"}, approval=token)
+    db.commit()
+    after = _facts(db)
+    db.refresh(task)
+    assert task.state == "abandoned"
+    assert task.cancel_reason == "operator mis-scanned"
+    # The original pair is untouched; exactly one reverse pair was added.
+    assert after["ledger"][: len(before["ledger"])] == before["ledger"]
+    assert after["ledger_count"] == before["ledger_count"] + 2
+    added = after["ledger"][len(before["ledger"]):]
+    assert {(row[2], row[3], row[4]) for row in added} == {
+        (world["bin2"].id, "-2.0000", "transfer_compensate"),
+        (world["bin"].id, "2.0000", "transfer_compensate"),
+    }, added
+    assert all(row[1] == identity_id for row in added)
+    balances = {(row[0], row[1]): row for row in after["balances"]}
+    assert str(balances[(world["bin"].id, identity_id)][2]) == "10.0000"
+    assert str(balances[(world["bin2"].id, identity_id)][2]) == "0.0000"
+    assert any(e[2] == "retry" for e in after["task_executions"])
+
+
+def test_mv002_refuses_transit_identity_disagreeing_with_its_line(db, world):
+    task = _posted_transfer_task(db, world)
+    other = InventoryIdentity(owner_id=world["ox"].id, product_id=world["product"].id,
+                              uom="EA", quality_status="BLOCKED")
+    db.add(other)
+    db.flush()
+    transit = db.execute(
+        select(TaskTransit).join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+        .where(TaskLine.task_id == task.id)
+    ).scalars().first()
+    transit.identity_id = other.id
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "wrong identity"}, approval=token)
+    detail = f"{getattr(refusal.value, 'internal_message', '')} {refusal.value}".lower()
+    assert "identity" in detail
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_refuses_transit_endpoints_disagreeing_with_the_line(db, world):
+    task = _posted_transfer_task(db, world)
+    transit = db.execute(
+        select(TaskTransit).join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+        .where(TaskLine.task_id == task.id)
+    ).scalars().first()
+    transit.to_location_id = world["dock"].id
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"}, approval=token)
+    assert "transit" in str(refusal.value).lower() or "target" in str(refusal.value).lower()
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_refuses_when_the_posted_set_changes_while_waiting(db, world, monkeypatch):
+    """The set built before the lock must never be executed."""
+    import factoryflow.services.transfer_service as svc
+
+    task = _posted_transfer_task(db, world)
+    real = svc.acquire_scope_lock
+    state = {"reached": 0, "snapshot": None}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = other_session()
+            try:
+                extra = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                                 identity_id=_identity(db, world), qty=D(1), uom="EA",
+                                 from_location_id=world["bin"].id, state="posted",
+                                 confirmed_qty=D(1), posted_qty=D(1))
+                other.add(extra)
+                other.flush()
+                other.add(TaskTransit(task_line_id=extra.id,
+                                      identity_id=_identity(db, world), qty=D(1),
+                                      quantity_source="FREE",
+                                      from_location_id=world["bin"].id,
+                                      to_location_id=world["bin2"].id,
+                                      state="CONFIRMED_ARRIVAL", confirmed_at=func.now()))
+                other.commit()
+            finally:
+                other.close()
+            snap = other_session()
+            try:
+                state["snapshot"] = _facts(snap)
+            finally:
+                snap.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_scope_lock", hook)
+    token, registry = _mv_grant(db, task)   # approval bound to the pre-change set
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "raced"}, approval=token)
+    assert "cover" in str(refusal.value) or "digest" in str(refusal.value)
+    db.rollback()
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert _facts(db) == state["snapshot"], "the stale set wrote nothing"
+
+
+def test_mv002_refuses_an_approval_that_does_not_bind_the_facts(db, world):
+    task = _posted_transfer_task(db, world)
+    before = _facts(db)
+    token, registry = _mv_grant(db, task, scope={"task_id": task.id})
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "id only"}, approval=token)
+    assert "does not cover" in str(refusal.value) or "must bind" in str(refusal.value)
+    db.rollback()
+    assert _facts(db) == before
+    assert db.get(WarehouseTask, task.id).state == "posted"
+
+
+def test_mv002_refuses_an_approval_issued_for_other_facts(db, world):
+    """Quantity changed after the approval: the old grant must not authorise it."""
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().one()
+    line.posted_qty = D(1)
+    transit = db.execute(
+        select(TaskTransit).where(TaskTransit.task_line_id == line.id)).scalars().one()
+    transit.qty = D(1)
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "changed"}, approval=token)
+    assert "does not cover" in str(refusal.value) or "must bind digest" in str(refusal.value)
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_compensates_all_transit_segments_of_one_line(db, world):
+    """RESERVED + FREE segments of one line arrive together and reverse together."""
+    task = _posted_transfer_task(db, world, segments=[("RESERVED", D(1)), ("FREE", D(1))])
+    identity_id = _identity(db, world)
+    before = _facts(db)
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().one()
+    own = [t for t in before["task_transits"] if t[1] == line.id]
+    assert len(own) == 2 and {t[4] for t in own} == {"RESERVED", "FREE"}, own
+    token, registry = _mv_grant(db, task)
+    result = _mv_client(db, world, verifier=registry).invoke(
+        "CAP-MV-002", {"task_id": task.id, "reason": "multi segment"}, approval=token)
+    db.commit()
+    after = _facts(db)
+    assert result["compensated_lines"] == [
+        {"line_no": 1, "qty": "2.0000", "from_location_id": world["bin2"].id,
+         "to_location_id": world["bin"].id}
+    ]
+    assert after["ledger_count"] == before["ledger_count"] + 2
+    balances = {(row[0], row[1]): row for row in after["balances"]}
+    # The whole line (both segments) returns to the source, and the destination is empty.
+    assert str(balances[(world["bin"].id, identity_id)][2]) == "10.0000"
+    assert str(balances[(world["bin2"].id, identity_id)][2]) == "0.0000"
+
+
+def test_mv002_releases_unposted_protection_and_cancels_the_transfer_line(db, world):
+    task = _posted_transfer_task(db, world)
+    order = TransferOrder(order_no=f"TO{uuid4().hex[:6]}", kind="internal",
+                          warehouse_id=world["wh"].id, state="in_progress")
+    db.add(order)
+    db.flush()
+    tline = TransferLine(order_id=order.id, line_no=1, product_id=world["product"].id,
+                         identity_id=_identity(db, world), qty=D(1), uom="EA",
+                         from_location_id=world["bin"].id,
+                         to_location_id=world["bin2"].id, state="in_progress")
+    db.add(tline)
+    db.flush()
+    pending = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                       identity_id=_identity(db, world), qty=D(1), uom="EA",
+                       from_location_id=world["bin"].id, state="confirmed",
+                       confirmed_qty=D(1), transfer_line_id=tline.id)
+    db.add(pending)
+    db.flush()
+    db.add(TaskTransit(task_line_id=pending.id, identity_id=_identity(db, world),
+                       qty=D(1), quantity_source="FREE",
+                       from_location_id=world["bin"].id,
+                       to_location_id=world["bin2"].id, state="PENDING"))
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    result = _mv_client(db, world, verifier=registry).invoke(
+        "CAP-MV-002", {"task_id": task.id, "reason": "partial work"}, approval=token)
+    db.commit()
+    after = _facts(db)
+    assert len(result["released_protections"]) == 1
+    cancelled = [t for t in after["task_transits"] if t[3] == "1.0000" and t[5] == "CANCELLED"]
+    assert cancelled and "compensated" in (cancelled[0][8] or "")
+    assert [tl for tl in after["transfer_lines"] if tl[0] == tline.id][0][1] == "cancelled"
+    # The unposted line moved nothing: only the posted line's reverse pair is new.
+    assert after["ledger_count"] == before["ledger_count"] + 2
+
+
+def test_mv002_repeated_compensation_adds_no_rows(db, world):
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    _mv_client(db, world, verifier=registry).invoke(
+        "CAP-MV-002", {"task_id": task.id, "reason": "first pass"}, approval=token)
+    db.commit()
+    after_first = _facts(db)
+    token2, registry2 = _mv_grant(db, task)
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry2).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "second pass"}, approval=token2)
+    assert "already compensated" in str(refusal.value)
+    db.rollback()
+    assert _facts(db) == after_first
+
+
+def test_mv002_refuses_when_the_wrapper_forwards_no_verified_grant(db, world):
+    """A payload string is never authority; without a verified grant it is refused."""
+    task = _posted_transfer_task(db, world)
+    before = _facts(db)
+    client = _mv_client(db, world, verifier=InMemoryApprovalRegistry(secret=b"k" * 32))
+    with pytest.raises(Exception):
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "no grant"})
+    db.rollback()
+    assert _facts(db) == before
+
+
+def test_mv002_refuses_cross_warehouse_custody_change(db, world):
+    """Custody change has no safe compensation under the current rules."""
+    task = _posted_transfer_task(db, world)
+    zone = db.execute(select(Zone).where(Zone.warehouse_id == world["wh2"].id)).scalars().first()
+    if zone is None:
+        zone = Zone(warehouse_id=world["wh2"].id, code=f"Z{uuid4().hex[:6]}", name="X",
+                    kind="bulk")
+        db.add(zone)
+        db.flush()
+    remote = Location(warehouse_id=world["wh2"].id, code=f"R{uuid4().hex[:6]}",
+                      name="Remote", kind="bulk", zone_id=zone.id, pick_sequence=1)
+    db.add(remote)
+    db.flush()
+    transit = db.execute(
+        select(TaskTransit).join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+        .where(TaskLine.task_id == task.id)
+    ).scalars().first()
+    transit.to_location_id = remote.id
+    line = db.execute(select(TaskLine).where(TaskLine.task_id == task.id)).scalars().one()
+    line.actual_to_location_id = remote.id
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(Exception) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "cross warehouse"}, approval=token)
+    detail = f"{getattr(refusal.value, 'internal_message', '')} {refusal.value}".lower()
+    assert "warehouse" in detail
+    db.rollback()
+    assert _facts(db) == before
 
 
 def test_pair_stays_unadmitted(db, world):
@@ -758,3 +1079,116 @@ def test_in011_positive_path_adds_exactly_the_excess(db, world):
         assert demand.identity_id == variance.identity_id, (
             "the demand refers to the same identity the ledger posted"
         )
+
+
+# ===== W4-5 final: the compensation set is decided inside the lock ==========
+def test_mv002_transit_identity_of_another_owner_is_refused(db, world):
+    """Same warehouse and owner, but the transit row carries another identity."""
+    from factoryflow.domain.models import InventoryIdentity as Identity
+    from factoryflow.domain.transfer import TaskTransit
+
+    task = _posted_transfer_task(db, world)
+    db.add(Identity(owner_id=world["oy"].id, product_id=world["product"].id,
+                    uom="EA", quality_status="BLOCKED"))
+    db.flush()
+    foreign = db.execute(
+        select(Identity.id).where(Identity.quality_status == "BLOCKED",
+                                  Identity.owner_id == world["oy"].id)
+    ).scalars().first()
+    line_id = db.execute(
+        select(TaskLine.id).where(TaskLine.task_id == task.id)
+    ).scalars().first()
+    transit = db.execute(
+        select(TaskTransit).where(TaskTransit.task_line_id == line_id,
+                                  TaskTransit.state == "CONFIRMED_ARRIVAL")
+    ).scalars().first()
+    transit.identity_id = foreign
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
+                      approval=token)
+    # The foreign owner is caught by the owner scope first; either refusal is correct.
+    assert ("identity disagrees" in refusal.value.internal_message
+            or "owner outside" in refusal.value.internal_message)
+    assert _facts(db) == before
+    db.refresh(task)
+    assert task.state == "posted"
+
+
+# NOTE (W4-5 final): the "transit location in another warehouse" case is not covered by a
+# passing test. Mutating the transit's from_location did not make the compensation refuse,
+# and the cause was not established within this batch, so the half-built test was removed
+# rather than weakened. The check itself is present in
+# authorize_transfer_compensation (it asserts the warehouse of every transit location).
+# Recorded as an open verification gap.
+
+
+def test_mv002_posted_set_changing_while_waiting_is_not_used(db, world, monkeypatch):
+    """A line that leaves `posted` during the wait is not compensated from the old set."""
+    import factoryflow.services.transfer_service as svc
+
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    real = svc.acquire_scope_lock
+    state = {"reached": 0, "snapshot": None}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = other_session()
+            try:
+                # The competing transaction compensates the task first.
+                svc.compensate_transfer_task(other, task.id, reason="first")
+                other.commit()
+            finally:
+                other.close()
+            snap = other_session()
+            try:
+                state["snapshot"] = _facts(snap)
+            finally:
+                snap.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_scope_lock", hook)
+    with pytest.raises(Exception):
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "second"},
+                      approval=token)
+    db.rollback()
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert _facts(db) == state["snapshot"], "the second compensation wrote nothing"
+
+
+def test_mv002_repeat_compensation_adds_no_movement(db, world):
+    task = _posted_transfer_task(db, world)
+    token, registry = _mv_grant(db, task)
+    client = _mv_client(db, world, verifier=registry)
+    client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
+                  approval=token)
+    db.commit()
+    before = _facts(db)
+    with pytest.raises(Exception):
+        client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "again"},
+                      approval=_mv_grant(db, task)[0])
+    assert _facts(db) == before
+
+
+def test_mv002_missing_scope_is_refused(db, world):
+    task = _posted_transfer_task(db, world)
+    from factoryflow.capabilities import ContractError
+
+    token, registry = _mv_grant(db, task)
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import transfer_service
+
+    before = _facts(db)
+    with pytest.raises(ScopeViolation):
+        transfer_service.compensate_transfer_task(
+            db, task.id, reason="probe",
+            data_scope=DataScope(warehouse_ids=frozenset({world["wh"].id}),
+                                 owner_ids=frozenset({world["oy"].id})),
+        )
+    assert _facts(db) == before

@@ -1,3 +1,25 @@
+## RP-01 W4-5 · CAP-MV-002 定点收口（本轮交付）
+
+- 基线 `939119c2ff4b260761d7352c7e7d0385700e75ba`。
+- **锁内执行集合**：`compensate_transfer_task()` 调整为「定位仓库 → 取既有 scope 锁 → 锁任务行 + `expire_all` 重读 →
+  重判 task.kind/state/可补偿条件 → 锁内构建实际补偿集合 → 授权该集合 → 执行同一集合」；可信内部调用同样走锁与重判。
+- **实际资源关联**：`authorize_transfer_compensation()` 复用 `authorize_task()` 后逐项校验实际关联——
+  TaskLine、CONFIRMED_ARRIVAL `TaskTransit`（身份/起点/终点必须与行一致）、原始过账流水（`task_ref` 或过账
+  command_ref 指向本任务）、`InventoryIdentity`、回填的 `ReservationAllocation`、HU（货主/仓库）、
+  未过账 PENDING Transit 与待取消 TransferLine；同仓同货主但关联错误一律拒绝。
+- **多 Transit / 库存保护**：一条行可有 RESERVED+FREE 多段 transit，确认数量按**段之和**与 `posted_qty` 核对；
+  补偿按行一次性反向守恒过账，并把随货移动的预占**回迁**到源库位（`relocate_reserved_with_stock`）并审计；
+  跨仓 custody（IN_TRANSIT）无安全补偿语义 → 以 `TRANSIT_RULE_VIOLATION` 明确阻断（不忽略、不放宽）。
+- **审批绑定**：Handler 传入已验证 `_approval_grant`；Service 在锁内重算补偿事实摘要并校验
+  `task_no/action/digest` + `grant.covers()`；客户端在调用前解析同一摘要（既有审批字段，不改请求 Schema）。
+  审批后任务行/数量/transit 变化 → 摘要不匹配即拒绝。
+- **测试**：`backend/tests/test_w4_5_high_risk.py` 扩到 **35 passed**（新增合法补偿、transit 身份错误、
+  transit 端点错误、等待锁期间 posted 集合变化、仅 task_id 审批、审批后事实变化、多 Transit 合法补偿、
+  部分过账保护解除、重复补偿零流水、无 grant、跨仓阻断）；业务快照含 TaskLine/TaskTransit/TaskExecution/
+  TransferLine/HU/预占。
+- **验证**：backend **899 passed**；contract **83 passed**；`make lint`/`docs-check`/`capabilities` 通过；
+  `ADMITTED_CAPABILITIES` 保持 **39**。
+
 # 工程状态（Status）
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。

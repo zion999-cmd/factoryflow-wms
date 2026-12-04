@@ -1412,38 +1412,190 @@ def authorize_receipt_variance(session: Session, scope: DataScope, variance_id: 
     return variance
 
 
-def authorize_transfer_compensation(session: Session, scope: DataScope, task):
-    """Authorise a posted movement before it is compensated (W4-5).
+def authorize_transfer_compensation(session: Session, scope: DataScope, task, *, plan=None):
+    """Authorise a posted movement before it is compensated (W4-5 final).
 
-    The compensation targets the *posted* lines and their confirmed transit rows, so the
-    task, every posted line's identity, its HU, and both locations are authorised - a
-    task id or the current task state is not evidence of the compensation's scope.
+    A task id, the current task state or "the objects happen to be in my warehouse"
+    is not evidence of the compensation's scope. The caller passes the set that will
+    actually be reversed (built under the lock); every object that set touches is
+    authorised, and each object must **really belong** to the line it is stated for:
+
+    - the posted line, its identity and its handling unit;
+    - the CONFIRMED_ARRIVAL transit rows (identity, source and target location);
+    - the original ledger rows of that task (evidence that something was posted);
+    - the reservations that moved with the stock and are relocated back;
+    - for the unposted remainder: the PENDING protection and the TransferLine.
     """
-    from factoryflow.domain.models import InventoryIdentity, Location
-    from factoryflow.domain.transfer import TaskTransit
+    from factoryflow.domain.models import InventoryIdentity, Location, StockLedger
+    from factoryflow.domain.task import TaskLine
+    from factoryflow.domain.transfer import TaskTransit, TransferLine
 
     authorize_task(session, scope, task)
-    posted = [ln for ln in task.lines if ln.state == "posted"]
-    if not posted:
+
+    # The relationship between a transit row and its line is an authorisation fact,
+    # not a bookkeeping detail: a row that names another identity/location set is a
+    # different business object, so it is refused as out of scope (before any deeper
+    # compensability check, which would report a rule error instead).
+    from factoryflow.domain.task import TaskLine as _TaskLine
+
+    for line in session.scalars(
+        select(_TaskLine).where(_TaskLine.task_id == task.id).order_by(_TaskLine.line_no)
+    ):
+        if line.state != "posted":
+            continue
+        for transit in session.scalars(
+            select(TaskTransit).where(TaskTransit.task_line_id == line.id)
+        ):
+            if transit.identity_id != line.identity_id:
+                raise ScopeViolation("transit row identity disagrees with its line")
+            for location_id in (transit.from_location_id, transit.to_location_id):
+                if location_id is None:
+                    raise ScopeViolation("transit row has no source/target location")
+                location = session.get(Location, location_id)
+                if location is None:
+                    raise ScopeViolation("transit row location does not exist")
+                scope.assert_warehouse(location.warehouse_id)
+
+    if plan is None:
+        from factoryflow.services.transfer_service import _compensation_plan
+
+        plan = _compensation_plan(session, task)
+    if not plan:
         raise ScopeViolation("task has no posted line to compensate")
-    for line in posted:
+
+    for entry in plan:
+        line = entry.line
         identity = session.get(InventoryIdentity, line.identity_id)
         if identity is None:
             raise ScopeViolation("posted line has no resolvable identity")
         scope.assert_owner(identity.owner_id)
-        for location_id in (line.from_location_id, line.actual_to_location_id,
-                            line.suggested_location_id):
+        if entry.identity.id != identity.id:
+            raise ScopeViolation("compensation entry identity disagrees with its line")
+        # The stock comes back *from* where it was posted *to*, so both ends and the
+        # line's own source/target must agree with the transit set.
+        for location_id in (
+            entry.reverse_source_location_id,
+            entry.reverse_target_location_id,
+        ):
             if location_id is None:
-                continue
+                raise ScopeViolation("compensation location is missing")
             location = session.get(Location, location_id)
             if location is None:
-                raise ScopeViolation("posted line location does not exist")
+                raise ScopeViolation("compensation location does not exist")
             scope.assert_warehouse(location.warehouse_id)
-        for transit in session.execute(
-            select(TaskTransit).where(TaskTransit.task_line_id == line.id)
-        ).scalars():
+        if entry.reverse_source_location_id == entry.reverse_target_location_id:
+            raise ScopeViolation("compensation source and target are the same location")
+        if (
+            line.from_location_id is not None
+            and line.from_location_id != entry.reverse_target_location_id
+        ):
+            raise ScopeViolation("compensation target disagrees with the line's source")
+        if (
+            line.actual_to_location_id is not None
+            and line.actual_to_location_id != entry.reverse_source_location_id
+        ):
+            raise ScopeViolation("compensation source disagrees with the line's target")
+
+        confirmed = {t.id for t in entry.confirmed}
+        if not confirmed:
+            raise ScopeViolation("posted line has no confirmed arrival to compensate")
+        for transit in entry.transits:
+            if transit.task_line_id != line.id:
+                raise ScopeViolation("transit row belongs to another line")
+            if transit.identity_id != line.identity_id:
+                raise ScopeViolation("transit row identity disagrees with its line")
             transit_identity = session.get(InventoryIdentity, transit.identity_id)
             if transit_identity is None:
                 raise ScopeViolation("transit row has no resolvable identity")
             scope.assert_owner(transit_identity.owner_id)
-    return posted
+            for location_id in (transit.from_location_id, transit.to_location_id):
+                if location_id is None:
+                    raise ScopeViolation("transit row has no source/target location")
+                location = session.get(Location, location_id)
+                if location is None:
+                    raise ScopeViolation("transit row location does not exist")
+                scope.assert_warehouse(location.warehouse_id)
+            if transit.id in confirmed:
+                if transit.state != "CONFIRMED_ARRIVAL":
+                    raise ScopeViolation("confirmed transit row changed state")
+                if (
+                    transit.from_location_id != entry.reverse_target_location_id
+                    or transit.to_location_id != entry.reverse_source_location_id
+                ):
+                    raise ScopeViolation(
+                        "confirmed transit endpoints disagree with the compensation pair"
+                    )
+            elif transit.state == "PENDING" and line.state == "posted":
+                raise ScopeViolation(
+                    "posted line still carries a PENDING transit; the set is ambiguous"
+                )
+        total = sum((_dec(t.qty) for t in entry.confirmed), _dec(0))
+        if total != _dec(entry.qty):
+            raise ScopeViolation(
+                f"confirmed transit quantity {total} disagrees with compensation {entry.qty}"
+            )
+        if entry.hu_id is not None:
+            authorize_hu(
+                session,
+                scope,
+                hu_id=entry.hu_id,
+                expected_owner=identity.owner_id,
+                expected_warehouse=task.warehouse_id,
+            )
+        # The reservations relocated back are objects too: they must sit where the
+        # stock is now, for this identity, and remain authorisable.
+        for allocation in entry.pinned_allocations:
+            if allocation.identity_id != identity.id:
+                raise ScopeViolation("reservation allocation identity disagrees with its line")
+            if allocation.location_id != entry.reverse_source_location_id:
+                raise ScopeViolation(
+                    "reservation allocation is not at the compensated destination"
+                )
+            allocation_location = session.get(Location, allocation.location_id)
+            if allocation_location is None:
+                raise ScopeViolation("reservation allocation location does not exist")
+            scope.assert_warehouse(allocation_location.warehouse_id)
+        if not entry.ledger_row_ids:
+            raise ScopeViolation("posted line has no original movement in the ledger")
+        ledger_rows = session.scalars(
+            select(StockLedger).where(StockLedger.id.in_(entry.ledger_row_ids))
+        ).all()
+        if len(ledger_rows) != len(entry.ledger_row_ids):
+            raise ScopeViolation("original ledger rows disappeared before compensation")
+        for row in ledger_rows:
+            if row.identity_id != line.identity_id:
+                raise ScopeViolation(
+                    "ledger row does not belong to this movement's identity"
+                )
+            if row.task_ref not in (None, "", task.task_no):
+                raise ScopeViolation("ledger row names another task")
+            row_location = session.get(Location, row.location_id)
+            if row_location is None:
+                raise ScopeViolation("ledger row location does not exist")
+            scope.assert_warehouse(row_location.warehouse_id)
+
+    # Unposted remainder: the PENDING protection and its TransferLine also change.
+    for line in session.scalars(
+        select(TaskLine).where(TaskLine.task_id == task.id).order_by(TaskLine.line_no)
+    ):
+        if line.state == "posted":
+            continue
+        for transit in session.scalars(
+            select(TaskTransit).where(
+                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+            )
+        ):
+            transit_identity = session.get(InventoryIdentity, transit.identity_id)
+            if transit_identity is None:
+                raise ScopeViolation("pending transit has no resolvable identity")
+            scope.assert_owner(transit_identity.owner_id)
+            if transit.from_location_id is not None:
+                location = session.get(Location, transit.from_location_id)
+                if location is None:
+                    raise ScopeViolation("pending transit source does not exist")
+                scope.assert_warehouse(location.warehouse_id)
+        if line.transfer_line_id is not None:
+            transfer_line = session.get(TransferLine, line.transfer_line_id)
+            if transfer_line is not None:
+                scope.assert_warehouse(task.warehouse_id)
+    return plan

@@ -21,12 +21,14 @@ because a warehouse does not stop when a device does. None of them moves stock.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from hashlib import sha256
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from factoryflow.audit.service import record_audit
@@ -42,7 +44,12 @@ from factoryflow.domain.models import (
     StockLedger,
     Warehouse,
 )
-from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.domain.posting import (
+    PostingCommand,
+    PostingLine,
+    compute_payload_hash,
+    post,
+)
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
 from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
 from factoryflow.domain.transfer import (
@@ -63,6 +70,9 @@ from factoryflow.services.task_service import (
 
 #: A movement older than this without arrival evidence is *suspicious*, not lost.
 STALL_THRESHOLD = timedelta(minutes=30)
+
+
+D0 = Decimal("0")
 
 
 class TransitError(DomainError):
@@ -1227,6 +1237,302 @@ def cancel_transfer_task(
     return task
 
 
+@dataclass(frozen=True)
+class CompensationLine:
+    """One posted line of the *actual* compensation set, decided under the lock.
+
+    Built from the rows that really exist (line, identity, transit segments, ledger
+    and relocated reservations), never from a pre-lock view: the set is both what
+    gets authorised and what gets reversed (W4-5 final).
+    """
+
+    line: TaskLine
+    identity: InventoryIdentity
+    qty: Decimal
+    reverse_source_location_id: int
+    reverse_target_location_id: int
+    transits: tuple[TaskTransit, ...]
+    confirmed: tuple[TaskTransit, ...]
+    pinned_allocations: tuple[ReservationAllocation, ...]
+    hu_id: int | None
+    ledger_row_ids: tuple[int, ...]
+
+
+def _compensation_plan(
+    session: Session, task: WarehouseTask, *, lock: bool = True
+) -> list[CompensationLine]:
+    """Work out what compensating this task really means, from the rows on disk.
+
+    A line may carry several transit segments (RESERVED + FREE, `_transit_plan`), so
+    the confirmed quantity is the **sum of its confirmed arrivals**, not "the first
+    transit row". Anything that cannot be reversed under the current rules is refused
+    with a reason instead of being silently skipped.
+    """
+    plan: list[CompensationLine] = []
+    for line in sorted(task.lines, key=lambda ln: ln.line_no):
+        if line.state != "posted":
+            continue
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is None:
+            raise TransitError(
+                f"line {line.line_no} has no inventory identity to reverse"
+            )
+        posted_qty = _dec(line.posted_qty) if line.posted_qty is not None else D0
+        if posted_qty <= 0:
+            raise TransitError(
+                f"line {line.line_no} has no posted quantity to compensate"
+            )
+        transit_stmt = (
+            select(TaskTransit)
+            .where(TaskTransit.task_line_id == line.id)
+            .order_by(TaskTransit.id)
+        )
+        if lock:
+            transit_stmt = transit_stmt.with_for_update()
+        transits = tuple(session.scalars(transit_stmt).all())
+        if not transits:
+            raise TransitError(
+                f"line {line.line_no} has no transit record; its protection history is unknown"
+            )
+        confirmed = tuple(t for t in transits if t.state == "CONFIRMED_ARRIVAL")
+        if not confirmed:
+            raise TransitError(
+                f"line {line.line_no} has no confirmed arrival to reverse"
+            )
+        pending = [t for t in transits if t.state != "CONFIRMED_ARRIVAL"]
+        if pending:
+            raise TransitError(
+                f"line {line.line_no} is posted but still has {len(pending)} unconfirmed "
+                "transit record(s); refusing to guess which part arrived"
+            )
+        confirmed_qty = sum((_dec(t.qty) for t in confirmed), D0)
+        if confirmed_qty != posted_qty:
+            raise TransitError(
+                f"line {line.line_no} was posted for {posted_qty} but its confirmed "
+                f"transits hold {confirmed_qty}; the compensation set is ambiguous"
+            )
+        pairs: set[tuple[int, int]] = set()
+        for transit in confirmed:
+            if transit.identity_id != line.identity_id:
+                raise TransitError(
+                    f"line {line.line_no} transit {transit.id} moves a different identity"
+                )
+            if transit.from_location_id is None or transit.to_location_id is None:
+                raise TransitError(
+                    f"line {line.line_no} transit {transit.id} has no source/target location"
+                )
+            if transit.quantity_source not in ("RESERVED", "FREE"):
+                raise TransitError(
+                    f"line {line.line_no} transit {transit.id} used quantity_source "
+                    f"{transit.quantity_source}; only in-warehouse RESERVED/FREE moves can "
+                    "be compensated by the current rules (cross-warehouse custody would need "
+                    "a new business decision)"
+                )
+            pairs.add((transit.from_location_id, transit.to_location_id))
+        if len(pairs) != 1:
+            raise TransitError(
+                f"line {line.line_no} has confirmed transits with different endpoints "
+                f"{sorted(pairs)}; there is no single movement to reverse"
+            )
+        from_location_id, to_location_id = next(iter(pairs))
+        if (
+            line.from_location_id is not None
+            and line.from_location_id != from_location_id
+        ):
+            raise TransitError(
+                f"line {line.line_no} transit source {from_location_id} disagrees with "
+                f"its line ({line.from_location_id})"
+            )
+        if (
+            line.actual_to_location_id is not None
+            and line.actual_to_location_id != to_location_id
+        ):
+            raise TransitError(
+                f"line {line.line_no} transit target {to_location_id} disagrees with "
+                f"its line ({line.actual_to_location_id})"
+            )
+        from_location = session.get(Location, from_location_id)
+        to_location = session.get(Location, to_location_id)
+        if from_location is None or to_location is None:
+            raise TransitError(f"line {line.line_no} transit endpoints do not exist")
+        if from_location.warehouse_id != to_location.warehouse_id:
+            raise TransitError(
+                f"line {line.line_no} moves stock across warehouses "
+                f"({from_location.warehouse_id} -> {to_location.warehouse_id}); the current "
+                "rules define no safe compensation for custody change"
+            )
+        if to_location.warehouse_id != task.warehouse_id:
+            raise TransitError(
+                f"line {line.line_no} target is outside task warehouse "
+                f"{task.warehouse_id}"
+            )
+        ledger_stmt = (
+            select(StockLedger)
+            .join(PostingCommand, PostingCommand.id == StockLedger.command_id)
+            .where(
+                StockLedger.identity_id == line.identity_id,
+                StockLedger.location_id.in_((from_location_id, to_location_id)),
+                # Evidence that *this* movement happened: either the ledger row names
+                # the task, or its posting command references it
+                # (`transfer:<task_no>:<line>`), which is how movements are recorded.
+                or_(
+                    StockLedger.task_ref == task.task_no,
+                    PostingCommand.command_ref.like(f"%{task.task_no}%"),
+                ),
+            )
+            .order_by(StockLedger.id)
+        )
+        if lock:
+            ledger_stmt = ledger_stmt.with_for_update()
+        ledger_rows = tuple(session.scalars(ledger_stmt).all())
+        if not ledger_rows:
+            raise TransitError(
+                f"line {line.line_no} has no original movement in the ledger for task "
+                f"{task.task_no}; nothing proves what to reverse"
+            )
+        pinned_stmt = (
+            select(ReservationAllocation)
+            .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+            .where(
+                ReservationAllocation.location_id == to_location_id,
+                ReservationAllocation.identity_id == line.identity_id,
+                ReservationGroup.state.in_(("open", "partially_fulfilled")),
+            )
+            .order_by(ReservationAllocation.id)
+        )
+        if lock:
+            pinned_stmt = pinned_stmt.with_for_update()
+        pinned = tuple(session.scalars(pinned_stmt).all())
+        plan.append(
+            CompensationLine(
+                line=line,
+                identity=identity,
+                qty=posted_qty,
+                reverse_source_location_id=to_location_id,
+                reverse_target_location_id=from_location_id,
+                transits=transits,
+                confirmed=confirmed,
+                pinned_allocations=pinned,
+                hu_id=line.hu_id,
+                ledger_row_ids=tuple(row.id for row in ledger_rows),
+            )
+        )
+    return plan
+
+
+def _pending_releases(
+    session: Session, task: WarehouseTask, *, lock: bool = True
+) -> list[tuple[TaskLine, TaskTransit]]:
+    """Unposted lines release their PENDING protection when compensating (F02)."""
+    releases: list[tuple[TaskLine, TaskTransit]] = []
+    for line in sorted(task.lines, key=lambda ln: ln.line_no):
+        if line.state == "posted":
+            continue
+        stmt = (
+            select(TaskTransit)
+            .where(
+                TaskTransit.task_line_id == line.id,
+                TaskTransit.state == "PENDING",
+            )
+            .order_by(TaskTransit.id)
+        )
+        if lock:
+            stmt = stmt.with_for_update()
+        for transit in session.scalars(stmt):
+            releases.append((line, transit))
+    return releases
+
+
+def _require_compensation_grant(grant, scope: dict[str, Any]) -> None:
+    """The approval must name *this* compensation, not merely a task (W4-5 §4).
+
+    A scope of only `task_id` would keep authorising a compensation whose lines,
+    quantities or transit segments changed after the approval, so the facts it
+    binds (task number, action and the fact digest) are required separately.
+    """
+    for field in ("task_no", "action", "digest"):
+        if grant.scope.get(field) != scope[field]:
+            raise TransitError(
+                f"approval grant {getattr(grant, 'grant_id', '?')} does not bind "
+                f"{field} of this compensation"
+            )
+    if not grant.covers("CAP-MV-002", scope):
+        raise TransitError(
+            f"approval grant {getattr(grant, 'grant_id', '?')} does not cover this "
+            f"compensation (task {scope['task_no']}, {scope['line_count']} line(s), "
+            f"{scope['total_qty']} units, digest {scope['digest'][:12]}...)"
+        )
+
+
+def compensation_scope(
+    session: Session,
+    task: WarehouseTask,
+    *,
+    plan: list[CompensationLine] | None = None,
+    lock: bool = False,
+) -> dict[str, Any]:
+    """The business facts an approval for this compensation must bind (W4-5 §4).
+
+    Reused by the approval issuer and by the service under the lock, so an approval
+    granted for another line, quantity, transit set or reservation state cannot
+    authorise a later, different compensation.
+    """
+    try:
+        plan = _compensation_plan(session, task, lock=lock) if plan is None else plan
+        releases = _pending_releases(session, task, lock=lock)
+    except DomainError as exc:
+        # An approval may be *requested* for a task that turns out not to be safely
+        # compensable; that is decided under the lock by the service. The scope still
+        # names the task so the grant cannot be reused for a different one.
+        return {
+            "task_id": task.id,
+            "task_no": task.task_no,
+            "action": "compensate",
+            "digest": f"unresolvable:{getattr(exc, 'code', 'ERROR')}",
+            "line_count": -1,
+            "total_qty": "0",
+        }
+    lines = [
+        {
+            "line_no": entry.line.line_no,
+            "line_id": entry.line.id,
+            "identity_id": entry.identity.id,
+            "hu_id": entry.hu_id,
+            "qty": str(entry.qty),
+            "reverse_from": entry.reverse_source_location_id,
+            "reverse_to": entry.reverse_target_location_id,
+            "transits": [
+                [t.id, t.state, str(t.qty), t.quantity_source, t.from_location_id,
+                 t.to_location_id]
+                for t in entry.transits
+            ],
+            "pinned_allocations": [a.id for a in entry.pinned_allocations],
+            "ledger_rows": list(entry.ledger_row_ids),
+        }
+        for entry in plan
+    ]
+    scope = {
+        "task_id": task.id,
+        "task_no": task.task_no,
+        "task_state": task.state,
+        "action": "compensate",
+        "lines": lines,
+        "releases": [
+            [line.id, transit.id, str(transit.qty), transit.quantity_source]
+            for line, transit in releases
+        ],
+    }
+    digest = sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {
+        "task_id": task.id,
+        "task_no": task.task_no,
+        "action": "compensate",
+        "digest": digest,
+        "line_count": len(lines),
+        "total_qty": str(sum((entry.qty for entry in plan), D0)),
+    }
+
+
 def compensate_transfer_task(
     session: Session,
     task_id: int,
@@ -1234,63 +1540,111 @@ def compensate_transfer_task(
     reason: str,
     actor: str = "system",
     data_scope=None,
+    grant=None,
 ) -> dict[str, Any]:
     """Undo posted movements by moving the stock back — never by editing history.
 
-    S-04e: the original ledger rows stay; a reversing conserving pair is posted
-    per line with movement_type `transfer_compensate`, and the task is marked
-    abandoned with the reason. Four rows for a two-row move, netting to zero.
+    S-04e: the original ledger rows stay; a reversing conserving pair is posted per
+    line with movement_type `transfer_compensate`, and the task is marked abandoned.
+
+    W4-5 final: the *whole* decision happens under the warehouse lock -
+    1. locate the task's warehouse and take the existing scope lock;
+    2. lock the task row, refresh and re-read the task and its lines;
+    3. re-judge kind, state and compensability (a parallel compensation loses here);
+    4. build the real compensation set (multi-transit aware) inside the lock;
+    5. authorise that exact set (object scope) and require the approval to bind it;
+    6. execute the same set - never a pre-lock collection.
     """
     task = _task(session, task_id)
+    if not reason:
+        raise ValidationError("a compensation reason is required")
+
+    acquire_scope_lock(session, task.warehouse_id)
+
+    # Lock the task row and re-read everything from disk: a pre-lock view may be stale.
+    session.execute(
+        select(WarehouseTask).where(WarehouseTask.id == task_id).with_for_update()
+    )
+    session.expire_all()
+    task = _task(session, task_id)
+    if task.kind not in ("transfer", "putaway", "pick"):
+        raise TaskStateError(
+            f"task {task.task_no} is a {task.kind} task; it has no movement to compensate"
+        )
+    if task.state == "abandoned":
+        raise TaskStateError(
+            f"task {task.task_no} was already compensated; a second compensation would "
+            "reverse the same movement twice"
+        )
     if task.state not in ("posted", "partially_posted"):
         raise TaskStateError(
             f"task {task.task_no} is {task.state}; only posted work can be compensated"
         )
-    if not reason:
-        raise ValidationError("a compensation reason is required")
-    posted = [ln for ln in task.lines if ln.state == "posted"]
-    if not posted:
-        raise TaskStateError(f"task {task.task_no} has no posted line to compensate")
 
-    acquire_scope_lock(session, task.warehouse_id)
+    releases = _pending_releases(session, task)
 
     if data_scope is not None:
         from factoryflow.security.authorization import authorize_transfer_compensation
 
-        # Refresh, authorise the real compensation set, then re-judge the conditions
-        # under the lock (W4-5).
-        session.expire_all()
-        task = _task(session, task_id)
-        if task.state not in ("posted", "partially_posted"):
-            raise TaskStateError(
-                f"task {task.task_no} is {task.state}; only posted work can be compensated"
+        # Object scope first (a foreign line/owner/warehouse is refused before any
+        # deeper history checks), then the real compensation set that will be
+        # reversed - and the approval must bind exactly those facts.
+        plan = authorize_transfer_compensation(session, data_scope, task)
+        if not plan:
+            raise TaskStateError(f"task {task.task_no} has no posted line to compensate")
+        if grant is None:
+            raise TransitError(
+                "compensating a posted movement needs a verified approval grant"
             )
-        authorize_transfer_compensation(session, data_scope, task)
+        scope = compensation_scope(session, task, plan=plan)
+        _require_compensation_grant(grant, scope)
+    else:
+        plan = _compensation_plan(session, task, lock=True)
+        if not plan:
+            raise TaskStateError(f"task {task.task_no} has no posted line to compensate")
+
+    if grant is not None and data_scope is None:
+        _require_compensation_grant(grant, compensation_scope(session, task, plan=plan))
+
+    # Whole-pallet move: the reverse movement must carry the HU's complete content.
+    _assert_whole_hu_coverage(
+        session,
+        movements=[
+            (
+                entry.identity.id,
+                entry.qty,
+                entry.reverse_source_location_id,
+                entry.reverse_target_location_id,
+            )
+            for entry in plan
+        ],
+        context="movement compensation",
+    )
+    _lock_target_locations(session, [entry.reverse_target_location_id for entry in plan])
 
     compensated: list[dict[str, Any]] = []
-    for line in posted:
-        transit = session.scalar(
-            select(TaskTransit).where(
-                TaskTransit.task_line_id == line.id,
-                TaskTransit.state == "CONFIRMED_ARRIVAL",
-            )
-        )
-        if transit is None:
-            raise TransitError(f"line {line.line_no} has no confirmed arrival to reverse")
-        identity = session.get(InventoryIdentity, line.identity_id)
+    for entry in plan:
+        line = entry.line
         common = dict(
-            product_id=identity.product_id,
+            product_id=entry.identity.product_id,
             uom=line.uom,
             movement_type="transfer_compensate",
             actor=actor,
-            identity_id=identity.id,
-            hu_id=line.hu_id,
+            identity_id=entry.identity.id,
+            hu_id=entry.hu_id,
             note=f"compensate {task.task_no}: {reason}",
+            task_ref=task.task_no,
         )
         posting = [
-            PostingLine(location_id=transit.to_location_id, qty_change=-_dec(line.posted_qty), **common),
             PostingLine(
-                location_id=transit.from_location_id, qty_change=_dec(line.posted_qty), **common
+                location_id=entry.reverse_source_location_id,
+                qty_change=-entry.qty,
+                **common,
+            ),
+            PostingLine(
+                location_id=entry.reverse_target_location_id,
+                qty_change=entry.qty,
+                **common,
             ),
         ]
         post(
@@ -1300,52 +1654,70 @@ def compensate_transfer_task(
             lines=posting,
             conserving=True,
         )
-        if line.hu_id is not None:
-            hu = session.get(HandlingUnit, line.hu_id)
-            if hu is not None:
-                hu.location_id = transit.from_location_id
+        # Reserved stock moved with the goods when the task posted; the reverse move
+        # must bring the reservation back with them, otherwise the source balance
+        # would be reserved without stock and the destination the opposite.
+        if entry.pinned_allocations:
+            hu_service.relocate_reserved_with_stock(
+                session,
+                allocations=list(entry.pinned_allocations),
+                to_location_id=entry.reverse_target_location_id,
+            )
+            record_audit(
+                session,
+                action="reservation.relocate",
+                entity_type="task_line",
+                entity_id=line.id,
+                actor_id=actor,
+                metadata={
+                    "allocations": [a.id for a in entry.pinned_allocations],
+                    "from_location_id": entry.reverse_source_location_id,
+                    "to_location_id": entry.reverse_target_location_id,
+                    "reason": "compensation",
+                },
+            )
+        if entry.hu_id is not None:
+            hu = session.get(HandlingUnit, entry.hu_id)
+            if hu is not None and _hu_empty_at(session, hu.id, entry.reverse_source_location_id):
+                hu.location_id = entry.reverse_target_location_id
         session.add(
             TaskExecution(
                 task_line_id=line.id,
                 kind="retry",
                 actor=actor,
-                qty=_dec(line.posted_qty),
-                from_location_id=transit.to_location_id,
-                to_location_id=transit.from_location_id,
+                qty=entry.qty,
+                from_location_id=entry.reverse_source_location_id,
+                to_location_id=entry.reverse_target_location_id,
                 note=f"compensate: {reason}",
             )
         )
         compensated.append(
             {
                 "line_no": line.line_no,
-                "qty": str(line.posted_qty),
-                "from_location_id": transit.to_location_id,
-                "to_location_id": transit.from_location_id,
+                "qty": str(entry.qty),
+                "from_location_id": entry.reverse_source_location_id,
+                "to_location_id": entry.reverse_target_location_id,
             }
         )
 
     # The rest of the work never landed: release its protection on purpose, so
     # the quantity is traceable rather than silently dropped (F02).
     released: list[dict[str, Any]] = []
-    for line in task.lines:
-        if line.state == "posted":
-            continue
-        pending = session.scalars(
-            select(TaskTransit).where(
-                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
-            )
-        ).all()
-        for transit in pending:
-            transit.state = "CANCELLED"
-            transit.close_reason = f"compensated: {reason}"
-            released.append(
-                {
-                    "line_no": line.line_no,
-                    "qty": str(transit.qty),
-                    "quantity_source": transit.quantity_source,
-                    "from_location_id": transit.from_location_id,
-                }
-            )
+    release_lines: list[TaskLine] = []
+    for line, transit in releases:
+        transit.state = "CANCELLED"
+        transit.close_reason = f"compensated: {reason}"
+        released.append(
+            {
+                "line_no": line.line_no,
+                "qty": str(transit.qty),
+                "quantity_source": transit.quantity_source,
+                "from_location_id": transit.from_location_id,
+            }
+        )
+        if line not in release_lines:
+            release_lines.append(line)
+    for line in release_lines:
         if line.state not in ("posted", "cancelled"):
             line.state = "cancelled"
         session.add(
