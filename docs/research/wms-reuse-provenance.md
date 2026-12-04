@@ -152,3 +152,27 @@ Q7 无"在途保护"概念，故其 `transfers.py` 不用于内部移动。
 2. `docs-check` 校验本文件至少包含 COPIED / EQUIVALENT_DESIGN / NOT_USED 三类与许可证表（C17）。
 3. 代码文件若含第三方改写，必须在文件头写明 `Derived from <项目> (<license>, commit <sha>)`。
 4. 引入 AGPL 代码需单独决策（当前无）。
+
+
+## 2. P0005.1 标准产品后端的复用判定（2026-12-04）
+
+> 新增原则：每项功能先 DIRECT_REUSE → ADAPT → DESIGN_REUSE → BUILD；本节逐项记录依据。
+> 未复制任何第三方业务代码，因此本节全部为 **DIRECT_REUSE（依赖）**、**EQUIVALENT_DESIGN** 或 **BUILD**。
+
+| 交付项 | 判定 | 来源 / 依据 | 许可证 | 备注 |
+|---|---|---|---|---|
+| 密码哈希 | **DIRECT_REUSE（依赖）** | `argon2-cffi`（Argon2id，参考实现，RFC 9106） | MIT | 禁止自研密码学；D0012 已裁决 |
+| 会话令牌 | **DIRECT_REUSE（依赖）** | `secrets.token_urlsafe`（CPython `secrets`，CSPRNG） | PSF | 仅存 SHA-256 摘要，不存明文 |
+| Web 框架/路由/校验 | **DIRECT_REUSE（依赖）** | FastAPI + Pydantic v2（已在用） | MIT | 不引入第二套 API 框架；OpenAPI 由框架生成 |
+| 关系建模/迁移 | **DIRECT_REUSE（依赖）** | SQLAlchemy 2 + Alembic（已在用） | MIT | 迁移 `0018` 仅增表 |
+| RBAC 数据模型 | **EQUIVALENT_DESIGN** | 参考 InvenTree `users/models.py`（角色/权限）与 Q7 的 scope 概念；代码独立编写 | InvenTree MIT | 未复制代码；保留来源说明 |
+| 会话/锁定/轮换 | **EQUIVALENT_DESIGN** | 参考业界通行做法（5 次/15 分钟、opaque token）；无具体源码复制 | — | 不引入通用认证服务器 |
+| 审批工作流 | **EQUIVALENT_DESIGN + BUILD** | 状态集参考成熟审批语义（申请/批准/拒绝/撤销/过期/核销）；**同事务核销与业务事实绑定为 FactoryFlow 自建**（D0013） | — | 不引入 BPMN/工作流引擎（任务书明确不做） |
+| 统一能力 API 信封与幂等 | **BUILD** | 无现成实现满足"能力契约即 API + 可信上下文 + 同事务核销"；`api_command` 为请求级证据，非第二账本 | — | D0010 已定架构 |
+| 能力发现过滤 | **BUILD** | 依赖 FactoryFlow 准入集合与权限词汇（RP-01） | — | 无外部对应物 |
+
+**待复核（下一检查点）**：45 项能力的 HTTP 证据矩阵拟复用既有各域测试夹具（`tests/` 共享 fixture），
+不再另建测试框架；迁移升级验证拟复用 `tools/docs-check` 同级的本地脚本风格。
+
+**拒绝项（NOT_USED）**：Keycloak/Authelia 等独立 IdP 服务（本阶段不引入独立服务）、
+Celery/Dramatiq（无需异步工作队列）、通用 BPMN 引擎（任务书 §六.1 明确不做）。

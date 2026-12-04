@@ -21,9 +21,24 @@ from factoryflow.api.deps import get_context
 from factoryflow.approvals import (
     ApiCommand,
     DatabaseApprovalVerifier,
+    decide as approval_decide,
+    describe as approval_describe,
     lookup_command,
     payload_digest,
     record_command,
+    request_approval,
+    revoke as approval_revoke,
+)
+from factoryflow.identity import (
+    AuthError as IdentityError,
+    create_principal,
+    create_role,
+    grant_role,
+    principal_permissions,
+    principal_scopes,
+    revoke_role,
+    set_scopes,
+    set_status,
 )
 from factoryflow.capabilities import ContractError
 from factoryflow.capabilities.approval import ApprovalError, ApprovalToken
@@ -223,4 +238,242 @@ def _describe(contract) -> dict:
         "input_schema": contract.input_schema,
         "output_schema": contract.output_schema,
         "error_codes": list(contract.error_codes),
+    }
+
+
+# ------------------------------------------------------------------ platform admin
+class PrincipalRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=64)
+    kind: str = Field(default="user")
+    display_name: str = ""
+    password: str | None = None
+    delegator_code: str | None = None
+
+
+class RoleRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=64)
+    name: str = ""
+    permissions: list[str] = Field(default_factory=list)
+    is_admin: bool = False
+
+
+class RoleGrantRequest(BaseModel):
+    role_code: str
+
+
+class ScopeRequest(BaseModel):
+    warehouse_ids: list[int] | None = None
+    owner_ids: list[int] | None = None
+
+
+class StatusRequest(BaseModel):
+    status: str
+
+
+class ApprovalRequestIn(BaseModel):
+    capability_id: str
+    scope: dict[str, Any]
+    warehouse_id: int | None = None
+    owner_id: int | None = None
+    request_id: str | None = None
+
+
+class ApprovalDecisionIn(BaseModel):
+    approve: bool
+    note: str | None = None
+
+
+ADMIN_PERMISSION = "admin.identity"
+
+
+def _require_admin(context: AuthorizationContext) -> None:
+    """Management is a *different* authority from business execution (task §5)."""
+    if ADMIN_PERMISSION not in set(context.permissions):
+        from factoryflow.security import PermissionDenied
+
+        raise PermissionDenied("management requires the platform admin permission")
+
+
+@router.post("/v1/admin/principals")
+def admin_create_principal(
+    body: PrincipalRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    principal = create_principal(
+        db, code=body.code, kind=body.kind, display_name=body.display_name,
+        password=body.password, delegator_code=body.delegator_code,
+    )
+    db.commit()
+    return {"code": principal.code, "kind": principal.kind, "status": principal.status}
+
+
+@router.post("/v1/admin/principals/{code}/status")
+def admin_set_status(
+    code: str,
+    body: StatusRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    principal = set_status(db, code=code, status=body.status)
+    db.commit()
+    return {"code": principal.code, "status": principal.status}
+
+
+@router.post("/v1/admin/roles")
+def admin_create_role(
+    body: RoleRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    role = create_role(db, code=body.code, name=body.name,
+                       permissions=set(body.permissions), is_admin=body.is_admin)
+    db.commit()
+    return {"code": role.code, "permissions": body.permissions}
+
+
+@router.post("/v1/admin/principals/{code}/roles")
+def admin_grant_role(
+    code: str,
+    body: RoleGrantRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    grant_role(db, code=code, role_code=body.role_code)
+    db.commit()
+    return {"code": code, "role": body.role_code, "granted": True}
+
+
+@router.delete("/v1/admin/principals/{code}/roles/{role_code}")
+def admin_revoke_role(
+    code: str,
+    role_code: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    revoke_role(db, code=code, role_code=role_code)
+    db.commit()
+    return {"code": code, "role": role_code, "granted": False}
+
+
+@router.post("/v1/admin/principals/{code}/scopes")
+def admin_set_scopes(
+    code: str,
+    body: ScopeRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    set_scopes(db, code=code,
+               warehouse_ids=None if body.warehouse_ids is None else set(body.warehouse_ids),
+               owner_ids=None if body.owner_ids is None else set(body.owner_ids))
+    db.commit()
+    return {"code": code, "warehouse_ids": body.warehouse_ids, "owner_ids": body.owner_ids}
+
+
+@router.get("/v1/admin/principals/{code}")
+def admin_describe_principal(
+    code: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    from sqlalchemy import select
+
+    from factoryflow.identity import AppPrincipal
+
+    principal = db.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
+    if principal is None:
+        raise HTTPException(status_code=404, detail="not found")
+    warehouses, owners = principal_scopes(db, principal)
+    return {
+        "code": principal.code,
+        "kind": principal.kind,
+        "status": principal.status,
+        "permissions": sorted(principal_permissions(db, principal)),
+        "warehouse_ids": sorted(warehouses),
+        "owner_ids": sorted(owners),
+    }
+
+
+# ----------------------------------------------------------------- approval REST
+@router.post("/v1/approvals")
+def create_approval(
+    body: ApprovalRequestIn,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    row = request_approval(
+        db,
+        capability_id=body.capability_id,
+        scope=body.scope,
+        requested_by=context.principal.principal_id,
+        warehouse_id=body.warehouse_id,
+        owner_id=body.owner_id,
+        request_id=body.request_id,
+    )
+    db.commit()
+    return {"approval_id": row.approval_id, "status": row.status,
+            "scope_digest": row.scope_digest}
+
+
+@router.post("/v1/approvals/{approval_id}/decide")
+def decide_approval(
+    approval_id: str,
+    body: ApprovalDecisionIn,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    row = approval_decide(
+        db, approval_id=approval_id, approver=context.principal.principal_id,
+        approve=body.approve, note=body.note,
+        approver_warehouse_ids=context.warehouse_ids,
+        approver_owner_ids=context.owner_ids,
+    )
+    db.commit()
+    return {"approval_id": row.approval_id, "status": row.status}
+
+
+@router.post("/v1/approvals/{approval_id}/revoke")
+def revoke_approval(
+    approval_id: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    row = approval_revoke(db, approval_id=approval_id,
+                          actor=context.principal.principal_id)
+    db.commit()
+    return {"approval_id": row.approval_id, "status": row.status}
+
+
+@router.get("/v1/approvals/{approval_id}")
+def get_approval(
+    approval_id: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    return approval_describe(db, approval_id)
+
+
+# ------------------------------------------------------- confirmed result lookup
+@router.get("/v1/commands/{command_ref}")
+def get_command(
+    command_ref: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    record = lookup_command(db, command_ref)
+    if record is None or record.principal_id != context.principal.principal_id:
+        raise HTTPException(status_code=404, detail="not found")
+    return {
+        "command_ref": record.command_ref,
+        "capability_id": record.capability_id,
+        "status": record.status,
+        "result": record.result,
+        "created_at": record.created_at.isoformat(),
     }

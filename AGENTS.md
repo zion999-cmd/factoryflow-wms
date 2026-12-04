@@ -20,6 +20,20 @@
 - Decision：`docs/decisions.md` — 每项重要架构/产品决定必须有唯一编号（DXXXX），
   替代旧决策时标记 `SUPERSEDED`，禁止删除原始记录。
 
+## 2.5 成熟实现优先复用（强制）
+
+- 每项新增功能按 **DIRECT_REUSE → ADAPT → DESIGN_REUSE → BUILD** 顺序选择实现方式；
+  自研需在 Handoff 中写明为何前三者不成立。
+- 必读既有复用研究：`docs/research/wms-reuse-gap-matrix.md`、`wms-reuse-decisions.md`、
+  `wms-reuse-provenance.md`、`q7-reuse-manifest.md`；不得从零重做已被研究过的标准功能。
+- 通用基础能力（认证、密码哈希、会话、RBAC、令牌、REST/参数校验）优先用成熟库，
+  **禁止自研通用认证协议、密码学算法、权限框架或工作流引擎**。
+- 复用必须符合已批准领域模型、统一 Posting Core、可信 Capability 机制与库存不变量；
+  保留来源/版本/许可证/版权声明并登记到复用来源记录；不得引入第二套库存账本。
+- 未经批准不得引入限制商业发行方式的许可证依赖。
+- 复用研究融入实施过程，不另设独立研究阶段；每项复用须在 `wms-reuse-provenance.md`
+  标注类别与依据。
+
 ## 3. 状态与验证术语
 
 任务状态：`PROPOSED` / `TODO` / `DOING` / `BLOCKED` / `DONE` / `REVIEWED` / `REWORK`

@@ -3,6 +3,17 @@
 > 状态：P0004-R00 交付物。基于 `wms-reuse-gap-matrix.md` 的真实源码证据。
 > **本节修正 P0004 设计并给出 D0007/D0008/D0009 的最终建议（仍为 PROPOSED）。**
 
+## 0. P0005.1 增补（2026-12-04）
+
+本阶段只涉及"通用后端基础"，复用来源以成熟依赖为主，逐项依据见
+`wms-reuse-provenance.md` §2：
+
+- **DIRECT_REUSE（依赖）**：`argon2-cffi`（Argon2id）、`secrets`（令牌）、FastAPI/Pydantic（API 与校验）、
+  SQLAlchemy/Alembic（模型与迁移）。
+- **EQUIVALENT_DESIGN**：RBAC 数据模型（参考 InvenTree/Q7 语义）、会话与锁定策略、审批状态语义。
+- **BUILD**：同事务审批核销、能力契约即 API 的信封与幂等证据、能力发现过滤（无外部等价物）。
+- **NOT_USED**：独立 IdP 服务、异步任务队列、通用 BPMN 引擎。
+
 ## 1. 复用决策汇总
 
 ### 1.1 按决策类型统计（以复用矩阵行为单位）
