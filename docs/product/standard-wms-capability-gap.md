@@ -1,7 +1,8 @@
 # Standard WMS 能力差距审计（P0005-A1，R1/R2 收口后）
 
 > 权威状态源：`docs/domain/wms-capability-coverage.md`。本文件不另立统计，只补证据、主域与依赖。
-> 基线 `09e8dd7`；`STANDARD` 75 = **49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED**（分母未调整）。
+> 基线 `09e8dd7`（业务状态），可信授权基线更新于 RP-01 结案（`dfceeae`，RP-01 CLOSED / REVIEWED / PASS）。
+> `STANDARD` 75 = **49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED**（分母未调整，RP-01 未新增业务能力）。
 > 证据等级：**E1** 源码+测试+业务场景；**E2** 源码+针对性测试；**E3** 原语/现状存在，仅领域级测试；**E4** 仅设计依据。
 > 引用约定：只引用矩阵中**已登记**的正式 CAP；契约（如 `CAP-INV-016` 受控 apply）与领域对象按名称引用，不冒充能力项。
 
@@ -133,3 +134,56 @@
 3. 个别 PARTIAL 的缺口属"产品化展示/查询"（`CAP-INV-001`、`CAP-AUD-003/004`），
    **是否计入 Core 缺口待核验**。
 4. `PLUGIN`(3) / `ADAPTER`(4) 未核验，不属本包范围。
+
+
+## 二、RP-01 结案后的准入基线（不改变 75 分母）
+
+RP-01 交付的是**可信执行基础**（身份上下文、数据范围、行级授权、高风险审批绑定、准入闸门），
+不是新的业务能力。因此上表 75 行的业务状态**全部保持不变**：`49 / 17 / 9`。
+变化发生在"安全维度"而非"功能维度"，必须分开记录。
+
+### 2.1 45 项契约准入 ≠ 75 项标准能力
+
+| 口径 | 数量 | 含义 |
+|---|---|---|
+| 已准入契约（`ADMITTED_CAPABILITIES`） | **45** | 可执行能力契约（含操作级契约） |
+| 其中落在上表 75 行 STANDARD 能力内 | **17** | 16 IMPLEMENTED + 1 PARTIAL（`CAP-INV-008` 预占重建） |
+| 其余 28 项 | **28** | 操作级/单据级契约，**不属于** 75 项标准业务能力分母（见 C23 约束） |
+| 75 行中尚无准入契约 | **58** | 这些能力的服务函数仍不带可信 `data_scope` 参数或未接线 |
+
+**引用约定**：下表用反引号列 ID，避免与 §一 的 75 行审计表混同；本节不产生新的统计来源，
+权威计数仍以 `docs/domain/wms-capability-coverage.md` §0.4 为准。
+
+### 2.2 已准入且属 75 行标准能力的 17 项
+
+`CAP-CNT-001` `CAP-CNT-002` `CAP-CNT-003` `CAP-CNT-004` `CAP-IN-001` `CAP-IN-002` `CAP-IN-003`
+`CAP-MD-001` `CAP-MV-001` `CAP-MV-002` `CAP-INV-003` `CAP-INV-004` `CAP-INV-006` `CAP-INV-007`
+`CAP-INV-008` `CAP-INV-009` `CAP-INV-010`
+
+### 2.3 28 项操作级契约（已准入，不计入 75）
+
+这 28 项是操作级/单据级契约（收货、上架、任务生命周期、盘点写入、退货、库存查询与维护等），
+它们**不构成**标准业务能力行，C23 明确禁止用契约抬高 75 的分母。逐项清单不在此重复列举
+（本文件不得引用未登记的 CAP ID），权威来源：
+`docs/contracts/capability-manifest.json` 与 `factoryflow.security.ADMITTED_CAPABILITIES`。
+
+### 2.4 RP-01 对这些能力的实际改变（安全维度）
+
+| 能力 | 业务状态 | RP-01 后的安全事实 |
+|---|---|---|
+| `CAP-MV-002` 补偿 | IMPLEMENTED（不变） | 锁内重判 + 锁内构建补偿集合 + 审批事实摘要绑定；**支持边界**：仅同仓、可追溯、无活动预占冲突的 FREE 移动 |
+| `CAP-INV-008` 预占重建 | PARTIAL（不变） | dry run + 审批 apply 走整仓授权；数据不自洽一律 `aborted`；**边界**：不修复 on_hand/held/Group/Allocation/Ledger |
+| 供应商退货 / 报废（`CAP-RET-002` 及对应报废契约） | 契约准入 | 来源链 `Receipt→ReceiptLine→ReceiptHuAllocation` 证明 + 累计不超已接受量；RESERVED/混合不可自动补偿 |
+| 全部 45 项 | — | 统一走可信 `AuthorizationContext` + 权限 + 数据范围 + 准入闸门；拒绝为 401/403/404 固定文案 |
+
+### 2.5 仍然存在的**生产身份与审批平台**缺口
+
+RP-01 建立的是**进程内可信边界**（面向可信应用代码的防误用屏障，不是沙箱），并未交付：
+
+1. **生产身份认证**：无 OIDC/SAML/mTLS 接入，`StaticTokenVerifier` 仅用于测试与单机；
+   会话、令牌刷新、用户目录、设备身份（PDA）全部未实现。
+2. **生产审批平台**：`InMemoryApprovalRegistry` 为进程内实现，缺发行/核销/撤销、跨节点一致性、
+   审批人与职责分离（SoD）策略；`commit()` ↔ `finalise_approval()` 仍存在非原子窗口。
+3. **审批覆盖面**：仍有写能力无 `approval_scope_fields`（RP-07 清单），AI 写路径因此不可开启。
+
+上述三项属于产品必需功能，不是"增强"，在 Core 完成定义中按阻断项登记（见路线图 §零）。

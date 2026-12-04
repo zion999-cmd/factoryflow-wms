@@ -111,3 +111,20 @@
 | 操作面与统一入口 | `docs/product/standard-wms-execution-surfaces.md` |
 | 领域模型/生命周期 | `docs/domain/wms-domain-model.md`、`wms-lifecycles.md` |
 | 架构边界 | `docs/architecture/boundaries.md` |
+
+
+## 附：当前实现基线（RP-01 结案后，P0005 收口）
+
+| 维度 | 事实 |
+|---|---|
+| 领域功能 | STANDARD 能力 **49/75（65.3%）**；17 PARTIAL、9 DESIGNED（分母与状态见权威覆盖矩阵） |
+| 生命周期 | 收货→上架→存储→移库→拣货→发运、盘点、退货、逆向单据均已闭环；跨仓到达接收、补货、波次、重排未见实现 |
+| 契约 | 45 项可执行契约，45/45 正式准入，与注册表一致 |
+| 可信执行 | 身份上下文、数据范围、行级授权、高风险审批绑定、准入闸门、审计已建立（RP-01） |
+| 标准 REST API | 未建设（仅 `/v1/health`、`/v1/stock/balances`） |
+| 产品操作面 | Web / PDA / AI Copilot 运行时均未建设；统一业务接口架构已定义 |
+| 生产身份与审批平台 | 未建设（进程内 Verifier/Registry） |
+| 发行形态 | 未建设（安装、备份恢复、诊断、OS 支持未裁决） |
+
+**结论**：FactoryFlow WMS 目前是**可信的仓储核心后端**，不是可交付销售的产品；
+F01–F20 的产品蓝图与阶段划分不变，执行顺序见路线图 §零。

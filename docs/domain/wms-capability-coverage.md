@@ -392,3 +392,16 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 - 生命周期 → `wms-lifecycles.md`
 - 场景细节 → `wms-business-scenarios.md`
 - 实施阶段 → `docs/architecture/wms-implementation-roadmap.md`
+
+
+## 十一、准入状态（RP-01 CLOSED，45/45）
+
+> 本节只登记**契约准入**事实，不改动 §0.4 的业务状态统计，也不新增业务能力行。
+
+- 已准入契约 45 项，与 `factoryflow.capabilities.contracts.build_registry()` 完全一致（逐项通过
+  `require_admission()`）；准入集合不可由请求载荷、客户端参数或构造参数扩展。
+- 其中 17 项落在本文件 STANDARD 能力行内，28 项为操作级/单据级契约（C23 已禁止用它们抬高 75 的分母）。
+  逐项清单见 `docs/product/standard-wms-capability-gap.md` §二。
+- RP-01 未新增业务能力，也未改变任何 STANDARD 行的状态：仍为 49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED。
+- 生产身份认证与生产审批平台**未交付**（缺口登记于差距矩阵 §2.5 与路线图 §零），
+  不得以"45/45 准入"推断产品可发行。

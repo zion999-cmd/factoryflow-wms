@@ -1,3 +1,36 @@
+# 工程状态（Status）
+
+> 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
+
+## 当前阶段（2026-12-04）
+
+- **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。
+  它完成的是**可信执行基础**，不是产品完成。
+- **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
+  产品总体蓝图与功能域 F01–F20 不变。
+- **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源
+  `docs/domain/wms-capability-coverage.md` §0.4。
+- **未建设**：标准 REST API 面（当前仅 `/v1/health`、`/v1/stock/balances`）、生产身份认证、
+  生产审批平台、Web / PDA / AI Copilot 运行时、真机 RCS/MES 联调、发行形态。
+- **结论**：具备可信的仓储核心后端，**不具备正式发行条件**。
+
+## 产物索引（本次收口）
+
+| 文件 | 作用 |
+|---|---|
+| `docs/product/standard-wms-capability-gap.md` | 75 项能力审计 + RP-01 后准入基线（§二） |
+| `docs/domain/wms-capability-coverage.md` | 权威覆盖矩阵（§0.4 分母、§十一 准入状态） |
+| `docs/product/standard-wms-roadmap.md` | 阶段划分、Core 完成定义、阻断项（§零） |
+| `docs/product/standard-wms-execution-surfaces.md` | 统一业务接口架构（附节） |
+| `docs/product/standard-wms-product-blueprint.md` | 产品蓝图 + 当前实现基线（附节） |
+| `docs/proposals/P0005.1.md` | 阶段一实施草案（PROPOSED，待批准） |
+| `docs/handoffs/P0005.md` | 本次收口 Handoff |
+| `docs/decisions.md` D0010 / D0011 | 统一业务接口；能力分母与准入分离 |
+
+## 历史阶段记录
+
+以下为既有事实，按时间倒序保留；**顶部"当前阶段"才代表现状**。
+
 ## RP-01 W4-5 · CAP-MV-002 定点收口（本轮交付）
 
 - 基线 `939119c2ff4b260761d7352c7e7d0385700e75ba`。
@@ -20,9 +53,6 @@
 - **验证**：backend **899 passed**；contract **83 passed**；`make lint`/`docs-check`/`capabilities` 通过；
   `ADMITTED_CAPABILITIES` 保持 **39**。
 
-# 工程状态（Status）
-
-> 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
 ## 项目概览
 

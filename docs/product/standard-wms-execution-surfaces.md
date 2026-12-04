@@ -178,3 +178,36 @@ created/assigned/in_progress/confirmed → cancelled
 3. 设备上报**只**改变任务状态与证据，不触发过账；过账由服务端在确认后执行。
 4. AI **不得**绕过业务服务或伪造审批（P0005-B §4）。
 5. 同一业务事实对 Web、PDA、设备、AI 的**语义一致**（同一契约、同一状态机）。
+
+
+## 附：统一业务接口架构（P0005 收口，未实施）
+
+### 一个业务入口，三种呈现
+
+所有业务操作只有**一个**实现路径：能力契约（`capabilities/contracts.py`）→ `CapabilityClient`
+（身份上下文 / 权限 / 数据范围 / 审批 / 准入闸门）→ Service → 领域事实 → 审计。
+Web、PDA、AI Copilot、外部系统是**同一能力的调用方**，不得各自实现业务逻辑。
+
+```
+Web (React)  ─┐
+PDA (扫码)    ─┼─→ REST /v1/capabilities/{capability_id}  ─→ CapabilityClient ─→ Service ─→ DB
+AI Copilot    ─┤        （统一鉴权、统一错误码、统一审计）
+External MES/RCS ┘
+```
+
+### 约束
+
+1. **能力即 API**：REST 路由按 `capability_id` 生成，请求体 = 契约 `input_schema`，响应体 = `output_schema`。
+   禁止为某个前端单独加旁路接口。
+2. **身份只在边界解析**：会话/令牌 → `AuthorizationContext`（RP-01 已建立），下游不再接受自报身份。
+3. **拒绝语义统一**：401 未认证 / 404 越权或不存在 / 403 范围内无此动作；文案固定，详情只入日志。
+4. **审批由服务端注入**：客户端只提交 `approval_token`，`ApprovalGrant` 由服务端校验并传递。
+5. **AI 同等对待**：AI 提案走只读或提案型能力；写操作必须与人相同地通过审批绑定，不允许"AI 专用"旁路。
+6. **当前状态**：该 API 面**尚未实现**；`/v1/stock/balances` 与 `/v1/health` 是当前的唯二路由，
+   其中库存读取已按 RP-01 做 SQL 级范围过滤。
+
+### 与 AI 的关系
+
+- **可发现性**：能力清单 + 契约 schema 即 AI 的 tool 目录来源（`docs/contracts/capability-manifest.json`）。
+- **可执行性**：`docs/product/ai-capability-eligibility.md` 定义的 eligibility 必须在实现时同步维护，
+  不得先上线后补安全标注。
