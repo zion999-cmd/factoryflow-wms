@@ -1162,6 +1162,57 @@ def authorize_reverse_document(session: Session, scope: DataScope, *, document_i
     return document
 
 
+def authorize_reservation_rebuild(
+    session: Session,
+    scope: DataScope,
+    *,
+    warehouse_id: int,
+    balances,
+    keys,
+):
+    """Authorise a whole-warehouse reservation rebuild (RP-01 W4-5 batch 3).
+
+    The rebuild recomputes `reserved` for every balance key and every active
+    reservation of the warehouse, so the authorisation is the whole warehouse: the
+    warehouse itself, every balance row taking part (including zero and matching
+    keys), and every identity behind both the balances and the reservation keys.
+    One out-of-scope object refuses the entire rebuild; nothing is filtered down to
+    the keys that merely disagree.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    scope.assert_warehouse(warehouse_id)
+    seen: set[int] = set()
+    for balance in balances:
+        if balance.location_id is not None:
+            location = session.get(Location, balance.location_id)
+            if location is None:
+                raise ScopeViolation("balance location does not exist")
+            scope.assert_warehouse(location.warehouse_id)
+            if location.warehouse_id != warehouse_id:
+                raise ScopeViolation("balance is outside the rebuilt warehouse")
+        if balance.identity_id is None:
+            continue
+        identity = session.get(InventoryIdentity, balance.identity_id)
+        if identity is None:
+            raise ScopeViolation("balance identity does not exist")
+        scope.assert_owner(identity.owner_id)
+        seen.add(identity.id)
+    for location_id, identity_id in keys:
+        location = session.get(Location, location_id)
+        if location is None:
+            raise ScopeViolation("reservation key location does not exist")
+        scope.assert_warehouse(location.warehouse_id)
+        if location.warehouse_id != warehouse_id:
+            raise ScopeViolation("reservation key is outside the rebuilt warehouse")
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ScopeViolation("reservation key identity does not exist")
+        scope.assert_owner(identity.owner_id)
+        seen.add(identity.id)
+    return seen
+
+
 # ---------------------------------------------------------------------------
 # counting relation chain (RP-01 W4-4.1 F02)
 # ---------------------------------------------------------------------------

@@ -508,19 +508,26 @@ def test_schemas_are_unchanged_for_the_six():
 
 # ================== W4-1A.1 additions (F01 / F02 / F03) =====================
 # --- F01: no process-global test admission ---------------------------------
+def _all_owners(db):
+    """A whole-warehouse rebuild is authorised per warehouse and every owner in it."""
+    from factoryflow.domain.masterdata import Owner as _Owner
+
+    return set(db.scalars(select(_Owner.id)).all())
+
+
 def test_f01_two_test_clients_have_independent_admission(db, world):
     a = TestAdmissionClient(
         db, admitted={"CAP-INV-015"},
         context=verified_test_context(permissions={"stock.read", "stock.reconcile"},
                                       warehouse_ids={world["wh_a"].id},
-                                      owner_ids={world["owner_x"].id}),
+                                      owner_ids=_all_owners(db)),
         registry=build_registry(),
     )
     b = TestAdmissionClient(
         db, admitted={"CAP-INV-016"},
         context=verified_test_context(permissions={"stock.reconcile", "stock.reconcile.apply"},
                                       warehouse_ids={world["wh_a"].id},
-                                      owner_ids={world["owner_x"].id}),
+                                      owner_ids=_all_owners(db)),
         registry=build_registry(),
     )
     # Each admits only its own capability...

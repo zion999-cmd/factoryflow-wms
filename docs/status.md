@@ -161,6 +161,15 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
+## RP-01 W4-5 第三批：INV-015 / INV-016 整仓授权（未准入，待复审）
+
+- **第二批已通过独立复审**，43/45 为准入事实。
+- `authorize_reservation_rebuild()` 整仓授权：仓库 + 全部参与余额 + `balance ∪ allocation` 键的身份/货主/库位；
+  任一越权整仓拒绝。
+- 计算集合 `balance keys ∪ allocation keys`；无余额预占键 → `aborted`（不新建余额）。
+- Apply 需可信 `ApprovalGrant`，锁内校验持久化 dry run 的存在/类型/仓库/digest/count 与当前事实。
+- 专项 13 项；**backend 955 passed**、contract 83、lint、docs-check C1–C26；准入保持 43。
+
 ## RP-01 W4-5-ADMIT-2：CAP-RET-002 / CAP-RET-004 正式准入（41 → 43）
 
 - **累计数量**：来源校验按 identity 汇总整单，重复 identity/location 行拒绝，allocation HU 严格相等（含 NULL）。

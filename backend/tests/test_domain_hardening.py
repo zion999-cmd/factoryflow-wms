@@ -471,9 +471,26 @@ def test_hold_scope_blocks_consistently_across_scopes(db, structure):
     db.rollback()
 
 
+def _rebuild_client(db, structure, *, verifier=None):
+    """A production client for the rebuild capabilities (verified context, not granted=)."""
+    from factoryflow.capabilities.contracts import build_registry as _registry
+    from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+    return TestAdmissionClient(
+        db, admitted={"CAP-INV-015", "CAP-INV-016"},
+        context=verified_test_context(
+            permissions={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
+            warehouse_ids={structure.warehouse.id},
+            owner_ids={structure.owner.id},
+        ),
+        registry=_registry(),
+        approval_verifier=verifier,
+    )
+
+
 # ===================================================================== §四
 def test_high_risk_requires_server_side_approval(db, structure):
-    client = CapabilityClient(db, granted={"stock.reconcile", "stock.reconcile.apply"})
+    client = _rebuild_client(db, structure)
     payload = {
         "warehouse_id": structure.warehouse.id,
         "reason": "test",
@@ -486,20 +503,15 @@ def test_high_risk_requires_server_side_approval(db, structure):
         client.invoke("CAP-INV-016", payload)
 
     # A forged token is refused.
-    forged = CapabilityClient(
-        db, granted={"stock.reconcile", "stock.reconcile.apply"},
-        approval_verifier=InMemoryApprovalRegistry(secret=b"x" * 32),
-    )
+    forged = _rebuild_client(db, structure,
+                             verifier=InMemoryApprovalRegistry(secret=b"x" * 32))
     with pytest.raises(ApprovalError, match="signature is invalid"):
         forged.invoke("CAP-INV-016", payload, approval=ApprovalToken("run-1", "bad"))
 
 
 def test_high_risk_forged_approval_scope_is_refused(db, structure):
     registry = InMemoryApprovalRegistry(secret=b"k" * 32)
-    client = CapabilityClient(
-        db, granted={"stock.reconcile", "stock.reconcile.apply"},
-        approval_verifier=registry,
-    )
+    client = _rebuild_client(db, structure, verifier=registry)
     token = registry.issue(
         capability_id="CAP-INV-016",
         approver="qa-lead",
@@ -916,9 +928,9 @@ def test_release_hold_never_clamps_drift(db, structure):
 # ============================================ §3 approval / business outcome
 def test_approval_is_not_consumed_when_the_business_run_aborts(db, structure):
     registry = InMemoryApprovalRegistry(secret=b"z" * 32)
-    client = CapabilityClient(
-        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
-        approval_verifier=registry,
+    client = _rebuild_client(
+        db, structure,
+        verifier=registry,
     )
     receipt(db, structure, 100)
     db.commit()
@@ -1238,9 +1250,9 @@ def test_identity_scope_hold_is_counted_once_not_twice(db, structure):
 # ==================================== R01.1 §4 approval vs commit
 def test_approval_consumed_only_after_commit(db, structure):
     registry = InMemoryApprovalRegistry(secret=b"q" * 32)
-    client = CapabilityClient(
-        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
-        approval_verifier=registry,
+    client = _rebuild_client(
+        db, structure,
+        verifier=registry,
     )
     receipt(db, structure, 100)
     db.commit()
@@ -1283,9 +1295,9 @@ def test_approval_consumed_only_after_commit(db, structure):
 
 def test_approval_survives_a_rolled_back_transaction(db, structure):
     registry = InMemoryApprovalRegistry(secret=b"w" * 32)
-    client = CapabilityClient(
-        db, granted={"stock.read", "stock.reconcile", "stock.reconcile.apply"},
-        approval_verifier=registry,
+    client = _rebuild_client(
+        db, structure,
+        verifier=registry,
     )
     receipt(db, structure, 60)
     db.commit()

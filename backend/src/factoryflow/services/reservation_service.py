@@ -892,6 +892,8 @@ def rebuild_reserved(
     approved_mismatch_count: int | None = None,
     approved_run_id: str | None = None,
     approved_digest: str | None = None,
+    data_scope=None,
+    grant=None,
 ) -> RebuildReport:
     """Recompute `reserved` per balance key (F06 / §二).
 
@@ -911,6 +913,10 @@ def rebuild_reserved(
             "rebuild requires an explicit warehouse_id; the advisory lock cannot be skipped"
         )
     if mode == "apply":
+        if grant is None and data_scope is not None:
+            raise ValidationError(
+                "apply needs the verified approval grant, not a caller-supplied name"
+            )
         if not authorized_by or not reason:
             raise ValidationError("apply requires authorized_by and reason")
         if not approved_run_id or not approved_digest:
@@ -920,6 +926,13 @@ def rebuild_reserved(
 
     run_id = str(uuid.uuid4())
     acquire_rebuild_lock(session, warehouse_id)
+    # Everything below is judged from a fresh read taken *under* the exclusive lock:
+    # a pre-lock view could hide a balance or a reservation that changes the answer.
+    session.expire_all()
+    if data_scope is not None:
+        data_scope.assert_warehouse(warehouse_id)
+
+    from factoryflow.security.authorization import authorize_reservation_rebuild
 
     expected = _expected_reserved(session, warehouse_id=warehouse_id)
     balance_stmt = select(StockBalance)
@@ -929,9 +942,35 @@ def rebuild_reserved(
         balance_stmt.order_by(StockBalance.location_id, StockBalance.identity_id)
     ).scalars().all()
 
+    # §3: the calculation set is balance keys ∪ active allocation keys. A key that has
+    # a reservation but no balance is a data-integrity problem to report, never a
+    # balance to invent, and it must still be authorised.
+    balance_keys = {
+        (balance.location_id, balance.identity_id)
+        for balance in balances
+        if balance.identity_id is not None
+    }
+    orphan_keys = sorted(set(expected) - balance_keys)
+    if data_scope is not None:
+        authorize_reservation_rebuild(
+            session,
+            data_scope,
+            warehouse_id=warehouse_id,
+            balances=balances,
+            keys=set(balance_keys) | set(expected),
+        )
+
     mismatches: list[dict] = []
     fatal: list[dict] = []
     keys_checked = 0
+    for key in orphan_keys:
+        fatal.append(
+            {
+                "location_id": key[0], "identity_id": key[1],
+                "expected": str(expected[key]), "on_hand": "0",
+                "fatal": "reservation_without_balance",
+            }
+        )
     for balance in balances:
         if balance.identity_id is None:
             continue
@@ -959,9 +998,14 @@ def rebuild_reserved(
                 }
             )
 
-    digest = _snapshot_digest(mismatches)
+    digest = _snapshot_digest(mismatches + fatal)
     blocked_reason = None
-    if fatal:
+    if any(item["fatal"] == "reservation_without_balance" for item in fatal):
+        blocked_reason = (
+            "a reservation exists without a stock balance; the data is not "
+            "self-consistent and a balance will not be invented"
+        )
+    elif fatal:
         blocked_reason = "expected > on_hand (data corruption, not a difference)"
     elif mode == "apply":
         # §3: the approval must reference a *persisted* dry run for this

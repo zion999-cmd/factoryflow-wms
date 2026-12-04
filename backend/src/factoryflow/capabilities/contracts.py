@@ -2280,9 +2280,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         warehouse_id = payload.get("warehouse_id")
         if warehouse_id is None:
             raise ValueError("warehouse_id is required for a rebuild dry run")
+        data_scope = _require_scope()
         report = reservation_service.rebuild_reserved(
             session, mode="dry_run", warehouse_id=warehouse_id,
-            threshold=payload.get("threshold", 0),
+            threshold=payload.get("threshold", 0), data_scope=data_scope,
         )
         # Persist the run so a later apply can be bound to it (§3).
         reservation_service.record_run(
@@ -2306,6 +2307,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             approved_mismatch_count=payload["approved_mismatch_count"],
             approved_run_id=payload["approved_run_id"],
             approved_digest=payload["approved_digest"],
+            data_scope=_require_scope(),
+            grant=payload.get("_approval_grant"),
         )
         if report.outcome != "aborted":
             reservation_service.record_run(

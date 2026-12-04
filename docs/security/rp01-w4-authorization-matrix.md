@@ -908,6 +908,14 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 | `return_service._reverse_available` | 计数冻结：open `count_freeze` hold（按 `location_id` 或 `count_scope_id → CountScope.location_id`）单独判定 |
 | 准入 | `ADMITTED_CAPABILITIES` 41 → **43**；`CAP-INV-015`/`CAP-INV-016` 仍被 `require_admission()` 拒绝 |
 
+### W4-5 第三批：CAP-INV-015 / CAP-INV-016 整仓授权接线（未准入）
+
+| 位置 | 实际改动 |
+|---|---|
+| `security.authorization.authorize_reservation_rebuild` | 新增：整仓授权——仓库本身、全部参与计算的 `StockBalance`（含零余额/无差异键）、`balance keys ∪ active allocation keys` 的身份与货主、库位仓库；任一对象越权即整仓拒绝 |
+| `reservation_service.rebuild_reserved(data_scope=, grant=)` | 取仓库排他锁后 `expire_all()` 再读取余额与预占；计算集合 = balance keys ∪ allocation keys；`reservation_without_balance` 作为 fatal 报告（`aborted`），不新建余额、不清零；apply 仅改 `reserved`；apply 需 `grant`（可信注入），不再依赖调用方 `authorized_by` |
+| `capabilities.contracts` | INV-015/INV-016 handler 传 `_require_scope()`；apply 传已验证 `_approval_grant` |
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
