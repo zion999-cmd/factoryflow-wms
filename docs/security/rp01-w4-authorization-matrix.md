@@ -926,7 +926,15 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 | `_assert_rebuild_findings_safe` / `_assert_rebuild_protections_safe` | 锁内整仓完整性：身份/库位/仓库可解析、`expected >= 0`、`reserved + held + FREE 在途 <= on_hand`；任何异常 → 整仓 `aborted`，不写余额 |
 | 准入 | 注册表 45 与 `ADMITTED_CAPABILITIES` **完全一致**；闸门仍以隔离测试能力 `CAP-TST-999` 证伪 |
 
-### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
+### RP-01 W5 验收（45/45）
+
+- 入口条件：`reserved_below_transit_protection`、逐条 allocation/group 校验、跨仓 Run 不泄露拒绝。
+- 统一入口六类拒绝与跨业务保护（预占↔重算↔逆向、冻结↔逆向）由 `tests/test_w5_trusted_layer.py` 覆盖。
+- **F06 跨能力整体矩阵**：逆向与跨域组合已由 W5 集成用例补齐（预占 ↔ 重算 ↔ 供应商退货/报废；盘点冻结 ↔ 报废过账）。
+
+### 未实施（产品层，非 RP-01 范围）
+
+Web 前端、PDA、MCP/AI Copilot 执行面、RCS/MES 真机联调、发行形态。
 
 | 项 | 状态 |
 |---|---|

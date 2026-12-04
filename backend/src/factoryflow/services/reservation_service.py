@@ -886,6 +886,86 @@ def _expected_reserved(
 
 
 
+
+def _assert_allocation_rows_valid(session: Session, *, warehouse_id: int) -> list[dict]:
+    """Validate each participating allocation, one by one (W5 §1).
+
+    An aggregate total can hide one broken row behind a healthy one, so every active
+    allocation of the warehouse is checked on its own: quantities, the remaining
+    claim, the group it belongs to, its UOM, its location and its identity. Any single
+    invalid row aborts the whole rebuild.
+    """
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    rows = session.execute(
+        select(ReservationAllocation, ReservationGroup)
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .join(Location, Location.id == ReservationAllocation.location_id)
+        .where(
+            Location.warehouse_id == warehouse_id,
+            ReservationGroup.state.in_(ACTIVE_GROUP_STATES),
+            ReservationAllocation.state == "open",
+        )
+        .order_by(ReservationAllocation.id)
+    ).all()
+    findings: list[dict] = []
+    for allocation, group in rows:
+        base = {
+            "location_id": allocation.location_id,
+            "identity_id": allocation.identity_id,
+        }
+        qty = _dec(allocation.qty)
+        fulfilled = _dec(allocation.fulfilled_qty)
+        remaining = qty - fulfilled
+        if qty <= 0:
+            findings.append({**base, "fatal": "allocation_qty_not_positive"})
+            continue
+        if fulfilled < 0:
+            findings.append({**base, "fatal": "allocation_fulfilled_negative"})
+            continue
+        if remaining < 0:
+            findings.append({**base, "fatal": "allocation_over_fulfilled"})
+            continue
+        if remaining > qty:  # pragma: no cover - guarded by the previous checks
+            findings.append({**base, "fatal": "allocation_remaining_exceeds_qty"})
+            continue
+        if group.state not in ACTIVE_GROUP_STATES:
+            findings.append({**base, "fatal": "allocation_group_not_active"})
+            continue
+        if _dec(group.allocated_qty) > _dec(group.total_qty):
+            findings.append({**base, "fatal": "group_allocated_exceeds_total"})
+            continue
+        identity = session.get(InventoryIdentity, allocation.identity_id)
+        if identity is None:
+            findings.append({**base, "fatal": "allocation_identity_unresolvable"})
+            continue
+        if group.uom != identity.uom:
+            findings.append({**base, "fatal": "allocation_uom_mismatch"})
+            continue
+        # The business association must exist and be nameable: a reservation that
+        # belongs to no source cannot be traced back to a demand.
+        if not (group.source_type or "").strip() or not str(group.source_id or "").strip():
+            findings.append({**base, "fatal": "allocation_group_source_unknown"})
+    return findings
+
+
+def _reserved_transit_of(
+    session: Session, *, location_id: int, identity_id: int
+) -> Decimal:
+    """Pending RESERVED in-transit protection for one balance key (W5 §1)."""
+    from factoryflow.domain.transfer import TaskTransit
+
+    total = session.scalar(
+        select(func.coalesce(func.sum(TaskTransit.qty), 0)).where(
+            TaskTransit.from_location_id == location_id,
+            TaskTransit.identity_id == identity_id,
+            TaskTransit.state == "PENDING",
+            TaskTransit.quantity_source == "RESERVED",
+        )
+    )
+    return _dec(total)
+
+
 def _assert_rebuild_findings_safe(
     session: Session,
     *,
@@ -1080,6 +1160,25 @@ def rebuild_reserved(
             session, expected=expected, balances=balances
         )
     )
+    # A single broken allocation must not be cancelled out by a healthy one.
+    fatal.extend(_assert_allocation_rows_valid(session, warehouse_id=warehouse_id))
+    # The repaired reserved must still cover the RESERVED claim that is in transit:
+    # dropping below it would release stock a pending task already owns.
+    for balance in balances:
+        if balance.identity_id is None:
+            continue
+        key = (balance.location_id, balance.identity_id)
+        protected = _reserved_transit_of(
+            session, location_id=key[0], identity_id=key[1]
+        )
+        if protected > 0 and expected.get(key, Decimal(0)) < protected:
+            fatal.append(
+                {
+                    "location_id": key[0], "identity_id": key[1],
+                    "expected": str(expected.get(key, Decimal(0))),
+                    "fatal": "reserved_below_transit_protection",
+                }
+            )
     keys_checked = 0
     for key in orphan_keys:
         fatal.append(
@@ -1148,9 +1247,10 @@ def rebuild_reserved(
                 f"approval references a {approved_run.mode} run, not a dry run"
             )
         elif approved_run.warehouse_id != warehouse_id:
+            # No leak: the caller learns that the run is not usable here, not which
+            # warehouse it belongs to (W5 §1).
             blocked_reason = (
-                "approval was issued for a different warehouse "
-                f"({approved_run.warehouse_id} != {warehouse_id})"
+                "approval references a run that was not issued for this warehouse"
             )
         elif approved_run.snapshot_digest != approved_digest:
             blocked_reason = (

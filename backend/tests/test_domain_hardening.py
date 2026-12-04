@@ -239,7 +239,7 @@ def test_rebuild_apply_binds_to_reviewed_run_and_digest(db, structure):
     other.close()
     db.rollback()
     assert cross.outcome == "aborted"
-    assert "different warehouse" in cross.aborted_reason
+    assert "not issued for this warehouse" in cross.aborted_reason
 
     # (d) Genuine staleness: the data changes after the reviewed dry run.
     balance.reserved = Decimal("88")

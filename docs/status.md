@@ -161,6 +161,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
+## RP-01 W5：可信能力层最终集成验收（通过）
+
+- **准入 45/45**，注册表与准入名单完全一致（逐项 `require_admission()` 通过）。
+- **入口条件**：RESERVED 在途保护不低于重算值；逐条 allocation/group 校验（单条非法不被抵消）；
+  历史 Run 跨仓拒绝不泄露实际仓库；`_snapshot_digest` 确定性。
+- **逆向遗留**：`create_reverse_document` 锁后重新授权（本轮修复）、`reverse.approved` 记录 `mode`（本轮补齐）；
+  approved 重放与 reserved 快照比较已具备；逆向专项无宽泛 `Exception`。
+- **集成验收**（`tests/test_w5_trusted_layer.py`）：统一入口六类拒绝、隔离能力不进生产、跨业务保护不被绕过。
+- 结果：**backend 973 passed**、contract 83、lint、docs-check C1–C26。
+- 结论：**RP-01 可信能力层完成**；WMS 产品整体未完成（Web/PDA/AI Copilot/真机联调等未开发）。
+
 ## RP-01 W4-5-ADMIT-3：INV-015 / INV-016 正式准入（43 → 45）
 
 - Apply 锁内校验 `grant` 绑定 `warehouse_id`/`run_id`/`digest`/`mismatch_count` + `covers()`；

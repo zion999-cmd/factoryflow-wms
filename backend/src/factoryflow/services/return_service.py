@@ -767,6 +767,10 @@ def _assert_approved_facts_unchanged(session: Session, document: ReverseDocument
             f"approval audit names document {metadata.get('doc_no')!r}, not "
             f"{document.doc_no}"
         )
+    if metadata.get("mode") is None:
+        raise ReturnError(
+            f"document {document.doc_no} was approved without recording its mode"
+        )
     if metadata.get("action") != document.kind:
         raise ReturnError(
             f"approval audit names action {metadata.get('action')!r}, not "
@@ -1139,6 +1143,18 @@ def create_reverse_document(
     warehouse = session.get(Warehouse, warehouse_id)
     if warehouse is None:
         raise ValidationError(f"unknown warehouse {warehouse_id}")
+    if data_scope is not None:
+        # Re-authorise the *actual* objects after the lock: the pre-lock check may have
+        # seen a different owner, balance or location (W5 §2).
+        _authorize_reverse_lines(
+            session,
+            data_scope,
+            kind=kind,
+            warehouse_id=warehouse_id,
+            receipt_id=receipt_id,
+            source_ref=source_ref,
+            lines=items,
+        )
     _assert_line_shape(session, warehouse_id=warehouse_id, lines=items)
     if kind == "supplier_return":
         # Shape first (a location in another warehouse is a business error), then the
@@ -1315,6 +1331,8 @@ def approve_reverse_document(
             # (there is no column for it, and adding one is out of scope).
             "digest": scope["digest"],
             "action": scope["action"],
+            # The execution mode the approval was issued for (approve vs post).
+            "mode": mode,
         },
     )
     return document

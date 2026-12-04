@@ -319,7 +319,10 @@ def test_run_of_another_warehouse_is_refused(db, site):
         approved_mismatch_count=dry["mismatch_count"],
         data_scope=wide, grant=registry.verify(token))
     assert report.outcome == "aborted"
-    assert "different warehouse" in report.aborted_reason
+    assert "not issued for this warehouse" in report.aborted_reason
+    # The refusal must not name the warehouse the run really belongs to.
+    assert str(site["wh"].id) not in report.aborted_reason
+    assert str(site["wh2"].id) not in report.aborted_reason
     db.rollback()
 
 
@@ -559,3 +562,135 @@ def test_missing_permission_is_refused(db, site):
             APPLY, {"warehouse_id": site["wh"].id, "reason": "repair",
                     "approved_run_id": "0" * 36, "approved_digest": "a" * 64,
                     "approved_mismatch_count": 0})
+
+
+# ===== W5 entrance conditions: transit protection, per-row facts, replay =====
+def _pending_transit(db, site, identity, qty, *, source="RESERVED"):
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+    from factoryflow.domain.transfer import TaskTransit
+
+    task = WarehouseTask(task_no=uniq("MV"), kind="transfer",
+                         warehouse_id=site["wh"].id, state="in_progress")
+    db.add(task)
+    db.flush()
+    line = TaskLine(task_id=task.id, line_no=1, product_id=site["product"].id,
+                    identity_id=identity.id, qty=D(qty), uom="EA",
+                    from_location_id=site["bin"].id,
+                    actual_to_location_id=site["bin2"].id, state="pending",
+                    confirmed_qty=D(0), posted_qty=D(0))
+    db.add(line)
+    db.flush()
+    db.add(TaskTransit(task_line_id=line.id, identity_id=identity.id, qty=D(qty),
+                       quantity_source=source, from_location_id=site["bin"].id,
+                       to_location_id=site["bin2"].id, state="PENDING"))
+    db.commit()
+
+
+def test_reserved_transit_above_the_rebuilt_value_aborts(db, site):
+    """A pending RESERVED claim may not be released by the rebuild."""
+    identity = stock(db, site, qty=10)
+    _pending_transit(db, site, identity, 6, source="RESERVED")
+    before = full_snapshot(db)
+    report = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert report["outcome"] == "aborted"
+    assert "cannot be repaired safely" in report["aborted_reason"]
+    assert full_snapshot(db)["balances"] == before["balances"]
+
+
+def test_one_broken_allocation_is_not_cancelled_out_by_a_healthy_one(db, site):
+    """The aggregate looks right; one row is impossible. The run must abort."""
+    identity = stock(db, site, qty=10)
+    good = reserve(db, site, identity, 4)
+    bad = reserve(db, site, identity, 4)
+    allocation = db.scalar(select(ReservationAllocation).where(
+        ReservationAllocation.group_id == bad.id))
+    allocation.fulfilled_qty = D(6)         # fulfilled > qty: remaining -2
+    db.commit()
+    before = full_snapshot(db)
+    report = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert report["outcome"] == "aborted"
+    assert "allocation_over_fulfilled" in report["aborted_reason"]
+    assert full_snapshot(db)["balances"] == before["balances"]
+    assert good.id != bad.id
+
+
+def test_real_competing_transaction_adds_out_of_scope_stock_before_the_lock(db, site):
+    """A concurrent commit lands before the rebuild lock: the locked view refuses it."""
+    import factoryflow.services.reservation_service as svc
+
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 2)
+    other = stock(db, site, owner=site["oy"], qty=5)
+    seen = {"n": 0}
+
+    real_lock = svc.acquire_rebuild_lock
+    monkeypatch_target = svc
+
+    class _Hook:
+        def __init__(self):
+            self._real = real_lock
+
+        def __call__(self, session, warehouse_id):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                # A real independent transaction writes an out-of-scope allocation
+                # *and* commits before the rebuild's own lock is taken.
+                concurrent = _other_session()
+                try:
+                    reserve(concurrent, site, other, 3)
+                finally:
+                    concurrent.close()
+            return self._real(session, warehouse_id)
+
+    monkeypatch_target.acquire_rebuild_lock = _Hook()   # type: ignore[assignment]
+    try:
+        from factoryflow.security.authorization import DataScope
+
+        narrow = DataScope(warehouse_ids=frozenset({site["wh"].id}),
+                           owner_ids=frozenset({site["ox"].id}))
+        with pytest.raises(ScopeViolation):
+            svc.rebuild_reserved(db, mode="dry_run", warehouse_id=site["wh"].id,
+                                 data_scope=narrow)
+        db.rollback()
+    finally:
+        monkeypatch_target.acquire_rebuild_lock = real_lock
+    # The foreign allocation the competing transaction wrote is still there, and the
+    # rebuild refused because of it - that is the point.
+    assert db.scalar(select(ReservationAllocation).where(
+        ReservationAllocation.identity_id == other.id)) is not None
+
+
+def test_repeated_apply_does_not_change_stock_twice(db, site):
+    identity = stock(db, site, qty=10)
+    reserve(db, site, identity, 3)
+    dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    token, registry = apply_grant(dry, count=dry["mismatch_count"],
+                                  digest=dry["snapshot_digest"],
+                                  warehouse_id=site["wh"].id)
+    payload = {"warehouse_id": site["wh"].id, "reason": "repair",
+               "approved_run_id": dry["run_id"], "approved_digest": dry["snapshot_digest"],
+               "approved_mismatch_count": dry["mismatch_count"]}
+    client(db, site, verifier=registry).invoke(APPLY, payload, approval=token)
+    db.commit()
+    after_first = full_snapshot(db)
+    # Same request again: the resource is already repaired, so nothing changes.
+    replay = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
+    db.commit()
+    assert replay["mismatch_count"] == 0
+    assert full_snapshot(db)["balances"] == after_first["balances"]
+    assert full_snapshot(db)["ledger"] == after_first["ledger"]
+
+
+def _other_session():
+    from sqlalchemy.orm import sessionmaker
+
+    global _ENGINE
+    if _ENGINE is None:
+        _ENGINE = create_engine(settings.database_url)
+    return sessionmaker(bind=_ENGINE, expire_on_commit=False)()
+
+
+_ENGINE = None
