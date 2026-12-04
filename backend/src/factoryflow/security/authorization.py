@@ -1097,6 +1097,71 @@ def authorize_return_resources(session: Session, scope: DataScope, *, order_id: 
     return order
 
 
+def authorize_reverse_document(session: Session, scope: DataScope, *, document_id: int):
+    """Authorise a reverse document through **every** line (RP-01 W4-5 batch 2).
+
+    The document, its warehouse, the originating receipt and each line's identity,
+    owner, location, quantity and handling unit are facts of the authorisation: one
+    out-of-scope line refuses the whole document, because nothing here may be trimmed
+    and posted partially.
+    """
+    from factoryflow.domain.inbound import Receipt
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.returns import ReverseDocument, ReverseLine
+
+    document = session.get(ReverseDocument, document_id)
+    if document is None:
+        raise ScopeViolation("reverse document is not available")
+    scope.assert_warehouse(document.warehouse_id)
+    if document.kind == "supplier_return" or document.receipt_id is not None:
+        if document.receipt_id is None:
+            raise ScopeViolation(
+                "a supplier return must name the receipt the stock arrived on"
+            )
+        receipt = session.get(Receipt, document.receipt_id)
+        if receipt is None:
+            raise ScopeViolation("originating receipt is not available")
+        if receipt.warehouse_id != document.warehouse_id:
+            raise ScopeViolation("originating receipt belongs to another warehouse")
+        scope.assert_owner(receipt.owner_id)
+    elif document.source_ref is not None:
+        raise ScopeViolation(
+            "a source reference alone does not prove provenance for this document kind"
+        )
+    lines = session.scalars(
+        select(ReverseLine).where(ReverseLine.document_id == document.id)
+        .order_by(ReverseLine.line_no)
+    ).all()
+    if not lines:
+        raise ScopeViolation("reverse document has no lines: ownership unprovable")
+    for line in lines:
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is None:
+            raise ScopeViolation("reverse line has no resolvable identity")
+        scope.assert_owner(identity.owner_id)
+        location = session.get(Location, line.location_id)
+        if location is None:
+            raise ScopeViolation("reverse line location does not exist")
+        scope.assert_warehouse(location.warehouse_id)
+        if location.warehouse_id != document.warehouse_id:
+            raise ScopeViolation("reverse line location is in another warehouse")
+        if line.hu_id is not None and line.hu_id != identity.hu_id:
+            raise ScopeViolation("reverse line HU disagrees with its identity")
+        if identity.hu_id is not None:
+            authorize_hu(
+                session,
+                scope,
+                hu_id=identity.hu_id,
+                expected_owner=identity.owner_id,
+                expected_warehouse=document.warehouse_id,
+            )
+        if _dec(line.qty) <= 0:
+            raise ScopeViolation("reverse line quantity is not positive")
+        if line.uom != identity.uom:
+            raise ScopeViolation("reverse line UOM disagrees with its identity")
+    return document
+
+
 # ---------------------------------------------------------------------------
 # counting relation chain (RP-01 W4-4.1 F02)
 # ---------------------------------------------------------------------------

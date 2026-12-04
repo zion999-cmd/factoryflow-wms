@@ -448,7 +448,10 @@ def test_c2_9_reverse_document_needs_its_negative_rows(db, scene):
     db.commit()
     grant = ApprovalGrant(
         grant_id=uniq("g"), capability_id="CAP-RET-004", approver="qa",
-        scope={"document_id": document.id, "action": "scrap"},
+        scope=return_service.reverse_document_scope(
+            doc_no=document.doc_no, action=document.kind,
+            facts=return_service._document_facts(db, document),
+        ),
     )
     return_service.approve_reverse_document(db, document.id, grant=grant)
     db.commit()
@@ -465,7 +468,10 @@ def test_c2_9_reverse_document_needs_its_negative_rows(db, scene):
     db.commit()
     grant2 = ApprovalGrant(
         grant_id=uniq("g2"), capability_id="CAP-RET-004", approver="qa",
-        scope={"document_id": ghost.id, "action": "scrap"},
+        scope=return_service.reverse_document_scope(
+            doc_no=ghost.doc_no, action=ghost.kind,
+            facts=return_service._document_facts(db, ghost),
+        ),
     )
     return_service.approve_reverse_document(db, ghost.id, grant=grant2)
     db.flush()

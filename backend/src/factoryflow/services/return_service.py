@@ -7,7 +7,9 @@ a new outbound document whose posting is a new ledger row.
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from hashlib import sha256
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
@@ -586,6 +588,235 @@ def _warehouse_of(session: Session, location_id: int) -> int:
 # ---------------------------------------------------------------------------
 
 
+
+# ---------------------------------------------------------------------------
+# reverse documents: the business facts an approval binds (RP-01 W4-5 batch 2)
+# ---------------------------------------------------------------------------
+REVERSE_CAPABILITY = {
+    "supplier_return": "CAP-RET-002",
+    "scrap": "CAP-RET-004",
+}
+
+
+def reverse_document_facts(
+    *,
+    kind: str,
+    warehouse_id: int,
+    lines: Iterable[dict[str, Any]],
+    receipt_id: int | None = None,
+    source_ref: str | None = None,
+    reason: str | None = None,
+    session=None,
+) -> dict[str, Any]:
+    """The subject of a reverse-document approval, from facts and never from ids.
+
+    A reverse document is created by the call that needs approval, so the database id
+    cannot be known when the approval is requested. The subject is therefore the
+    document number plus every business fact that decides which stock leaves the
+    warehouse; the same function is used before creation and again under the lock, so
+    an approval for one set of facts cannot post another (W4-5 batch 2 §3).
+    """
+    def _line(item: dict[str, Any]) -> dict[str, Any]:
+        identity_id = int(item["identity_id"])
+        uom = item.get("uom")
+        hu_id = item.get("hu_id")
+        if session is not None:
+            # UOM and HU are facts of the *stock*, not of the request: they are read
+            # from the identity on both sides of the approval, so a changed identity
+            # invalidates the grant and a caller cannot assert them away.
+            from factoryflow.domain.models import InventoryIdentity
+
+            identity = session.get(InventoryIdentity, identity_id)
+            if identity is not None:
+                uom = identity.uom
+                hu_id = identity.hu_id
+        return {
+            "identity_id": identity_id,
+            "location_id": int(item["location_id"]),
+            # Normalised so the same quantity hashes the same before and after the
+            # database round-trip (Numeric(20,4) returns "20.0000" for "20").
+            "qty": format(_dec(item["qty"]).normalize(), "f"),
+            "uom": uom,
+            "hu_id": None if hu_id is None else int(hu_id),
+        }
+
+    ordered = sorted(
+        (_line(item) for item in lines),
+        key=lambda row: (row["identity_id"], row["location_id"]),
+    )
+    return {
+        "kind": kind,
+        "warehouse_id": int(warehouse_id),
+        "receipt_id": None if receipt_id is None else int(receipt_id),
+        "source_ref": source_ref,
+        "reason": reason,
+        "lines": ordered,
+    }
+
+
+def reverse_document_digest(facts: dict[str, Any]) -> str:
+    payload = json.dumps(facts, sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode()).hexdigest()
+
+
+def reverse_document_scope(
+    *,
+    doc_no: str,
+    action: str,
+    facts: dict[str, Any],
+) -> dict[str, Any]:
+    """The approval scope for CAP-RET-002 / CAP-RET-004."""
+    return {
+        "doc_no": doc_no,
+        "action": action,
+        "digest": reverse_document_digest(facts),
+        "warehouse_id": facts["warehouse_id"],
+        "line_count": len(facts["lines"]),
+        "total_qty": str(sum((Decimal(row["qty"]) for row in facts["lines"]), Decimal(0))),
+    }
+
+
+def _document_facts(session: Session, document: ReverseDocument) -> dict[str, Any]:
+    """The facts of a *persisted* reverse document, in the approval's shape."""
+    return reverse_document_facts(
+        session=session,
+        kind=document.kind,
+        warehouse_id=document.warehouse_id,
+        receipt_id=document.receipt_id,
+        source_ref=document.source_ref,
+        reason=document.reason,
+        lines=[
+            {
+                "identity_id": line.identity_id,
+                "location_id": line.location_id,
+                "qty": line.qty,
+                "uom": line.uom,
+                "hu_id": line.hu_id,
+            }
+            for line in document.lines
+        ],
+    )
+
+
+def _assert_approved_facts_unchanged(session: Session, document: ReverseDocument) -> None:
+    """Posting is bound by the facts that were approved, not merely by `approved`.
+
+    The digest is not a column, so approval records it in the audit trail; a document
+    whose lines, locations, quantities or reason changed after approval no longer
+    matches and is refused (W4-5 batch 2 §3).
+    """
+    from factoryflow.audit.models import AuditEvent
+
+    row = session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.action == "reverse.approved",
+            AuditEvent.entity_type == "reverse_document",
+            AuditEvent.entity_id == str(document.id),
+        )
+        .order_by(AuditEvent.id.desc())
+    )
+    if row is None:
+        raise ReturnError(
+            f"document {document.doc_no} is approved but no approval fact is recorded"
+        )
+    recorded = (row.sanitized_metadata or {}).get("digest")
+    if recorded is None:
+        raise ReturnError(
+            f"document {document.doc_no} was approved without bound facts"
+        )
+    current = reverse_document_digest(_document_facts(session, document))
+    if recorded != current:
+        raise ReturnError(
+            f"document {document.doc_no} changed after approval "
+            f"({recorded[:12]}... != {current[:12]}...); post refused"
+        )
+
+
+def _authorize_reverse_lines(
+    session: Session,
+    data_scope,
+    *,
+    kind: str,
+    warehouse_id: int,
+    receipt_id: int | None,
+    source_ref: str | None,
+    lines: Iterable[dict[str, Any]],
+) -> None:
+    """Authorise the whole document before anything is written (fail closed).
+
+    Every line is checked - identity owner, location warehouse, HU consistency,
+    quantity and UOM - and the document is refused as a whole if any line is out of
+    scope. A supplier return must also prove where the stock came from: an arbitrary
+    receipt id or a free-text reference is not provenance.
+    """
+    from factoryflow.domain.inbound import Receipt, ReceiptLine
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.security import ScopeViolation
+    from factoryflow.security.authorization import authorize_hu
+
+    data_scope.assert_warehouse(warehouse_id)
+    if kind == "supplier_return":
+        if receipt_id is None:
+            raise ReturnError(
+                "a supplier return must name the receipt the stock arrived on"
+            )
+        receipt = session.get(Receipt, receipt_id)
+        if receipt is None:
+            raise ScopeViolation("originating receipt is not available")
+        if receipt.warehouse_id != warehouse_id:
+            raise ScopeViolation("originating receipt belongs to another warehouse")
+        data_scope.assert_owner(receipt.owner_id)
+        receipt_lines = session.scalars(
+            select(ReceiptLine).where(ReceiptLine.receipt_id == receipt.id)
+        ).all()
+        if not receipt_lines:
+            raise ScopeViolation("originating receipt has no lines: provenance unprovable")
+        receipt_products = {line.product_id for line in receipt_lines}
+    elif source_ref is not None:
+        raise ScopeViolation(
+            "a source reference alone does not prove provenance for this document kind"
+        )
+    else:
+        receipt_products = None
+
+    seen: set[tuple[int, int]] = set()
+    for item in lines:
+        identity_id = int(item["identity_id"])
+        location_id = int(item["location_id"])
+        qty = _dec(item["qty"])
+        if (identity_id, location_id) in seen:
+            raise ValidationError("the same identity/location appears twice")
+        seen.add((identity_id, location_id))
+        if qty <= 0:
+            raise ValidationError("quantity must be positive")
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ScopeViolation("inventory identity is not available")
+        data_scope.assert_owner(identity.owner_id)
+        location = session.get(Location, location_id)
+        if location is None:
+            raise ScopeViolation("location is not available")
+        if location.warehouse_id != warehouse_id:
+            raise ScopeViolation("location belongs to another warehouse")
+        data_scope.assert_warehouse(location.warehouse_id)
+        if identity.uom != item.get("uom", identity.uom):
+            raise ReturnError(
+                f"line UOM {item.get('uom')} disagrees with identity {identity.uom}"
+            )
+        if identity.hu_id is not None:
+            authorize_hu(
+                session,
+                data_scope,
+                hu_id=identity.hu_id,
+                expected_owner=identity.owner_id,
+                expected_warehouse=warehouse_id,
+            )
+        if receipt_products is not None and identity.product_id not in receipt_products:
+            raise ScopeViolation(
+                f"identity {identity.id} was not on the receipt this return names"
+            )
+
 def create_reverse_document(
     session: Session,
     *,
@@ -597,6 +828,7 @@ def create_reverse_document(
     source_ref: str | None = None,
     reason: str | None = None,
     actor: str = "system",
+    data_scope=None,
 ) -> ReverseDocument:
     if kind not in ("supplier_return", "scrap", "compensation"):
         raise ValidationError(f"unknown reverse kind {kind!r}")
@@ -605,6 +837,19 @@ def create_reverse_document(
     warehouse = session.get(Warehouse, warehouse_id)
     if warehouse is None:
         raise ValidationError(f"unknown warehouse {warehouse_id}")
+    items = list(lines)
+    if not items:
+        raise ValidationError("a reverse document needs at least one line")
+    if data_scope is not None:
+        _authorize_reverse_lines(
+            session,
+            data_scope,
+            kind=kind,
+            warehouse_id=warehouse_id,
+            receipt_id=receipt_id,
+            source_ref=source_ref,
+            lines=items,
+        )
     document = ReverseDocument(
         doc_no=doc_no,
         kind=kind,
@@ -617,7 +862,7 @@ def create_reverse_document(
     session.add(document)
     session.flush()
     seq = 0
-    for item in lines:
+    for item in items:
         seq += 1
         identity = session.get(InventoryIdentity, item["identity_id"])
         if identity is None:
@@ -675,6 +920,7 @@ def approve_reverse_document(
     *,
     grant: ApprovalGrant | None,
     actor: str = "system",
+    data_scope=None,
 ) -> ReverseDocument:
     """Scrap and supplier returns leaving stock need verified authority."""
     document = session.get(ReverseDocument, document_id)
@@ -684,12 +930,27 @@ def approve_reverse_document(
         return document
     if document.state != "draft":
         raise ReturnError(f"document {document.doc_no} is {document.state}")
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_reverse_document
+
+        authorize_reverse_document(session, data_scope, document_id=document_id)
     capability = SCRAP_CAPABILITY if document.kind == "scrap" else SUPPLIER_RETURN_CAPABILITY
     if grant is None:
         raise ReturnError(
             f"{document.kind} needs a verified approval grant"
         )
-    scope = {"document_id": document.id, "action": document.kind}
+    # The approval binds the document number and the facts, never a database id that
+    # did not exist when it was requested (W4-5 batch 2 §3).
+    facts = _document_facts(session, document)
+    scope = reverse_document_scope(
+        doc_no=document.doc_no, action=document.kind, facts=facts
+    )
+    for field in ("doc_no", "action", "digest"):
+        if grant.scope.get(field) != scope[field]:
+            raise ReturnError(
+                f"approval grant {grant.grant_id} does not bind {field} of "
+                f"{document.kind} {document.doc_no}"
+            )
     if not grant.covers(capability, scope):
         raise ReturnError(
             f"approval grant {grant.grant_id} does not cover {document.kind} "
@@ -707,18 +968,32 @@ def approve_reverse_document(
         entity_type="reverse_document",
         entity_id=document.id,
         actor_id=actor,
-        metadata={"doc_no": document.doc_no, "kind": document.kind, "grant": grant.grant_id},
+        metadata={
+            "doc_no": document.doc_no,
+            "kind": document.kind,
+            "grant": grant.grant_id,
+            # Stored so posting can prove the facts have not changed since approval
+            # (there is no column for it, and adding one is out of scope).
+            "digest": scope["digest"],
+            "action": scope["action"],
+        },
     )
     return document
 
 
 def post_reverse_document(
-    session: Session, document_id: int, *, actor: str = "system"
+    session: Session, document_id: int, *, actor: str = "system", data_scope=None
 ) -> dict[str, Any]:
     """Write the negative movement. History gains rows; nothing is erased."""
     document = session.get(ReverseDocument, document_id)
     if document is None:
         raise ValidationError(f"unknown reverse document {document_id}")
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_reverse_document
+
+        # Authorise *before* the replay shortcut: a posted document must not be a way
+        # to learn that it exists (W4-5 batch 2 §4).
+        authorize_reverse_document(session, data_scope, document_id=document_id)
     if document.state == "posted":
         return {"document_id": document.id, "state": "posted", "replayed": True}
     if document.state != "approved":
@@ -726,6 +1001,19 @@ def post_reverse_document(
             f"document {document.doc_no} is {document.state}; approval is required first"
         )
     acquire_scope_lock(session, document.warehouse_id)
+    session.expire_all()
+    document = session.get(ReverseDocument, document_id)
+    if document.state == "posted":
+        return {"document_id": document.id, "state": "posted", "replayed": True}
+    if document.state != "approved":
+        raise ReturnError(
+            f"document {document.doc_no} is {document.state}; approval is required first"
+        )
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_reverse_document
+
+        authorize_reverse_document(session, data_scope, document_id=document_id)
+    _assert_approved_facts_unchanged(session, document)
     movement = "scrap" if document.kind == "scrap" else "supplier_return"
     posted: list[dict[str, Any]] = []
     for line in document.lines:

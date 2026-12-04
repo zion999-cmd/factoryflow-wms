@@ -421,6 +421,37 @@ class CapabilityClient:
             task = self.session.get(WarehouseTask, payload["task_id"])
             if task is not None:
                 scope.update(transfer_service.compensation_scope(self.session, task))
+        if contract.capability_id in ("CAP-RET-002", "CAP-RET-004"):
+            # The subject is the document's business facts, resolved here from the
+            # request (the row does not exist yet); the service re-derives the same
+            # digest from the persisted document, so a changed document cannot reuse
+            # this approval (W4-5 batch 2 §3).
+            from decimal import Decimal
+
+            from factoryflow.services import return_service
+
+            kind = "supplier_return" if contract.capability_id == "CAP-RET-002" else "scrap"
+            facts = return_service.reverse_document_facts(
+                kind=kind,
+                warehouse_id=payload["warehouse_id"],
+                receipt_id=payload.get("receipt_id"),
+                source_ref=payload.get("source_ref"),
+                reason=payload.get("reason"),
+                lines=[
+                    {
+                        "identity_id": item["identity_id"],
+                        "location_id": item["location_id"],
+                        "qty": Decimal(item["qty"]),
+                    }
+                    for item in payload["lines"]
+                ],
+                session=self.session,
+            )
+            scope.update(
+                return_service.reverse_document_scope(
+                    doc_no=payload["doc_no"], action=kind, facts=facts
+                )
+            )
         if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
             from factoryflow.domain.counting import CountVariance
 

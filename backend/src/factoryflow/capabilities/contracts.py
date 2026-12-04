@@ -2024,7 +2024,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
             audit_events=("reverse.created", "reverse.approved", "reverse.posted"),
-            approval_scope_fields=("document_id",),
+            # A reverse document is created by the call that needs the approval, so
+            # the database id cannot be bound beforehand: the subject is the document
+            # number, the action and the SHA-256 of the business facts (W4-5 batch 2).
+            approval_scope_fields=("doc_no", "action", "digest"),
             documentation_ref="help/capabilities/cap-ret-002-supplier-return.md",
         )
     )
@@ -2082,7 +2085,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
             audit_events=("reverse.created", "reverse.approved", "reverse.posted"),
-            approval_scope_fields=("document_id",),
+            # A reverse document is created by the call that needs the approval, so
+            # the database id cannot be bound beforehand: the subject is the document
+            # number, the action and the SHA-256 of the business facts (W4-5 batch 2).
+            approval_scope_fields=("doc_no", "action", "digest"),
             documentation_ref="help/capabilities/cap-ret-004-scrap.md",
         )
     )
@@ -3365,6 +3371,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _reverse_document(payload: dict, kind: str, capability: str) -> dict:
         from factoryflow.services import return_service
 
+        data_scope = _require_scope()
+        # Object authorisation happens inside the service, before anything is written:
+        # a refused request leaves no document, no approval and no ledger row.
         document = return_service.create_reverse_document(
             session,
             doc_no=payload["doc_no"],
@@ -3373,6 +3382,7 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             receipt_id=payload.get("receipt_id"),
             source_ref=payload.get("source_ref"),
             reason=payload.get("reason"),
+            data_scope=data_scope,
             lines=[
                 {
                     "identity_id": item["identity_id"],
@@ -3383,14 +3393,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             ],
         )
         grant = payload.get("_approval_grant")
-        if grant is None or not grant.covers(capability, {"document_id": document.id, "action": kind}):
-            raise ValueError(
-                f"{kind} needs a verified approval grant covering document {document.id}"
-            )
-        return_service.approve_reverse_document(session, document.id, grant=grant)
+        return_service.approve_reverse_document(
+            session, document.id, grant=grant, data_scope=data_scope
+        )
         result: dict = {"document_id": document.id, "state": "approved", "lines": []}
         if payload.get("post", True):
-            result = return_service.post_reverse_document(session, document.id)
+            result = return_service.post_reverse_document(
+                session, document.id, data_scope=data_scope
+            )
         session.flush()
         return result
 

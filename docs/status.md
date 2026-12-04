@@ -161,6 +161,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
+## RP-01 W4-5 第二批：CAP-RET-002 / CAP-RET-004（未准入，待复审）
+
+- **W4-5-ADMIT-1（IN-011 / MV-002）已通过独立复审**，41/45 为准入事实。
+- 供应商退货与库存报废已实施：新增 `authorize_reverse_document()` 整单授权；创建/批准/过账均接入可信
+  `DataScope`；供应商退货必须证明真实来源（真实 `receipt_id`，`source_ref` 不足）。
+- 审批绑定改为 `doc_no` + `action` + 业务事实 SHA-256；批准摘要写入审计，过账时比对，
+  批准后改动即拒绝（`post=false` 路径同样受约束）。
+- 过账在锁内 `expire_all` 重读、重授权、重判状态与审批事实；重放先授权。
+- 专项 19 项 PG；§6 两项清理完成（准入代表改为 `CAP-RET-002`、取消执行行去重并加数量断言）。
+- 结果：**backend 932 passed**、contract 83、lint、docs-check C1–C26 通过；**准入仍为 41**。
+
 ## RP-01 W4-5-ADMIT-1：IN-011 / MV-002 正式准入（39 → 41）
 
 - `ADMITTED_CAPABILITIES` **41**；专项用例改用生产 `CapabilityClient`；未准入代表改为真实反向能力

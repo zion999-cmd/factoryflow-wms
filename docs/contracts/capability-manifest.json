@@ -2783,7 +2783,9 @@
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": [
-      "document_id"
+      "doc_no",
+      "action",
+      "digest"
     ]
   },
   {
@@ -3004,7 +3006,9 @@
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": [
-      "document_id"
+      "doc_no",
+      "action",
+      "digest"
     ]
   },
   {

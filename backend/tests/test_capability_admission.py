@@ -123,14 +123,15 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         ("CAP-INV-016", {"warehouse_id": 1, "reason": "x", "approved_run_id": "r",
                          "approved_digest": "d", "approved_mismatch_count": 0},
          {"stock.reconcile", "stock.reconcile.apply"}),
-        ("CAP-IN-011", {"variance_id": 1, "reason": "x"}, {"inbound.decide.over_receipt"}),
+        # CAP-IN-011 is admitted (W4-5-ADMIT-1), so the high-risk representative is
+        # CAP-RET-002: a real reverse-logistics write that is still outside the gate.
+        ("CAP-RET-002", {"doc_no": "PROBE-3", "warehouse_id": 1, "reason": "probe",
+                         "lines": []}, {"return.supplier"}),
     ],
 )
 def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id, payload, permissions):
     # Representative of each kind that is still unadmitted after W4-1A-ADMIT:
     # CAP-IN-005 moved to the allowlist, so an unadmitted read is used instead.
-    if capability_id in ADMITTED_CAPABILITIES:  # pragma: no cover - guard
-        pytest.skip(f"{capability_id} is admitted; pick another representative")
     client = _client(db, yard, permissions=permissions)
     before = _facts(db)
     with pytest.raises(CapabilityNotAdmitted):

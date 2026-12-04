@@ -1850,28 +1850,24 @@ def compensate_transfer_task(
     # Every unposted line of the task is cancelled by this compensation, including
     # those that never got a PENDING transit: the plan's `cancelled_lines` already
     # bound them in the approval subject, so execution must match it (§1).
+    extra_cancelled: list[TaskLine] = []
     for line in sorted(task.lines, key=lambda ln: ln.line_no):
         if line.state in ("posted", "cancelled") or line in release_lines:
             continue
         release_lines.append(line)
-        session.add(
-            TaskExecution(
-                task_line_id=line.id,
-                kind="cancel",
-                actor=actor,
-                note=f"cancelled without a transit by compensation: {reason}",
-            )
-        )
+        extra_cancelled.append(line)
     for line in release_lines:
         if line.state not in ("posted", "cancelled"):
             line.state = "cancelled"
+        # Exactly one cancel execution row per cancelled line, whether it had a
+        # protection to release or not (W4-5 batch 2 §6).
+        note = (
+            f"cancelled without a transit by compensation: {reason}"
+            if line in extra_cancelled
+            else f"protection released by compensation: {reason}"
+        )
         session.add(
-            TaskExecution(
-                task_line_id=line.id,
-                kind="cancel",
-                actor=actor,
-                note=f"protection released by compensation: {reason}",
-            )
+            TaskExecution(task_line_id=line.id, kind="cancel", actor=actor, note=note)
         )
         if line.transfer_line_id is not None:
             transfer_line = session.get(TransferLine, line.transfer_line_id)

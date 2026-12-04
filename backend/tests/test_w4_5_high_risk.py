@@ -1633,6 +1633,11 @@ def test_mv002_cancels_unposted_lines_that_never_had_a_transit(db, world):
     assert result["released_protections"] == [], "no PENDING transit existed to release"
     db.refresh(waiting)
     assert waiting.state == "cancelled", "the unposted line is still cancelled"
+    cancels = db.scalars(
+        select(TaskExecution).where(TaskExecution.task_line_id == waiting.id,
+                                    TaskExecution.kind == "cancel")
+    ).all()
+    assert len(cancels) == 1, "one cancel execution row per cancelled line"
     assert db.get(TransferLine, tline.id).state == "cancelled"
     assert db.get(WarehouseTask, task.id).state == "abandoned"
 

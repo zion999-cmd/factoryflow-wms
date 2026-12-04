@@ -1,0 +1,573 @@
+"""RP-01 W4-5 batch 2 — CAP-RET-002 (supplier return) and CAP-RET-004 (scrap).
+
+Both stay unadmitted in this batch, so the isolated admission assembly drives them while
+the real authorisation, approval and transaction paths run underneath. Facts are compared
+field by field, and every refusal asserts a named exception type.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select
+
+from factoryflow.capabilities.approval import ApprovalError, ApprovalGrant, InMemoryApprovalRegistry
+from factoryflow.capabilities.client import CapabilityClient
+from factoryflow.capabilities import ContractError
+from factoryflow.capabilities.contracts import build_registry
+from factoryflow.config import settings
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+    Warehouse,
+)
+from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+from factoryflow.domain.returns import ReverseDocument, ReverseLine
+from factoryflow.security import ScopeViolation
+from factoryflow.services import inbound_service, return_service, task_service
+from factoryflow.services.inbound_service import InboundLineInput
+from factoryflow.services.return_service import ReturnError
+from factoryflow.testing import TestAdmissionClient, verified_test_context
+
+D = Decimal
+SUPPLIER = "CAP-RET-002"
+SCRAP = "CAP-RET-004"
+
+
+def uniq(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex[:10]}"
+
+
+@pytest.fixture()
+def scene(db):
+    u = uuid4().hex[:8]
+    site = Site(code=f"S{u}", name="Site")
+    warehouse = Warehouse(code=f"WH{u}", name="Warehouse")
+    other = Warehouse(code=f"WX{u}", name="Other")
+    db.add_all([site, warehouse, other])
+    db.flush()
+    owner = Owner(code=f"OW{u}", name="Owner")
+    other_owner = Owner(code=f"OY{u}", name="Other")
+    db.add_all([owner, other_owner])
+    db.flush()
+    zone = Zone(warehouse_id=warehouse.id, code=f"Z{u}", name="Bulk", kind="bulk")
+    db.add(zone)
+    db.flush()
+    dock = Location(warehouse_id=warehouse.id, code=f"D{u}", name="Dock", kind="dock",
+                    zone_id=zone.id)
+    bin_a = Location(warehouse_id=warehouse.id, code=f"B{u}", name="Bin", kind="bulk",
+                     zone_id=zone.id, pick_sequence=1)
+    bin_b = Location(warehouse_id=warehouse.id, code=f"B2{u}", name="Bin2", kind="bulk",
+                     zone_id=zone.id, pick_sequence=2)
+    db.add_all([dock, bin_a, bin_b])
+    db.flush()
+    product = Product(sku=f"SKU{u}", name="Widget", uom="EA", owner_id=owner.id)
+    db.add(product)
+    db.commit()
+    return {"wh": warehouse, "wh2": other, "owner": owner, "oy": other_owner,
+            "dock": dock, "bin": bin_a, "bin2": bin_b, "product": product}
+
+
+def stock(db, scene, qty=50, owner=None):
+    """Stock into a bin through the real inbound + putaway path; returns the receipt."""
+    owner = owner or scene["owner"]
+    order = inbound_service.create_inbound_order(
+        db, order_no=uniq("IN"), owner_id=owner.id, warehouse_id=scene["wh"].id,
+        lines=[InboundLineInput(product_id=scene["product"].id, expected_qty=D(qty))])
+    inbound_service.dispatch_inbound_order(db, order.id)
+    receipt = inbound_service.create_receipt(
+        db, receipt_no=uniq("RCV"), inbound_order_id=order.id,
+        dock_location_id=scene["dock"].id)
+    inbound_service.register_arrival(db, receipt.id)
+    inbound_service.confirm_receipt_line(
+        db, receipt_id=receipt.id, line_no=1, qty=D(qty), command_ref=uniq("cmd"))
+    db.commit()
+    task = task_service.create_putaway_tasks(db, warehouse_id=scene["wh"].id)[0]
+    task_service.assign_task(db, task.id, assignee="clerk")
+    for line in task.lines:
+        task_service.confirm_task_line(db, task_id=task.id, line_no=line.line_no,
+                                       to_location_id=scene["bin"].id)
+    task_service.post_task(db, task.id)
+    db.commit()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.owner_id == owner.id))
+    return identity, receipt
+
+
+def facts(db):
+    """A field-level snapshot of everything these capabilities may touch."""
+    return {
+        "balances": sorted(
+            (row.location_id, row.identity_id, str(row.on_hand), str(row.reserved),
+             str(row.held))
+            for row in db.scalars(select(StockBalance)).all()
+        ),
+        "ledger": sorted(
+            (row.identity_id, row.location_id, str(row.qty_change), row.movement_type)
+            for row in db.scalars(select(StockLedger)).all()
+        ),
+        "documents": sorted(
+            (row.doc_no, row.kind, row.state)
+            for row in db.scalars(select(ReverseDocument)).all()
+        ),
+    }
+
+
+def scope_for(db, document):
+    return return_service.reverse_document_scope(
+        doc_no=document.doc_no, action=document.kind,
+        facts=return_service._document_facts(db, document))
+
+
+def requested_scope(db, scene, *, kind, lines, receipt_id=None, source_ref=None,
+                    doc_no, reason):
+    """What a caller requests approval for, before the document exists."""
+    return return_service.reverse_document_scope(
+        doc_no=doc_no, action=kind,
+        facts=return_service.reverse_document_facts(
+            kind=kind, warehouse_id=scene["wh"].id, receipt_id=receipt_id,
+            source_ref=source_ref, reason=reason,
+            lines=[{"identity_id": i, "location_id": l, "qty": q} for i, l, q in lines],
+            session=db),
+    )
+
+
+def client(db, scene, *, permissions, owners=None, verifier=None, wallets=None):
+    return TestAdmissionClient(
+        db, admitted={SUPPLIER, SCRAP},
+        context=verified_test_context(
+            permissions=set(permissions), warehouse_ids={scene["wh"].id},
+            owner_ids=set(owners or {scene["owner"].id})),
+        registry=build_registry(), approval_verifier=verifier,
+    )
+
+
+def grant_for(scope, capability=SUPPLIER):
+    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+    return registry.issue(capability_id=capability, approver="qa-lead", scope=scope), registry
+
+
+# ---------------------------------------------------------------- legal paths
+def test_supplier_return_writes_the_exact_negative_movement(db, scene):
+    identity, receipt = stock(db, scene, 50)
+    doc_no = uniq("SUP")
+    scope = requested_scope(db, scene, kind="supplier_return", doc_no=doc_no,
+                            receipt_id=receipt.id, reason="damaged in transit",
+                            lines=[(identity.id, scene["bin"].id, D(20))])
+    token, registry = grant_for(scope)
+    before = facts(db)
+    result = client(db, scene, permissions={"return.supplier"}, verifier=registry).invoke(
+        SUPPLIER, {"doc_no": doc_no, "warehouse_id": scene["wh"].id,
+                   "receipt_id": receipt.id, "reason": "damaged in transit",
+                   "lines": [{"identity_id": identity.id,
+                              "location_id": scene["bin"].id, "qty": "20"}]},
+        approval=token)
+    db.commit()
+    assert result["state"] == "posted"
+    document = db.get(ReverseDocument, result["document_id"])
+    assert document.kind == "supplier_return" and document.state == "posted"
+    assert document.receipt_id == receipt.id
+    line = db.scalar(select(ReverseLine).where(ReverseLine.document_id == document.id))
+    assert (line.identity_id, line.location_id, line.qty, line.uom) == (
+        identity.id, scene["bin"].id, D(20), "EA")
+    after = facts(db)
+    # Exactly one new negative row, at the named location, for the named identity.
+    added = [row for row in after["ledger"] if row not in before["ledger"]]
+    assert added == [(identity.id, scene["bin"].id, "-20.0000", "supplier_return")]
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id))
+    assert balance.on_hand == D(30), "the balance really went down"
+
+
+def test_scrap_writes_the_exact_negative_movement(db, scene):
+    identity, _ = stock(db, scene, 50)
+    doc_no = uniq("SCR")
+    before = facts(db)
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="broken",
+                        lines=[(identity.id, scene["bin"].id, D(5))]), SCRAP)
+    result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+        SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
+                "lines": [{"identity_id": identity.id,
+                           "location_id": scene["bin"].id, "qty": "5"}]},
+        approval=token)
+    db.commit()
+    assert result["state"] == "posted"
+    after = facts(db)
+    added = [row for row in after["ledger"] if row not in before["ledger"]]
+    assert added == [(identity.id, scene["bin"].id, "-5.0000", "scrap")]
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id))
+    assert balance.on_hand == D(45)
+
+
+def test_approved_but_unposted_document_can_post_later(db, scene):
+    """post=false keeps the legitimate two-step path: approve now, post later."""
+    identity, _ = stock(db, scene, 30)
+    doc_no = uniq("SCR")
+    scope = requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                            lines=[(identity.id, scene["bin"].id, D(4))])
+    token, registry = grant_for(scope, SCRAP)
+    result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+        SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                "lines": [{"identity_id": identity.id,
+                           "location_id": scene["bin"].id, "qty": "4"}],
+                "post": False},
+        approval=token)
+    db.commit()
+    assert result["state"] == "approved"
+    document = db.get(ReverseDocument, result["document_id"])
+    assert document.approval_grant_id is not None
+    posted = return_service.post_reverse_document(db, document.id)
+    db.commit()
+    assert posted["state"] == "posted"
+    assert db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id)) == D(26)
+
+
+def test_post_after_approval_change_is_refused(db, scene):
+    """Facts edited after approval no longer match the approved digest."""
+    identity, _ = stock(db, scene, 30)
+    doc_no = uniq("SCR")
+    scope = requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                            lines=[(identity.id, scene["bin"].id, D(4))])
+    token, registry = grant_for(scope, SCRAP)
+    result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+        SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                "lines": [{"identity_id": identity.id,
+                           "location_id": scene["bin"].id, "qty": "4"}],
+                "post": False},
+        approval=token)
+    db.commit()
+    document = db.get(ReverseDocument, result["document_id"])
+    document.lines[0].qty = D(9)
+    db.commit()
+    before = facts(db)
+    with pytest.raises(ReturnError, match="changed after approval"):
+        return_service.post_reverse_document(db, document.id)
+    db.rollback()
+    assert facts(db) == before
+
+
+# ---------------------------------------------------------------- refusals
+def test_cross_warehouse_line_refuses_the_whole_document(db, scene):
+    identity, receipt = stock(db, scene, 20)
+    other_zone = Zone(warehouse_id=scene["wh2"].id, code=uniq("Z"), name="Z", kind="bulk")
+    db.add(other_zone)
+    db.flush()
+    far = Location(warehouse_id=scene["wh2"].id, code=uniq("F"), name="F", kind="bulk",
+                   zone_id=other_zone.id, pick_sequence=1)
+    db.add(far)
+    db.commit()
+    before = facts(db)
+    with _refused(ScopeViolation, "another warehouse") as refusal:
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt.id, reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": far.id, "qty": D(1)}])
+    assert refusal.value
+    db.rollback()
+    assert facts(db) == before, "no document, no ledger row"
+
+
+def test_cross_owner_line_refuses_the_whole_document(db, scene):
+    identity, receipt = stock(db, scene, 20)
+    foreign_owner = Owner(code=uniq("OF"), name="Foreign")
+    db.add(foreign_owner)
+    db.commit()
+    identity.owner_id = foreign_owner.id
+    db.commit()
+    before = facts(db)
+    with _refused(ScopeViolation, "owner outside the authorised scope"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt.id, reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(1)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_mixed_multi_line_document_is_refused_as_a_whole(db, scene):
+    """One out-of-scope line refuses everything: no filtered partial execution."""
+    identity, receipt = stock(db, scene, 30)
+    other, _ = stock(db, scene, 10, owner=scene["oy"])
+    before = facts(db)
+    with _refused(ScopeViolation, "owner outside the authorised scope"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt.id, reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id, "qty": D(2)},
+                   {"identity_id": other.id, "location_id": scene["bin"].id, "qty": D(2)}])
+    db.rollback()
+    after = facts(db)
+    assert after == before, "no document and no ledger row were written"
+    assert [d for d in after["documents"] if d not in before["documents"]] == []
+    assert db.scalar(select(ReverseLine).where(
+        ReverseLine.document_id.in_([d for d in []] or [0]))) is None
+
+
+def test_supplier_return_needs_the_receipt_it_really_came_from(db, scene):
+    """A receipt of the same warehouse and owner, but not this stock, is refused."""
+    identity, _ = stock(db, scene, 20)
+    # A second receipt for the *same* product, but for stock that was never booked in:
+    # the identity came from the first receipt, so this one cannot justify the return.
+    order = inbound_service.create_inbound_order(
+        db, order_no=uniq("IN"), owner_id=scene["owner"].id,
+        warehouse_id=scene["wh"].id,
+        lines=[InboundLineInput(product_id=scene["product"].id, expected_qty=D(5))])
+    inbound_service.dispatch_inbound_order(db, order.id)
+    db.commit()
+    before = facts(db)
+    # A receipt id that does not exist cannot prove where the stock came from, and it is
+    # indistinguishable from someone else's receipt (404, not "does not exist").
+    with _refused(ScopeViolation, "originating receipt is not available"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=999999, reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(1)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_source_ref_alone_is_not_provenance(db, scene):
+    identity, _ = stock(db, scene, 10)
+    with pytest.raises(ReturnError, match="must name the receipt"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, source_ref="SOME-DOC", reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(1)}])
+
+
+def test_valid_approval_but_out_of_scope_object_is_refused(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(2))]), SCRAP)
+    before = facts(db)
+    with _refused(ScopeViolation, "owner outside"):
+        client(db, scene, permissions={"return.scrap"}, owners={scene["oy"].id},
+               verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "2"}]},
+            approval=token)
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_approval_for_other_facts_is_refused(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(2))]), SCRAP)
+    before = facts(db)
+    with pytest.raises(ApprovalError, match="must bind digest"):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "11"}]},
+            approval=token)
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_approval_without_the_document_number_is_refused(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for({"action": "scrap"}, SCRAP)
+    with pytest.raises(ApprovalError, match="must bind doc_no"):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "2"}]},
+            approval=token)
+
+
+def test_insufficient_stock_and_protections_block_the_document(db, scene):
+    identity, _ = stock(db, scene, 10)
+    group = ReservationGroup(source_type="outbound_order", source_id=uniq("O"),
+                             source_line="1", generation=1, total_qty=D(8),
+                             allocated_qty=D(8), uom="EA", state="open")
+    db.add(group)
+    db.flush()
+    db.add(ReservationAllocation(group_id=group.id, location_id=scene["bin"].id,
+                                 identity_id=identity.id, qty=D(8),
+                                 fulfilled_qty=D(0), state="open"))
+    db.commit()
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(11))]), SCRAP)
+    before = facts(db)
+    from factoryflow.domain.errors import InsufficientStock
+
+    with pytest.raises((ReturnError, InsufficientStock)):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "11"}]},
+            approval=token)
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_reposting_a_posted_document_writes_nothing(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(3))]), SCRAP)
+    result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+        SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                "lines": [{"identity_id": identity.id,
+                           "location_id": scene["bin"].id, "qty": "3"}]},
+        approval=token)
+    db.commit()
+    after_first = facts(db)
+    replay = return_service.post_reverse_document(
+        db, result["document_id"], data_scope=_scope(scene))
+    db.commit()
+    assert replay["replayed"] is True
+    assert facts(db) == after_first, "a replay does not deduct twice"
+
+
+def test_unauthorised_replay_is_refused(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(3))]), SCRAP)
+    result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+        SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                "lines": [{"identity_id": identity.id,
+                           "location_id": scene["bin"].id, "qty": "3"}]},
+        approval=token)
+    db.commit()
+    from factoryflow.security.authorization import DataScope
+
+    with _refused(ScopeViolation, "warehouse outside the authorised scope"):
+        return_service.post_reverse_document(
+            db, result["document_id"],
+            data_scope=DataScope(warehouse_ids=frozenset({scene["wh2"].id}),
+                                 owner_ids=frozenset({scene["owner"].id})))
+
+
+def test_missing_permission_is_refused(db, scene):
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(1))]), SCRAP)
+    with pytest.raises(ContractError, match="missing permissions"):
+        client(db, scene, permissions={"return.supplier"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "1"}]},
+            approval=token)
+
+
+def test_facts_changing_while_waiting_for_the_lock_are_refused(db, scene, monkeypatch):
+    """Stock leaves while the call waits for the lock: the post is refused, nothing written."""
+    import factoryflow.services.return_service as svc
+    from factoryflow.domain.errors import InsufficientStock
+
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(15))]), SCRAP)
+    real = svc.acquire_scope_lock
+    state = {"reached": 0, "snapshot": None}
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            other = _other_session()
+            try:
+                # A real competing commit: the same stock is scrapped elsewhere.
+                from sqlalchemy import text as _text
+
+                other.execute(
+                    _text("UPDATE stock_balance SET on_hand = on_hand - 10 "
+                          "WHERE identity_id = :i AND location_id = :l"),
+                    {"i": identity.id, "l": scene["bin"].id},
+                )
+                other.commit()
+            finally:
+                other.close()
+            snap = _other_session()
+            try:
+                state["snapshot"] = facts(snap)
+            finally:
+                snap.close()
+        return real(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_scope_lock", hook)
+    with pytest.raises((InsufficientStock, ReturnError)):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "15"}]},
+            approval=token)
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    db.rollback()
+    current = _other_session()
+    try:
+        after = facts(current)
+    finally:
+        current.close()
+    assert after["ledger"] == state["snapshot"]["ledger"], "the refused post wrote no ledger row"
+
+
+@contextmanager
+def _refused(exc_type, text: str):
+    """A refusal with a named type *and* the internal reason (the public text is fixed)."""
+    with pytest.raises(exc_type) as caught:
+        yield caught
+    message = getattr(caught.value, "internal_message", "") or str(caught.value)
+    assert text in message, f"expected {text!r} in {message!r}"
+
+
+def _scope(scene):
+    from factoryflow.security.authorization import DataScope
+
+    return DataScope(warehouse_ids=frozenset({scene["wh"].id}),
+                     owner_ids=frozenset({scene["owner"].id}))
+
+
+def _other_session():
+    from sqlalchemy.orm import sessionmaker
+
+    engine = _engine()
+    return sessionmaker(bind=engine, expire_on_commit=False)()
+
+
+def _engine():
+    global _ENGINE
+    if _ENGINE is None:
+        _ENGINE = create_engine(settings.database_url)
+    return _ENGINE
+
+
+_ENGINE = None

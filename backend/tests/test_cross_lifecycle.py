@@ -493,7 +493,10 @@ def test_a2_forward_then_reverse_loop(db, wh):
     db.commit()
     grant = ApprovalGrant(
         grant_id=uniq("g"), capability_id="CAP-RET-004", approver="qa-lead",
-        scope={"document_id": scrap.id, "action": "scrap"},
+        scope=return_service.reverse_document_scope(
+            doc_no=scrap.doc_no, action=scrap.kind,
+            facts=return_service._document_facts(db, scrap),
+        ),
     )
     return_service.approve_reverse_document(db, scrap.id, grant=grant)
     db.commit()

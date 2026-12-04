@@ -264,6 +264,14 @@ def test_s09_shipped_movement_cannot_be_cancelled(db, wh):
     assert shipment.state == "shipped"
 
 
+
+def _scope(db, document):
+    """The approval subject of a persisted reverse document (W4-5 batch 2)."""
+    return return_service.reverse_document_scope(
+        doc_no=document.doc_no, action=document.kind,
+        facts=return_service._document_facts(db, document),
+    )
+
 def test_s17_supplier_return_needs_a_real_negative_movement(db, wh):
     identity = stock_into_bin(db, wh, 50)
     doc = return_service.create_reverse_document(
@@ -276,8 +284,7 @@ def test_s17_supplier_return_needs_a_real_negative_movement(db, wh):
     db.rollback()
 
     grant = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-002",
-                          approver="qa-lead",
-                          scope={"document_id": doc.id, "action": "supplier_return"})
+                          approver="qa-lead", scope=_scope(db, doc))
     return_service.approve_reverse_document(db, doc.id, grant=grant)
     db.commit()
     result = return_service.post_reverse_document(db, doc.id)
@@ -334,15 +341,14 @@ def test_scrap_requires_approval_and_reduces_stock(db, wh):
     db.commit()
 
     wrong = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-002",
-                          approver="qa", scope={"document_id": doc.id, "action": "scrap"})
+                          approver="qa", scope=_scope(db, doc))
     with pytest.raises(ReturnError, match="does not cover"):
         return_service.approve_reverse_document(db, doc.id, grant=wrong)
     db.rollback()
     assert on_hand(db, wh.bin_a.id, identity.id) == D("50"), "rejection changes nothing"
 
     grant = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-004",
-                          approver="qa-lead",
-                          scope={"document_id": doc.id, "action": "scrap"})
+                          approver="qa-lead", scope=_scope(db, doc))
     return_service.approve_reverse_document(db, doc.id, grant=grant)
     db.commit()
     return_service.post_reverse_document(db, doc.id)

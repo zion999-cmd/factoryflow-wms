@@ -871,6 +871,19 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 - 支持：同仓、可追溯（确定性 `command_ref` 精确流水）、无活动预占冲突的 **FREE** 移动补偿；合法未过账保护解除。
 - 拒绝：无法证明预占关联的 **RESERVED 及混合**移动；**跨仓**保管权转移；无法精确关联原始流水的补偿。
 
+### W4-5 第二批：CAP-RET-002 / CAP-RET-004 实施与授权（未准入）
+
+| 位置 | 实际改动 |
+|---|---|
+| `security.authorization.authorize_reverse_document` | 新增：单据仓库、原始收货（供应商退货必须有 `receipt_id`，且收货仓库/货主 ∈ scope；`source_ref` 单独不足以证明来源）、每条 `ReverseLine` 的身份/货主/库位/仓库/数量/UOM/HU 一致性；**任一行越权即整单拒绝**，不过滤部分执行 |
+| `services.return_service.reverse_document_facts / _digest / _scope` | 审批对象 = `doc_no` + `action` + 业务事实 SHA-256（类型、仓库、收货/来源、原因、全部行身份/库位/数量，UOM/HU 由身份解析）；数量归一化以保证过库前后同值 |
+| `services.return_service.create/approve/post_reverse_document` | 均接受 `data_scope`：创建前整单授权；批准时重算摘要并逐字段比对 `doc_no`/`action`/`digest`；过账在仓库锁内 `expire_all` 重读、再次整单授权、并按批准时写入 `reverse.approved` 审计的摘要校验事实未变 |
+| `capabilities.contracts` | 两项 `approval_scope_fields` 由 `("document_id",)` 改为 `("doc_no", "action", "digest")`（请求 Schema、权限名、`ApprovalGrant` 机制未变） |
+| `capabilities.client` | `_require_approval` 为两项解析事实摘要；`_reverse_document` 三步均传 `data_scope` |
+
+**审批与持久化**：摘要不新增列，批准时写入 `reverse.approved` 审计元数据；过账读回该值比对——`post=false`
+的批准单据若在批准后被改动（行数量等）即拒绝，不依赖 `approved` 状态直接扣减。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
