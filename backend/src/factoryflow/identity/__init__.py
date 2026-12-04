@@ -112,6 +112,26 @@ class AppOwnerScope(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
 
 
+class AppDelegation(Base):
+    """An agent may act for a user, inside a validity window, and never wider."""
+
+    __tablename__ = "app_delegation"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_code: Mapped[str] = mapped_column(String(64), index=True)
+    delegator_code: Mapped[str] = mapped_column(String(64), index=True)
+    purpose: Mapped[str] = mapped_column(String(120), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    valid_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class UserSession(Base):
     __tablename__ = "user_session"
 
@@ -150,6 +170,29 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# ------------------------------------------------------------------------- audit
+def _audit(action: str, *, actor: str, entity: str, entity_id: str,
+           reason_code: str | None = None, metadata: dict | None = None) -> None:
+    """Persist a security/management event in its own short transaction.
+
+    A refused management action must leave evidence even though the request's own
+    transaction rolls back, so this never rides on the caller's session.
+    """
+    from factoryflow.audit.service import record_audit
+    from factoryflow.db import get_engine
+    from sqlalchemy.orm import sessionmaker
+
+    session = sessionmaker(bind=get_engine(), expire_on_commit=False)()
+    try:
+        record_audit(session, action=action, entity_type=entity, entity_id=entity_id,
+                     actor_id=actor, reason_code=reason_code, metadata=metadata or {})
+        session.commit()
+    except Exception:  # never let audit failure mask the business answer
+        session.rollback()
+    finally:
+        session.close()
+
+
 # ------------------------------------------------------------------------- admin API
 def create_principal(
     session: Session,
@@ -175,6 +218,8 @@ def create_principal(
     )
     session.add(principal)
     session.flush()
+    _audit("identity.principal_created", actor="admin", entity="app_principal",
+           entity_id=principal.code, metadata={"kind": kind})
     return principal
 
 
@@ -205,6 +250,8 @@ def set_password(session: Session, *, code: str, password: str) -> AppPrincipal:
     principal.failed_logins = 0
     principal.locked_until = None
     session.flush()
+    _audit("identity.password_reset", actor="admin", entity="app_principal",
+           entity_id=principal.code)
     return principal
 
 
@@ -216,6 +263,8 @@ def set_status(session: Session, *, code: str, status: str) -> AppPrincipal:
     if status == "disabled":
         _revoke_all(session, principal)
     session.flush()
+    _audit("identity.status_changed", actor="admin", entity="app_principal",
+           entity_id=principal.code, metadata={"status": status})
     return principal
 
 
@@ -235,6 +284,8 @@ def grant_role(session: Session, *, code: str, role_code: str) -> AppPrincipalRo
     link = AppPrincipalRole(principal_id=principal.id, role_id=role.id)
     session.add(link)
     session.flush()
+    _audit("identity.role_granted", actor="admin", entity="app_principal",
+           entity_id=principal.code, metadata={"role": role_code})
     return link
 
 
@@ -252,6 +303,8 @@ def revoke_role(session: Session, *, code: str, role_code: str) -> None:
     if link is not None:
         session.delete(link)
         session.flush()
+        _audit("identity.role_revoked", actor="admin", entity="app_principal",
+               entity_id=principal.code, metadata={"role": role_code})
 
 
 def set_scopes(
@@ -278,6 +331,10 @@ def set_scopes(
         for owner_id in sorted(owner_ids):
             session.add(AppOwnerScope(principal_id=principal.id, owner_id=int(owner_id)))
     session.flush()
+    _audit("identity.scopes_changed", actor="admin", entity="app_principal",
+           entity_id=principal.code,
+           metadata={"warehouse_ids": sorted(warehouse_ids or []),
+                     "owner_ids": sorted(owner_ids or [])})
 
 
 def create_role(
@@ -433,9 +490,14 @@ class DatabaseCredentialVerifier:
             permissions = principal_permissions(session, principal)
             warehouses, owners = principal_scopes(session, principal)
             delegation: Delegation | None = None
-            if principal.delegator_code:
+            active = active_delegation(session, agent_code=principal.code) \
+                if principal.kind == "agent" else None
+            if principal.kind == "agent" and active is None:
+                raise Unauthenticated("no active delegation for this agent")
+            if principal.delegator_code or active is not None:
+                delegator_code = active.delegator_code if active else principal.delegator_code
                 delegator = session.scalar(
-                    select(AppPrincipal).where(AppPrincipal.code == principal.delegator_code)
+                    select(AppPrincipal).where(AppPrincipal.code == delegator_code)
                 )
                 if delegator is None or delegator.status != "active":
                     raise Unauthenticated("delegation is no longer valid")
@@ -464,3 +526,123 @@ class DatabaseCredentialVerifier:
             session_id=session_id,
             delegation=delegation,
         )
+
+
+# ------------------------------------------------------- sessions / delegation
+def list_sessions(session: Session, *, code: str | None = None) -> list[dict[str, Any]]:
+    stmt = select(UserSession).order_by(UserSession.id.desc())
+    if code is not None:
+        principal = _principal(session, code)
+        stmt = stmt.where(UserSession.principal_id == principal.id)
+    return [
+        {
+            "session_id": row.session_id,
+            "principal_id": row.principal_id,
+            "issued_at": row.issued_at.isoformat(),
+            "expires_at": row.expires_at.isoformat(),
+            "revoked_at": None if row.revoked_at is None else row.revoked_at.isoformat(),
+            "delegated_by": row.delegated_by,
+        }
+        for row in session.scalars(stmt).all()
+    ]
+
+
+def revoke_session(session: Session, *, session_id: str, actor: str = "admin") -> bool:
+    revoked = logout(session, session_id=session_id)
+    if revoked:
+        _audit("identity.session_revoked", actor=actor, entity="user_session",
+               entity_id=session_id)
+    return revoked
+
+
+def create_delegation(
+    session: Session,
+    *,
+    agent_code: str,
+    delegator_code: str,
+    purpose: str = "",
+    valid_until: datetime | None = None,
+) -> AppDelegation:
+    agent = _principal(session, agent_code)
+    delegator = _principal(session, delegator_code)
+    if agent.kind != "agent":
+        raise ValidationError("only an agent principal may be delegated to")
+    if delegator.kind != "user":
+        raise ValidationError("the delegator must be a user principal")
+    if delegator.status != "active" or agent.status != "active":
+        raise ValidationError("both principals must be active")
+    existing = session.scalar(
+        select(AppDelegation).where(
+            AppDelegation.agent_code == agent_code,
+            AppDelegation.delegator_code == delegator_code,
+            AppDelegation.status == "active",
+        )
+    )
+    if existing is not None:
+        return existing
+    row = AppDelegation(agent_code=agent_code, delegator_code=delegator_code,
+                        purpose=purpose, status="active", valid_until=valid_until)
+    session.add(row)
+    session.flush()
+    _audit("identity.delegation_created", actor="admin", entity="app_delegation",
+           entity_id=f"{agent_code}->{delegator_code}",
+           metadata={"purpose": purpose})
+    return row
+
+
+def revoke_delegation(session: Session, *, agent_code: str,
+                      delegator_code: str) -> int:
+    rows = session.scalars(
+        select(AppDelegation).where(
+            AppDelegation.agent_code == agent_code,
+            AppDelegation.delegator_code == delegator_code,
+            AppDelegation.status == "active",
+        )
+    ).all()
+    for row in rows:
+        row.status = "revoked"
+        row.revoked_at = _now()
+    session.flush()
+    if rows:
+        _audit("identity.delegation_revoked", actor="admin", entity="app_delegation",
+               entity_id=f"{agent_code}->{delegator_code}")
+    return len(rows)
+
+
+def list_delegations(session: Session, *, agent_code: str | None = None) -> list[dict]:
+    stmt = select(AppDelegation).order_by(AppDelegation.id.desc())
+    if agent_code:
+        stmt = stmt.where(AppDelegation.agent_code == agent_code)
+    return [
+        {
+            "agent_code": row.agent_code,
+            "delegator_code": row.delegator_code,
+            "purpose": row.purpose,
+            "status": row.status,
+            "valid_until": None if row.valid_until is None else row.valid_until.isoformat(),
+            "revoked_at": None if row.revoked_at is None else row.revoked_at.isoformat(),
+        }
+        for row in session.scalars(stmt).all()
+    ]
+
+
+def active_delegation(
+    session: Session, *, agent_code: str
+) -> AppDelegation | None:
+    """The delegation that makes this agent usable right now (or None)."""
+    now = _now()
+    rows = session.scalars(
+        select(AppDelegation).where(
+            AppDelegation.agent_code == agent_code,
+            AppDelegation.status == "active",
+        )
+    ).all()
+    for row in rows:
+        if row.valid_until is not None and row.valid_until <= now:
+            row.status = "expired"
+            session.flush()
+            continue
+        if row.valid_from is not None and row.valid_from > now:
+            continue
+        return row
+    return None

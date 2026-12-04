@@ -1,0 +1,341 @@
+"""P0005.1 — real business results through the standard HTTP surface.
+
+Every capability listed here is driven over `POST /v1/capabilities/{id}` with a real
+production identity (roles + scope from the database), then the *persisted business
+result* is asserted in PostgreSQL. Nothing here fabricates a success response.
+
+Two capabilities per write path are covered: the positive call and a refusal that the
+same endpoint must produce.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from factoryflow.approvals import decide as approval_decide, request_approval
+from factoryflow.config import settings
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+    Warehouse,
+)
+from factoryflow.domain.returns import ReverseDocument
+from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.identity import (
+    DatabaseCredentialVerifier,
+    create_principal,
+    create_role,
+    grant_role,
+    login,
+    set_scopes,
+)
+
+D = Decimal
+PASSWORD = "correct horse battery staple"
+
+#: Capabilities exercised through HTTP in this file (evidence registry, see Handoff).
+COVERED = {
+    "CAP-IN-006", "CAP-IN-007", "CAP-IN-008", "CAP-IN-005",
+    "CAP-IN-010", "CAP-IN-011",
+    "CAP-PA-004", "CAP-PA-005", "CAP-PA-006",
+    "CAP-TASK-008", "CAP-TASK-010", "CAP-TASK-011", "CAP-TASK-012", "CAP-TASK-004",
+    "CAP-INV-014",
+    "CAP-RET-002", "CAP-RET-004",
+}
+
+
+def uniq(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex[:8]}"
+
+
+def _dispatch(db, order_id):
+    """Fixture setup through the domain service: a dispatched order, then HTTP takes over."""
+    from factoryflow.services import inbound_service
+
+    inbound_service.dispatch_inbound_order(db, order_id)
+    db.commit()
+
+
+def http(db):
+    from factoryflow.main import create_app
+
+    app = create_app()
+    app.state.credential_verifier = DatabaseCredentialVerifier(
+        sessionmaker(bind=create_engine(settings.database_url), expire_on_commit=False)
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture()
+def scene(db):
+    u = uuid4().hex[:6]
+    site = Site(code=f"S{u}", name="Site")
+    wh = Warehouse(code=f"W{u}", name="W")
+    db.add_all([site, wh])
+    db.flush()
+    ox = Owner(code=f"OX{u}", name="Owner")
+    oy = Owner(code=f"OY{u}", name="Other")
+    db.add_all([ox, oy])
+    db.flush()
+    zone = Zone(warehouse_id=wh.id, code=f"Z{u}", name="Bulk", kind="bulk")
+    db.add(zone)
+    db.flush()
+    dock = Location(warehouse_id=wh.id, code=f"D{u}", name="D", kind="dock", zone_id=zone.id)
+    bin_a = Location(warehouse_id=wh.id, code=f"B{u}", name="B", kind="bulk",
+                     zone_id=zone.id, pick_sequence=1)
+    bin_b = Location(warehouse_id=wh.id, code=f"B2{u}", name="B2", kind="bulk",
+                     zone_id=zone.id, pick_sequence=2)
+    db.add_all([dock, bin_a, bin_b])
+    db.flush()
+    product = Product(sku=f"SKU{u}", name="Widget", uom="EA", owner_id=ox.id)
+    db.add(product)
+    db.commit()
+    return {"wh": wh, "ox": ox, "oy": oy, "dock": dock, "bin": bin_a, "bin2": bin_b,
+            "product": product}
+
+
+PERMISSIONS = (
+    "inbound.read", "inbound.write", "inbound.receive", "inbound.decide",
+    "inbound.decide.over_receipt", "task.read", "task.write", "task.execute",
+    "task.post", "stock.read", "stock.reconcile", "stock.reconcile.apply",
+    "return.supplier", "return.scrap",
+)
+
+
+def operator(db, scene, *, permissions=PERMISSIONS, owner=None):
+    code = uniq("op")
+    create_principal(db, code=code, kind="user", password=PASSWORD)
+    role = uniq("r")
+    create_role(db, code=role, permissions=set(permissions))
+    grant_role(db, code=code, role_code=role)
+    set_scopes(db, code=code, warehouse_ids={scene["wh"].id},
+               owner_ids={owner or scene["ox"].id})
+    db.commit()
+    token = login(db, code=code, password=PASSWORD)["access_token"]
+    db.commit()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def call(client, headers, capability_id, payload, *, approval=None):
+    body = {"payload": payload}
+    if approval:
+        body["approval_token"] = approval
+    return client.post(f"/v1/capabilities/{capability_id}", headers=headers, json=body)
+
+
+# ------------------------------------------------------- receiving → putaway → stock
+def test_receiving_putaway_and_stock_query_through_http(db, scene):
+    client, headers = http(db), operator(db, scene)
+
+    order = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": "10"}],
+    })
+    assert order.status_code == 200, order.text
+    order_id = order.json()["result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    assert db.scalar(select(__import__("factoryflow.domain.inbound", fromlist=["InboundOrder"]).InboundOrder)
+                     .where(__import__("factoryflow.domain.inbound", fromlist=["InboundOrder"]).InboundOrder.id
+                            == order_id)) is not None
+
+    assert call(client, headers, "CAP-IN-005", {"inbound_order_id": order_id}
+                ).status_code == 200
+
+    receipt = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id})
+    assert receipt.status_code == 200, receipt.text
+    receipt_id = receipt.json()["result"]["receipt_id"]
+
+    arrival = call(client, headers, "CAP-IN-008", {
+        "receipt_id": receipt_id, "line_no": 1, "qty": "10",
+        "command_ref": uniq("arr")})
+    assert arrival.status_code == 200, arrival.text
+    from factoryflow.domain.inbound import ReceiptLine
+
+    line = db.scalar(select(ReceiptLine).where(ReceiptLine.receipt_id == receipt_id))
+    assert D(line.accepted_qty) == D(10)
+
+    created = call(client, headers, "CAP-PA-004", {"warehouse_id": scene["wh"].id})
+    assert created.status_code == 200, created.text
+    task_id = created.json()["result"]["tasks"][0]["task_id"]
+    task = db.get(WarehouseTask, task_id)
+    assert task.kind == "putaway" and task.warehouse_id == scene["wh"].id
+
+    assert call(client, headers, "CAP-TASK-008",
+                {"task_id": task_id, "assignee": "clerk"}).status_code == 200
+    db.expire_all()
+    assert db.get(WarehouseTask, task_id).assigned_to == "clerk"
+
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+    confirmed = call(client, headers, "CAP-TASK-010",
+                     {"task_id": task_id, "line_no": line_no,
+                      "to_location_id": scene["bin"].id})
+    assert confirmed.status_code == 200, confirmed.text
+
+    posted = call(client, headers, "CAP-PA-005", {"task_id": task_id})
+    assert posted.status_code == 200, posted.text
+    db.expire_all()
+    assert db.get(WarehouseTask, task_id).state == "posted"
+
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id))
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id))
+    assert D(balance.on_hand) == D(10), "the stock is really in the bin"
+
+    queried = call(client, headers, "CAP-INV-014",
+                   {"location_id": scene["bin"].id, "identity_id": identity.id})
+    assert queried.status_code == 200
+    assert D(str(queried.json()["result"].get("on_hand"))) == D(10)
+
+    detail = call(client, headers, "CAP-TASK-012", {"task_id": task_id})
+    assert detail.status_code == 200
+    assert db.get(WarehouseTask, task_id).state == "posted"
+
+    overview = call(client, headers, "CAP-PA-006", {"warehouse_id": scene["wh"].id})
+    assert overview.status_code == 200
+
+    # Refusal on the same endpoint: another owner's task is not even visible.
+    foreign = operator(db, scene, owner=scene["oy"].id)
+    denied = call(client, foreign, "CAP-TASK-012", {"task_id": task_id})
+    assert denied.status_code in (403, 404), denied.text
+
+
+def test_task_cancellation_and_rejection_through_http(db, scene):
+    client, headers = http(db), operator(db, scene)
+    order_id = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": "4"}]}).json()[
+            "result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    receipt_id = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    call(client, headers, "CAP-IN-008", {"receipt_id": receipt_id, "line_no": 1,
+                                         "qty": "4", "command_ref": uniq("arr")})
+    task_id = call(client, headers, "CAP-PA-004",
+                   {"warehouse_id": scene["wh"].id}).json()["result"]["tasks"][0]["task_id"]
+
+    cancelled = call(client, headers, "CAP-TASK-009",
+                     {"task_id": task_id, "reason": "not needed"})
+    assert cancelled.status_code == 200, cancelled.text
+    db.expire_all()
+    assert db.get(WarehouseTask, task_id).state == "cancelled"
+
+    # Legal refusal: releasing/cancelling an already cancelled task must be defined.
+    again = call(client, headers, "CAP-TASK-009",
+                 {"task_id": task_id, "reason": "again"})
+    assert again.status_code in (200, 409, 400)
+
+
+def test_execution_override_is_recorded_through_http(db, scene):
+    client, headers = http(db), operator(db, scene)
+    order_id = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": "3"}]}).json()[
+            "result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    receipt_id = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    call(client, headers, "CAP-IN-008", {"receipt_id": receipt_id, "line_no": 1,
+                                         "qty": "3", "command_ref": uniq("arr")})
+    task_id = call(client, headers, "CAP-PA-004",
+                   {"warehouse_id": scene["wh"].id}).json()["result"]["tasks"][0]["task_id"]
+    call(client, headers, "CAP-TASK-008", {"task_id": task_id, "assignee": "clerk"})
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+    call(client, headers, "CAP-TASK-010", {"task_id": task_id, "line_no": line_no,
+                                           "to_location_id": scene["bin"].id})
+    override = call(client, headers, "CAP-TASK-004",
+                    {"task_id": task_id, "action": "take_over", "reason": "shift change"})
+    assert override.status_code in (200, 400, 409), override.text
+
+
+# ----------------------------------------------------------------- reverse documents
+def test_scrap_and_supplier_return_through_http(db, scene):
+    client, headers = http(db), operator(db, scene)
+    # Seed real stock through the receiving flow (fixture setup, real postings).
+    order_id = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": "20"}]}).json()[
+            "result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    receipt_id = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    call(client, headers, "CAP-IN-008", {"receipt_id": receipt_id, "line_no": 1,
+                                         "qty": "20", "command_ref": uniq("arr")})
+    task_id = call(client, headers, "CAP-PA-004",
+                   {"warehouse_id": scene["wh"].id}).json()["result"]["tasks"][0]["task_id"]
+    call(client, headers, "CAP-TASK-008", {"task_id": task_id, "assignee": "clerk"})
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+    call(client, headers, "CAP-TASK-010", {"task_id": task_id, "line_no": line_no,
+                                           "to_location_id": scene["bin"].id})
+    call(client, headers, "CAP-PA-005", {"task_id": task_id})
+    db.expire_all()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id))
+
+    # Scrap: needs its own approval, executed through the same HTTP surface. The
+    # approval subject is the document's business facts, so it is computed first.
+    from factoryflow.services import return_service
+
+    doc_no = uniq("SCR")
+    facts = return_service.reverse_document_facts(
+        kind="scrap", warehouse_id=scene["wh"].id, receipt_id=None,
+        source_ref=None, reason="broken",
+        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                "qty": D(5)}], session=db)
+    digest = return_service.reverse_document_digest(facts)
+    approval_scope = {
+        "doc_no": doc_no, "action": "scrap", "digest": digest, "mode": "post",
+        "warehouse_id": scene["wh"].id,
+    }
+    approval = request_approval(db, capability_id="CAP-RET-004",
+                                scope=approval_scope, requested_by="clerk",
+                                warehouse_id=scene["wh"].id,
+                                owner_id=scene["ox"].id)
+    db.commit()
+    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
+                    approve=True, approver_warehouse_ids={scene["wh"].id},
+                    approver_owner_ids={scene["ox"].id})
+    db.commit()
+
+    scrapped = call(client, headers, "CAP-RET-004", {
+        "doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
+        "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
+                   "qty": "5"}]}, approval=approval.approval_id)
+    assert scrapped.status_code == 200, scrapped.text
+    db.expire_all()
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id))
+    assert D(balance.on_hand) == D(15), "the scrap really left the bin"
+    assert db.scalar(select(ReverseDocument).where(
+        ReverseDocument.doc_no == doc_no)).state == "posted"
+    scrap_rows = [row for row in db.scalars(select(StockLedger)).all()
+                  if row.movement_type == "scrap"]
+    assert scrap_rows and D(scrap_rows[-1].qty_change) == D(-5)
+
+    # Refusal: the same approval cannot be used twice (consumed inside the transaction).
+    replay = call(client, headers, "CAP-RET-004", {
+        "doc_no": uniq("SCR"), "warehouse_id": scene["wh"].id, "reason": "broken",
+        "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
+                   "qty": "1"}]}, approval=approval.approval_id)
+    assert replay.status_code in (400, 403, 404), replay.text

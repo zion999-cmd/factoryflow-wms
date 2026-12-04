@@ -194,6 +194,10 @@ def test_agent_delegation_never_widens_the_user(db, world):
     set_scopes(db, code=agent, warehouse_ids={world["wh"].id},
                owner_ids={world["ox"].id})
     db.commit()
+    from factoryflow.identity import create_delegation
+
+    create_delegation(db, agent_code=agent, delegator_code=user, purpose="assist")
+    db.commit()
     headers = token_for(db, agent)
     context = client.get("/v1/capabilities", headers=headers)
     assert context.status_code == 200, context.text

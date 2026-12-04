@@ -11,6 +11,8 @@ message here, so no internal detail (SQL, ids, scope contents) leaks.
 
 from __future__ import annotations
 
+import secrets
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -31,7 +33,15 @@ from factoryflow.approvals import (
 )
 from factoryflow.identity import (
     AuthError as IdentityError,
+    create_delegation,
     create_principal,
+    list_delegations,
+    list_sessions,
+    revoke_delegation,
+    revoke_session,
+    rotate_service_credential,
+    set_password,
+    create_principal as _create_principal,
     create_role,
     grant_role,
     principal_permissions,
@@ -477,3 +487,143 @@ def get_command(
         "result": record.result,
         "created_at": record.created_at.isoformat(),
     }
+
+
+# --------------------------------------------------- principals: full lifecycle
+class PasswordRequest(BaseModel):
+    password: str = Field(min_length=8, max_length=256)
+
+
+class DelegationRequest(BaseModel):
+    agent_code: str
+    delegator_code: str
+    purpose: str = ""
+    valid_until: datetime | None = None
+
+
+@router.get("/v1/admin/principals")
+def admin_list_principals(
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    from sqlalchemy import select
+
+    from factoryflow.identity import AppPrincipal
+
+    rows = db.scalars(select(AppPrincipal).order_by(AppPrincipal.id)).all()
+    return {
+        "count": len(rows),
+        "principals": [
+            {"code": row.code, "kind": row.kind, "status": row.status,
+             "display_name": row.display_name}
+            for row in rows
+        ],
+    }
+
+
+@router.post("/v1/admin/principals/{code}/password")
+def admin_reset_password(
+    code: str,
+    body: PasswordRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    set_password(db, code=code, password=body.password)
+    db.commit()
+    return {"code": code, "password_reset": True}
+
+
+@router.post("/v1/admin/service-principals")
+def admin_create_service_principal(
+    body: PrincipalRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """Creates a service/device principal and returns its secret exactly once."""
+    _require_admin(context)
+    kind = body.kind if body.kind in ("service", "device") else "service"
+    secret = secrets.token_urlsafe(32)
+    principal = create_principal(db, code=body.code, kind=kind,
+                                 display_name=body.display_name, password=secret)
+    db.commit()
+    return {"code": principal.code, "kind": principal.kind, "secret": secret,
+            "note": "the secret is shown once and never again"}
+
+
+@router.post("/v1/admin/principals/{code}/rotate")
+def admin_rotate_credential(
+    code: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    secret = rotate_service_credential(db, code=code)
+    db.commit()
+    return {"code": code, "secret": secret, "note": "the previous secret is invalid now"}
+
+
+@router.get("/v1/admin/sessions")
+def admin_list_sessions(
+    code: str | None = None,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    rows = list_sessions(db, code=code)
+    return {"count": len(rows), "sessions": rows}
+
+
+@router.delete("/v1/admin/sessions/{session_id}")
+def admin_revoke_session(
+    session_id: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    revoked = revoke_session(db, session_id=session_id,
+                             actor=context.principal.principal_id)
+    db.commit()
+    return {"session_id": session_id, "revoked": revoked}
+
+
+@router.post("/v1/admin/delegations")
+def admin_create_delegation(
+    body: DelegationRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    row = create_delegation(db, agent_code=body.agent_code,
+                            delegator_code=body.delegator_code,
+                            purpose=body.purpose, valid_until=body.valid_until)
+    db.commit()
+    return {"agent_code": row.agent_code, "delegator_code": row.delegator_code,
+            "status": row.status}
+
+
+@router.get("/v1/admin/delegations")
+def admin_list_delegations(
+    agent_code: str | None = None,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    rows = list_delegations(db, agent_code=agent_code)
+    return {"count": len(rows), "delegations": rows}
+
+
+@router.delete("/v1/admin/delegations")
+def admin_revoke_delegation(
+    agent_code: str,
+    delegator_code: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    _require_admin(context)
+    revoked = revoke_delegation(db, agent_code=agent_code,
+                                delegator_code=delegator_code)
+    db.commit()
+    return {"agent_code": agent_code, "delegator_code": delegator_code,
+            "revoked": revoked}
