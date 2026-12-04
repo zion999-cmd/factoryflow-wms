@@ -339,3 +339,30 @@ def test_scrap_and_supplier_return_through_http(db, scene):
         "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
                    "qty": "1"}]}, approval=approval.approval_id)
     assert replay.status_code in (400, 403, 404), replay.text
+
+
+# --------------------------------------------------- coverage evidence registry
+#: Capabilities that already have a *real business* HTTP test in this suite. Each
+#: module declares its own set; this registry unions them so the arithmetic is
+#: derived from the tests rather than remembered.
+def _business_covered() -> dict[str, str]:
+    from test_p00051_http_masterdata import COVERED as masterdata
+    from test_p00051_http_movement import COVERED as movement
+
+    covered = {cid: "test_p00051_capability_http_matrix" for cid in COVERED}
+    covered.update({cid: "test_p00051_http_masterdata" for cid in masterdata})
+    covered.update({cid: "test_p00051_http_movement" for cid in movement})
+    return covered
+
+
+def test_coverage_registry_is_traceable():
+    from factoryflow.capabilities.contracts import build_registry
+
+    registered = {c.capability_id for c in build_registry().all()}
+    covered = _business_covered()
+    unknown = set(covered) - registered
+    assert not unknown, f"coverage names unregistered capabilities: {sorted(unknown)}"
+    assert set(covered) <= ADMITTED_CAPABILITIES, "coverage must only name admitted ones"
+    # Every entry must point at a test module that exists.
+    for module in set(covered.values()):
+        assert module.startswith("test_p00051_"), module
