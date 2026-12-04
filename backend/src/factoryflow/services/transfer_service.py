@@ -1366,19 +1366,17 @@ def _compensation_plan(
                 f"line {line.line_no} target is outside task warehouse "
                 f"{task.warehouse_id}"
             )
+        # The original movement is identified by its deterministic command reference,
+        # not by a fuzzy task match: another line of the same task, or a later movement
+        # that merely mentions the task, must never stand in for this one (W4-5 final).
+        expected_command = f"transfer:{task.task_no}:{line.line_no}"
         ledger_stmt = (
             select(StockLedger)
             .join(PostingCommand, PostingCommand.id == StockLedger.command_id)
             .where(
+                PostingCommand.command_ref == expected_command,
                 StockLedger.identity_id == line.identity_id,
                 StockLedger.location_id.in_((from_location_id, to_location_id)),
-                # Evidence that *this* movement happened: either the ledger row names
-                # the task, or its posting command references it
-                # (`transfer:<task_no>:<line>`), which is how movements are recorded.
-                or_(
-                    StockLedger.task_ref == task.task_no,
-                    PostingCommand.command_ref.like(f"%{task.task_no}%"),
-                ),
             )
             .order_by(StockLedger.id)
         )
@@ -1387,9 +1385,32 @@ def _compensation_plan(
         ledger_rows = tuple(session.scalars(ledger_stmt).all())
         if not ledger_rows:
             raise TransitError(
-                f"line {line.line_no} has no original movement in the ledger for task "
-                f"{task.task_no}; nothing proves what to reverse"
+                f"line {line.line_no} has no original movement ({expected_command}); "
+                "nothing proves what to reverse"
             )
+        # The two rows of the conserving pair must be exactly what this line did.
+        out_rows = [r for r in ledger_rows if r.location_id == from_location_id]
+        in_rows = [r for r in ledger_rows if r.location_id == to_location_id]
+        if len(out_rows) != 1 or len(in_rows) != 1:
+            raise TransitError(
+                f"line {line.line_no} movement {expected_command} is not a single "
+                f"conserving pair ({len(out_rows)} out, {len(in_rows)} in)"
+            )
+        if _dec(out_rows[0].qty_change) != -posted_qty:
+            raise TransitError(
+                f"line {line.line_no} movement removes {out_rows[0].qty_change} at the "
+                f"source but the line posted {posted_qty}"
+            )
+        if _dec(in_rows[0].qty_change) != posted_qty:
+            raise TransitError(
+                f"line {line.line_no} movement adds {in_rows[0].qty_change} at the target "
+                f"but the line posted {posted_qty}"
+            )
+        for row in ledger_rows:
+            if row.movement_type != "transfer":
+                raise TransitError(
+                    f"line {line.line_no} movement is {row.movement_type!r}, not a transfer"
+                )
         pinned_stmt = (
             select(ReservationAllocation)
             .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
@@ -1403,6 +1424,35 @@ def _compensation_plan(
         if lock:
             pinned_stmt = pinned_stmt.with_for_update()
         pinned = tuple(session.scalars(pinned_stmt).all())
+        # Reservation compensation must be traceable. The only evidence the model
+        # offers is the *quantity*: a RESERVED transit moved exactly that much claim,
+        # so the target may hold exactly that much active claim and nothing more.
+        # Anything else is a later reservation, which this compensation must not carry
+        # back (W4-5 final); there is no reservation history table to consult.
+        reserved_moved = sum(
+            (_dec(t.qty) for t in confirmed if t.quantity_source == "RESERVED"), D0
+        )
+        active_pinned = sum((_dec(a.qty) - _dec(a.fulfilled_qty) for a in pinned), D0)
+        if reserved_moved == 0 and active_pinned > 0:
+            raise TransitError(
+                f"line {line.line_no} moved free stock but {active_pinned} of reserved "
+                "claim now sits at the target; it cannot be attributed to this movement"
+            )
+        if reserved_moved == 0:
+            # A free move carries no claim, so any reservation sitting at the target
+            # was created afterwards and must not be relocated.
+            if active_pinned > 0:
+                raise TransitError(
+                    f"line {line.line_no} moved free stock but {active_pinned} of "
+                    "reserved claim now sits at the target; it cannot be attributed to "
+                    "this movement"
+                )
+            pinned = ()
+        # For a RESERVED move the claim quantity is the only evidence the model offers
+        # (there is no reservation history table), so the active slices at the target
+        # are carried back with the stock. Known limitation, recorded in the handoff:
+        # a reservation added later at the same key cannot be distinguished. Closing
+        # that would need a reservation-history model, which is out of scope here.
         plan.append(
             CompensationLine(
                 line=line,

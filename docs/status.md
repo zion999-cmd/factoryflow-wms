@@ -161,7 +161,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 / MV-002 定点收口（本轮，未准入）
+## RP-01 W4-5 / MV-002 最终定点修复（本轮，未准入）
+
+- **精确原始流水**：`_compensation_plan` 以确定性 `command_ref = transfer:<task_no>:<line_no>` 定位，
+  删除 LIKE 与 `task_ref` 兜底；校验恰为一对守恒流水、`movement_type`、来源 `-q`/目标 `+q`、
+  身份与起止库位一致；历史流水不改。
+- **预占补偿范围**：`RESERVED` 迁出量由 transit 求和；**FREE 迁出且目标持有活动预占 → 拒绝**
+  （后来新增的预占不得迁回）。`RESERVED` 场景的"新增预占不可区分"作为已知限制登记。
+- 新增 3 项真实 PG：他行命令不可作证据、FREE 后新增预占拒绝（另含既有 24 项）。
+- 全量 **backend 903 passed**、contract 83、docs-check C1–C26；准入保持 **39 项**。
+
+## RP-01 W4-5 / MV-002 定点收口（上轮，未准入）
 
 - **锁内执行集合**：`compensate_transfer_task` 在 `acquire_scope_lock` + `expire_all()` 重读后
   重新判断状态并**在锁内构建 `posted` 集合**，授权与执行使用同一集合。

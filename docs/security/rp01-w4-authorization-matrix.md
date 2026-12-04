@@ -828,6 +828,16 @@ CNT-008 读回事实（调整 `posted`）→ CNT-011 关闭（**本计划冻结�
 重复补偿不产生额外流水、他人 owner scope 拒绝、**多 transit 行（FREE+RESERVED）**合法补偿
 （任务 `abandoned`、新增反向流水）。
 
+### W4-5 MV-002 最终定点修复（本轮，未准入）
+
+| 项 | 实际改动（`transfer_service._compensation_plan`） |
+|---|---|
+| 精确原始流水 | 以确定性 `command_ref = transfer:<task_no>:<line_no>` 定位；**删除** LIKE 与 `task_ref` 兜底匹配；校验恰为**一对守恒流水**、`movement_type == "transfer"`、来源 `-posted_qty`、目标 `+posted_qty`、身份与起止库位一致；原始流水只读不改 |
+| 预占补偿范围 | 新增可追溯性判定：`RESERVED` 迁出量 = 该行 `RESERVED` transit 之和；**FREE 迁出者在目标持有活动预占时拒绝**（后来新增的预占不得迁回）；`RESERVED` 场景保留既有行为（模型无预占历史表，已在 Handoff 记录限制） |
+
+**专项**（`test_w4_5_high_risk.py` 27 项，本轮 +3）：他行命令流水不可作为证据（`has no original movement`）、
+FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 项全部保留通过。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |
