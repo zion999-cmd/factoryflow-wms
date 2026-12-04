@@ -854,6 +854,23 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 他单 TransferLine 拒绝、审批后解除事实变化（客户端 `ApprovalError` + 服务锁内 `TransitError`）拒绝；
 另修正 `test_w4_5_high_risk.py` 中两处同名测试覆盖（改名 `_prelock`）。
 
+### W4-5-ADMIT-1：IN-011 / MV-002 正式准入（39 → 41）
+
+**准入依据**：`CAP-IN-011`、`CAP-MV-002` 已加入 `ADMITTED_CAPABILITIES`（41 项），专项测试改用生产
+`CapabilityClient`；剩余 `CAP-RET-002`、`CAP-RET-004`、`CAP-INV-015`、`CAP-INV-016` 仍被
+`require_admission()` 拒绝（以真实 SideEffect 能力为代表，不用虚构分类）。
+
+**本轮定点修正**
+| 位置 | 改动 |
+|---|---|
+| `authorize_transfer_compensation` | Transit 的实际 HU 字段是 `from_hu_id` / `to_hu_id`（不是 `hu_id`）；已确认 transit 要求 `to_hu_id == line.hu_id`，PENDING 要求两端 HU 均为行 HU，行无 HU 而 transit 有 HU 亦拒绝。删除 `getattr(..., None)` 静默跳过 |
+| `_release_facts` | 摘要记录 `from_hu_id` / `to_hu_id` / `line.hu_id` |
+| `compensate_transfer_task` | 执行集合与摘要一致：除释放 PENDING 的行外，**没有 PENDING Transit 的未过账行**也取消，并写 `TaskExecution(kind="cancel")`，同步取消其 `TransferLine` |
+
+**MV-002 支持边界（正式记录）**
+- 支持：同仓、可追溯（确定性 `command_ref` 精确流水）、无活动预占冲突的 **FREE** 移动补偿；合法未过账保护解除。
+- 拒绝：无法证明预占关联的 **RESERVED 及混合**移动；**跨仓**保管权转移；无法精确关联原始流水的补偿。
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

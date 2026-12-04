@@ -161,7 +161,19 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 / MV-002 安全边界收口（本轮，未准入）
+## RP-01 W4-5-ADMIT-1：IN-011 / MV-002 正式准入（39 → 41）
+
+- `ADMITTED_CAPABILITIES` **41**；专项用例改用生产 `CapabilityClient`；未准入代表改为真实反向能力
+  `CAP-RET-002` / `CAP-RET-004`，四项（含 `CAP-INV-015`、`CAP-INV-016`）仍被 `require_admission()` 拒绝。
+- **MV-002 修正**：Transit 实际 HU 字段 `from_hu_id` / `to_hu_id` 已用于授权与摘要校验（已确认 `to_hu_id`
+  必须等于行 HU；PENDING 两端一致）；执行集合补齐无 PENDING 的未过账行取消。
+- **MV-002 支持边界**：同仓、可追溯、无活动预占冲突的 FREE 移动补偿 + 合法未过账保护解除；
+  拒绝 RESERVED/混合、跨仓保管权转移、无法精确关联原始流水的补偿。
+- **IN-011 证据**：独立连接行锁互斥（`lock_timeout`）、上架需求断言、两真实不同批次拒绝、
+  专项文件宽泛断言全部替换为明确异常类型。
+- 结果：**backend 914 passed / 1 skipped**、contract 83、lint、docs-check C1–C26 通过。
+
+## RP-01 W4-5 / MV-002 安全边界收口（上轮，未准入）
 
 - **支持边界**：`CAP-MV-002` 仅对**纯 FREE 迁出、目标无活动预占**的已过账移动自动补偿；
   `RESERVED`/混合移动一律拒绝（模型无预占历史，无法证明原始关联）。

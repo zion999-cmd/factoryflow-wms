@@ -1518,6 +1518,17 @@ def authorize_transfer_compensation(session: Session, scope: DataScope, task, *,
             if transit.id in confirmed:
                 if transit.state != "CONFIRMED_ARRIVAL":
                     raise ScopeViolation("confirmed transit row changed state")
+                # The arrival put the pallet at the target, and the reverse move takes
+                # it back: the transit's destination HU must be the line's HU.
+                if line.hu_id is not None and transit.to_hu_id != line.hu_id:
+                    raise ScopeViolation(
+                        "confirmed transit HU disagrees with its line"
+                    )
+                if (
+                    line.hu_id is None
+                    and (transit.from_hu_id is not None or transit.to_hu_id is not None)
+                ):
+                    raise ScopeViolation("confirmed transit carries a HU but its line names none")
                 if (
                     transit.from_location_id != entry.reverse_target_location_id
                     or transit.to_location_id != entry.reverse_source_location_id
@@ -1626,8 +1637,19 @@ def authorize_transfer_compensation(session: Session, scope: DataScope, task, *,
                         "pending transit leaves the task's warehouse; the release is "
                         "not a same-warehouse compensation"
                     )
-            if getattr(transit, "hu_id", None) is not None and transit.hu_id != line.hu_id:
-                raise ScopeViolation("pending transit HU disagrees with its line")
+            # The transit records the HU actually carried on each side
+            # (`from_hu_id` / `to_hu_id`); a pending release hands the claim back to
+            # the line's HU, so both ends must be that HU when the line names one.
+            if line.hu_id is not None:
+                for transit_hu_id in (transit.from_hu_id, transit.to_hu_id):
+                    if transit_hu_id != line.hu_id:
+                        raise ScopeViolation(
+                            "pending transit HU disagrees with its line"
+                        )
+            elif transit.from_hu_id is not None or transit.to_hu_id is not None:
+                raise ScopeViolation(
+                    "pending transit carries a HU but its line names none"
+                )
         if line.hu_id is not None:
             authorize_hu(
                 session,

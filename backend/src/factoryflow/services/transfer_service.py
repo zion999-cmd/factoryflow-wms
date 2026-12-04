@@ -1513,7 +1513,8 @@ def _release_facts(session: Session, line: TaskLine, transit: TaskTransit) -> li
         transit.quantity_source,
         transit.from_location_id,
         transit.to_location_id,
-        transit.hu_id if hasattr(transit, "hu_id") else None,
+        transit.from_hu_id,
+        transit.to_hu_id,
         line.hu_id,
         None if transfer_line is None else transfer_line.id,
         None if transfer_line is None else transfer_line.order_id,
@@ -1846,6 +1847,21 @@ def compensate_transfer_task(
         )
         if line not in release_lines:
             release_lines.append(line)
+    # Every unposted line of the task is cancelled by this compensation, including
+    # those that never got a PENDING transit: the plan's `cancelled_lines` already
+    # bound them in the approval subject, so execution must match it (§1).
+    for line in sorted(task.lines, key=lambda ln: ln.line_no):
+        if line.state in ("posted", "cancelled") or line in release_lines:
+            continue
+        release_lines.append(line)
+        session.add(
+            TaskExecution(
+                task_line_id=line.id,
+                kind="cancel",
+                actor=actor,
+                note=f"cancelled without a transit by compensation: {reason}",
+            )
+        )
     for line in release_lines:
         if line.state not in ("posted", "cancelled"):
             line.state = "cancelled"

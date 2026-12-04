@@ -10,6 +10,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+import sqlalchemy.exc
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -38,8 +39,11 @@ from factoryflow.domain.reservation import ReservationAllocation, ReservationGro
 from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
 from factoryflow.domain.transfer import TaskTransit, TransferLine, TransferOrder
 from factoryflow.security import ADMITTED_CAPABILITIES, ScopeViolation
+from factoryflow.services.inbound_service import InboundStateError, ReceiptRuleError
+from factoryflow.services.task_service import TaskStateError
 from factoryflow.services.transfer_service import TransitError
-from factoryflow.testing import TestAdmissionClient, verified_test_context
+from factoryflow.capabilities.client import CapabilityClient
+from factoryflow.testing import verified_test_context
 
 D = Decimal
 PAIR = ("CAP-IN-011", "CAP-MV-002")
@@ -86,8 +90,8 @@ def world(db):
 def _client(db, world, *, owners=None, permissions=("inbound.decide.over_receipt",
                                                    "task.compensate", "task.post",
                                                    "task.read", "inbound.read")):
-    return TestAdmissionClient(
-        db, admitted=set(PAIR),
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions), warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["ox"].id}),
@@ -188,8 +192,8 @@ def _mv_scope(db, task):
     return transfer_service.compensation_scope(db, task)
 
 
-def _mv_grant(db, task, *, scope=None):
-    registry = InMemoryApprovalRegistry(secret=b"k" * 32)
+def _mv_grant(db, task, *, scope=None, registry=None):
+    registry = registry or InMemoryApprovalRegistry(secret=b"k" * 32)
     token = registry.issue(capability_id="CAP-MV-002", approver="supervisor",
                            scope=scope or _mv_scope(db, task))
     return token, registry
@@ -213,8 +217,8 @@ def _grant(db, variance, *, scope=None):
 def test_in011_accepts_an_authorised_over_receipt(db, world):
     receipt, variance = _variance(db, world)
     token, registry = _grant(db, variance)
-    client = TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
             owner_ids={world["ox"].id},
@@ -238,8 +242,8 @@ def test_in011_accepts_an_authorised_over_receipt(db, world):
 def test_in011_refuses_an_outside_owner(db, world):
     receipt, variance = _variance(db, world)
     token, registry = _grant(db, variance)
-    client = TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
             owner_ids={world["oy"].id},
@@ -261,8 +265,8 @@ def test_in011_refuses_a_variance_linked_to_another_receipt_line(db, world):
     variance.receipt_line_id = other_variance.receipt_line_id
     db.commit()
     token, registry = _grant(db, variance)
-    client = TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
             owner_ids={world["ox"].id},
@@ -281,8 +285,8 @@ def test_in011_variance_changing_while_waiting_is_refused(db, world, monkeypatch
 
     receipt, variance = _variance(db, world)
     token, registry = _grant(db, variance)
-    client = TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
             owner_ids={world["ox"].id},
@@ -309,7 +313,7 @@ def test_in011_variance_changing_while_waiting_is_refused(db, world, monkeypatch
         return real(session, warehouse_id)
 
     monkeypatch.setattr(svc, "acquire_write_lock", hook)
-    with pytest.raises(Exception):
+    with pytest.raises(InboundStateError):
         client.invoke("CAP-IN-011", {"variance_id": variance.id, "reason": "reason for probe"},
                       approval=token)
     db.rollback()
@@ -387,8 +391,8 @@ def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
 
 
 def _mv_client(db, world, *, owners=None, verifier=None):
-    return TestAdmissionClient(
-        db, admitted={"CAP-MV-002"},
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"task.compensate"}, warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["ox"].id}),
@@ -477,7 +481,7 @@ def test_mv002_task_state_changing_while_waiting_is_refused(db, world, monkeypat
         return real(session, warehouse_id)
 
     monkeypatch.setattr(svc, "acquire_scope_lock", hook)
-    with pytest.raises(Exception):
+    with pytest.raises(TaskStateError):
         token, registry = _mv_grant(db, task)
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"},
@@ -530,7 +534,7 @@ def test_mv002_refuses_transit_identity_disagreeing_with_its_line(db, world):
     db.commit()
     before = _facts(db)
     token, registry = _mv_grant(db, task)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ScopeViolation) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "wrong identity"}, approval=token)
     detail = f"{getattr(refusal.value, 'internal_message', '')} {refusal.value}".lower()
@@ -549,7 +553,7 @@ def test_mv002_refuses_transit_endpoints_disagreeing_with_the_line(db, world):
     db.commit()
     before = _facts(db)
     token, registry = _mv_grant(db, task)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(TransitError) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "wrong bin"}, approval=token)
     assert "transit" in str(refusal.value).lower() or "target" in str(refusal.value).lower()
@@ -609,7 +613,7 @@ def test_mv002_refuses_when_the_posted_set_changes_while_waiting(db, world, monk
 
     monkeypatch.setattr(svc, "acquire_scope_lock", hook)
     token, registry = _mv_grant(db, task)   # approval bound to the pre-change set
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(TransitError) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "raced"}, approval=token)
     assert "cover" in str(refusal.value) or "digest" in str(refusal.value)
@@ -622,7 +626,7 @@ def test_mv002_refuses_an_approval_that_does_not_bind_the_facts(db, world):
     task = _posted_transfer_task(db, world)
     before = _facts(db)
     token, registry = _mv_grant(db, task, scope={"task_id": task.id})
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ApprovalError) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "id only"}, approval=token)
     assert "does not cover" in str(refusal.value) or "must bind" in str(refusal.value)
@@ -642,7 +646,7 @@ def test_mv002_refuses_an_approval_issued_for_other_facts(db, world):
     transit.qty = D(1)
     db.commit()
     before = _facts(db)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ApprovalError) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "changed"}, approval=token)
     assert "does not cover" in str(refusal.value) or "must bind digest" in str(refusal.value)
@@ -717,7 +721,7 @@ def test_mv002_repeated_compensation_adds_no_rows(db, world):
     db.commit()
     after_first = _facts(db)
     token2, registry2 = _mv_grant(db, task)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(TaskStateError) as refusal:
         _mv_client(db, world, verifier=registry2).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "second pass"}, approval=token2)
     assert "already compensated" in str(refusal.value)
@@ -730,7 +734,7 @@ def test_mv002_refuses_when_the_wrapper_forwards_no_verified_grant(db, world):
     task = _posted_transfer_task(db, world)
     before = _facts(db)
     client = _mv_client(db, world, verifier=InMemoryApprovalRegistry(secret=b"k" * 32))
-    with pytest.raises(Exception):
+    with pytest.raises(ApprovalError):
         client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "no grant"})
     db.rollback()
     assert _facts(db) == before
@@ -759,7 +763,7 @@ def test_mv002_refuses_cross_warehouse_custody_change(db, world):
     db.commit()
     before = _facts(db)
     token, registry = _mv_grant(db, task)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ScopeViolation) as refusal:
         _mv_client(db, world, verifier=registry).invoke(
             "CAP-MV-002", {"task_id": task.id, "reason": "cross warehouse"}, approval=token)
     detail = f"{getattr(refusal.value, 'internal_message', '')} {refusal.value}".lower()
@@ -768,16 +772,22 @@ def test_mv002_refuses_cross_warehouse_custody_change(db, world):
     assert _facts(db) == before
 
 
-def test_pair_stays_unadmitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 39
+def test_pair_is_admitted_and_the_remaining_four_are_not(db, world):
+    """W4-5-ADMIT-1: the pair is in, and the production gate still refuses the rest."""
+    assert len(ADMITTED_CAPABILITIES) == 41
     for capability_id in PAIR:
-        assert capability_id not in ADMITTED_CAPABILITIES
+        assert capability_id in ADMITTED_CAPABILITIES
+    from factoryflow.security import CapabilityNotAdmitted, require_admission
+
+    for capability_id in ("CAP-RET-002", "CAP-RET-004", "CAP-INV-015", "CAP-INV-016"):
+        with pytest.raises(CapabilityNotAdmitted):
+            require_admission(capability_id)
 
 
 # ===== W4-5 final: the acceptance approval must bind the whole business fact ====
 def _in011_client(db, world, *, owners=None, registry=None):
-    return TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["ox"].id}),
@@ -791,7 +801,7 @@ def test_in011_grant_with_only_the_variance_id_is_refused(db, world):
     token, registry = _grant(db, variance, scope={"variance_id": variance.id})
     client = _in011_client(db, world, registry=registry)
     before = _facts(db)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ReceiptRuleError) as refusal:
         client.invoke("CAP-IN-011", {"variance_id": variance.id,
                                      "reason": "supplier over-shipped"}, approval=token)
     assert "does not bind" in str(refusal.value) or "do not cover" in str(refusal.value)
@@ -807,7 +817,7 @@ def test_in011_grant_with_a_wrong_quantity_is_refused(db, world):
     })
     client = _in011_client(db, world, registry=registry)
     before = _facts(db)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ApprovalError) as refusal:
         client.invoke("CAP-IN-011", {"variance_id": variance.id,
                                      "reason": "supplier over-shipped"}, approval=token)
     assert "qty" in str(refusal.value).lower()
@@ -841,7 +851,7 @@ def test_in011_quantity_change_during_the_wait_invalidates_the_grant(db, world, 
         return real(session, warehouse_id)
 
     monkeypatch.setattr(svc, "acquire_write_lock", hook)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ReceiptRuleError) as refusal:
         client.invoke("CAP-IN-011", {"variance_id": variance.id,
                                      "reason": "supplier over-shipped"}, approval=token)
     assert "does not cover accepting" in str(refusal.value), (
@@ -900,8 +910,8 @@ def test_in011_missing_permission_is_refused(db, world):
 
     receipt, variance = _variance(db, world)
     token, registry = _grant(db, variance)
-    client = TestAdmissionClient(
-        db, admitted={"CAP-IN-011"},
+    client = CapabilityClient(
+        db,
         context=verified_test_context(
             permissions={"inbound.read"}, warehouse_ids={world["wh"].id},
             owner_ids={world["ox"].id},
@@ -975,7 +985,7 @@ def test_in011_variance_of_another_kind_cannot_increase_stock(db, world):
     token, registry = _grant(db, variance)
     client = _in011_client(db, world, registry=registry)
     before = _facts(db)
-    with pytest.raises(Exception) as refusal:
+    with pytest.raises(ReceiptRuleError) as refusal:
         client.invoke("CAP-IN-011", {"variance_id": variance.id,
                                      "reason": "supplier over-shipped"}, approval=token)
     assert "only an over-receipt can be accepted" in str(refusal.value)
@@ -1168,7 +1178,7 @@ def test_mv002_posted_set_changing_while_waiting_is_not_used(db, world, monkeypa
         return real(session, warehouse_id)
 
     monkeypatch.setattr(svc, "acquire_scope_lock", hook)
-    with pytest.raises(Exception):
+    with pytest.raises(TaskStateError, match="already compensated"):
         client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "second"},
                       approval=token)
     db.rollback()
@@ -1184,9 +1194,10 @@ def test_mv002_repeat_compensation_adds_no_movement_prelock(db, world):
                   approval=token)
     db.commit()
     before = _facts(db)
-    with pytest.raises(Exception):
+    again, _ = _mv_grant(db, task, registry=registry)
+    with pytest.raises(TaskStateError, match="already compensated"):
         client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "again"},
-                      approval=_mv_grant(db, task)[0])
+                      approval=again)
     assert _facts(db) == before
 
 
@@ -1296,9 +1307,10 @@ def test_mv002_repeat_compensation_adds_no_movement(db, world):
                   approval=token)
     db.commit()
     before = _facts(db)
-    with pytest.raises(Exception):
+    again, _ = _mv_grant(db, task, registry=registry)
+    with pytest.raises(TaskStateError, match="already compensated"):
         client.invoke("CAP-MV-002", {"task_id": task.id, "reason": "again"},
-                      approval=_mv_grant(db, task)[0])
+                      approval=again)
     assert _facts(db) == before, "a repeat compensation posts nothing"
 
 
@@ -1566,3 +1578,163 @@ def test_mv002_grant_is_void_when_the_release_set_changes(db, world):
     assert _facts(db) == before, "the service refuses the stale grant before writing"
     db.rollback()
     assert _facts(db) == before, "a stale approval changes nothing"
+
+
+# ===== W4-5 first batch: HU fields, cancellation set, IN-011 evidence ========
+def test_mv002_confirmed_transit_hu_must_match_its_line(db, world):
+    """The transit's real `to_hu_id` must be the pallet the line moved."""
+    task = _posted_transfer_task(db, world, hu=True)
+    transit = _mv_transit(db, task)
+    line = db.get(TaskLine, transit.task_line_id)
+    other_hu = HandlingUnit(code=f"HU{uuid4().hex[:6]}", owner_id=world["ox"].id,
+                            warehouse_id=world["wh"].id,
+                            location_id=world["bin2"].id, hu_type="pallet",
+                            status="active")
+    db.add(other_hu)
+    db.flush()
+    transit.to_hu_id = other_hu.id
+    db.commit()
+    before = _facts(db)
+    token, registry = _mv_grant(db, task)
+    with pytest.raises(ScopeViolation) as refusal:
+        _mv_client(db, world, verifier=registry).invoke(
+            "CAP-MV-002", {"task_id": task.id, "reason": "wrong pallet"}, approval=token)
+    assert "HU" in refusal.value.internal_message
+    db.rollback()
+    assert _facts(db) == before
+    assert db.get(TaskLine, line.id).state == "posted"
+
+
+def test_mv002_cancels_unposted_lines_that_never_had_a_transit(db, world):
+    """A confirmed line with no PENDING transit is cancelled too, with its transfer line."""
+    task = _posted_transfer_task(db, world)
+    order = TransferOrder(order_no=f"TO{uuid4().hex[:6]}", kind="internal",
+                          warehouse_id=world["wh"].id, state="in_progress")
+    db.add(order)
+    db.flush()
+    tline = TransferLine(order_id=order.id, line_no=1, product_id=world["product"].id,
+                         identity_id=_identity(db, world), qty=D(1), uom="EA",
+                         from_location_id=world["bin"].id,
+                         to_location_id=world["bin2"].id, state="in_progress")
+    db.add(tline)
+    db.flush()
+    task.source_type = "transfer_order"
+    task.source_id = str(order.id)
+    waiting = TaskLine(task_id=task.id, line_no=2, product_id=world["product"].id,
+                       identity_id=_identity(db, world), qty=D(1), uom="EA",
+                       from_location_id=world["bin"].id, state="confirmed",
+                       confirmed_qty=D(1), transfer_line_id=tline.id)
+    db.add(waiting)
+    db.commit()
+    token, registry = _mv_grant(db, task)
+    result = _mv_client(db, world, verifier=registry).invoke(
+        "CAP-MV-002", {"task_id": task.id, "reason": "partial work"}, approval=token)
+    db.commit()
+    assert result["released_protections"] == [], "no PENDING transit existed to release"
+    db.refresh(waiting)
+    assert waiting.state == "cancelled", "the unposted line is still cancelled"
+    assert db.get(TransferLine, tline.id).state == "cancelled"
+    assert db.get(WarehouseTask, task.id).state == "abandoned"
+
+
+def test_in011_acceptance_creates_the_putaway_demand(db, world):
+    """Accepting an over-receipt stocks it *and* demands putaway for exactly that stock."""
+    receipt, variance = _variance(db, world)
+    token, registry = _grant(db, variance)
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
+            owner_ids={world["ox"].id}),
+        registry=build_registry(), approval_verifier=registry)
+    client.invoke("CAP-IN-011", {"variance_id": variance.id, "reason": "over-shipped"},
+                  approval=token)
+    db.commit()
+    row = db.get(ReceiptVariance, variance.id)
+    assert row.state == "accepted"
+    demand = db.execute(
+        select(PutawayDemand).where(PutawayDemand.receipt_line_id == row.receipt_line_id)
+    ).scalars().all()
+    # Two demands exist: the 5 expected units the receipt already stocked, and the
+    # 3 accepted excess units created by this acceptance.
+    assert len(demand) == 2, [str(d.qty) for d in demand]
+    entry = [d for d in demand if d.qty == D(3)][0]
+    assert entry.qty == D(3), "the demand carries exactly the over-receipt quantity"
+    assert entry.identity_id == row.identity_id, "the demand carries the arrival identity"
+    assert entry.receipt_id == row.receipt_id
+    assert entry.warehouse_id == world["wh"].id
+    line = db.get(ReceiptLine, row.receipt_line_id)
+    assert entry.receipt_line_id == line.id
+    assert entry.uom == line.uom
+    assert entry.location_id == receipt.dock_location_id
+
+
+def test_in011_refuses_two_non_empty_different_lots(db, world):
+    """Two real, different lots are different stock: the over-receipt is refused."""
+    from factoryflow.domain.masterdata import Lot
+
+    receipt, variance = _variance(db, world)
+    lot_a = Lot(code=f"LA{uuid4().hex[:6]}", product_id=world["product"].id)
+    lot_b = Lot(code=f"LB{uuid4().hex[:6]}", product_id=world["product"].id)
+    db.add_all([lot_a, lot_b])
+    db.flush()
+    # The arrival claims lot A; the identity it landed on carries lot B. Both are real,
+    # non-empty and different, so the excess cannot be stocked under either.
+    variance.lot_code = lot_a.code
+    from factoryflow.domain.models import InventoryIdentity as Identity
+
+    identity = db.get(Identity, variance.identity_id)
+    identity.lot_id = lot_b.id
+    db.commit()
+    token, registry = _grant(db, variance)
+    client = CapabilityClient(
+        db,
+        context=verified_test_context(
+            permissions={"inbound.decide.over_receipt"}, warehouse_ids={world["wh"].id},
+            owner_ids={world["ox"].id}),
+        registry=build_registry(), approval_verifier=registry)
+    before = _facts(db)
+    with pytest.raises(ScopeViolation) as refusal:
+        client.invoke("CAP-IN-011", {"variance_id": variance.id, "reason": "lot mismatch"},
+                      approval=token)
+    assert "disagrees with its identity lot" in refusal.value.internal_message
+    db.rollback()
+    assert _facts(db) == before
+    assert db.get(ReceiptVariance, variance.id).state == "open"
+
+
+def test_in011_two_connections_mutex_on_the_variance_row(db, world):
+    """Two independent connections cannot hold the same variance row lock at once."""
+    import psycopg
+    from sqlalchemy import text
+
+    receipt, variance = _variance(db, world)
+    db.commit()
+    engine = create_engine(settings.database_url)
+    holder = engine.connect()
+    waiter = engine.connect()
+    try:
+        holder.execute(
+            text("SELECT id FROM receipt_variance WHERE id = :v FOR UPDATE"),
+            {"v": variance.id},
+        )
+        waiter.execute(text("SET lock_timeout = '1200ms'"))
+        with pytest.raises(sqlalchemy.exc.OperationalError) as locked_out:
+            waiter.execute(
+                text("SELECT id FROM receipt_variance WHERE id = :v FOR UPDATE"),
+                {"v": variance.id},
+            )
+        assert isinstance(locked_out.value.orig, psycopg.errors.LockNotAvailable)
+        waiter.rollback()
+        holder.rollback()
+        # The lock is released, not merely slow: the row is reachable again.
+        found = waiter.execute(
+            text("SELECT id FROM receipt_variance WHERE id = :v FOR UPDATE"),
+            {"v": variance.id},
+        ).scalar()
+        assert found == variance.id
+        waiter.rollback()
+    finally:
+        holder.close()
+        waiter.close()
+        engine.dispose()
