@@ -104,12 +104,12 @@ def scene(db):
             "product": product}
 
 
-PERMISSIONS = (
-    "inbound.read", "inbound.write", "inbound.receive", "inbound.decide",
-    "inbound.decide.over_receipt", "task.read", "task.write", "task.execute",
-    "task.post", "stock.read", "stock.reconcile", "stock.reconcile.apply",
-    "return.supplier", "return.scrap",
-)
+from factoryflow.capabilities.contracts import build_registry as _build_registry
+
+#: Every permission the registered capabilities declare. Derived, never hand-listed:
+#: a new capability must not silently fall out of the HTTP evidence because a test
+#: constant was not updated.
+PERMISSIONS = tuple(sorted({p for c in _build_registry().all() for p in c.permissions}))
 
 
 def operator(db, scene, *, permissions=PERMISSIONS, owner=None):
