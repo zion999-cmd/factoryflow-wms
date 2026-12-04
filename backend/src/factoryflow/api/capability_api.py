@@ -15,11 +15,13 @@ import secrets
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from factoryflow.api.deps import get_context
+from factoryflow.audit.security import audit_business, audit_refusal
 from factoryflow.approvals import (
     ApiCommand,
     DatabaseApprovalVerifier,
@@ -102,9 +104,15 @@ def login(body: LoginRequest, db: Session = Depends(get_session)) -> dict:
         # Persist the failure counter/lock even though the request is refused: a
         # rolled-back counter would make the lockout meaningless.
         db.commit()
+        audit_refusal(action="auth.login_failed", entity="app_principal",
+                      entity_id=body.code, actor=body.code, reason_code="LOGIN_FAILED",
+                      metadata={"note": "credentials refused or principal locked"})
         raise
     # The session row must survive the request.
     db.commit()
+    audit_refusal(action="auth.login_succeeded", entity="user_session",
+                  entity_id=result["session_id"], actor=result["principal"],
+                  reason_code="LOGIN_OK")
     return result
 
 
@@ -115,12 +123,23 @@ def logout(
 ) -> dict:
     revoked = identity_logout(db, session_id=context.session_id)
     db.commit()
+    audit_refusal(action="auth.logout", entity="user_session",
+                  entity_id=context.session_id, actor=context.principal.principal_id,
+                  reason_code="LOGOUT")
     return {"revoked": revoked}
 
 
 @router.get("/v1/capabilities")
-def discover(context: AuthorizationContext = Depends(get_context)) -> dict:
-    """Capabilities this principal can actually reach (permission + admission)."""
+def discover(
+    context: AuthorizationContext = Depends(get_context),
+    limit: int = Query(default=200, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=10_000),
+) -> dict:
+    """Capabilities this principal can actually reach (permission + admission).
+
+    Bounded pagination: `limit` is capped at 200 so a caller cannot ask the server to
+    build an unbounded response, and `offset` is bounded too.
+    """
     items = []
     for contract in _registry().all():
         if contract.capability_id not in ADMITTED_CAPABILITIES:
@@ -128,7 +147,10 @@ def discover(context: AuthorizationContext = Depends(get_context)) -> dict:
         if not set(contract.permissions) <= set(context.permissions):
             continue
         items.append(_describe(contract))
-    return {"count": len(items), "capabilities": items}
+    total = len(items)
+    page = items[offset:offset + limit]
+    return {"count": len(page), "total": total, "limit": limit, "offset": offset,
+            "capabilities": page}
 
 
 @router.get("/v1/capabilities/{capability_id}")
@@ -164,12 +186,22 @@ def invoke_capability(
         if existing is not None:
             if (existing.payload_hash != payload_digest(body.payload)
                     or existing.capability_id != capability_id):
+                audit_refusal(action="capability.idempotency_conflict",
+                              entity="api_command", entity_id=body.command_ref,
+                              actor=context.principal.principal_id,
+                              reason_code="IDEMPOTENCY_CONFLICT",
+                              metadata={"capability_id": capability_id})
                 raise HTTPException(
                     status_code=409,
                     detail="command_ref already used for a different request",
                 )
             replay = existing
     if replay is not None:
+        audit_refusal(action="capability.idempotent_replay", entity="api_command",
+                      entity_id=replay.command_ref,
+                      actor=context.principal.principal_id,
+                      reason_code="IDEMPOTENT_REPLAY",
+                      metadata={"capability_id": capability_id})
         response.status_code = 200
         return {
             "capability_id": capability_id,
@@ -205,7 +237,20 @@ def invoke_capability(
                 payload=body.payload,
             )
             record.result = result
+        audit_business(db, action="capability.invoked", entity="capability",
+                       entity_id=capability_id, actor=context.principal.principal_id,
+                       metadata={"command_ref": body.command_ref or "",
+                                 "approval_used": bool(token)})
         db.commit()
+    except IntegrityError:
+        # Two callers raced on the same natural key (document number, command ref):
+        # the database is the last word, and the answer is a defined conflict, not a 500.
+        db.rollback()
+        client.abandon_approval()
+        audit_refusal(action="capability.unique_conflict", entity="capability",
+                      entity_id=capability_id, actor=context.principal.principal_id,
+                      reason_code="CONFLICT")
+        raise HTTPException(status_code=409, detail="conflict") from None
     except BaseException:
         db.rollback()
         client.abandon_approval()

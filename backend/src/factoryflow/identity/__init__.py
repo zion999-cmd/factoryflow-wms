@@ -398,10 +398,17 @@ def login(session: Session, *, code: str, password: str) -> dict[str, Any]:
         raise Unauthenticated("invalid credentials")
     if not verify_password(password, principal.password_hash):
         principal.failed_logins = (principal.failed_logins or 0) + 1
-        if principal.failed_logins >= MAX_FAILED_LOGINS:
+        locked = principal.failed_logins >= MAX_FAILED_LOGINS
+        if locked:
             principal.locked_until = now + timedelta(minutes=LOCK_MINUTES)
             principal.failed_logins = 0
         session.flush()
+        # The lock is a security event of its own: record it where the counter is
+        # persisted, so it survives the 401 that follows.
+        _audit("auth.account_locked" if locked else "auth.login_failed",
+               actor=principal.code, entity="app_principal", entity_id=principal.code,
+               reason_code="ACCOUNT_LOCKED" if locked else "LOGIN_FAILED",
+               metadata={"locked_minutes": LOCK_MINUTES if locked else 0})
         raise Unauthenticated("invalid credentials")
     principal.failed_logins = 0
     principal.locked_until = None

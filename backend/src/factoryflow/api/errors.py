@@ -15,6 +15,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from factoryflow.audit.security import audit_refusal
 from factoryflow.capabilities.approval import ApprovalError
 from factoryflow.capabilities.client import ContractError
 from factoryflow.errors import AppError
@@ -38,6 +39,11 @@ def install_error_handlers(app: FastAPI) -> None:
             # The detail (which approval, which field) stays in the log, never in the body.
             log.info("request_refused", path=request.url.path, error_code=_c,
                      detail=str(exc)[:200])
+            if request.url.path.startswith("/v1/capabilities/"):
+                audit_refusal(action="capability.refused", entity="http_request",
+                              entity_id=request.url.path,
+                              actor=_principal_of(request), reason_code=_c,
+                              metadata={"path": request.url.path})
             return JSONResponse(
                 status_code=_s,
                 content={"error": _c.lower(), "message": _public_message(_s)},
@@ -49,6 +55,10 @@ def install_error_handlers(app: FastAPI) -> None:
         log = get_logger("api")
         context = {"http_status": exc.http_status, "path": request.url.path, **exc.log_context()}
         log.info("request_refused", **context)
+        if request.url.path.startswith("/v1/capabilities/"):
+            audit_refusal(action="capability.refused", entity="http_request",
+                          entity_id=request.url.path, actor=_principal_of(request),
+                          reason_code=exc.code, metadata={"path": request.url.path})
         return JSONResponse(
             status_code=exc.http_status,
             content=exc.to_payload(),
@@ -65,3 +75,10 @@ def _public_message(status: int) -> str:
         409: "conflict",
         422: "invalid request",
     }.get(status, "request failed")
+
+
+def _principal_of(request: Request) -> str:
+    """Best-effort actor for a refusal; never the credential itself."""
+    state = getattr(request, "state", None)
+    principal = getattr(state, "principal_id", None) if state else None
+    return str(principal or "anonymous")

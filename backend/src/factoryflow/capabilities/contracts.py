@@ -2377,7 +2377,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     ),
                 },
             }
-        raise ValueError("give a receipt_id, an inbound_order_id or a warehouse_id")
+        # The contract declares no required fields, so "no identifier at all" used to
+        # escape as a 500. It is a request error, not an internal one.
+        from factoryflow.domain.errors import ValidationError
+
+        raise ValidationError(
+            "give a receipt_id, an inbound_order_id or a warehouse_id"
+        )
 
 
     def create_inbound_order(payload: dict) -> dict:

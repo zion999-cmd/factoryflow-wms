@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from factoryflow.api.body_limit import BodySizeLimitMiddleware
 from factoryflow.api.capability_api import router as capability_router
 from factoryflow.api.health import router as health_router
 from factoryflow.api.routes import router
@@ -30,6 +31,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     )
 
     app = FastAPI(title="FactoryFlow WMS", version="0.1.0")
+    app.add_middleware(BodySizeLimitMiddleware)
     install_error_handlers(app)
     install_observability(
         app,

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from factoryflow.capabilities.approval import ApprovalError, ApprovalGrant, ApprovalToken
 from factoryflow.db import Base
 from factoryflow.errors import ConflictError, ValidationError
+from factoryflow.audit.security import audit_business
 from factoryflow.security import PermissionDenied
 
 STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "consumed")
@@ -107,6 +108,10 @@ def request_approval(
     )
     session.add(row)
     session.flush()
+    audit_business(session, action="approval.requested", entity="approval_request",
+                   entity_id=row.approval_id, actor=requested_by,
+                   metadata={"capability_id": capability_id,
+                             "scope_digest": row.scope_digest})
     return row
 
 
@@ -147,6 +152,9 @@ def decide(
     row.decided_at = _now()
     row.decision_note = note
     session.flush()
+    audit_business(session, action="approval.approved" if approve else "approval.rejected",
+                   entity="approval_request", entity_id=row.approval_id,
+                   actor=approver, metadata={"capability_id": row.capability_id})
     return row
 
 
@@ -158,6 +166,9 @@ def revoke(session: Session, *, approval_id: str, actor: str) -> ApprovalRequest
         raise ConflictError(f"approval {approval_id} is {row.status}")
     row.status = "revoked"
     row.revoked_at = _now()
+    audit_business(session, action="approval.revoked", entity="approval_request",
+                   entity_id=row.approval_id, actor=actor,
+                   metadata={"capability_id": row.capability_id})
     row.decision_note = (row.decision_note or "")[:150] + f" | revoked by {actor}"[:49]
     session.flush()
     return row
@@ -239,6 +250,10 @@ class DatabaseApprovalVerifier:
                 f"approval {grant.grant_id} could not be consumed "
                 "(already used, revoked or not approved)"
             )
+        audit_business(self._session, action="approval.consumed",
+                       entity="approval_request", entity_id=grant.grant_id,
+                       actor=grant.approver,
+                       metadata={"capability_id": grant.capability_id})
         self._session.flush()
 
 
