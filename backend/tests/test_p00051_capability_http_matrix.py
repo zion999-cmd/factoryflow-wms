@@ -104,12 +104,13 @@ def scene(db):
             "product": product}
 
 
-from factoryflow.capabilities.contracts import build_registry as _build_registry
+from factoryflow.capabilities.contracts import build_registry
+from factoryflow.security import ADMITTED_CAPABILITIES
 
 #: Every permission the registered capabilities declare. Derived, never hand-listed:
 #: a new capability must not silently fall out of the HTTP evidence because a test
 #: constant was not updated.
-PERMISSIONS = tuple(sorted({p for c in _build_registry().all() for p in c.permissions}))
+PERMISSIONS = tuple(sorted({p for c in build_registry().all() for p in c.permissions}))
 
 
 def operator(db, scene, *, permissions=PERMISSIONS, owner=None):
@@ -348,10 +349,17 @@ def test_scrap_and_supplier_return_through_http(db, scene):
 def _business_covered() -> dict[str, str]:
     from test_p00051_http_masterdata import COVERED as masterdata
     from test_p00051_http_movement import COVERED as movement
+    from test_p00051_http_counting import COVERED as counting
+    from test_p00051_http_outbound import COVERED as outbound
+    from test_p00051_http_returns_inventory import COVERED as returns
 
     covered = {cid: "test_p00051_capability_http_matrix" for cid in COVERED}
+    covered["CAP-TASK-009"] = "test_p00051_capability_http_matrix"  # task cancellation
     covered.update({cid: "test_p00051_http_masterdata" for cid in masterdata})
     covered.update({cid: "test_p00051_http_movement" for cid in movement})
+    covered.update({cid: "test_p00051_http_outbound" for cid in outbound})
+    covered.update({cid: "test_p00051_http_counting" for cid in counting})
+    covered.update({cid: "test_p00051_http_returns_inventory" for cid in returns})
     return covered
 
 
@@ -360,9 +368,10 @@ def test_coverage_registry_is_traceable():
 
     registered = {c.capability_id for c in build_registry().all()}
     covered = _business_covered()
+    admitted = set(ADMITTED_CAPABILITIES)
     unknown = set(covered) - registered
     assert not unknown, f"coverage names unregistered capabilities: {sorted(unknown)}"
-    assert set(covered) <= ADMITTED_CAPABILITIES, "coverage must only name admitted ones"
+    assert set(covered) <= admitted, "coverage must only name admitted ones"
     # Every entry must point at a test module that exists.
     for module in set(covered.values()):
         assert module.startswith("test_p00051_"), module
