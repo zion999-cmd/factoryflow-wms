@@ -1257,8 +1257,10 @@ def approve_reverse_document(
         authorize_reverse_document(session, data_scope, document_id=document_id)
     if document.state == "approved":
         # A legitimate replay, answered only after object authorisation and after the
-        # facts it would bind have been re-validated.
+        # facts it would bind have been re-validated - including the persisted approval
+        # snapshot, so a document edited after approval is refused here too (W5 §3).
         _assert_persisted_lines_match_identities(session, document)
+        _assert_approved_facts_unchanged(session, document)
         return document
     if document.state != "draft":
         raise ReturnError(f"document {document.doc_no} is {document.state}")

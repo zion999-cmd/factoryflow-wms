@@ -930,7 +930,9 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 
 - 入口条件：`reserved_below_transit_protection`、逐条 allocation/group 校验、跨仓 Run 不泄露拒绝。
 - 统一入口六类拒绝与跨业务保护（预占↔重算↔逆向、冻结↔逆向）由 `tests/test_w5_trusted_layer.py` 覆盖。
-- **F06 跨能力整体矩阵**：逆向与跨域组合已由 W5 集成用例补齐（预占 ↔ 重算 ↔ 供应商退货/报废；盘点冻结 ↔ 报废过账）。
+- **F06 跨能力整体矩阵**：逆向与跨域组合由 W5 集成用例覆盖（预占 ↔ 重算 ↔ 供应商退货/报废；盘点冻结 ↔ 报废过账）。
+  证据分级：生产 CapabilityClient / 直接 Service / 持久化夹具 / 真实业务闭环四类，见 W5 Handoff §三；构造预占或
+  Transit 的用例不计为完整出库或移动生命周期。
 
 ### 未实施（产品层，非 RP-01 范围）
 

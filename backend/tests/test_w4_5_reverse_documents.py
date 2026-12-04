@@ -898,3 +898,28 @@ def test_real_pending_free_transit_blocks_the_document(db, scene):
             approval=token)
     db.rollback()
     assert facts(db) == before
+
+
+def test_approved_replay_is_refused_when_the_quantity_changed(db, scene):
+    """A replay is answered only after the persisted approval snapshot is re-checked."""
+    identity, receipt = stock(db, scene, 20)
+    doc = return_service.create_reverse_document(
+        db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+        receipt_id=receipt.id, reason="probe", data_scope=_scope(scene),
+        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                "qty": D(2)}])
+    db.commit()
+    grant = ApprovalGrant(grant_id=uniq("g"), capability_id=SUPPLIER, approver="qa",
+                          scope=scope_for(db, doc, mode="approve"))
+    return_service.approve_reverse_document(db, doc.id, grant=grant,
+                                            data_scope=_scope(scene), mode="approve")
+    db.commit()
+    line = db.scalar(select(ReverseLine).where(ReverseLine.document_id == doc.id))
+    line.qty = D(5)                     # changed after approval
+    db.commit()
+    before = facts(db)
+    with _refused(ReturnError, "changed after approval"):
+        return_service.approve_reverse_document(db, doc.id, grant=grant,
+                                                data_scope=_scope(scene), mode="approve")
+    db.rollback()
+    assert facts(db) == before, "the refused replay wrote nothing"

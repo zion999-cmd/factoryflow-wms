@@ -616,53 +616,86 @@ def test_one_broken_allocation_is_not_cancelled_out_by_a_healthy_one(db, site):
     assert good.id != bad.id
 
 
-def test_real_competing_transaction_adds_out_of_scope_stock_before_the_lock(db, site):
-    """A concurrent commit lands before the rebuild lock: the locked view refuses it."""
+def test_real_competing_transaction_adds_out_of_scope_stock_before_the_lock(
+    db, site, monkeypatch
+):
+    """B commits out-of-scope stock while A waits for the lock; the locked view refuses.
+
+    The warehouse starts inside A's scope - asserted, not assumed - and B is a real
+    independent PostgreSQL session whose commit happens inside the lock hook, before A
+    acquires the exclusive rebuild lock. A then refuses through the production client,
+    and the snapshot taken after B's commit proves A itself changed nothing.
+    """
     import factoryflow.services.reservation_service as svc
+    from factoryflow.security.authorization import DataScope
 
-    identity = stock(db, site, qty=10)
-    reserve(db, site, identity, 2)
-    other = stock(db, site, owner=site["oy"], qty=5)
-    seen = {"n": 0}
+    mine = stock(db, site, qty=10)
+    reserve(db, site, mine, 2)
+    scope = DataScope(warehouse_ids=frozenset({site["wh"].id}),
+                      owner_ids=frozenset({site["ox"].id}))
+    # 1. A's initial facts really are inside its scope: only its own stock exists.
+    before = full_snapshot(db)
+    # Owners of stock that actually sits in *this* warehouse.
+    from factoryflow.domain.models import Location as _Loc
 
-    real_lock = svc.acquire_rebuild_lock
-    monkeypatch_target = svc
-
-    class _Hook:
-        def __init__(self):
-            self._real = real_lock
-
-        def __call__(self, session, warehouse_id):
-            seen["n"] += 1
-            if seen["n"] == 1:
-                # A real independent transaction writes an out-of-scope allocation
-                # *and* commits before the rebuild's own lock is taken.
-                concurrent = _other_session()
-                try:
-                    reserve(concurrent, site, other, 3)
-                finally:
-                    concurrent.close()
-            return self._real(session, warehouse_id)
-
-    monkeypatch_target.acquire_rebuild_lock = _Hook()   # type: ignore[assignment]
-    try:
-        from factoryflow.security.authorization import DataScope
-
-        narrow = DataScope(warehouse_ids=frozenset({site["wh"].id}),
-                           owner_ids=frozenset({site["ox"].id}))
-        with pytest.raises(ScopeViolation):
-            svc.rebuild_reserved(db, mode="dry_run", warehouse_id=site["wh"].id,
-                                 data_scope=narrow)
-        db.rollback()
-    finally:
-        monkeypatch_target.acquire_rebuild_lock = real_lock
-    # The foreign allocation the competing transaction wrote is still there, and the
-    # rebuild refused because of it - that is the point.
+    owners_before = set(db.scalars(
+        select(InventoryIdentity.owner_id)
+        .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
+        .join(_Loc, _Loc.id == StockBalance.location_id)
+        .where(_Loc.warehouse_id == site["wh"].id)
+    ).all())
+    assert owners_before == {site["ox"].id}, owners_before
     assert db.scalar(select(ReservationAllocation).where(
-        ReservationAllocation.identity_id == other.id)) is not None
+        ReservationAllocation.location_id.in_(
+            select(_Loc.id).where(_Loc.warehouse_id == site["wh"].id)))) is not None
+    from factoryflow.domain.models import Location as _L2
+
+    warehouse_allocs = db.scalars(
+        select(ReservationAllocation).where(ReservationAllocation.location_id.in_(
+            select(_L2.id).where(_L2.warehouse_id == site["wh"].id)))
+    ).all()
+    assert len(warehouse_allocs) == 1, warehouse_allocs
+
+    state = {"reached": 0, "snapshot": None, "foreign_identity": None}
+    real_lock = svc.acquire_rebuild_lock
+
+    def hook(session, warehouse_id):
+        state["reached"] += 1
+        if state["reached"] == 1:
+            concurrent = _other_session()
+            try:
+                # 2. B adds another owner's stock *and* its reservation, then commits.
+                foreign = stock(concurrent, site, owner=site["oy"], qty=5)
+                reserve(concurrent, site, foreign, 3)
+                state["foreign_identity"] = foreign.id
+            finally:
+                concurrent.close()
+            snap = _other_session()
+            try:
+                state["snapshot"] = full_snapshot(snap)
+            finally:
+                snap.close()
+        return real_lock(session, warehouse_id)
+
+    monkeypatch.setattr(svc, "acquire_rebuild_lock", hook)
+    # 3. A runs through the production capability client, not the service directly.
+    with pytest.raises(ScopeViolation):
+        client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})   # scope: own owner only
+    db.rollback()
+
+    # 4. A wrote nothing: the balances/allocations/ledger/runs equal B's committed state.
+    assert state["reached"] >= 1 and state["snapshot"] is not None
+    assert full_snapshot(db) == state["snapshot"], "A added no balance, reservation or run"
+    assert len(state["snapshot"]["ledger"]) > len(before["ledger"]), "B's own stock wrote rows"
+    assert full_snapshot(db)["ledger"] == state["snapshot"]["ledger"], "A wrote no ledger row"
+    assert state["foreign_identity"] is not None
+    # The foreign stock B committed is what made A refuse.
+    assert db.scalar(select(ReservationAllocation).where(
+        ReservationAllocation.identity_id == state["foreign_identity"])) is not None
 
 
 def test_repeated_apply_does_not_change_stock_twice(db, site):
+    """The same apply request is executed twice through the capability, not a dry run."""
     identity = stock(db, site, qty=10)
     reserve(db, site, identity, 3)
     dry = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
@@ -673,15 +706,30 @@ def test_repeated_apply_does_not_change_stock_twice(db, site):
     payload = {"warehouse_id": site["wh"].id, "reason": "repair",
                "approved_run_id": dry["run_id"], "approved_digest": dry["snapshot_digest"],
                "approved_mismatch_count": dry["mismatch_count"]}
-    client(db, site, verifier=registry).invoke(APPLY, payload, approval=token)
+    first = client(db, site, verifier=registry).invoke(APPLY, payload, approval=token)
     db.commit()
+    assert first["outcome"] == "ok" and first["keys_changed"] == 1
     after_first = full_snapshot(db)
-    # Same request again: the resource is already repaired, so nothing changes.
-    replay = client(db, site).invoke(DRY, {"warehouse_id": site["wh"].id})
-    db.commit()
-    assert replay["mismatch_count"] == 0
-    assert full_snapshot(db)["balances"] == after_first["balances"]
-    assert full_snapshot(db)["ledger"] == after_first["ledger"]
+
+    # The same business request again: the reviewed snapshot no longer matches the
+    # data (nothing left to repair), so the apply is safely refused or aborted.
+    refused: str | None = None
+    try:
+        second = client(db, site, verifier=registry).invoke(APPLY, payload, approval=token)
+    except Exception as exc:                      # a refusal is equally acceptable
+        refused = type(exc).__name__
+    else:
+        db.commit()
+        refused = f"outcome={second['outcome']}"
+        assert second["outcome"] == "aborted", second
+        assert second["keys_changed"] == 0
+    db.rollback()
+    assert refused is not None
+    after_second = full_snapshot(db)
+    assert after_second["balances"] == after_first["balances"], "reserved not changed twice"
+    assert after_second["ledger"] == after_first["ledger"], "no second movement"
+    assert after_second["allocations"] == after_first["allocations"]
+    assert after_second["groups"] == after_first["groups"]
 
 
 def _other_session():

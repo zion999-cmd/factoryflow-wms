@@ -169,7 +169,9 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - **逆向遗留**：`create_reverse_document` 锁后重新授权（本轮修复）、`reverse.approved` 记录 `mode`（本轮补齐）；
   approved 重放与 reserved 快照比较已具备；逆向专项无宽泛 `Exception`。
 - **集成验收**（`tests/test_w5_trusted_layer.py`）：统一入口六类拒绝、隔离能力不进生产、跨业务保护不被绕过。
-- 结果：**backend 973 passed**、contract 83、lint、docs-check C1–C26。
+- 结果：**backend 974 passed**、contract 83、lint、docs-check C1–C26。
+- **证据分级**：W5 Handoff 现按 A（生产 CapabilityClient）/ B（直接 Service）/ C（持久化夹具）/ D（真实业务闭环）
+  分类，C 类夹具不被用于宣称完整出库或移动生命周期。
 - 结论：**RP-01 可信能力层完成**；WMS 产品整体未完成（Web/PDA/AI Copilot/真机联调等未开发）。
 
 ## RP-01 W4-5-ADMIT-3：INV-015 / INV-016 正式准入（43 → 45）
