@@ -80,6 +80,37 @@ class CapabilityNotAdmitted(SecurityError):
     default_message = "forbidden"
 
 
+def build_authorization_context(
+    *,
+    principal: "TrustedPrincipal",
+    permissions: frozenset[str] | set[str],
+    warehouse_ids: frozenset[int] | set[int],
+    owner_ids: frozenset[int] | set[int],
+    session_id: str,
+    correlation_id: str | None = None,
+    delegation: "Delegation | None" = None,
+    global_scope: bool = False,
+) -> "AuthorizationContext":
+    """Seal a context for a *credential verifier* (P0005.1).
+
+    The only sanctioned constructor outside this module: verifiers have already read
+    the durable facts (session row, principal, roles, scopes). It is deliberately not
+    a public "make me a context" API - passing it data you did not authenticate is
+    still a programming error.
+    """
+    return AuthorizationContext(
+        principal=principal,
+        permissions=frozenset(permissions),
+        warehouse_ids=frozenset(warehouse_ids),
+        owner_ids=frozenset(owner_ids),
+        session_id=session_id,
+        correlation_id=correlation_id,
+        delegation=delegation,
+        global_scope=global_scope,
+        _seal=_SEAL,
+    )
+
+
 class DelegationRefused(SecurityError):
     """No trusted delegation source: refuse rather than trust a declared id."""
 

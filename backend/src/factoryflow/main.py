@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from factoryflow.api.capability_api import router as capability_router
 from factoryflow.api.health import router as health_router
 from factoryflow.api.routes import router
 from factoryflow.config import Settings, settings as default_settings
@@ -40,7 +41,21 @@ def create_app(config: Settings | None = None) -> FastAPI:
     )
     app.include_router(health_router)
     app.include_router(router)
+    app.include_router(capability_router)
     return app
+
+
+_REGISTRY = None
+
+
+def get_app_registry():
+    """The one capability registry the API exposes (built once)."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        from factoryflow.capabilities.contracts import build_registry
+
+        _REGISTRY = build_registry()
+    return _REGISTRY
 
 
 app = create_app()

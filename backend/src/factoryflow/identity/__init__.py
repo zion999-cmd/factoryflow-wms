@@ -1,0 +1,466 @@
+"""Production identity: principals, roles, scopes and server-side sessions.
+
+The database is the authority. A request becomes an :class:`AuthorizationContext` only
+after :class:`DatabaseCredentialVerifier` has read the session row, the principal, its
+roles and its persisted scopes.
+
+Passwords use Argon2id (`argon2-cffi`, P0005.1 decision 1). Session tokens are opaque
+random strings and only their SHA-256 digest is stored, so a database dump does not
+hand out working credentials.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError, VerifyMismatchError
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, func, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from factoryflow.db import Base
+from factoryflow.errors import ValidationError
+from factoryflow.security import (
+    AuthorizationContext,
+    Delegation,
+    PrincipalType,
+    TrustedPrincipal,
+    Unauthenticated,
+)
+from factoryflow.security import build_authorization_context
+
+KINDS = ("user", "service", "device", "agent")
+MAX_FAILED_LOGINS = 5
+LOCK_MINUTES = 15
+SESSION_HOURS = 12
+_hasher = PasswordHasher()
+
+
+class AuthError(Exception):
+    """Identity administration / authentication failure (never leaks secrets)."""
+
+
+class AppPrincipal(Base):
+    __tablename__ = "app_principal"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    kind: Mapped[str] = mapped_column(String(16), default="user")
+    display_name: Mapped[str] = mapped_column(String(120), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    delegator_code: Mapped[str | None] = mapped_column(String(64))
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class AppRole(Base):
+    __tablename__ = "app_role"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    is_admin: Mapped[bool] = mapped_column(default=False)
+
+
+class AppRolePermission(Base):
+    __tablename__ = "app_role_permission"
+    __table_args__ = (UniqueConstraint("role_id", "permission", name="uq_app_role_permission"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    role_id: Mapped[int] = mapped_column(ForeignKey("app_role.id", ondelete="CASCADE"))
+    permission: Mapped[str] = mapped_column(String(64))
+
+
+class AppPrincipalRole(Base):
+    __tablename__ = "app_principal_role"
+    __table_args__ = (UniqueConstraint("principal_id", "role_id", name="uq_app_principal_role"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    principal_id: Mapped[int] = mapped_column(
+        ForeignKey("app_principal.id", ondelete="CASCADE")
+    )
+    role_id: Mapped[int] = mapped_column(ForeignKey("app_role.id", ondelete="CASCADE"))
+
+
+class AppWarehouseScope(Base):
+    __tablename__ = "app_warehouse_scope"
+    __table_args__ = (UniqueConstraint("principal_id", "warehouse_id", name="uq_app_wh_scope"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    principal_id: Mapped[int] = mapped_column(
+        ForeignKey("app_principal.id", ondelete="CASCADE")
+    )
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
+
+
+class AppOwnerScope(Base):
+    __tablename__ = "app_owner_scope"
+    __table_args__ = (UniqueConstraint("principal_id", "owner_id", name="uq_app_owner_scope"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    principal_id: Mapped[int] = mapped_column(
+        ForeignKey("app_principal.id", ondelete="CASCADE")
+    )
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
+
+
+class UserSession(Base):
+    __tablename__ = "user_session"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(36), unique=True)
+    principal_id: Mapped[int] = mapped_column(
+        ForeignKey("app_principal.id", ondelete="CASCADE"), index=True
+    )
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    issued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delegated_by: Mapped[str | None] = mapped_column(String(64))
+
+
+# --------------------------------------------------------------------------- hashing
+def hash_password(password: str) -> str:
+    if not password or len(password) < 8:
+        raise ValidationError("a password must be at least 8 characters")
+    return _hasher.hash(password)
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    if not stored:
+        return False
+    try:
+        return _hasher.verify(stored, password)
+    except (VerifyMismatchError, VerificationError):
+        return False
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ------------------------------------------------------------------------- admin API
+def create_principal(
+    session: Session,
+    *,
+    code: str,
+    kind: str = "user",
+    display_name: str = "",
+    password: str | None = None,
+    delegator_code: str | None = None,
+) -> AppPrincipal:
+    if kind not in KINDS:
+        raise ValidationError(f"unknown principal kind {kind!r}")
+    if session.scalar(select(AppPrincipal).where(AppPrincipal.code == code)):
+        raise AuthError(f"principal {code!r} already exists")
+    if kind == "user" and not password:
+        raise ValidationError("a user principal needs an initial password")
+    if kind == "agent" and not delegator_code:
+        raise ValidationError("an agent principal must name the user it acts for")
+    principal = AppPrincipal(
+        code=code, kind=kind, display_name=display_name or code,
+        status="active", password_hash=hash_password(password) if password else None,
+        delegator_code=delegator_code,
+    )
+    session.add(principal)
+    session.flush()
+    return principal
+
+
+def create_service_principal(session: Session, *, code: str, display_name: str = ""
+                             ) -> tuple[AppPrincipal, str]:
+    """Service/device principals get an opaque secret, shown once and stored hashed."""
+    secret = secrets.token_urlsafe(32)
+    principal = create_principal(session, code=code, kind="service",
+                                 display_name=display_name)
+    principal.password_hash = hash_password(secret)
+    session.flush()
+    return principal, secret
+
+
+def rotate_service_credential(session: Session, *, code: str) -> str:
+    principal = _principal(session, code)
+    if principal.kind not in ("service", "device"):
+        raise ValidationError("only service/device principals rotate credentials")
+    secret = secrets.token_urlsafe(32)
+    principal.password_hash = hash_password(secret)
+    session.flush()
+    return secret
+
+
+def set_password(session: Session, *, code: str, password: str) -> AppPrincipal:
+    principal = _principal(session, code)
+    principal.password_hash = hash_password(password)
+    principal.failed_logins = 0
+    principal.locked_until = None
+    session.flush()
+    return principal
+
+
+def set_status(session: Session, *, code: str, status: str) -> AppPrincipal:
+    if status not in ("active", "disabled"):
+        raise ValidationError(f"unknown status {status!r}")
+    principal = _principal(session, code)
+    principal.status = status
+    if status == "disabled":
+        _revoke_all(session, principal)
+    session.flush()
+    return principal
+
+
+def grant_role(session: Session, *, code: str, role_code: str) -> AppPrincipalRole:
+    principal = _principal(session, code)
+    role = session.scalar(select(AppRole).where(AppRole.code == role_code))
+    if role is None:
+        raise AuthError(f"unknown role {role_code!r}")
+    existing = session.scalar(
+        select(AppPrincipalRole).where(
+            AppPrincipalRole.principal_id == principal.id,
+            AppPrincipalRole.role_id == role.id,
+        )
+    )
+    if existing is not None:
+        return existing
+    link = AppPrincipalRole(principal_id=principal.id, role_id=role.id)
+    session.add(link)
+    session.flush()
+    return link
+
+
+def revoke_role(session: Session, *, code: str, role_code: str) -> None:
+    principal = _principal(session, code)
+    role = session.scalar(select(AppRole).where(AppRole.code == role_code))
+    if role is None:
+        return
+    link = session.scalar(
+        select(AppPrincipalRole).where(
+            AppPrincipalRole.principal_id == principal.id,
+            AppPrincipalRole.role_id == role.id,
+        )
+    )
+    if link is not None:
+        session.delete(link)
+        session.flush()
+
+
+def set_scopes(
+    session: Session,
+    *,
+    code: str,
+    warehouse_ids: set[int] | None = None,
+    owner_ids: set[int] | None = None,
+) -> None:
+    principal = _principal(session, code)
+    if warehouse_ids is not None:
+        for row in session.scalars(
+            select(AppWarehouseScope).where(AppWarehouseScope.principal_id == principal.id)
+        ).all():
+            session.delete(row)
+        for warehouse_id in sorted(warehouse_ids):
+            session.add(AppWarehouseScope(principal_id=principal.id,
+                                          warehouse_id=int(warehouse_id)))
+    if owner_ids is not None:
+        for row in session.scalars(
+            select(AppOwnerScope).where(AppOwnerScope.principal_id == principal.id)
+        ).all():
+            session.delete(row)
+        for owner_id in sorted(owner_ids):
+            session.add(AppOwnerScope(principal_id=principal.id, owner_id=int(owner_id)))
+    session.flush()
+
+
+def create_role(
+    session: Session, *, code: str, name: str = "", permissions: set[str] | None = None,
+    is_admin: bool = False,
+) -> AppRole:
+    role = session.scalar(select(AppRole).where(AppRole.code == code))
+    if role is None:
+        role = AppRole(code=code, name=name or code, is_admin=is_admin)
+        session.add(role)
+        session.flush()
+    for permission in sorted(permissions or set()):
+        exists = session.scalar(
+            select(AppRolePermission).where(
+                AppRolePermission.role_id == role.id,
+                AppRolePermission.permission == permission,
+            )
+        )
+        if exists is None:
+            session.add(AppRolePermission(role_id=role.id, permission=permission))
+    session.flush()
+    return role
+
+
+def principal_permissions(session: Session, principal: AppPrincipal) -> frozenset[str]:
+    rows = session.execute(
+        select(AppRolePermission.permission)
+        .join(AppPrincipalRole, AppPrincipalRole.role_id == AppRolePermission.role_id)
+        .where(AppPrincipalRole.principal_id == principal.id)
+    ).all()
+    return frozenset(row[0] for row in rows)
+
+
+def principal_scopes(session: Session, principal: AppPrincipal) -> tuple[set[int], set[int]]:
+    warehouses = {
+        row[0]
+        for row in session.execute(
+            select(AppWarehouseScope.warehouse_id).where(
+                AppWarehouseScope.principal_id == principal.id
+            )
+        ).all()
+    }
+    owners = {
+        row[0]
+        for row in session.execute(
+            select(AppOwnerScope.owner_id).where(AppOwnerScope.principal_id == principal.id)
+        ).all()
+    }
+    return warehouses, owners
+
+
+# ------------------------------------------------------------------------ sessions
+def login(session: Session, *, code: str, password: str) -> dict[str, Any]:
+    principal = session.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
+    now = _now()
+    if principal is None:
+        raise Unauthenticated("invalid credentials")
+    if principal.locked_until is not None and principal.locked_until > now:
+        raise Unauthenticated("invalid credentials")
+    if principal.status != "active":
+        raise Unauthenticated("invalid credentials")
+    if not verify_password(password, principal.password_hash):
+        principal.failed_logins = (principal.failed_logins or 0) + 1
+        if principal.failed_logins >= MAX_FAILED_LOGINS:
+            principal.locked_until = now + timedelta(minutes=LOCK_MINUTES)
+            principal.failed_logins = 0
+        session.flush()
+        raise Unauthenticated("invalid credentials")
+    principal.failed_logins = 0
+    principal.locked_until = None
+    token = secrets.token_urlsafe(32)
+    record = UserSession(
+        session_id=str(uuid.uuid4()),
+        principal_id=principal.id,
+        token_sha256=hashlib.sha256(token.encode()).hexdigest(),
+        expires_at=now + timedelta(hours=SESSION_HOURS),
+        delegated_by=principal.delegator_code,
+    )
+    session.add(record)
+    session.flush()
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "session_id": record.session_id,
+        "expires_at": record.expires_at.isoformat(),
+        "principal": principal.code,
+        "principal_type": principal.kind,
+    }
+
+
+def logout(session: Session, *, session_id: str) -> bool:
+    record = session.scalar(select(UserSession).where(UserSession.session_id == session_id))
+    if record is None or record.revoked_at is not None:
+        return False
+    record.revoked_at = _now()
+    session.flush()
+    return True
+
+
+def revoke_sessions(session: Session, *, code: str) -> int:
+    principal = _principal(session, code)
+    return _revoke_all(session, principal)
+
+
+def _revoke_all(session: Session, principal: AppPrincipal) -> int:
+    count = 0
+    for record in session.scalars(
+        select(UserSession).where(
+            UserSession.principal_id == principal.id, UserSession.revoked_at.is_(None)
+        )
+    ).all():
+        record.revoked_at = _now()
+        count += 1
+    session.flush()
+    return count
+
+
+def _principal(session: Session, code: str) -> AppPrincipal:
+    principal = session.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
+    if principal is None:
+        raise AuthError(f"unknown principal {code!r}")
+    return principal
+
+
+# ---------------------------------------------------------------- credential verifier
+class DatabaseCredentialVerifier:
+    """Bearer token → verified context, from the database and nothing else.
+
+    A revoked session, a disabled principal and an expired token are refused the same
+    way (401, one generic message). Effective authority for a delegated principal is
+    the **intersection** with the person it acts for, so delegation never widens.
+    """
+
+    def __init__(self, session_factory):
+        self._session_factory = session_factory
+
+    def verify(self, credential: str | None) -> AuthorizationContext:
+        if not credential:
+            raise Unauthenticated("missing credential")
+        digest = hashlib.sha256(credential.encode()).hexdigest()
+        now = _now()
+        with self._session_factory() as session:
+            record = session.scalar(
+                select(UserSession).where(UserSession.token_sha256 == digest)
+            )
+            if record is None or record.revoked_at is not None:
+                raise Unauthenticated("invalid session")
+            if record.expires_at <= now:
+                raise Unauthenticated("session expired")
+            principal = session.get(AppPrincipal, record.principal_id)
+            if principal is None or principal.status != "active":
+                raise Unauthenticated("invalid session")
+            permissions = principal_permissions(session, principal)
+            warehouses, owners = principal_scopes(session, principal)
+            delegation: Delegation | None = None
+            if principal.delegator_code:
+                delegator = session.scalar(
+                    select(AppPrincipal).where(AppPrincipal.code == principal.delegator_code)
+                )
+                if delegator is None or delegator.status != "active":
+                    raise Unauthenticated("delegation is no longer valid")
+                permissions = permissions & principal_permissions(session, delegator)
+                d_wh, d_owners = principal_scopes(session, delegator)
+                warehouses = warehouses & d_wh
+                owners = owners & d_owners
+                delegation = Delegation(
+                    agent_id=principal.code, delegator_id=delegator.code
+                )
+            record.last_seen_at = now
+            session.commit()
+            session_id, principal_code = record.session_id, principal.code
+            kind, display = principal.kind, principal.display_name
+        return build_authorization_context(
+            principal=TrustedPrincipal(
+                principal_id=principal_code,
+                principal_type=PrincipalType(kind),
+                display_name=display,
+                issuer="factoryflow-identity",
+                authenticated_at=now,
+            ),
+            permissions=frozenset(permissions),
+            warehouse_ids=frozenset(warehouses),
+            owner_ids=frozenset(owners),
+            session_id=session_id,
+            delegation=delegation,
+        )

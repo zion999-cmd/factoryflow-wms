@@ -23,7 +23,21 @@ from factoryflow.security import (
 
 
 def build_verifier() -> CredentialVerifier:
-    """Verifier from runtime configuration; nothing configured means nothing trusted."""
+    """Verifier from runtime configuration; nothing configured means nothing trusted.
+
+    `FFWMS_AUTH=database` selects the persisted identity tables (P0005.1). The
+    static-token verifier stays for controlled single-node deployments and tests and
+    is never selected implicitly.
+    """
+    if os.environ.get("FFWMS_AUTH") == "database":
+        from sqlalchemy.orm import sessionmaker
+
+        from factoryflow.db import get_engine
+        from factoryflow.identity import DatabaseCredentialVerifier
+
+        return DatabaseCredentialVerifier(
+            sessionmaker(bind=get_engine(), expire_on_commit=False)
+        )
     raw = os.environ.get("FFWMS_CREDENTIALS")
     if not raw:
         return RejectingVerifier()

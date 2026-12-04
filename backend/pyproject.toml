@@ -17,6 +17,9 @@ dependencies = [
     # Mature JSON Schema validator (P0004.1.1 §四: do not maintain a second
     # rule interpreter for capability contracts).
     "jsonschema>=4.21",
+    # Password hashing for production identity (P0005.1 decision 1: Argon2id).
+    # Never hand-roll password storage.
+    "argon2-cffi>=23.1",
 ]
 
 [project.optional-dependencies]

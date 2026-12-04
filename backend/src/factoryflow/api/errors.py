@@ -15,11 +15,35 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from factoryflow.capabilities.approval import ApprovalError
+from factoryflow.capabilities.client import ContractError
 from factoryflow.errors import AppError
 from factoryflow.observability.logging import get_logger
+from factoryflow.security import CapabilityNotAdmitted
+
+#: Non-`AppError` exceptions that must still leave through a defined, sanitised
+#: answer (P0005.1 §5). Each entry is (status, public code); the message is fixed.
+_TRANSLATED = (
+    (ApprovalError, 400, "APPROVAL_INVALID"),
+    (ContractError, 400, "CONTRACT_VIOLATION"),
+    (CapabilityNotAdmitted, 404, "NOT_FOUND"),
+)
 
 
 def install_error_handlers(app: FastAPI) -> None:
+    for exc_type, status, code in _TRANSLATED:
+        @app.exception_handler(exc_type)
+        async def _translated(request: Request, exc, _s=status, _c=code) -> JSONResponse:  # noqa: ANN001
+            log = get_logger("api")
+            # The detail (which approval, which field) stays in the log, never in the body.
+            log.info("request_refused", path=request.url.path, error_code=_c,
+                     detail=str(exc)[:200])
+            return JSONResponse(
+                status_code=_s,
+                content={"error": _c.lower(), "message": _public_message(_s)},
+                headers={"x-error-code": _c},
+            )
+
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:  # noqa: ANN001
         log = get_logger("api")
@@ -30,3 +54,14 @@ def install_error_handlers(app: FastAPI) -> None:
             content=exc.to_payload(),
             headers={"x-error-code": exc.code},
         )
+
+
+def _public_message(status: int) -> str:
+    return {
+        400: "request rejected",
+        401: "unauthenticated",
+        403: "forbidden",
+        404: "not found",
+        409: "conflict",
+        422: "invalid request",
+    }.get(status, "request failed")
