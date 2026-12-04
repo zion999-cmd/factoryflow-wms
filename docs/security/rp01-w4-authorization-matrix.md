@@ -884,6 +884,18 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 **审批与持久化**：摘要不新增列，批准时写入 `reverse.approved` 审计元数据；过账读回该值比对——`post=false`
 的批准单据若在批准后被改动（行数量等）即拒绝，不依赖 `approved` 状态直接扣减。
 
+### W4-5 第二批定点收口：来源链、事务、库存保护、执行模式（未准入）
+
+| 位置 | 实际改动 |
+|---|---|
+| `return_service._assert_receipt_provenance` | 统一来源校验（create/approve/post 复用）：`Receipt` 仓库与单据一致、收货货主 == 身份货主、`ReceiptHuAllocation` 的 `identity_id`/HU/UOM 与身份一致、**累计**已批准/已过账供应商退货量 + 本次请求 ≤ 该收货单已接受量；无 allocation（拆包/重组/身份转换）→ 明确拒绝；`source_ref` 不作来源证据 |
+| `return_service._assert_line_shape` | 与 scope 无关的行形态校验（身份/数量/库位/仓库）先行 |
+| `return_service._reverse_available` / `_assert_lines_postable` | 锁内整单预检：`on_hand − reserved − held − protected_free_of()`，计入盘点冻结 `scope_gate`；不套用质量门（报废冻结/隔离库存是业务本意），不复用整托搬运限制 |
+| `approve_reverse_document` | 加仓库锁 + 单据行锁 + `expire_all` 重读，再来源校验、对象授权、审批摘要比对；**不再在对象授权前返回 approved** |
+| `post_reverse_document` | 顺序改为：加锁 → 行锁 → `expire_all` → **重新对象授权** → 来源校验 → 审批事实比对 → 整单库存预检 → 过账/重放返回；重放结论只在锁内重新授权之后给出 |
+| `create_reverse_document` | 行形态 + 来源校验在写入前完成；拒绝不留单据 |
+| 审批摘要 | 保留 `doc_no + action + SHA-256`，新增 **`mode`** 绑定（`approve` / `post`）：仅批准凭证不得用于"创建+批准+过账"一次调用；`post=false` 后合法独立过账仍用既有持久化审批事实约束 |
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

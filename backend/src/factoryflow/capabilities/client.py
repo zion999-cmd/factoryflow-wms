@@ -452,6 +452,9 @@ class CapabilityClient:
                     doc_no=payload["doc_no"], action=kind, facts=facts
                 )
             )
+            # The subject includes the execution mode: a voucher for "approve only"
+            # must not authorise the create-approve-post call (§4).
+            scope["mode"] = "post" if payload.get("post", True) else "approve"
         if contract.capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
             from factoryflow.domain.counting import CountVariance
 

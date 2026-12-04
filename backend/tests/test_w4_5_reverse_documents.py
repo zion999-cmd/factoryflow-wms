@@ -121,14 +121,16 @@ def facts(db):
     }
 
 
-def scope_for(db, document):
-    return return_service.reverse_document_scope(
+def scope_for(db, document, *, mode="post"):
+    scope = return_service.reverse_document_scope(
         doc_no=document.doc_no, action=document.kind,
         facts=return_service._document_facts(db, document))
+    scope["mode"] = mode
+    return scope
 
 
 def requested_scope(db, scene, *, kind, lines, receipt_id=None, source_ref=None,
-                    doc_no, reason):
+                    doc_no, reason, mode="post"):
     """What a caller requests approval for, before the document exists."""
     return return_service.reverse_document_scope(
         doc_no=doc_no, action=kind,
@@ -137,7 +139,7 @@ def requested_scope(db, scene, *, kind, lines, receipt_id=None, source_ref=None,
             source_ref=source_ref, reason=reason,
             lines=[{"identity_id": i, "location_id": l, "qty": q} for i, l, q in lines],
             session=db),
-    )
+    ) | {"mode": mode}
 
 
 def client(db, scene, *, permissions, owners=None, verifier=None, wallets=None):
@@ -216,6 +218,7 @@ def test_approved_but_unposted_document_can_post_later(db, scene):
     identity, _ = stock(db, scene, 30)
     doc_no = uniq("SCR")
     scope = requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                            mode="approve",
                             lines=[(identity.id, scene["bin"].id, D(4))])
     token, registry = grant_for(scope, SCRAP)
     result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
@@ -241,6 +244,7 @@ def test_post_after_approval_change_is_refused(db, scene):
     identity, _ = stock(db, scene, 30)
     doc_no = uniq("SCR")
     scope = requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                            mode="approve",
                             lines=[(identity.id, scene["bin"].id, D(4))])
     token, registry = grant_for(scope, SCRAP)
     result = client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
@@ -571,3 +575,160 @@ def _engine():
 
 
 _ENGINE = None
+
+
+# ===== W4-5 batch 2 final: provenance chain, protections, approval modes ====
+def _receipt_for(db, scene, identity, qty):
+    """The receipt whose accepted allocation really carries this identity."""
+    from factoryflow.domain.inbound import Receipt, ReceiptHuAllocation, ReceiptLine
+
+    return db.execute(
+        select(Receipt)
+        .join(ReceiptLine, ReceiptLine.receipt_id == Receipt.id)
+        .join(ReceiptHuAllocation,
+              ReceiptHuAllocation.receipt_line_id == ReceiptLine.id)
+        .where(ReceiptHuAllocation.identity_id == identity.id)
+        .order_by(Receipt.id.desc())
+    ).scalars().first()
+
+
+def test_identity_never_received_on_that_receipt_is_refused(db, scene):
+    """Same owner, same product, real receipt - but this identity has no allocation
+    on it, so the return has no provenance."""
+    from factoryflow.domain.models import InventoryIdentity as Identity
+
+    identity_a, receipt_a = stock(db, scene, 20)
+    other = Identity(owner_id=scene["owner"].id, product_id=scene["product"].id,
+                     uom="EA", quality_status="QUARANTINE")
+    db.add(other)
+    db.commit()
+    before = facts(db)
+    with _refused(ScopeViolation, "no accepted allocation"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt_a.id, reason="probe",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": other.id, "location_id": scene["bin"].id,
+                    "qty": D(1)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_receipt_owner_and_identity_owner_must_agree(db, scene):
+    """Both owners are inside the scope, and the return is still refused."""
+    from factoryflow.domain.inbound import Receipt
+
+    identity, receipt = stock(db, scene, 20)
+    foreign = Owner(code=uniq("OF"), name="Foreign")
+    db.add(foreign)
+    db.commit()
+    identity.owner_id = foreign.id
+    db.commit()
+    from factoryflow.security.authorization import DataScope
+
+    wide = DataScope(warehouse_ids=frozenset({scene["wh"].id}),
+                     owner_ids=frozenset({scene["owner"].id, foreign.id}))
+    before = facts(db)
+    with _refused(ScopeViolation, "not the owner of the originating receipt"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt.id, reason="probe",
+            data_scope=wide,
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(1)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_cumulative_return_cannot_exceed_the_receipt(db, scene):
+    """Accepted 20: a second return for the remaining stock beyond it is refused."""
+    identity, receipt = stock(db, scene, 20)
+    first = return_service.create_reverse_document(
+        db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+        receipt_id=receipt.id, reason="first batch", data_scope=_scope(scene),
+        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id, "qty": D(15)}])
+    db.commit()
+    return_service.approve_reverse_document(
+        db, first.id, grant=ApprovalGrant(
+            grant_id=uniq("g"), capability_id=SUPPLIER, approver="qa",
+            scope=scope_for(db, first, mode="approve")), data_scope=_scope(scene),
+        mode="approve")
+    db.commit()
+    before = facts(db)
+    with pytest.raises(ReturnError, match="can only return 5"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return",
+            warehouse_id=scene["wh"].id, receipt_id=receipt.id, reason="rest",
+            data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(10)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_reserved_stock_blocks_a_document_even_though_on_hand_is_enough(db, scene):
+    """on_hand 10, reserved 8, scrap 3: the units are not free."""
+    from factoryflow.domain.errors import InsufficientStock
+
+    identity, _ = stock(db, scene, 10)
+    group = ReservationGroup(source_type="outbound_order", source_id=uniq("O"),
+                             source_line="1", generation=1, total_qty=D(8),
+                             allocated_qty=D(8), uom="EA", state="open")
+    db.add(group)
+    db.flush()
+    db.add(ReservationAllocation(group_id=group.id, location_id=scene["bin"].id,
+                                 identity_id=identity.id, qty=D(8),
+                                 fulfilled_qty=D(0), state="open"))
+    from factoryflow.domain.models import StockBalance
+
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.location_id == scene["bin"].id,
+        StockBalance.identity_id == identity.id))
+    balance.reserved = D(8)
+    db.commit()
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(3))]), SCRAP)
+    before = facts(db)
+    with pytest.raises(InsufficientStock) as refusal:
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "3"}]},
+            approval=token)
+    assert refusal.value.on_hand == D(2), "3 free, 3 requested: the reservation is real"
+    db.rollback()
+    # Restore the competing protection so later tests see an unchanged balance.
+    cleanup = _other_session()
+    try:
+        from sqlalchemy import text as _text
+
+        cleanup.execute(
+            _text("UPDATE stock_balance SET reserved = 0 WHERE identity_id = :i "
+                  "AND location_id = :l"), {"i": identity.id, "l": scene["bin"].id})
+        cleanup.execute(
+            _text("UPDATE reservation_allocation SET fulfilled_qty = qty "
+                  "WHERE identity_id = :i"), {"i": identity.id})
+        cleanup.commit()
+    finally:
+        cleanup.close()
+
+
+def test_approval_for_approve_only_cannot_post_immediately(db, scene):
+    """The voucher names the execution mode; an approve-only grant cannot post."""
+    identity, _ = stock(db, scene, 20)
+    doc_no = uniq("SCR")
+    scope = requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                            mode="approve",
+                            lines=[(identity.id, scene["bin"].id, D(2))])
+    token, registry = grant_for(scope, SCRAP)
+    before = facts(db)
+    with _refused(ApprovalError, "does not cover mode"):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "2"}]},
+            approval=token)
+    db.rollback()
+    assert facts(db) == before

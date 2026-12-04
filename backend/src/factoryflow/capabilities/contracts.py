@@ -3394,7 +3394,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         )
         grant = payload.get("_approval_grant")
         return_service.approve_reverse_document(
-            session, document.id, grant=grant, data_scope=data_scope
+            session, document.id, grant=grant, data_scope=data_scope,
+            mode="post" if payload.get("post", True) else "approve",
         )
         result: dict = {"document_id": document.id, "state": "approved", "lines": []}
         if payload.get("post", True):

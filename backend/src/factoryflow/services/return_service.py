@@ -817,6 +817,194 @@ def _authorize_reverse_lines(
                 f"identity {identity.id} was not on the receipt this return names"
             )
 
+
+
+def _assert_line_shape(session: Session, *, warehouse_id: int,
+                       lines: Iterable[dict[str, Any]]) -> None:
+    """Business integrity that holds whether or not a caller supplies a data scope."""
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    for item in lines:
+        identity = session.get(InventoryIdentity, item["identity_id"])
+        if identity is None:
+            raise ValidationError(f"unknown identity {item['identity_id']}")
+        if _dec(item["qty"]) <= 0:
+            raise ValidationError("quantity must be positive")
+        location = session.get(Location, item["location_id"])
+        if location is None:
+            raise ValidationError(f"unknown location {item['location_id']}")
+        if location.warehouse_id != warehouse_id:
+            raise ReturnError(
+                f"location {location.code} belongs to warehouse "
+                f"{location.warehouse_id}, not {warehouse_id}"
+            )
+
+
+def _receipt_allocations(session, receipt_id: int, identity_id: int):
+    """The accepted-stock rows that prove where this identity came from."""
+    from factoryflow.domain.inbound import ReceiptHuAllocation, ReceiptLine
+
+    return session.scalars(
+        select(ReceiptHuAllocation)
+        .join(ReceiptLine, ReceiptLine.id == ReceiptHuAllocation.receipt_line_id)
+        .where(
+            ReceiptLine.receipt_id == receipt_id,
+            ReceiptHuAllocation.identity_id == identity_id,
+        )
+    ).all()
+
+
+def _already_returned(session, *, receipt_id: int, identity_id: int,
+                      exclude_document_id: int | None) -> Decimal:
+    """Supplier-return quantity already claimed against this receipt identity."""
+    from factoryflow.domain.returns import ReverseDocument, ReverseLine
+
+    stmt = (
+        select(func.coalesce(func.sum(ReverseLine.qty), 0))
+        .join(ReverseDocument, ReverseDocument.id == ReverseLine.document_id)
+        .where(
+            ReverseDocument.receipt_id == receipt_id,
+            ReverseDocument.kind == "supplier_return",
+            ReverseDocument.state.in_(("approved", "posted")),
+            ReverseLine.identity_id == identity_id,
+        )
+    )
+    if exclude_document_id is not None:
+        stmt = stmt.where(ReverseDocument.id != exclude_document_id)
+    return _dec(session.scalar(stmt))
+
+
+def _assert_receipt_provenance(
+    session: Session,
+    *,
+    receipt_id: int | None,
+    warehouse_id: int,
+    lines: Iterable[dict[str, Any]],
+    exclude_document_id: int | None = None,
+) -> None:
+    """Prove a supplier return really comes from the receipt it names.
+
+    The chain is Receipt -> ReceiptLine -> ReceiptHuAllocation: the allocation row
+    carries the identity, the HU and the UOM of the stock that was actually accepted,
+    so a mere product match is not provenance. Broken-down or re-identified stock has
+    no allocation row to point at, which is refused explicitly rather than guessed.
+    """
+    from factoryflow.domain.inbound import Receipt
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.security import ScopeViolation
+
+    if receipt_id is None:
+        raise ReturnError(
+            "a supplier return must name the receipt the stock arrived on"
+        )
+    receipt = session.get(Receipt, receipt_id)
+    if receipt is None:
+        raise ScopeViolation("originating receipt is not available")
+    if receipt.warehouse_id != warehouse_id:
+        raise ScopeViolation("originating receipt belongs to another warehouse")
+    for item in lines:
+        identity_id = int(item["identity_id"])
+        qty = _dec(item["qty"])
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ScopeViolation("inventory identity is not available")
+        if identity.owner_id != receipt.owner_id:
+            raise ScopeViolation(
+                "the identity's owner is not the owner of the originating receipt"
+            )
+        allocations = _receipt_allocations(session, receipt.id, identity_id)
+        if not allocations:
+            raise ScopeViolation(
+                f"identity {identity_id} has no accepted allocation on receipt "
+                f"{receipt.receipt_no}; its origin cannot be proven (unpacked, "
+                "re-identified or never received here)"
+            )
+        accepted = sum((_dec(a.qty) for a in allocations), Decimal(0))
+        hu_ids = {a.hu_id for a in allocations}
+        if identity.hu_id is not None and identity.hu_id not in hu_ids:
+            raise ScopeViolation(
+                "the identity's handling unit is not the one this receipt accepted"
+            )
+        for allocation in allocations:
+            if allocation.uom != identity.uom:
+                raise ScopeViolation(
+                    "the accepted allocation's UOM disagrees with the identity"
+                )
+        already = _already_returned(
+            session, receipt_id=receipt.id, identity_id=identity_id,
+            exclude_document_id=exclude_document_id,
+        )
+        if qty + already > accepted:
+            raise ReturnError(
+                f"identity {identity_id} can only return {accepted - already} more from "
+                f"receipt {receipt.receipt_no} (accepted {accepted}, already returned "
+                f"{already}, requested {qty})"
+            )
+
+
+def _reverse_available(
+    session: Session, *, location_id: int, identity_id: int
+) -> tuple[Decimal, str]:
+    """Free stock a reverse document may take, and why it may not.
+
+    Posting Core protects the ledger's own invariants; the protections that decide
+    whether *this* document may proceed live here: reservations, holds and the
+    derived in-transit protection, plus a frozen counting scope. The quality gate is
+    deliberately not applied - scrapping blocked or quarantined stock is the point -
+    while the counting gate is, because those units are being counted right now.
+    """
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.services.inventory_service import protected_free_of, scope_gate
+
+    balance = session.execute(
+        select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id,
+        )
+    ).scalar_one_or_none()
+    if balance is None:
+        return Decimal(0), "no_balance"
+    gate = scope_gate(session, location_id=location_id, identity_id=identity_id)
+    if gate.blocked:
+        return Decimal(0), gate.reason or "count_freeze"
+    free = (
+        _dec(balance.on_hand)
+        - _dec(balance.reserved)
+        - _dec(balance.held)
+        - protected_free_of(session, location_id=location_id, identity_id=identity_id)
+    )
+    if free < 0:
+        from factoryflow.domain.errors import DataIntegrityError
+
+        raise DataIntegrityError(
+            "available quantity is negative",
+            details={"location_id": location_id, "identity_id": identity_id,
+                     "free": str(free)},
+        )
+    return free, "ok"
+
+
+def _assert_lines_postable(session: Session, document: ReverseDocument) -> None:
+    """Whole-document preflight: every line must be free, or nothing is posted."""
+    from factoryflow.domain.errors import InsufficientStock
+    from factoryflow.domain.models import InventoryIdentity
+
+    for line in sorted(document.lines, key=lambda ln: ln.line_no):
+        free, reason = _reverse_available(
+            session, location_id=line.location_id, identity_id=line.identity_id
+        )
+        identity = session.get(InventoryIdentity, line.identity_id)
+        product_id = identity.product_id if identity is not None else 0
+        if reason != "ok" and reason != "no_balance":
+            raise ReturnError(
+                f"line {line.line_no}: stock at this location is protected ({reason}); "
+                "the document cannot be posted while it is frozen for counting"
+            )
+        if free < _dec(line.qty):
+            raise InsufficientStock(
+                line.location_id, product_id, None, free, _dec(line.qty)
+            )
+
 def create_reverse_document(
     session: Session,
     *,
@@ -849,6 +1037,13 @@ def create_reverse_document(
             receipt_id=receipt_id,
             source_ref=source_ref,
             lines=items,
+        )
+    _assert_line_shape(session, warehouse_id=warehouse_id, lines=items)
+    if kind == "supplier_return":
+        # Shape first (a location in another warehouse is a business error), then the
+        # provenance chain: one definition, reused by approve and post (§1).
+        _assert_receipt_provenance(
+            session, receipt_id=receipt_id, warehouse_id=warehouse_id, lines=items
         )
     document = ReverseDocument(
         doc_no=doc_no,
@@ -921,6 +1116,7 @@ def approve_reverse_document(
     grant: ApprovalGrant | None,
     actor: str = "system",
     data_scope=None,
+    mode: str = "approve",
 ) -> ReverseDocument:
     """Scrap and supplier returns leaving stock need verified authority."""
     document = session.get(ReverseDocument, document_id)
@@ -930,6 +1126,29 @@ def approve_reverse_document(
         return document
     if document.state != "draft":
         raise ReturnError(f"document {document.doc_no} is {document.state}")
+    # The lock protects the facts the approval is about: without it another
+    # transaction could change the lines between the digest check and the flush.
+    acquire_scope_lock(session, document.warehouse_id)
+    session.execute(
+        select(ReverseDocument).where(ReverseDocument.id == document_id).with_for_update()
+    )
+    session.expire_all()
+    document = session.get(ReverseDocument, document_id)
+    if document.state == "approved":
+        return document
+    if document.state != "draft":
+        raise ReturnError(f"document {document.doc_no} is {document.state}")
+    if document.kind == "supplier_return":
+        _assert_receipt_provenance(
+            session,
+            receipt_id=document.receipt_id,
+            warehouse_id=document.warehouse_id,
+            lines=[
+                {"identity_id": line.identity_id, "qty": line.qty}
+                for line in document.lines
+            ],
+            exclude_document_id=document.id,
+        )
     if data_scope is not None:
         from factoryflow.security.authorization import authorize_reverse_document
 
@@ -945,6 +1164,17 @@ def approve_reverse_document(
     scope = reverse_document_scope(
         doc_no=document.doc_no, action=document.kind, facts=facts
     )
+    scope["mode"] = mode
+    # The voucher names how the caller intends to execute: creating-and-approving only,
+    # or creating, approving and posting in one call. An approve-only grant can never
+    # authorise the second (W4-5 batch 2 §4).
+    if mode not in ("approve", "post"):
+        raise ValidationError(f"unknown execution mode {mode!r}")
+    if grant.scope.get("mode") != mode:
+        raise ReturnError(
+            f"approval grant {grant.grant_id} binds mode "
+            f"{grant.scope.get('mode')!r}, but this call executes {mode!r}"
+        )
     for field in ("doc_no", "action", "digest"):
         if grant.scope.get(field) != scope[field]:
             raise ReturnError(
@@ -988,32 +1218,38 @@ def post_reverse_document(
     document = session.get(ReverseDocument, document_id)
     if document is None:
         raise ValidationError(f"unknown reverse document {document_id}")
-    if data_scope is not None:
-        from factoryflow.security.authorization import authorize_reverse_document
-
-        # Authorise *before* the replay shortcut: a posted document must not be a way
-        # to learn that it exists (W4-5 batch 2 §4).
-        authorize_reverse_document(session, data_scope, document_id=document_id)
-    if document.state == "posted":
-        return {"document_id": document.id, "state": "posted", "replayed": True}
-    if document.state != "approved":
-        raise ReturnError(
-            f"document {document.doc_no} is {document.state}; approval is required first"
-        )
+    # Order matters: lock, refresh, re-authorise, and only then answer a replay. A
+    # caller without access learns nothing, and an object that changed while we waited
+    # is judged on its current facts, never on a pre-lock view (W4-5 batch 2 §2).
     acquire_scope_lock(session, document.warehouse_id)
+    session.execute(
+        select(ReverseDocument).where(ReverseDocument.id == document_id).with_for_update()
+    )
     session.expire_all()
     document = session.get(ReverseDocument, document_id)
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_reverse_document
+
+        authorize_reverse_document(session, data_scope, document_id=document_id)
     if document.state == "posted":
         return {"document_id": document.id, "state": "posted", "replayed": True}
     if document.state != "approved":
         raise ReturnError(
             f"document {document.doc_no} is {document.state}; approval is required first"
         )
-    if data_scope is not None:
-        from factoryflow.security.authorization import authorize_reverse_document
-
-        authorize_reverse_document(session, data_scope, document_id=document_id)
+    if document.kind == "supplier_return":
+        _assert_receipt_provenance(
+            session,
+            receipt_id=document.receipt_id,
+            warehouse_id=document.warehouse_id,
+            lines=[
+                {"identity_id": line.identity_id, "qty": line.qty}
+                for line in document.lines
+            ],
+            exclude_document_id=document.id,
+        )
     _assert_approved_facts_unchanged(session, document)
+    _assert_lines_postable(session, document)
     movement = "scrap" if document.kind == "scrap" else "supplier_return"
     posted: list[dict[str, Any]] = []
     for line in document.lines:

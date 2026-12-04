@@ -265,17 +265,28 @@ def test_s09_shipped_movement_cannot_be_cancelled(db, wh):
 
 
 
-def _scope(db, document):
+def latest_receipt(db, wh):
+    """The receipt the fixture's stock actually arrived on."""
+    from factoryflow.domain.inbound import Receipt
+
+    return db.scalar(select(Receipt).where(Receipt.warehouse_id == wh.warehouse.id)
+                     .order_by(Receipt.id.desc()))
+
+
+def _scope(db, document, *, mode="approve"):
     """The approval subject of a persisted reverse document (W4-5 batch 2)."""
-    return return_service.reverse_document_scope(
+    scope = return_service.reverse_document_scope(
         doc_no=document.doc_no, action=document.kind,
         facts=return_service._document_facts(db, document),
     )
+    scope["mode"] = mode
+    return scope
 
 def test_s17_supplier_return_needs_a_real_negative_movement(db, wh):
     identity = stock_into_bin(db, wh, 50)
     doc = return_service.create_reverse_document(
         db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=wh.warehouse.id,
+        receipt_id=latest_receipt(db, wh).id,
         lines=[{"identity_id": identity.id, "location_id": wh.bin_a.id, "qty": D(20)}],
         source_ref=uniq("RCV"), reason="damaged in transit")
     db.commit()
@@ -284,7 +295,7 @@ def test_s17_supplier_return_needs_a_real_negative_movement(db, wh):
     db.rollback()
 
     grant = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-002",
-                          approver="qa-lead", scope=_scope(db, doc))
+                          approver="qa-lead", scope=_scope(db, doc, mode="approve"))
     return_service.approve_reverse_document(db, doc.id, grant=grant)
     db.commit()
     result = return_service.post_reverse_document(db, doc.id)
@@ -293,7 +304,8 @@ def test_s17_supplier_return_needs_a_real_negative_movement(db, wh):
     assert on_hand(db, wh.bin_a.id, identity.id) == D("30")
 
     rows = db.scalars(select(StockLedger).where(
-        StockLedger.movement_type == "supplier_return")).all()
+        StockLedger.movement_type == "supplier_return",
+        StockLedger.identity_id == identity.id)).all()
     assert len(rows) == 1 and rows[0].qty_change == D("-20")
     assert return_service.reverse_invariant_violations(db) == []
 
@@ -341,14 +353,14 @@ def test_scrap_requires_approval_and_reduces_stock(db, wh):
     db.commit()
 
     wrong = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-002",
-                          approver="qa", scope=_scope(db, doc))
+                          approver="qa", scope=_scope(db, doc, mode="approve"))
     with pytest.raises(ReturnError, match="does not cover"):
         return_service.approve_reverse_document(db, doc.id, grant=wrong)
     db.rollback()
     assert on_hand(db, wh.bin_a.id, identity.id) == D("50"), "rejection changes nothing"
 
     grant = ApprovalGrant(grant_id=uniq("g"), capability_id="CAP-RET-004",
-                          approver="qa-lead", scope=_scope(db, doc))
+                          approver="qa-lead", scope=_scope(db, doc, mode="approve"))
     return_service.approve_reverse_document(db, doc.id, grant=grant)
     db.commit()
     return_service.post_reverse_document(db, doc.id)
@@ -365,7 +377,7 @@ def test_scrap_requires_approval_and_reduces_stock(db, wh):
 def test_reverse_posting_requires_approval_first(db, wh):
     identity = stock_into_bin(db, wh, 10)
     doc = return_service.create_reverse_document(
-        db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=wh.warehouse.id,
+        db, doc_no=uniq("SUP"), kind="scrap", warehouse_id=wh.warehouse.id,
         lines=[{"identity_id": identity.id, "location_id": wh.bin_a.id, "qty": D(5)}])
     db.commit()
     with pytest.raises(ReturnError, match="approval is required"):

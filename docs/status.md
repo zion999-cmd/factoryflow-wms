@@ -161,7 +161,17 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 第二批：CAP-RET-002 / CAP-RET-004（未准入，待复审）
+## RP-01 W4-5 第二批定点收口（未准入，待联合准入前复审）
+
+- **来源链统一**：`Receipt → ReceiptLine → ReceiptHuAllocation` 校验在创建/批准/过账复用；
+  仓库、货主、allocation 的 identity/HU/UOM 一致；累计退货量不超已接受量；无 allocation 明确拒绝。
+- **事务**：approve / post 均在仓库锁 + 单据行锁内刷新重读；post 顺序为加锁 → 重授权 → 来源 →
+  审批事实 → 整单库存预检；重放结论不在重新授权之前返回。
+- **库存保护**：`on_hand − reserved − held − protected_free_of()` + 盘点冻结门，整单预检。
+- **审批事实**：保留 `doc_no + action + SHA-256`，新增 `mode`（approve/post）绑定。
+- 专项新增 6 项；**backend 937 passed**、contract 83、lint、docs-check C1–C26；准入保持 41。
+
+## RP-01 W4-5 第二批：CAP-RET-002 / CAP-RET-004（已实施，待复审）
 
 - **W4-5-ADMIT-1（IN-011 / MV-002）已通过独立复审**，41/45 为准入事实。
 - 供应商退货与库存报废已实施：新增 `authorize_reverse_document()` 整单授权；创建/批准/过账均接入可信
