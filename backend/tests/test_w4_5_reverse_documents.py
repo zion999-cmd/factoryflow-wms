@@ -34,7 +34,7 @@ from factoryflow.security import ScopeViolation
 from factoryflow.services import inbound_service, return_service, task_service
 from factoryflow.services.inbound_service import InboundLineInput
 from factoryflow.services.return_service import ReturnError
-from factoryflow.testing import TestAdmissionClient, verified_test_context
+from factoryflow.testing import verified_test_context
 
 D = Decimal
 SUPPLIER = "CAP-RET-002"
@@ -143,8 +143,8 @@ def requested_scope(db, scene, *, kind, lines, receipt_id=None, source_ref=None,
 
 
 def client(db, scene, *, permissions, owners=None, verifier=None, wallets=None):
-    return TestAdmissionClient(
-        db, admitted={SUPPLIER, SCRAP},
+    return CapabilityClient(
+        db,
         context=verified_test_context(
             permissions=set(permissions), warehouse_ids={scene["wh"].id},
             owner_ids=set(owners or {scene["owner"].id})),
@@ -730,5 +730,168 @@ def test_approval_for_approve_only_cannot_post_immediately(db, scene):
                     "lines": [{"identity_id": identity.id,
                                "location_id": scene["bin"].id, "qty": "2"}]},
             approval=token)
+    db.rollback()
+    assert facts(db) == before
+
+
+# ===== W4-5 batch 2 final evidence =========================================
+def test_cross_location_accumulation_over_the_receipt_is_refused(db, scene):
+    """Two lines of one identity at two locations: judged together, not per line."""
+    identity, receipt = stock(db, scene, 20)
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    move = [
+        PostingLine(location_id=scene["bin"].id, product_id=scene["product"].id,
+                    qty_change=D(-10), uom="EA", movement_type="transfer",
+                    identity_id=identity.id),
+        PostingLine(location_id=scene["bin2"].id, product_id=scene["product"].id,
+                    qty_change=D(10), uom="EA", movement_type="transfer",
+                    identity_id=identity.id),
+    ]
+    post(db, command_ref=uniq("mv"), payload_hash=compute_payload_hash(move), lines=move,
+         conserving=True)
+    db.commit()
+    before = facts(db)
+    with pytest.raises(ReturnError, match="can only return 20"):
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+            receipt_id=receipt.id, reason="both bins", data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(15)},
+                   {"identity_id": identity.id, "location_id": scene["bin2"].id,
+                    "qty": D(15)}])
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_duplicate_identity_location_lines_are_refused(db, scene):
+    identity, receipt = stock(db, scene, 20)
+    with pytest.raises(Exception) as refusal:
+        return_service.create_reverse_document(
+            db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+            receipt_id=receipt.id, reason="dup", data_scope=_scope(scene),
+            lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(5)},
+                   {"identity_id": identity.id, "location_id": scene["bin"].id,
+                    "qty": D(5)}])
+    assert "appears twice" in str(refusal.value) or "appears twice" in getattr(
+        refusal.value, "internal_message", "")
+
+
+def test_approved_document_cannot_be_replayed_without_authority(db, scene):
+    from factoryflow.security.authorization import DataScope
+
+    identity, receipt = stock(db, scene, 20)
+    doc = return_service.create_reverse_document(
+        db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+        receipt_id=receipt.id, reason="probe", data_scope=_scope(scene),
+        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                "qty": D(2)}])
+    db.commit()
+    return_service.approve_reverse_document(
+        db, doc.id, grant=ApprovalGrant(grant_id=uniq("g"), capability_id=SUPPLIER,
+                                        approver="qa", scope=scope_for(db, doc,
+                                                                      mode="approve")),
+        data_scope=_scope(scene), mode="approve")
+    db.commit()
+    before = facts(db)
+    # An already approved document used to answer "approved" through the replay path.
+    with _refused(ScopeViolation, "warehouse outside the authorised scope"):
+        return_service.approve_reverse_document(
+            db, doc.id, grant=None,
+            data_scope=DataScope(warehouse_ids=frozenset({scene["wh2"].id}),
+                                 owner_ids=frozenset({scene["owner"].id})))
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_tampered_reverse_line_hu_or_uom_is_refused(db, scene):
+    """The persisted line is the approved fact; it may not drift from the stock."""
+    identity, receipt = stock(db, scene, 20)
+    doc = return_service.create_reverse_document(
+        db, doc_no=uniq("SUP"), kind="supplier_return", warehouse_id=scene["wh"].id,
+        receipt_id=receipt.id, reason="probe", data_scope=_scope(scene),
+        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
+                "qty": D(2)}])
+    db.commit()
+    grant = ApprovalGrant(grant_id=uniq("g"), capability_id=SUPPLIER, approver="qa",
+                          scope=scope_for(db, doc, mode="approve"))
+    return_service.approve_reverse_document(db, doc.id, grant=grant,
+                                            data_scope=_scope(scene), mode="approve")
+    db.commit()
+    line = db.scalar(select(ReverseLine).where(ReverseLine.document_id == doc.id))
+    line.uom = "BOX"
+    db.commit()
+    before = facts(db)
+    with _refused(ScopeViolation, "UOM disagrees"):
+        return_service.post_reverse_document(db, doc.id, data_scope=_scope(scene))
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_real_counting_freeze_blocks_the_document(db, scene):
+    """A frozen counting scope protects the units without touching `reserved`."""
+    identity, _ = stock(db, scene, 20)
+    from factoryflow.services import count_service
+
+    from factoryflow.domain.reservation import StockHold
+
+    plan = count_service.create_count_plan(
+        db, warehouse_id=scene["wh"].id, plan_no=uniq("CNT"),
+        locations=[scene["bin"].id], note="cycle count", actor="counter")
+    db.commit()
+    assert plan is not None
+    freeze = db.scalar(select(StockHold).where(StockHold.reason_code == "count_freeze"))
+    assert freeze is not None, "the counting plan froze the location"
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(2))]), SCRAP)
+    before = facts(db)
+    with pytest.raises(ReturnError, match="count_freeze"):
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "2"}]},
+            approval=token)
+    db.rollback()
+    assert facts(db) == before
+
+
+def test_real_pending_free_transit_blocks_the_document(db, scene):
+    """A pending FREE in-transit protection holds the units without `held`/`reserved`."""
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+    from factoryflow.domain.transfer import TaskTransit
+    from factoryflow.services.task_service import _now
+
+    identity, _ = stock(db, scene, 20)
+    task = WarehouseTask(task_no=uniq("MV"), kind="transfer",
+                         warehouse_id=scene["wh"].id, state="in_progress")
+    db.add(task)
+    db.flush()
+    line = TaskLine(task_id=task.id, line_no=1, product_id=scene["product"].id,
+                    identity_id=identity.id, qty=D(18), uom="EA",
+                    from_location_id=scene["bin"].id,
+                    actual_to_location_id=scene["bin2"].id, state="pending",
+                    confirmed_qty=D(0), posted_qty=D(0))
+    db.add(line)
+    db.flush()
+    db.add(TaskTransit(task_line_id=line.id, identity_id=identity.id, qty=D(18),
+                       quantity_source="FREE", from_location_id=scene["bin"].id,
+                       to_location_id=scene["bin2"].id, state="PENDING"))
+    db.commit()
+    doc_no = uniq("SCR")
+    token, registry = grant_for(
+        requested_scope(db, scene, kind="scrap", doc_no=doc_no, reason="worn",
+                        lines=[(identity.id, scene["bin"].id, D(5))]), SCRAP)
+    before = facts(db)
+    with pytest.raises(Exception) as refusal:
+        client(db, scene, permissions={"return.scrap"}, verifier=registry).invoke(
+            SCRAP, {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "worn",
+                    "lines": [{"identity_id": identity.id,
+                               "location_id": scene["bin"].id, "qty": "5"}]},
+            approval=token)
+    assert type(refusal.value).__name__ in ("InsufficientStock", "ReturnError")
     db.rollback()
     assert facts(db) == before

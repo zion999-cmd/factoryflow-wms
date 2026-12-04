@@ -772,14 +772,14 @@ def test_mv002_refuses_cross_warehouse_custody_change(db, world):
     assert _facts(db) == before
 
 
-def test_pair_is_admitted_and_the_remaining_four_are_not(db, world):
-    """W4-5-ADMIT-1: the pair is in, and the production gate still refuses the rest."""
-    assert len(ADMITTED_CAPABILITIES) == 41
-    for capability_id in PAIR:
+def test_pair_is_admitted_and_the_remaining_two_are_not(db, world):
+    """W4-5-ADMIT-1/2: four capabilities are in, and the gate still refuses the rest."""
+    assert len(ADMITTED_CAPABILITIES) == 43
+    for capability_id in (*PAIR, "CAP-RET-002", "CAP-RET-004"):
         assert capability_id in ADMITTED_CAPABILITIES
     from factoryflow.security import CapabilityNotAdmitted, require_admission
 
-    for capability_id in ("CAP-RET-002", "CAP-RET-004", "CAP-INV-015", "CAP-INV-016"):
+    for capability_id in ("CAP-INV-015", "CAP-INV-016"):
         with pytest.raises(CapabilityNotAdmitted):
             require_admission(capability_id)
 

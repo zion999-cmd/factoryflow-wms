@@ -677,9 +677,15 @@ def reverse_document_scope(
 
 
 def _document_facts(session: Session, document: ReverseDocument) -> dict[str, Any]:
-    """The facts of a *persisted* reverse document, in the approval's shape."""
+    """The facts of a *persisted* reverse document, in the approval's shape.
+
+    The persisted `ReverseLine` carries the UOM and HU that were approved, so they are
+    read from the line and **not** re-derived from the current identity: an identity
+    edited afterwards must not silently rewrite the approved subject (W4-5 §3).
+    """
+    _assert_persisted_lines_match_identities(session, document)
     return reverse_document_facts(
-        session=session,
+        session=None,
         kind=document.kind,
         warehouse_id=document.warehouse_id,
         receipt_id=document.receipt_id,
@@ -696,6 +702,35 @@ def _document_facts(session: Session, document: ReverseDocument) -> dict[str, An
             for line in document.lines
         ],
     )
+
+
+def _assert_persisted_lines_match_identities(
+    session: Session, document: ReverseDocument
+) -> None:
+    """The stock a document names must still be the stock it will deduct.
+
+    A persisted line is the approved fact; the identity is the live reality. When they
+    disagree (UOM or HU changed under the document), posting would deduct a different
+    object than the one that was authorised, so it is refused.
+    """
+    from factoryflow.domain.models import InventoryIdentity
+
+    for line in sorted(document.lines, key=lambda ln: ln.line_no):
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is None:
+            raise ReturnError(
+                f"line {line.line_no}: identity {line.identity_id} no longer exists"
+            )
+        if line.uom != identity.uom:
+            raise ReturnError(
+                f"line {line.line_no}: persisted UOM {line.uom!r} disagrees with the "
+                f"stock's {identity.uom!r}"
+            )
+        if line.hu_id != identity.hu_id:
+            raise ReturnError(
+                f"line {line.line_no}: persisted HU {line.hu_id!r} disagrees with the "
+                f"stock's {identity.hu_id!r}"
+            )
 
 
 def _assert_approved_facts_unchanged(session: Session, document: ReverseDocument) -> None:
@@ -720,11 +755,34 @@ def _assert_approved_facts_unchanged(session: Session, document: ReverseDocument
         raise ReturnError(
             f"document {document.doc_no} is approved but no approval fact is recorded"
         )
-    recorded = (row.sanitized_metadata or {}).get("digest")
+    metadata = row.sanitized_metadata or {}
+    recorded = metadata.get("digest")
     if recorded is None:
         raise ReturnError(
             f"document {document.doc_no} was approved without bound facts"
         )
+    # The audit row has to describe *this* document and *this* approval, not another.
+    if metadata.get("doc_no") != document.doc_no:
+        raise ReturnError(
+            f"approval audit names document {metadata.get('doc_no')!r}, not "
+            f"{document.doc_no}"
+        )
+    if metadata.get("action") != document.kind:
+        raise ReturnError(
+            f"approval audit names action {metadata.get('action')!r}, not "
+            f"{document.kind}"
+        )
+    if document.approval_grant_id is None:
+        raise ReturnError(
+            f"document {document.doc_no} is approved but names no approval grant"
+        )
+    if metadata.get("grant") != document.approval_grant_id:
+        raise ReturnError(
+            f"document {document.doc_no} names grant {document.approval_grant_id} but "
+            f"was approved by {metadata.get('grant')!r}"
+        )
+    if document.kind == "scrap" and document.approval_grant_id is None:  # pragma: no cover
+        raise ReturnError("scrap without a grant is not postable")
     current = reverse_document_digest(_document_facts(session, document))
     if recorded != current:
         raise ReturnError(
@@ -902,9 +960,23 @@ def _assert_receipt_provenance(
         raise ScopeViolation("originating receipt is not available")
     if receipt.warehouse_id != warehouse_id:
         raise ScopeViolation("originating receipt belongs to another warehouse")
+
+    # The whole document is judged per identity: two lines of the same identity at two
+    # locations must not each pass a per-line test and together exceed the receipt.
+    requested: dict[int, Decimal] = {}
+    seen_keys: set[tuple[int, int]] = set()
     for item in lines:
         identity_id = int(item["identity_id"])
-        qty = _dec(item["qty"])
+        location_id = int(item["location_id"])
+        if (identity_id, location_id) in seen_keys:
+            raise ValidationError(
+                f"identity {identity_id} at location {location_id} appears twice; "
+                "the document quantity would be ambiguous"
+            )
+        seen_keys.add((identity_id, location_id))
+        requested[identity_id] = requested.get(identity_id, Decimal(0)) + _dec(item["qty"])
+
+    for identity_id, wanted in requested.items():
         identity = session.get(InventoryIdentity, identity_id)
         if identity is None:
             raise ScopeViolation("inventory identity is not available")
@@ -920,12 +992,13 @@ def _assert_receipt_provenance(
                 "re-identified or never received here)"
             )
         accepted = sum((_dec(a.qty) for a in allocations), Decimal(0))
-        hu_ids = {a.hu_id for a in allocations}
-        if identity.hu_id is not None and identity.hu_id not in hu_ids:
-            raise ScopeViolation(
-                "the identity's handling unit is not the one this receipt accepted"
-            )
         for allocation in allocations:
+            # Strict, including the loose-stock case: NULL must match NULL.
+            if allocation.hu_id != identity.hu_id:
+                raise ScopeViolation(
+                    f"the accepted allocation's HU {allocation.hu_id!r} is not the "
+                    f"identity's {identity.hu_id!r}"
+                )
             if allocation.uom != identity.uom:
                 raise ScopeViolation(
                     "the accepted allocation's UOM disagrees with the identity"
@@ -934,11 +1007,11 @@ def _assert_receipt_provenance(
             session, receipt_id=receipt.id, identity_id=identity_id,
             exclude_document_id=exclude_document_id,
         )
-        if qty + already > accepted:
+        if wanted + already > accepted:
             raise ReturnError(
                 f"identity {identity_id} can only return {accepted - already} more from "
                 f"receipt {receipt.receipt_no} (accepted {accepted}, already returned "
-                f"{already}, requested {qty})"
+                f"{already}, requested {wanted})"
             )
 
 
@@ -964,6 +1037,27 @@ def _reverse_available(
     ).scalar_one_or_none()
     if balance is None:
         return Decimal(0), "no_balance"
+    from factoryflow.domain.counting import CountScope
+    from factoryflow.domain.reservation import StockHold
+
+    # A counting plan freezes the location it counts. `scope_gate()` only sees holds
+    # that can be resolved to this balance key, and a cycle-count freeze is scoped to
+    # the counted location (or to its count scope), so it is resolved here as the same
+    # business fact rather than through the balance-key path (§3).
+    frozen = session.scalar(
+        select(StockHold.id)
+        .where(
+            StockHold.state == "open",
+            StockHold.reason_code == "count_freeze",
+            (StockHold.location_id == location_id)
+            | StockHold.count_scope_id.in_(
+                select(CountScope.id).where(CountScope.location_id == location_id)
+            ),
+        )
+        .limit(1)
+    )
+    if frozen is not None:
+        return Decimal(0), "count_freeze"
     gate = scope_gate(session, location_id=location_id, identity_id=identity_id)
     if gate.blocked:
         return Decimal(0), gate.reason or "count_freeze"
@@ -1038,6 +1132,13 @@ def create_reverse_document(
             source_ref=source_ref,
             lines=items,
         )
+    # Same transaction protection as approve and post: the lock is taken before the
+    # facts are judged, so the document is created against a stable view (§2).
+    acquire_scope_lock(session, warehouse_id)
+    session.expire_all()
+    warehouse = session.get(Warehouse, warehouse_id)
+    if warehouse is None:
+        raise ValidationError(f"unknown warehouse {warehouse_id}")
     _assert_line_shape(session, warehouse_id=warehouse_id, lines=items)
     if kind == "supplier_return":
         # Shape first (a location in another warehouse is a business error), then the
@@ -1122,10 +1223,10 @@ def approve_reverse_document(
     document = session.get(ReverseDocument, document_id)
     if document is None:
         raise ValidationError(f"unknown reverse document {document_id}")
-    if document.state == "approved":
-        return document
-    if document.state != "draft":
+    if document.state != "draft" and document.state != "approved":
         raise ReturnError(f"document {document.doc_no} is {document.state}")
+    # No pre-lock shortcut for an already approved document: the answer must come from
+    # the locked, re-authorised view below (W4-5 §2).
     # The lock protects the facts the approval is about: without it another
     # transaction could change the lines between the digest check and the flush.
     acquire_scope_lock(session, document.warehouse_id)
@@ -1134,7 +1235,14 @@ def approve_reverse_document(
     )
     session.expire_all()
     document = session.get(ReverseDocument, document_id)
+    if data_scope is not None:
+        from factoryflow.security.authorization import authorize_reverse_document
+
+        authorize_reverse_document(session, data_scope, document_id=document_id)
     if document.state == "approved":
+        # A legitimate replay, answered only after object authorisation and after the
+        # facts it would bind have been re-validated.
+        _assert_persisted_lines_match_identities(session, document)
         return document
     if document.state != "draft":
         raise ReturnError(f"document {document.doc_no} is {document.state}")
@@ -1144,7 +1252,8 @@ def approve_reverse_document(
             receipt_id=document.receipt_id,
             warehouse_id=document.warehouse_id,
             lines=[
-                {"identity_id": line.identity_id, "qty": line.qty}
+                {"identity_id": line.identity_id, "location_id": line.location_id,
+                 "qty": line.qty}
                 for line in document.lines
             ],
             exclude_document_id=document.id,
@@ -1243,7 +1352,8 @@ def post_reverse_document(
             receipt_id=document.receipt_id,
             warehouse_id=document.warehouse_id,
             lines=[
-                {"identity_id": line.identity_id, "qty": line.qty}
+                {"identity_id": line.identity_id, "location_id": line.location_id,
+                 "qty": line.qty}
                 for line in document.lines
             ],
             exclude_document_id=document.id,

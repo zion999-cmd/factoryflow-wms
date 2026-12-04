@@ -368,7 +368,7 @@ def test_recover_takeover_of_another_owner_task_is_refused(db, world):
 
 
 def test_the_four_are_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 41
+    assert len(ADMITTED_CAPABILITIES) == 43
     for capability_id in FOUR:
         assert capability_id in ADMITTED_CAPABILITIES
     registry = {c.capability_id: c for c in build_registry().all()}

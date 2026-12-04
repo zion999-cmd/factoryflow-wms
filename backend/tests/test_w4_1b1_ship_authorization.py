@@ -452,7 +452,7 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     from factoryflow.security import ADMITTED_CAPABILITIES, CapabilityNotAdmitted
 
     assert "CAP-OUT-005" in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 41, "39 + the two admitted in W4-5-ADMIT-1"
+    assert len(ADMITTED_CAPABILITIES) == 43, "39 + the two admitted in W4-5-ADMIT-1"
 
     order, binding, shipment = _order_and_bindings(db, world, owner=world["oy"])
     with pytest.raises(ScopeViolation):
@@ -463,15 +463,14 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     other = CapabilityClient(
         db,
         context=verified_test_context(
-            permissions={"return.scrap"},
+            permissions={"stock.reconcile"},
             warehouse_ids={world["wh_a"].id}, owner_ids={world["ox"].id},
         ),
         registry=build_registry(),
     )
     with pytest.raises(CapabilityNotAdmitted):
-        # CAP-RET-004 (scrap) is still unadmitted: a real reverse write, not a probe.
+        # CAP-INV-015 is still unadmitted: a real stock-reconciliation read.
         other.invoke(
-            "CAP-RET-004",
-            {"doc_no": "PROBE-1", "warehouse_id": world["wh_a"].id, "reason": "probe",
-             "lines": []},
+            "CAP-INV-015",
+            {"warehouse_id": world["wh_a"].id, "threshold": "0"},
         )

@@ -896,6 +896,18 @@ FREE 迁出后新增预占拒绝（`cannot be attributed`）、以及既有 24 �
 | `create_reverse_document` | 行形态 + 来源校验在写入前完成；拒绝不留单据 |
 | 审批摘要 | 保留 `doc_no + action + SHA-256`，新增 **`mode`** 绑定（`approve` / `post`）：仅批准凭证不得用于"创建+批准+过账"一次调用；`post=false` 后合法独立过账仍用既有持久化审批事实约束 |
 
+### W4-5-ADMIT-2：CAP-RET-002 / CAP-RET-004 正式准入（41 → 43）
+
+| 位置 | 收口改动 |
+|---|---|
+| `return_service._assert_receipt_provenance` | 按 `identity_id` 汇总**整单**数量后与「历史 approved/posted + 本次」比较；同一 `identity/location` 重复行拒绝；`allocation.hu_id` 与身份 HU **严格相等（含 NULL）**；UOM 相等 |
+| `return_service.create_reverse_document` | 先取仓库锁、`expire_all` 重读，再形态/来源校验与创建 |
+| `return_service.approve_reverse_document` | 删除锁前 `approved` 直接返回；锁后先对象授权 + 持久化行一致性，再允许 approved 重放 |
+| `return_service._document_facts` | 不再以当前 `InventoryIdentity` 覆盖 `ReverseLine` 的 UOM/HU；`_assert_persisted_lines_match_identities()` 要求二者一致 |
+| `return_service._assert_approved_facts_unchanged` | 除 digest 外核对审计中的 `grant` == `approval_grant_id`、`doc_no`、`action`，并要求单据确有 grant |
+| `return_service._reverse_available` | 计数冻结：open `count_freeze` hold（按 `location_id` 或 `count_scope_id → CountScope.location_id`）单独判定 |
+| 准入 | `ADMITTED_CAPABILITIES` 41 → **43**；`CAP-INV-015`/`CAP-INV-016` 仍被 `require_admission()` 拒绝 |
+
 ### 未实施：F06 的跨能力整体矩阵（盘点七项已闭环，逆向与跨域组合未纳入）
 
 | 项 | 状态 |

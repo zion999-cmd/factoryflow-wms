@@ -161,7 +161,16 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
   `docs/proposals/P0005-B.md`（已交付，补归档）。
 - 归档不改授权范围、不重复设计、不需单独批准。
 
-## RP-01 W4-5 第二批定点收口（未准入，待联合准入前复审）
+## RP-01 W4-5-ADMIT-2：CAP-RET-002 / CAP-RET-004 正式准入（41 → 43）
+
+- **累计数量**：来源校验按 identity 汇总整单，重复 identity/location 行拒绝，allocation HU 严格相等（含 NULL）。
+- **事务**：create 锁内刷新后校验；approve 删除锁前 approved 返回，锁后先授权再重放；post 保留锁内重授权。
+- **持久化审批事实**：不再用当前身份覆盖 `ReverseLine` 的 UOM/HU；审计核对 grant/doc_no/action/digest。
+- **保护**：真实计数冻结（`count_freeze`）与 PENDING FREE transit 各自独立拒绝。
+- 新增 6 项专项；**backend 943 passed**、contract 83、lint、docs-check C1–C26；准入 **43/45**，
+  `CAP-INV-015`、`CAP-INV-016` 仍被生产闸门拒绝。
+
+## RP-01 W4-5 第二批定点收口（已实施，待复审）
 
 - **来源链统一**：`Receipt → ReceiptLine → ReceiptHuAllocation` 校验在创建/批准/过账复用；
   仓库、货主、allocation 的 identity/HU/UOM 一致；累计退货量不超已接受量；无 allocation 明确拒绝。

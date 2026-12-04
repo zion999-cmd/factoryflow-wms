@@ -97,10 +97,10 @@ def _facts(db):
 # ---------------------------------------------------------------- the gate
 def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
     """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
-    assert len(ADMITTED_CAPABILITIES) == 41
+    assert len(ADMITTED_CAPABILITIES) == 43
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
-    assert len(_unadmitted()) == 4, "W4-5-ADMIT-1 admitted CAP-IN-011 and CAP-MV-002"
+    assert len(_unadmitted()) == 2, "W4-5-ADMIT-1 admitted CAP-IN-011 and CAP-MV-002"
 
 
 def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
@@ -111,7 +111,7 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         with pytest.raises(CapabilityNotAdmitted):
             client.invoke(capability_id, {})
         refused.append(capability_id)
-    assert len(refused) == 4
+    assert len(refused) == 2
     assert {c.capability_id for c in registry.all()} == ADMITTED_CAPABILITIES | set(refused)
 
 
@@ -123,10 +123,12 @@ def test_all_unadmitted_capabilities_are_refused_on_the_trusted_path(db, yard):
         ("CAP-INV-016", {"warehouse_id": 1, "reason": "x", "approved_run_id": "r",
                          "approved_digest": "d", "approved_mismatch_count": 0},
          {"stock.reconcile", "stock.reconcile.apply"}),
-        # CAP-IN-011 is admitted (W4-5-ADMIT-1), so the high-risk representative is
-        # CAP-RET-002: a real reverse-logistics write that is still outside the gate.
-        ("CAP-RET-002", {"doc_no": "PROBE-3", "warehouse_id": 1, "reason": "probe",
-                         "lines": []}, {"return.supplier"}),
+        # CAP-RET-002/004 are admitted (W4-5-ADMIT-2); the remaining unadmitted set
+        # is INV-015 and INV-016, both real stock-reconciliation capabilities.
+        ("CAP-INV-016", {"warehouse_id": 1, "threshold": "0", "reason": "x",
+                         "approved_run_id": "r", "approved_digest": "d",
+                         "approved_mismatch_count": 0},
+         {"stock.reconcile", "stock.reconcile.apply"}),
     ],
 )
 def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id, payload, permissions):
@@ -140,18 +142,15 @@ def test_unadmitted_read_write_and_high_risk_are_refused(db, yard, capability_id
 
 
 def test_refusal_is_audited_without_leaking_other_owners(db, yard):
-    # CAP-RET-002 is still unadmitted and still a real reverse-logistics write.
-    client = _client(db, yard, permissions={"return.supplier"})
+    # CAP-INV-015 is the remaining read-shaped capability outside the gate.
+    client = _client(db, yard, permissions={"stock.read", "stock.reconcile"})
     with pytest.raises(CapabilityNotAdmitted):
-        client.invoke(
-            "CAP-RET-002",
-            {"doc_no": "PROBE-1", "warehouse_id": 1, "reason": "probe", "lines": []},
-        )
+        client.invoke("CAP-INV-015", {"warehouse_id": 1, "threshold": "0"})
 
     rows = db.execute(
         text(
             "SELECT actor_id, reason_code, sanitized_metadata FROM audit_event "
-            "WHERE action = 'CAP-RET-002.refused' ORDER BY id DESC LIMIT 1"
+            "WHERE action = 'CAP-INV-015.refused' ORDER BY id DESC LIMIT 1"
         )
     ).all()
     assert rows, "an admission refusal must be audited"
@@ -187,15 +186,16 @@ def test_admission_does_not_replace_object_authorisation(db, yard):
 
 # ------------------------------------------------- client cannot self-extend
 def test_caller_cannot_extend_the_allowlist(db, yard):
-    client = _client(db, yard, permissions={"return.supplier"})
+    client = _client(db, yard, permissions={"stock.reconcile", "stock.reconcile.apply"})
     # Neither a payload field, nor a permission, nor an attribute changes the gate.
     with pytest.raises(CapabilityNotAdmitted):
         client.invoke(
-            "CAP-RET-002",
-            {"doc_no": "PROBE-2", "warehouse_id": 1, "reason": "probe", "lines": [],
+            "CAP-INV-016",
+            {"warehouse_id": 1, "reason": "probe", "approved_run_id": "r",
+             "approved_digest": "d", "approved_mismatch_count": 0,
              "admitted": True, "capability_admitted": True},
         )
-    assert "CAP-RET-002" not in ADMITTED_CAPABILITIES
+    assert "CAP-INV-016" not in ADMITTED_CAPABILITIES
     assert isinstance(ADMITTED_CAPABILITIES, frozenset), "the allowlist is immutable"
 
 
