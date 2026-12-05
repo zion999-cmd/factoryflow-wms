@@ -17,6 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -60,6 +61,8 @@ class HandlingUnit(Base):
     sscc: Mapped[str | None] = mapped_column(String(18), unique=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
     hu_type: Mapped[str] = mapped_column(String(16), default="pallet", index=True)
+    #: Master-data reference (P0005.2); the legacy text above is kept for traceability.
+    hu_type_code: Mapped[str | None] = mapped_column(String(32), index=True)
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
     location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"), index=True)
     parent_hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"), index=True)
@@ -100,6 +103,29 @@ class HuRelation(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class HuType(Base):
+    """Master data for a物流单元 type: capacity, nesting and the mixing rule.
+
+    The mixing policy is deliberately exclusive and explicit - there is no "cross owner"
+    mode, because mixing owners on one pallet is a data-integrity defect, not a policy.
+    """
+
+    __tablename__ = "hu_type"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    mixing_policy: Mapped[str] = mapped_column(String(24), default="SINGLE_IDENTITY")
+    max_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    capacity_l: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    can_hold: Mapped[list | None] = mapped_column(JSON)
+    allowed_carrier_types: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Carrier(Base):
     """A physical appliance (pallet body, cage, IBC rack), reusable across HUs."""
 
@@ -111,6 +137,10 @@ class Carrier(Base):
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     #: One carrier carries at most one top-level HU at a time.
+    #: Equipment model (e.g. EPAL-1200x800); standard product data, not customer-specific.
+    model: Mapped[str | None] = mapped_column(String(64))
+    #: available -> occupied -> available (reusable); retired ends the lifecycle.
+    carrier_status: Mapped[str] = mapped_column(String(16), default="available")
     current_hu_id: Mapped[int | None] = mapped_column(
         ForeignKey("handling_unit.id"), unique=True
     )

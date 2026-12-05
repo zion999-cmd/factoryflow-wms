@@ -433,6 +433,9 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
         raise ValidationError("a HU cannot contain itself")
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
+    from factoryflow.services.equipment_service import assert_nesting_allowed
+
+    assert_nesting_allowed(session, child=hu, parent=parent)
     allowed = CAN_HOLD.get(parent.hu_type, ())
     if hu.hu_type not in allowed:
         raise ValidationError(
@@ -703,6 +706,11 @@ def load(
     Refused while the source balance is reserved or frozen: the transition
     changes the balance key, which would strand the occupancy (§三).
     """
+    from factoryflow.services.equipment_service import assert_mixing_allowed
+
+    # Mixing is a property of the logistics unit, checked against the persisted identities
+    # before the conserving transition touches any balance (P0005.2 §3.2).
+    assert_mixing_allowed(session, hu=hu, identity_ids=[identity_id])
     _guard_occupancy(
         session, hu_ids=[hu.id], action="load", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
@@ -759,6 +767,9 @@ def repack(
         session, hu_ids=[from_hu.id], action="repack", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
     )
+    from factoryflow.services.equipment_service import assert_mixing_allowed
+
+    assert_mixing_allowed(session, hu=to_hu, identity_ids=[identity_id])
     _guard_source_balance(
         session, location_id=from_hu.location_id, identity_id=identity_id, action="repack"
     )

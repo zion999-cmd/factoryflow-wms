@@ -19,7 +19,7 @@ from factoryflow.domain.masterdata import (
     UomConversion,
     Zone,
 )
-from factoryflow.domain.hu import Carrier, HandlingUnit, HuRelation
+from factoryflow.domain.hu import Carrier, HandlingUnit, HuRelation, HuType
 from factoryflow.domain.models import (
     InventoryIdentity,
     Location,
@@ -48,6 +48,7 @@ from factoryflow.domain.reservation import (
 
 __all__ = [
     "Carrier",
+    "HuType",
     "HandlingUnit",
     "HuRelation",
     "IdempotencyConflict",
