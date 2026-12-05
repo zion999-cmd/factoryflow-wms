@@ -25,7 +25,9 @@ from factoryflow.domain.models import InventoryIdentity
 from factoryflow.errors import AppError
 
 POLICIES = ("SINGLE_IDENTITY", "SINGLE_PRODUCT", "MIXED_PRODUCT")
-CARRIER_STATUSES = ("available", "occupied", "retired")
+#: `departed` is a real state: the carrier left the building with its goods and is not
+#: available stock in the warehouse until it is physically recovered.
+CARRIER_STATUSES = ("available", "occupied", "departed", "retired")
 
 #: Default type rows created by migration 0023 - the policies are business decisions, not
 #: fallbacks: a drum holds one identity, a carton one product, a pallet may mix products.
@@ -66,7 +68,11 @@ def create_hu_type(
         code=code, name=name or code, mixing_policy=mixing_policy,
         max_weight_kg=None if max_weight_kg is None else Decimal(str(max_weight_kg)),
         capacity_l=None if capacity_l is None else Decimal(str(capacity_l)),
-        can_hold=list(can_hold or []), allowed_carrier_types=list(allowed_carrier_types or []),
+        # None keeps the legacy built-in matrix; an explicit list *is* the rule, and an
+        # explicit empty list means "this type nests nothing" (P0005.2 rework §1).
+        can_hold=None if can_hold is None else list(can_hold),
+        allowed_carrier_types=(None if allowed_carrier_types is None
+                               else list(allowed_carrier_types)),
         status="active",
     )
     session.add(row)
@@ -114,16 +120,25 @@ def mixing_allows(
             )
         ).all()
     }
-    owners = {identity.owner_id for identity in identities.values()}
+    owners = {identity.owner_id for identity in identities.values()} | _loaded_owners(
+        session, existing | incoming, identities
+    )
     if len(owners) > 1:
         # Cross-owner sharing is a data-integrity defect, never a policy.
         return False, "identities of different owners cannot share one HU"
 
+    if hu.owner_id is not None and owners and hu.owner_id not in owners:
+        # The container itself belongs to someone else than what it carries.
+        return False, "the HU owner must be the owner of its content"
+
     if hu_type.mixing_policy == "SINGLE_IDENTITY":
-        if len(existing | incoming) > 1:
+        # `identities` carry `hu_id`, so the same goods sitting in two HUs have two ids.
+        # Mixing is a business question: compare the goods, not the row ids.
+        goods = {_goods_key(identity) for identity in identities.values()}
+        if len(goods) > 1:
             return False, (
                 f"HU type {hu_type.code} allows a single inventory identity "
-                f"({len(existing | incoming)} would be present)"
+                f"({len(goods)} distinct goods would be present)"
             )
     elif hu_type.mixing_policy == "SINGLE_PRODUCT":
         products = {identity.product_id for identity in identities.values()}
@@ -149,17 +164,25 @@ def allowed_children(session: Session, parent: HandlingUnit) -> set[str]:
     from factoryflow.domain.hu import CAN_HOLD
 
     parent_type = hu_type_of(session, parent)
-    configured = set(parent_type.can_hold or [])
-    if configured:
-        return configured
-    return set(CAN_HOLD.get(parent.hu_type, ()))
+    if parent_type.can_hold is not None:
+        # An explicit list is the whole rule - including an empty one, which means this
+        # type nests nothing. Falling back to the matrix here would turn "no nesting"
+        # into "any nesting", the exact inversion the review flagged.
+        return set(parent_type.can_hold)
+    code = parent.hu_type_code or parent.hu_type
+    return set(CAN_HOLD.get(code, ()))
 
 
 def assert_nesting_allowed(session: Session, *, child: HandlingUnit, parent: HandlingUnit) -> None:
     parent_type = hu_type_of(session, parent)
     allowed = allowed_children(session, parent)
     child_codes = {child.hu_type, child.hu_type_code} - {None}
-    if allowed and not (child_codes & allowed):
+    if not allowed:
+        raise EquipmentError(
+            f"HU type {parent_type.code} cannot hold anything",
+            details={"parent": parent.code, "child": child.code},
+        )
+    if not (child_codes & allowed):
         raise EquipmentError(
             f"HU type {parent_type.code} cannot hold a {child.hu_type}",
             details={"parent": parent.code, "child": child.code},
@@ -173,11 +196,107 @@ def assert_nesting_allowed(session: Session, *, child: HandlingUnit, parent: Han
         assert_mixing_allowed(session, hu=parent, identity_ids=nested)
 
 
-def _current_identities(session: Session, hu: HandlingUnit) -> list[int]:
-    """What the HU holds right now - derived from the ledger, never from a content table."""
+def _goods_key(identity: InventoryIdentity) -> tuple:
+    """What makes two stock rows "the same goods" for a mixing decision.
+
+    Deliberately excludes `hu_id` and the row id: the same product, lot, quality and owner
+    in two containers is one business identity, and moving it into a single-identity pallet
+    is the normal case rather than a second identity.
+    """
+    return (identity.product_id, identity.lot_id, identity.quality_status,
+            identity.owner_id)
+
+
+def _loaded_owners(session: Session, ids: set[int], known: dict) -> set[int]:
+    """Owners of the target identities; a missing row is a refusal-worthy defect."""
+    owners = set()
+    for identity_id in ids - set(known):
+        identity = session.get(InventoryIdentity, identity_id)
+        if identity is None:
+            raise ValidationError(f"unknown inventory identity {identity_id}")
+        owners.add(identity.owner_id)
+    return owners
+
+
+def assert_nested_content_mixes(session: Session, *, hu: HandlingUnit,
+                                child: HandlingUnit) -> None:
+    """Nesting must not smuggle content past the container's mixing policy.
+
+    The child's whole subtree is judged, because the stock physically inside the parent is
+    the sum of it - a nested tote with two owners would otherwise look like one object.
+    """
     from factoryflow.services import hu_service
 
-    return [int(item["identity_id"]) for item in hu_service.contents(session, hu)]
+    nested = [item["identity_id"]
+              for item in hu_service.contents(session, child, include_nested=True)]
+    if nested:
+        assert_mixing_allowed(session, hu=hu, identity_ids=nested)
+
+
+def _ancestors(session: Session, hu: HandlingUnit) -> list[HandlingUnit]:
+    chain: list[HandlingUnit] = []
+    seen: set[int] = set()
+    current = hu.parent
+    while current is not None and current.id not in seen:
+        seen.add(current.id)
+        chain.append(current)
+        current = current.parent
+    return chain
+
+
+def assert_ancestors_allow(session: Session, *, hu: HandlingUnit,
+                           identity_ids: list[int]) -> None:
+    """A child may not grow into content its parents forbidden.
+
+    Loading a child is only legal if the *whole chain* still satisfies the mixing policies
+    of the containers above it (P0005.2 rework §2).
+    """
+    for ancestor in _ancestors(session, hu):
+        assert_mixing_allowed(session, hu=ancestor, identity_ids=identity_ids)
+
+
+def carrier_allowed_for(session: Session, *, hu: HandlingUnit, carrier: Carrier) -> None:
+    """The HU type may restrict which physical carriers it sits on (master data rule)."""
+    hu_type = hu_type_of(session, hu)
+    allowed = set(hu_type.allowed_carrier_types or [])
+    if allowed and carrier.carrier_type not in allowed:
+        raise EquipmentError(
+            f"HU type {hu_type.code} cannot use a {carrier.carrier_type} carrier",
+            details={"allowed": sorted(allowed), "carrier": carrier.code},
+        )
+
+
+def recover_carrier(session: Session, *, carrier_code: str, model: str | None = None) -> Carrier:
+    """A carrier that left the building comes back before it can be used again.
+
+    Shipping moves a carrier to `departed`; pretending it is an available empty carrier in
+    the warehouse would invent stock that is not there.
+    """
+    carrier = _carrier(session, carrier_code, lock=True)
+    if carrier.carrier_status != "departed":
+        raise ConflictError(
+            f"carrier {carrier.code} is {carrier.carrier_status}; only a departed carrier "
+            "can be recovered"
+        )
+    if not carrier.active:
+        raise ConflictError(f"carrier {carrier.code} is retired")
+    carrier.carrier_status = "available"
+    if model is not None:
+        carrier.model = model
+    session.flush()
+    return carrier
+
+
+def _current_identities(session: Session, hu: HandlingUnit) -> list[int]:
+    """What the HU holds right now - derived from the ledger, never from a content table.
+
+    Nested content counts: a container physically carries whatever its children carry, so a
+    parent's policy must be judged on the whole subtree (P0005.2 rework §2).
+    """
+    from factoryflow.services import hu_service
+
+    return [int(item["identity_id"])
+            for item in hu_service.contents(session, hu, include_nested=True)]
 
 
 # -------------------------------------------------------------------- carriers
@@ -205,6 +324,11 @@ def bind_carrier(session: Session, *, carrier_code: str, hu: HandlingUnit) -> Ca
     carrier = _carrier(session, carrier_code, lock=True)
     if carrier.carrier_status == "retired" or not carrier.active:
         raise ConflictError(f"carrier {carrier.code} is retired")
+    if carrier.carrier_status == "departed":
+        raise ConflictError(
+            f"carrier {carrier.code} has departed the warehouse; recover it first"
+        )
+    carrier_allowed_for(session, hu=hu, carrier=carrier)
     if carrier.current_hu_id is not None and carrier.current_hu_id != hu.id:
         raise EquipmentError(
             f"carrier {carrier.code} is already occupied by HU "

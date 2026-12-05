@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：53 个**（`make capabilities` 输出，另见
+**当前可执行契约：53 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |

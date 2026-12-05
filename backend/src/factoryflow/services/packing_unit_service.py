@@ -23,13 +23,25 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ConflictError, ValidationError
+from factoryflow.errors import EquipmentError
 from factoryflow.domain.hu import Carrier, HandlingUnit, HuRelation
 from factoryflow.domain.masterdata import PackagingSpec
+from factoryflow.domain.models import InventoryIdentity
 from factoryflow.domain.outbound import PACKING_UNIT_STATES, PackingUnit, Shipment
 from factoryflow.domain.posting import compute_payload_hash
 from factoryflow.services import hu_service, packaging_service
 
 TRYING_STATES = ("open", "sealed")
+
+
+def live_unit_state(session: Session, hu: HandlingUnit) -> str | None:
+    """The state of the *live* unit over this HU, if any (used to freeze sealed boxes)."""
+    unit = session.scalar(
+        select(PackingUnit).where(
+            PackingUnit.hu_id == hu.id, PackingUnit.state.in_(TRYING_STATES)
+        )
+    )
+    return None if unit is None else unit.state
 
 
 def open_unit(
@@ -140,6 +152,11 @@ def unpack_unit(
             f"packing unit {unit.code} is {unit.state}; only open/sealed units unpack"
         )
     hu = _hu(session, unit)
+    # Unpacking is the sanctioned way to reverse a seal: open it first so the content
+    # guard sees a legitimate change instead of refusing its own operation.
+    if unit.state == "sealed":
+        unit.state = "open"
+        session.flush()
     if target_hu.id == hu.id:
         raise ValidationError("cannot unpack a packing unit into its own HU")
     if target_hu.warehouse_id != hu.warehouse_id:
@@ -188,6 +205,11 @@ def repack_unit(
     if unit.shipment_id is not None:
         raise ConflictError(f"packing unit {unit.code} is already linked to a shipment")
     source = _hu(session, unit)
+    if unit.state == "sealed":
+        # Repacking replaces the container; opening first keeps the sealed-content guard
+        # meaningful (it protects against *outside* change, not this operation).
+        unit.state = "open"
+        session.flush()
     total = hu_service.content_total(session, source, include_nested=True)
     if total <= 0:
         raise ValidationError(f"HU {source.code} is empty; nothing to repack")
@@ -232,9 +254,65 @@ def link_shipment(
         raise ConflictError(
             f"packing unit {unit.code} is already linked to shipment {unit.shipment_id}"
         )
+    _assert_unit_ships_with(session, unit=unit, shipment=shipment)
     unit.shipment_id = shipment.id
     session.flush()
     return unit
+
+
+def _assert_unit_ships_with(session: Session, *, unit: PackingUnit,
+                           shipment: Shipment) -> None:
+    """The box may only ride with a shipment that actually contains its goods.
+
+    Matching is by the staging binding's HU: the shipment lines that were picked from this
+    very container are the manual proof that the goods in it are shipping. Identity ids are
+    *not* used here - a pick or a location move creates new identity rows, so an id
+    comparison would refuse the normal flow while still accepting a look-alike box.
+    """
+    from factoryflow.domain.outbound import ShipmentLine, StagingBinding
+
+    hu = _hu(session, unit)
+    contents = hu_service.contents(session, hu, include_nested=True)
+    if not contents:
+        raise ConflictError(f"packing unit {unit.code} is empty; nothing to ship")
+    rows = session.execute(
+        select(ShipmentLine, StagingBinding)
+        .join(StagingBinding, StagingBinding.id == ShipmentLine.binding_id)
+        .where(ShipmentLine.shipment_id == shipment.id)
+    ).all()
+    own = [line for line, binding in rows if binding.hu_id == hu.id]
+    if not own:
+        raise EquipmentError(
+            f"packing unit {unit.code} is not part of shipment "
+            f"{shipment.shipment_no}: no line was picked from this container"
+        )
+    shipped_qty = sum((Decimal(line.qty) for line in own), Decimal(0))
+    content_qty = sum((Decimal(item["qty"]) for item in contents), Decimal(0))
+    if content_qty > shipped_qty:
+        raise EquipmentError(
+            f"packing unit {unit.code} holds {content_qty} but "
+            f"{shipment.shipment_no} only ships {shipped_qty} from it"
+        )
+    shipped_products = set()
+    for line in own:
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is not None:
+            shipped_products.add(_goods_key(identity))
+    held_products = set()
+    for item in contents:
+        identity = session.get(InventoryIdentity, int(item["identity_id"]))
+        if identity is not None:
+            held_products.add(_goods_key(identity))
+    if shipped_products and not held_products <= shipped_products:
+        raise EquipmentError(
+            f"packing unit {unit.code} holds goods that "
+            f"{shipment.shipment_no} does not ship"
+        )
+
+
+def _goods_key(identity) -> tuple:
+    return (identity.product_id, identity.lot_id, identity.quality_status,
+            identity.owner_id)
 
 
 def mark_shipped(session: Session, *, shipment: Shipment, actor: str = "system") -> list[str]:
@@ -245,6 +323,11 @@ def mark_shipped(session: Session, *, shipment: Shipment, actor: str = "system")
     """
     from factoryflow.services import equipment_service
 
+    if shipment.state != "shipped":
+        raise ConflictError(
+            f"shipment {shipment.shipment_no} is {shipment.state}; "
+            "a packing unit cannot be marked shipped before the goods leave"
+        )
     units = session.scalars(
         select(PackingUnit).where(
             PackingUnit.shipment_id == shipment.id, PackingUnit.state == "sealed"
@@ -252,18 +335,23 @@ def mark_shipped(session: Session, *, shipment: Shipment, actor: str = "system")
     ).all()
     released: list[str] = []
     for unit in units:
-        unit.state = "shipped"
         hu = session.get(HandlingUnit, unit.hu_id) if unit.hu_id else None
+        if hu is not None and hu_service.content_total(session, hu,
+                                                       include_nested=True) > 0:
+            # Part of this box did not ship: it stays sealed and its carrier stays here.
+            continue
+        unit.state = "shipped"
         if hu is not None and hu.carrier_id is not None:
             carrier = session.get(Carrier, hu.carrier_id)
             if carrier is not None and carrier.current_hu_id == hu.id:
-                equipment_service.unbind_carrier(
-                    session, carrier_code=carrier.code,
-                    reason=f"released when {shipment.shipment_no} shipped",
-                )
+                # The carrier physically left the warehouse; it is not an available empty
+                # carrier standing in a bin. Recovery is a separate, explicit step.
+                hu.carrier_id = None
+                carrier.current_hu_id = None
+                carrier.carrier_status = "departed"
                 released.append(carrier.code)
     session.flush()
-    return [unit.code for unit in units]
+    return [unit.code for unit in units if unit.state == "shipped"]
 
 
 def cancel_unit(

@@ -258,9 +258,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["register", "bind", "unbind", "retire", "list"]},
+                               "enum": ["register", "bind", "unbind", "retire", "list", "recover"]},
                     "carrier_code": {"type": "string", "maxLength": 64},
                     "carrier_type": {"type": "string", "maxLength": 16},
+                    "owner_id": {"type": "integer"},
                     "model": {"type": "string", "maxLength": 64},
                     "hu_code": {"type": "string", "maxLength": 64},
                     "reason": {"type": "string", "maxLength": 200},
@@ -281,7 +282,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
             audit_events=("carrier.registered", "carrier.bound", "carrier.unbound",
-                          "carrier.retired"),
+                          "carrier.retired", "carrier.recovered"),
             documentation_ref="help/capabilities/cap-hu-009-carrier.md",
         )
     )
@@ -2979,48 +2980,100 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return {"action": action, "hu_type": {"code": row.code, "status": row.status}}
 
     def carrier_lifecycle(payload: dict) -> dict:
-        """Carrier registration and binding (P0005.2 §3.3)."""
+        """Carrier registration, binding, recovery and retirement (P0005.2 §3.3)."""
         from factoryflow.domain.hu import Carrier, HandlingUnit
         from factoryflow.security import ScopeViolation
 
         from factoryflow.services import equipment_service
 
         action = payload["action"]
+        scope = _require_scope()
+
+        def _carrier(code: str) -> Carrier:
+            """A carrier is visible when its load is, or when it belongs to the scope.
+
+            Listing or unbinding "everything in the table" would leak other warehouses'
+            equipment, so an unbound carrier is only visible to its owner and a bound one
+            only to whoever may see the HU it carries.
+            """
+            row = session.scalar(select(Carrier).where(Carrier.code == code))
+            if row is None:
+                raise ScopeViolation("carrier is not available")
+            if row.current_hu_id is not None:
+                hu = session.get(HandlingUnit, row.current_hu_id)
+                if hu is None:
+                    raise ScopeViolation("carrier load is not available")
+                _authorize_hu(hu)
+            elif row.owner_id is not None and not scope.is_global:
+                if row.owner_id not in scope.owner_ids:
+                    raise ScopeViolation("carrier is not available")
+            elif row.owner_id is None and not scope.is_global:
+                # An unowned carrier has no owner scope to prove; only a global principal
+                # may administer it. Never "no owner means everyone".
+                raise ScopeViolation("carrier is not available")
+            return row
+
         if action == "list":
             rows = session.scalars(select(Carrier).order_by(Carrier.code)).all()
+            visible = []
+            for row in rows:
+                try:
+                    _carrier(row.code)
+                except ScopeViolation:
+                    continue
+                visible.append(row)
             return {
                 "action": action,
                 "carriers": [
                     {"code": row.code, "carrier_type": row.carrier_type,
                      "model": row.model, "carrier_status": row.carrier_status,
                      "current_hu_id": row.current_hu_id}
-                    for row in rows
+                    for row in visible
                 ],
             }
         if action == "register":
+            owner_id = payload.get("owner_id")
+            if owner_id is None and not scope.is_global:
+                if len(scope.owner_ids) != 1:
+                    raise ValidationError(
+                        "registering a carrier needs an explicit owner or a single-owner scope"
+                    )
+                owner_id = next(iter(scope.owner_ids))
+            elif owner_id is not None and not scope.is_global and owner_id not in scope.owner_ids:
+                raise ScopeViolation("owner is outside the caller's scope")
             row = equipment_service.register_carrier(
                 session, code=payload["carrier_code"],
                 carrier_type=payload.get("carrier_type", "pallet"),
-                model=payload.get("model"),
+                model=payload.get("model"), owner_id=owner_id,
             )
             audit_business(session, action="carrier.registered", entity="carrier",
-                           entity_id=row.code, actor=_actor())
+                           entity_id=row.code, actor=_actor(),
+                           metadata={"carrier_type": row.carrier_type})
             session.flush()
             return {"action": action, "carrier": {"code": row.code,
                                                   "carrier_status": row.carrier_status}}
         if action == "retire":
-            row = equipment_service.retire_carrier(
-                session, carrier_code=payload["carrier_code"])
+            row = _carrier(payload["carrier_code"])
+            equipment_service.retire_carrier(session, carrier_code=row.code)
             audit_business(session, action="carrier.retired", entity="carrier",
                            entity_id=row.code, actor=_actor())
             session.flush()
             return {"action": action, "carrier": {"code": row.code,
                                                   "carrier_status": row.carrier_status}}
         if action == "unbind":
-            row = equipment_service.unbind_carrier(
-                session, carrier_code=payload["carrier_code"],
-                reason=payload.get("reason"))
+            row = _carrier(payload["carrier_code"])
+            equipment_service.unbind_carrier(
+                session, carrier_code=row.code, reason=payload.get("reason"))
             audit_business(session, action="carrier.unbound", entity="carrier",
+                           entity_id=row.code, actor=_actor())
+            session.flush()
+            return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_status": row.carrier_status}}
+        if action == "recover":
+            row = _carrier(payload["carrier_code"])
+            equipment_service.recover_carrier(
+                session, carrier_code=row.code, model=payload.get("model"))
+            audit_business(session, action="carrier.recovered", entity="carrier",
                            entity_id=row.code, actor=_actor())
             session.flush()
             return {"action": action, "carrier": {"code": row.code,
@@ -3032,8 +3085,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         if hu is None:
             raise ScopeViolation("handling unit is not available")
         _authorize_hu(hu)
-        row = equipment_service.bind_carrier(
-            session, carrier_code=payload["carrier_code"], hu=hu)
+        row = _carrier(payload["carrier_code"])
+        equipment_service.bind_carrier(session, carrier_code=row.code, hu=hu)
         audit_business(session, action="carrier.bound", entity="carrier",
                        entity_id=row.code, actor=_actor(),
                        metadata={"hu": hu.code})

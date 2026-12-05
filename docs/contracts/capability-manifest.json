@@ -708,7 +708,8 @@
             "bind",
             "unbind",
             "retire",
-            "list"
+            "list",
+            "recover"
           ]
         },
         "carrier_code": {
@@ -718,6 +719,9 @@
         "carrier_type": {
           "type": "string",
           "maxLength": 16
+        },
+        "owner_id": {
+          "type": "integer"
         },
         "model": {
           "type": "string",
@@ -771,7 +775,8 @@
       "carrier.registered",
       "carrier.bound",
       "carrier.unbound",
-      "carrier.retired"
+      "carrier.retired",
+      "carrier.recovered"
     ],
     "documentation_ref": "help/capabilities/cap-hu-009-carrier.md",
     "contract_version": "1.0.0",

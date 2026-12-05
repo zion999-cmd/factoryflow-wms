@@ -17,7 +17,14 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.hu import CAN_HOLD, HU_RELATION_KINDS, Carrier, HandlingUnit, HuRelation
+from factoryflow.domain.hu import (
+    CAN_HOLD,
+    HU_RELATION_KINDS,
+    Carrier,
+    HandlingUnit,
+    HuRelation,
+    HuType,
+)
 from factoryflow.domain.masterdata import Lot
 from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
@@ -378,23 +385,37 @@ def create_hu(
     sscc: str | None = None,
     carrier_id: int | None = None,
 ) -> HandlingUnit:
-    if hu_type not in CAN_HOLD:
+    # A type is legal if it is a registered master-data row in `active` state, or one of
+    # the legacy literals that the matrix still knows. Anything else - including a disabled
+    # or unverified type - is refused here, at the single creation entry point.
+    from factoryflow.services import equipment_service
+
+    hu_type_code = None
+    registered = session.scalar(select(HuType).where(HuType.code == hu_type))
+    if registered is not None:
+        if registered.status != "active":
+            raise ValidationError(
+                f"HU type {hu_type!r} is {registered.status}; it cannot be used for new HUs"
+            )
+        hu_type_code = registered.code
+    elif hu_type not in CAN_HOLD:
         raise ValidationError(f"unknown HU type {hu_type!r}", details={"allowed": sorted(CAN_HOLD)})
     dup = session.execute(select(HandlingUnit).where(HandlingUnit.code == code)).scalar_one_or_none()
     if dup:
         raise ConflictError(f"HU code {code!r} already exists")
     hu = HandlingUnit(
         code=code, owner_id=owner_id, hu_type=hu_type,
-        warehouse_id=warehouse_id, sscc=sscc, carrier_id=carrier_id, status="empty",
+        hu_type_code=hu_type_code,
+        warehouse_id=warehouse_id, sscc=sscc, status="empty",
     )
     session.add(hu)
     session.flush()
     if carrier_id is not None:
+        # One lifecycle: attaching at creation goes through the same rule as binding later.
         carrier = session.get(Carrier, carrier_id)
-        if carrier is not None:
-            if carrier.current_hu_id not in (None, hu.id):
-                raise ConflictError(f"carrier {carrier.code} already carries another HU")
-            carrier.current_hu_id = hu.id
+        if carrier is None:
+            raise ValidationError(f"unknown carrier {carrier_id}")
+        equipment_service.bind_carrier(session, carrier_code=carrier.code, hu=hu)
     return hu
 
 
@@ -434,23 +455,22 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
     from factoryflow.services.equipment_service import (
-        allowed_children,
+        assert_nested_content_mixes,
         assert_nesting_allowed,
     )
 
+    # One rule source (equipment_service): the configured `can_hold` list, or the built-in
+    # matrix when nothing is configured. An explicit empty list forbids nesting.
     assert_nesting_allowed(session, child=hu, parent=parent)
-    allowed = allowed_children(session, parent)
-    if allowed and hu.hu_type not in allowed and hu.hu_type_code not in allowed:
-        raise ValidationError(
-            f"a {parent.hu_type} cannot hold a {hu.hu_type}",
-            details={"parent_type": parent.hu_type, "child_type": hu.hu_type},
-        )
+    # The child's whole subtree is judged by the parent's mixing policy, not just the child.
+    assert_nested_content_mixes(session, hu=parent, child=hu)
     # Cycle check: the parent must not already be inside the child.
     if parent.id in {c.id for c in descendants(session, hu)}:
         raise ValidationError(f"{parent.code} is already inside {hu.code}")
     if hu.warehouse_id != parent.warehouse_id:
         raise ValidationError("a HU can only nest in the same warehouse")
 
+    assert_content_changeable(session, parent)
     hu.parent_hu_id = parent.id
     hu.location_id = parent.location_id
     for child in descendants(session, hu):
@@ -540,6 +560,24 @@ def sync_position(session: Session, hu: HandlingUnit) -> int | None:
         hu.location_id = occupied[0]
         session.flush()
     return occupied[0]
+
+
+def assert_content_changeable(session: Session, *hus: HandlingUnit) -> None:
+    """A sealed packing unit is a closed fact: its content may not change any more.
+
+    Without this, sealing is decorative - a pick or a transfer could still add or remove
+    stock from a "closed" box and the shipment would leave with something else.
+    """
+    from factoryflow.services import packing_unit_service
+
+    for hu in hus:
+        if hu is None:
+            continue
+        state = packing_unit_service.live_unit_state(session, hu)
+        if state == "sealed":
+            raise ConflictError(
+                f"HU {hu.code} is sealed in a packing unit; reopen it before changing content"
+            )
 
 
 def content_total(session: Session, hu: HandlingUnit, *, include_nested: bool = False) -> Decimal:
@@ -733,11 +771,16 @@ def load(
     Refused while the source balance is reserved or frozen: the transition
     changes the balance key, which would strand the occupancy (§三).
     """
-    from factoryflow.services.equipment_service import assert_mixing_allowed
+    from factoryflow.services.equipment_service import (
+        assert_ancestors_allow,
+        assert_mixing_allowed,
+    )
 
     # Mixing is a property of the logistics unit, checked against the persisted identities
     # before the conserving transition touches any balance (P0005.2 §3.2).
     assert_mixing_allowed(session, hu=hu, identity_ids=[identity_id])
+    assert_content_changeable(session, hu)
+    assert_ancestors_allow(session, hu=hu, identity_ids=[identity_id])
     _guard_occupancy(
         session, hu_ids=[hu.id], action="load", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
@@ -788,13 +831,17 @@ def repack(
     allow_held: bool = False,
 ) -> int:
     """Change the container of stock (箱→托), conserving quantity. Refused while occupied."""
+    assert_content_changeable(session, from_hu, to_hu)
     if from_hu.location_id is None:
         raise ValidationError(f"HU {from_hu.code} has no location")
     _guard_occupancy(
         session, hu_ids=[from_hu.id], action="repack", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
     )
-    from factoryflow.services.equipment_service import assert_mixing_allowed
+    from factoryflow.services.equipment_service import (
+        assert_ancestors_allow,
+        assert_mixing_allowed,
+    )
 
     assert_mixing_allowed(session, hu=to_hu, identity_ids=[identity_id])
     _guard_source_balance(
@@ -818,11 +865,15 @@ def split(
     allow_held: bool = False, reason: str | None = None,
 ) -> int:
     """Move part of an HU's content into a new HU (same location). Refused while occupied."""
+    assert_content_changeable(session, hu, new_hu)
     _guard_occupancy(
         session, hu_ids=[hu.id], action="split", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
     )
-    from factoryflow.services.equipment_service import assert_mixing_allowed
+    from factoryflow.services.equipment_service import (
+        assert_ancestors_allow,
+        assert_mixing_allowed,
+    )
 
     assert_mixing_allowed(session, hu=new_hu, identity_ids=[identity_id])
     if hu.location_id is not None:
@@ -850,6 +901,7 @@ def merge_hus(
     """Move every identity of the sources into the target HU. Refused while occupied."""
     if target.location_id is None:
         raise ValidationError(f"target HU {target.code} has no location")
+    assert_content_changeable(session, *sources, target)
     _guard_occupancy(
         session,
         hu_ids=[h.id for h in [*sources, target]],
@@ -858,7 +910,10 @@ def merge_hus(
         allow_held=allow_held,
         reason=reason,
     )
-    from factoryflow.services.equipment_service import assert_mixing_allowed
+    from factoryflow.services.equipment_service import (
+        assert_ancestors_allow,
+        assert_mixing_allowed,
+    )
 
     moved = [item["identity_id"] for source in sources for item in contents(session, source)]
     if moved:

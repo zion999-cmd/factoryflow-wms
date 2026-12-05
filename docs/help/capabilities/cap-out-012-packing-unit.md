@@ -31,3 +31,15 @@
 - 库存变动一律走既有 Posting Core（HU 载入/合并/拆分），本能力不直接写库存。
 - HU 存在未结预占分配时拒绝拆箱/换装（会撕裂预占键）。
 - 发运单实际发运时，关联单元随之转 `shipped`（`outbound_service.ship` 内调用）。
+
+## 复审后补充约束
+
+- **封箱即封闭事实**：`sealed` 单元的内容不经 `reopen` 不得变化；`load`/`split`/`merge`/
+  `repack`/`nest` 在触碰该 HU 时拒绝（`ConflictError`）。`unpack`/`repack` 会先显式开启单元。
+- **关联发运单必须匹配实际货物**：按暂存绑定（`staging_binding.hu_id`）核对——发运单中必须
+  存在从该容器拣出的行，且容器内容数量不超过该单从它发运的数量，否则拒绝关联。
+- **未被真正发运的包装不得标记 `shipped`**：`mark_shipped` 只接受 `state='shipped'` 的发运单。
+- **部分发运不释放载具**：容器仍有内容时保持 `sealed`，载具保持 `occupied`。
+- **载具随货离库**：发运时载具转 `departed`（不是 `available`），需 `CAP-HU-009 recover` 回收。
+- 箱级追溯 `describe` 返回单元 → HU → 当前内容 → `hu_relation` 关系链 → 发运单，可回答
+  "该包装发运过哪些物料及数量"（依据流水与发运明细，不新增内容账）。

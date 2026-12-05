@@ -184,8 +184,8 @@ def test_seal_refuses_empty_hu_and_spec_mismatch(db, scene):
     from factoryflow.services import packaging_service
 
     spec = packaging_service.create_spec(db, product_id=scene["product"].id,
-                                        code=uniq("BOX"), qty_per=D(5),
-                                        uom=scene["product"].uom)
+                                         code=uniq("BOX"), qty_per=D(5),
+                                         uom=scene["product"].uom)
     db.commit()
     mismatch = call(client, headers, "CAP-OUT-012", {
         "action": "open", "code": uniq("PU"), "hu_id": hu.id,
@@ -194,15 +194,33 @@ def test_seal_refuses_empty_hu_and_spec_mismatch(db, scene):
     mismatch_code = mismatch.json()["result"]["unit"]["code"]
     # 1 box of 5 against 12 units of content: refused, nothing sealed.
     bad = call(client, headers, "CAP-OUT-012", {"action": "seal", "code": mismatch_code})
-    assert bad.status_code in (400, 422), bad.text
-    # Declaring the true number of boxes seals it.
-    good = call(client, headers, "CAP-OUT-012", {
-        "action": "seal", "code": mismatch_code, "packages": "2.4"})
-    assert good.status_code in (200, 400, 422)
-    whole = call(client, headers, "CAP-OUT-012", {
-        "action": "seal", "code": mismatch_code, "packages": "2"})
-    if whole.status_code == 200:
-        assert D(whole.json()["result"]["content"]) == D(12)
+    assert bad.status_code == 422, bad.text
+    assert "spec declares" in bad.text
+    db.expire_all()
+    assert db.scalar(select(PackingUnit).where(
+        PackingUnit.code == mismatch_code)).state == "open"
+
+    # A spec that does match seals the box, and the successful match is asserted exactly.
+    # The retried unit is cancelled first: one HU carries one live packing unit.
+    assert call(client, headers, "CAP-OUT-012",
+                {"action": "cancel", "code": mismatch_code,
+                 "reason": "spec correction"}).status_code == 200
+    exact = packaging_service.create_spec(db, product_id=scene["product"].id,
+                                          code=uniq("BOX4"), qty_per=D(4),
+                                          uom=scene["product"].uom)
+    db.commit()
+    matched = call(client, headers, "CAP-OUT-012", {
+        "action": "open", "code": uniq("PU"), "hu_id": hu.id,
+        "packaging_spec_id": exact.id})
+    assert matched.status_code == 200, matched.text
+    matched_code = matched.json()["result"]["unit"]["code"]
+    sealed = call(client, headers, "CAP-OUT-012", {
+        "action": "seal", "code": matched_code, "packages": "3"})
+    assert sealed.status_code == 200, sealed.text
+    assert D(sealed.json()["result"]["content"]) == D(12)
+    db.expire_all()
+    assert db.scalar(select(PackingUnit).where(
+        PackingUnit.code == matched_code)).state == "sealed"
 
 
 def test_unpack_moves_stock_and_closes_the_unit(db, scene):
