@@ -287,6 +287,132 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     registry.register(
         CapabilityContract(
+            capability_id="CAP-MD-009",
+            name="Packaging specs and package conversion",
+            description=(
+                "Maintain packaging specs (1 code = N units) and convert a package count "
+                "into the product's base unit. Stock still posts in the base unit."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create", "list", "retire", "convert"]},
+                    "product_id": {"type": "integer"},
+                    "code": {"type": "string", "maxLength": 32},
+                    "qty_per": {"type": "string"},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "packages": {"type": "string"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "spec": {"type": "object"},
+                               "specs": {"type": "array"},
+                               "amount": {"type": "string"},
+                               "uom": {"type": "string"}},
+            },
+            preconditions=("the packaging spec converts exactly into the base unit",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (product, code)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("packaging_spec.created", "packaging_spec.retired",
+                          "packaging_spec.converted"),
+            documentation_ref="help/capabilities/cap-md-009-packaging.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MD-010",
+            name="UoM conversion maintenance",
+            description=(
+                "Maintain exact unit-of-measure conversions. Approximate conversions are "
+                "refused because stock may never be posted with a rounded quantity."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string", "enum": ["create", "list"]},
+                    "from_uom": {"type": "string", "maxLength": 16},
+                    "to_uom": {"type": "string", "maxLength": 16},
+                    "factor": {"type": "string"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "conversion": {"type": "object"},
+                               "conversions": {"type": "array"}},
+            },
+            preconditions=("the factor is positive and exact",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (from_uom, to_uom)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("uom_conversion.created",),
+            documentation_ref="help/capabilities/cap-md-010-uom-conversion.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MD-011",
+            name="Batch and serial master data",
+            description=(
+                "Register lots (batch-tracked products) and serial numbers "
+                "(serial-controlled products), and list lots. Historical references stay "
+                "resolvable; nothing is deleted."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create_lot", "create_serial", "list_lots"]},
+                    "product_id": {"type": "integer"},
+                    "code": {"type": "string", "maxLength": 64},
+                    "serial_no": {"type": "string", "maxLength": 64},
+                    "expiry_date": {"type": "string"},
+                    "manufactured_on": {"type": "string"},
+                    "supplier_lot": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "lot": {"type": "object"},
+                               "serial": {"type": "object"},
+                               "lots": {"type": "array"}},
+            },
+            preconditions=("the product is batch or serial tracked as required",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (product, code) / (product, serial)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("lot.created", "serial.created"),
+            documentation_ref="help/capabilities/cap-md-011-lot-serial.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
             capability_id="CAP-MD-008",
             name="Create inventory zone",
             description=(
@@ -2312,6 +2438,15 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             **({"reason": result.reason} if result.reason else {}),
         }
 
+    def _date(value):
+        if value is None:
+            return None
+        from datetime import date
+
+        if isinstance(value, date):
+            return value
+        return date.fromisoformat(str(value))
+
     def _actor() -> str:
         """The invoking principal, for audit attribution (never a payload field)."""
         scope = _require_scope()
@@ -2322,6 +2457,95 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
 
         authorize_hu(session, _require_scope(), hu_id=hu.id,
                      expected_owner=hu.owner_id, expected_warehouse=hu.warehouse_id)
+
+    def packaging_admin(payload: dict) -> dict:
+        """Packaging specs and package→base-unit conversion (P0005.2 §3.4)."""
+        from factoryflow.services import packaging_service
+
+        action = payload["action"]
+        if action == "list":
+            return {"action": action,
+                    "specs": packaging_service.list_specs(
+                        session, product_id=payload.get("product_id"))}
+        if action == "create":
+            spec = packaging_service.create_spec(
+                session, product_id=payload["product_id"], code=payload["code"],
+                qty_per=payload["qty_per"], uom=payload["uom"])
+            audit_business(session, action="packaging_spec.created", entity="packaging_spec",
+                           entity_id=f"{spec.product_id}:{spec.code}", actor=_actor(),
+                           metadata={"qty_per": str(spec.qty_per), "uom": spec.uom})
+            session.flush()
+            return {"action": action,
+                    "spec": {"id": spec.id, "code": spec.code,
+                             "qty_per": str(spec.qty_per), "uom": spec.uom}}
+        if action == "retire":
+            spec = packaging_service.retire_spec(
+                session, code=payload["code"], product_id=payload["product_id"])
+            audit_business(session, action="packaging_spec.retired", entity="packaging_spec",
+                           entity_id=f"{spec.product_id}:{spec.code}", actor=_actor())
+            session.flush()
+            return {"action": action, "spec": {"id": spec.id, "active": spec.active}}
+        amount, uom = packaging_service.packaging_to_base(
+            session, product_id=payload["product_id"], code=payload["code"],
+            packages=payload["packages"])
+        audit_business(session, action="packaging_spec.converted", entity="packaging_spec",
+                       entity_id=f"{payload['product_id']}:{payload['code']}",
+                       actor=_actor(),
+                       metadata={"packages": str(payload["packages"]),
+                                 "amount": str(amount), "uom": uom})
+        session.flush()
+        return {"action": action, "amount": str(amount), "uom": uom}
+
+    def uom_conversion_admin(payload: dict) -> dict:
+        """Exact UoM conversions only (P0005.2 §3.4)."""
+        from factoryflow.services import packaging_service
+
+        action = payload["action"]
+        if action == "list":
+            return {"action": action,
+                    "conversions": packaging_service.list_conversions(session)}
+        row = packaging_service.create_conversion(
+            session, from_uom=payload["from_uom"], to_uom=payload["to_uom"],
+            factor=payload["factor"])
+        audit_business(session, action="uom_conversion.created", entity="uom_conversion",
+                       entity_id=f"{row.from_uom}->{row.to_uom}", actor=_actor(),
+                       metadata={"factor": str(row.factor)})
+        session.flush()
+        return {"action": action,
+                "conversion": {"from_uom": row.from_uom, "to_uom": row.to_uom,
+                               "factor": str(row.factor)}}
+
+    def lot_serial_admin(payload: dict) -> dict:
+        """Batch and serial master data (P0005.2 §3.1)."""
+        from decimal import Decimal
+
+        from factoryflow.services import packaging_service
+
+        action = payload["action"]
+        if action == "list_lots":
+            return {"action": action,
+                    "lots": packaging_service.list_lots(
+                        session, product_id=payload.get("product_id"))}
+        if action == "create_lot":
+            lot = packaging_service.register_lot(
+                session, product_id=payload["product_id"], code=payload["code"],
+                expiry_date=_date(payload.get("expiry_date")),
+                manufactured_on=_date(payload.get("manufactured_on")),
+                supplier_lot=payload.get("supplier_lot"))
+            audit_business(session, action="lot.created", entity="lot",
+                           entity_id=f"{lot.product_id}:{lot.code}", actor=_actor())
+            session.flush()
+            return {"action": action,
+                    "lot": {"id": lot.id, "code": lot.code,
+                            "product_id": lot.product_id}}
+        serial = packaging_service.register_serial(
+            session, product_id=payload["product_id"],
+            serial_no=payload["serial_no"])
+        audit_business(session, action="serial.created", entity="serial",
+                       entity_id=f"{serial.product_id}:{serial.serial_no}", actor=_actor())
+        session.flush()
+        return {"action": action,
+                "serial": {"id": serial.id, "serial_no": serial.serial_no}}
 
     def hu_type_admin(payload: dict) -> dict:
         """HU type master data (P0005.2 §3.2)."""
@@ -3745,6 +3969,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-INV-014": query_available,
         "CAP-HU-007": query_hu_contents,
         "CAP-HU-008": hu_type_admin,
+        "CAP-MD-009": packaging_admin,
+        "CAP-MD-010": uom_conversion_admin,
+        "CAP-MD-011": lot_serial_admin,
         "CAP-HU-009": carrier_lifecycle,
         "CAP-MD-008": create_zone,
         "CAP-INV-015": rebuild_dry,

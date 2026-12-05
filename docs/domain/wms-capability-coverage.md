@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：47 个**（`make capabilities` 输出，另见
+**当前可执行契约：50 个**（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -47,6 +47,9 @@
 | 查询 HU 内容 | `CAP-HU-007` | CAP-HU-007 |
 | HU 类型主数据维护（P0005.2） | `CAP-HU-008` | CAP-HU-002（HUType/混装配置） |
 | 物理载具生命周期（P0005.2） | `CAP-HU-009` | CAP-HU-005（载具建模） |
+| 包装规格与换算（P0005.2） | `CAP-MD-009` | CAP-MD-007（包装规格） |
+| 计量单位换算维护（P0005.2） | `CAP-MD-010` | CAP-MD-004（UOM 与换算） |
+| 批次/序列号主数据（P0005.2） | `CAP-MD-011` | CAP-MD-005 / CAP-MD-006 |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |

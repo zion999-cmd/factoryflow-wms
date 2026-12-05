@@ -134,6 +134,8 @@ class Uom(Base):
     name: Mapped[str] = mapped_column(String(64))
     decimals_allowed: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class UomConversion(Base):
     """`1 from_uom = factor to_uom`. Must be exact; approximate chains are refused."""
@@ -151,6 +153,8 @@ class UomConversion(Base):
     #: False = the pair is not an exact integer/terminating conversion
     exact: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class PackagingSpec(Base):
     """How many base units one logistic unit carries (Q7 ProductBarcode.qty_per)."""
@@ -164,6 +168,8 @@ class PackagingSpec(Base):
     qty_per: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Lot(Base):
     """Batch master (Q7 `Batch`): expiry/manufactured/supplier lot + hold status."""
@@ -184,6 +190,8 @@ class Lot(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Serial(Base):
     """Serial number master (InvenTree `StockItem.serial` + conditional uniqueness)."""
@@ -200,6 +208,8 @@ class Serial(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class StorageStack(Base):
     """Physical stacking of HUs in one location (R05) — unrelated to HU nesting."""

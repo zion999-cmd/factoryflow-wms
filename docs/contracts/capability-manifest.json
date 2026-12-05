@@ -1789,6 +1789,253 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-MD-009",
+    "name": "Packaging specs and package conversion",
+    "description": "Maintain packaging specs (1 code = N units) and convert a package count into the product's base unit. Stock still posts in the base unit.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list",
+            "retire",
+            "convert"
+          ]
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "qty_per": {
+          "type": "string"
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "packages": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "spec": {
+          "type": "object"
+        },
+        "specs": {
+          "type": "array"
+        },
+        "amount": {
+          "type": "string"
+        },
+        "uom": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the packaging spec converts exactly into the base unit"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (product, code)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "packaging_spec.created",
+      "packaging_spec.retired",
+      "packaging_spec.converted"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-009-packaging.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-MD-010",
+    "name": "UoM conversion maintenance",
+    "description": "Maintain exact unit-of-measure conversions. Approximate conversions are refused because stock may never be posted with a rounded quantity.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list"
+          ]
+        },
+        "from_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "to_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "factor": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "conversion": {
+          "type": "object"
+        },
+        "conversions": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the factor is positive and exact"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (from_uom, to_uom)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "uom_conversion.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-010-uom-conversion.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-MD-011",
+    "name": "Batch and serial master data",
+    "description": "Register lots (batch-tracked products) and serial numbers (serial-controlled products), and list lots. Historical references stay resolvable; nothing is deleted.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_lot",
+            "create_serial",
+            "list_lots"
+          ]
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serial_no": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "expiry_date": {
+          "type": "string"
+        },
+        "manufactured_on": {
+          "type": "string"
+        },
+        "supplier_lot": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "lot": {
+          "type": "object"
+        },
+        "serial": {
+          "type": "object"
+        },
+        "lots": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the product is batch or serial tracked as required"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (product, code) / (product, serial)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "lot.created",
+      "serial.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-011-lot-serial.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-MV-001",
     "name": "Post transfer (conserving movement)",
     "description": "Move the stock for confirmed transfer lines: one conserving pair per line, reservations relocated with the stock, arrival recorded on the in-transit rows. Partial posting is a real state.",

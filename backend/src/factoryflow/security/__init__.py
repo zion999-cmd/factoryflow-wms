@@ -469,6 +469,10 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         # P0005.2 first module: HU types and carrier lifecycle (with their contracts)
         "CAP-HU-008",
         "CAP-HU-009",
+        # P0005.2 second module: master data and packaging conversion
+        "CAP-MD-009",
+        "CAP-MD-010",
+        "CAP-MD-011",
     }
 )
 
