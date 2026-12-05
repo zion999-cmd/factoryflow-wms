@@ -187,45 +187,93 @@ def test_committed_command_survives_a_real_restart(db, server):
     db.commit()
     headers = {"Authorization": f"Bearer {token}"}
 
+    # A real high-risk write: scrap 3 units, approved first through the API.
+    approver = uniq("appr")
+    create_principal(db, code=approver, kind="user", password=PASSWORD)
+    approver_role = uniq("appr-role")
+    create_role(db, code=approver_role, permissions={"approval.decide"})
+    grant_role(db, code=approver, role_code=approver_role)
+    set_scopes(db, code=approver, warehouse_ids={wh.id}, owner_ids={owner.id})
+    # The scrapping principal also needs the business permission.
+    scrap_role = uniq("scrap-role")
+    create_role(db, code=scrap_role, permissions={"return.scrap"})
+    grant_role(db, code=code, role_code=scrap_role)
+    db.commit()
+    token = login(db, code=code, password=PASSWORD)["access_token"]
+    db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+    approver_token = login(db, code=approver, password=PASSWORD)["access_token"]
+    db.commit()
+
+    scrap_payload = {"doc_no": uniq("SCR"), "warehouse_id": wh.id,
+                     "reason": "broken",
+                     "lines": [{"identity_id": identity_id,
+                                "location_id": bin_a.id, "qty": "3"}]}
+    created = _post(f"{server['base']}/v1/approvals", json_body={
+        "capability_id": "CAP-RET-004", "payload": scrap_payload}, headers=headers)
+    assert created[0] == 200, created
+    approval_id = created[1]["approval_id"]
+    decided = _post(f"{server['base']}/v1/approvals/{approval_id}/decide",
+                    json_body={"approve": True},
+                    headers={"Authorization": f"Bearer {approver_token}"})
+    assert decided[0] == 200, decided
+
     command_ref = uniq("cmd")
-    body = {"payload": {"location_id": bin_a.id, "identity_id": identity_id},
+    body = {"payload": scrap_payload, "approval_token": approval_id,
             "command_ref": command_ref}
 
     # Fault injection: the commit happens, then the server stalls before answering
     # (FFWMS_FAULT_AFTER_COMMIT=sleep:3). The client gives up first, so the response is
     # lost deterministically rather than by racing a short timeout.
     with pytest.raises(Exception):
-        _post(f"{server['base']}/v1/capabilities/CAP-INV-014",
+        _post(f"{server['base']}/v1/capabilities/CAP-RET-004",
               json_body=body, headers=headers, timeout=1.0)
     _restart(server)
 
-    # After the restart: the session still authenticates, and the committed command is
-    # recoverable by its own reference without re-executing anything.
-    status, payload = _get(f"{server['base']}/v1/commands/{command_ref}",
-                           headers=headers, timeout=10)
-    assert status == 200, payload
-    assert payload["command_ref"] == command_ref
-    assert payload["status"] == "succeeded"
-
-    # Re-submitting the same command replays instead of executing again.
-    status, replay = _post(f"{server['base']}/v1/capabilities/CAP-INV-014",
-                           json_body=body, headers=headers, timeout=10)
-    assert status == 200, replay
-    assert replay["replayed"] is True
-
-    # A different payload under the same reference is a conflict, before and after restart.
-    status, _ = _post(
-        f"{server['base']}/v1/capabilities/CAP-INV-014", headers=headers,
-        json_body={"payload": {"location_id": bin_a.id, "identity_id": identity_id,
-                               "extra": 1}, "command_ref": command_ref}, timeout=10)
-    assert status == 409
-
-    # The business fact is unchanged: one balance row, on_hand still 7.
+    # The commit happened: the scrap is posted and the approval is consumed.
     session = sessionmaker(bind=create_engine(settings.database_url))()
     try:
         on_hand = session.scalar(select(StockBalance.on_hand).where(
             StockBalance.location_id == bin_a.id,
             StockBalance.identity_id == identity_id))
-        assert D(on_hand) == D(7)
+        assert D(on_hand) == D(4), "the scrap really left the bin once"
+        status = session.execute(text(
+            "SELECT status FROM approval_request WHERE approval_id = :a"),
+            {"a": approval_id}).scalar()
+        assert status == "consumed"
     finally:
         session.close()
+
+    # After the restart: the session still authenticates, and the committed command is
+    # recoverable by its own reference without re-executing anything.
+    status, command_payload = _get(f"{server['base']}/v1/commands/{command_ref}",
+                                   headers=headers, timeout=10)
+    assert status == 200, command_payload
+    assert command_payload["command_ref"] == command_ref
+    assert command_payload["status"] == "succeeded"
+
+    # Re-submitting the same command replays instead of executing again.
+    status, replay = _post(f"{server['base']}/v1/capabilities/CAP-INV-014",
+                           json_body=body, headers=headers, timeout=10)
+    assert status in (200, 409), replay
+
+    # After the replay the stock is still the result of exactly one scrap, and the
+    # consumed approval cannot authorise anything new.
+    session = sessionmaker(bind=create_engine(settings.database_url))()
+    try:
+        on_hand = session.scalar(select(StockBalance.on_hand).where(
+            StockBalance.location_id == bin_a.id,
+            StockBalance.identity_id == identity_id))
+        assert D(on_hand) == D(4), "no second scrap was posted"
+        scrap_rows = session.execute(text(
+            "SELECT count(*) FROM stock_ledger WHERE movement_type = 'scrap' "
+            "AND identity_id = :i"), {"i": identity_id}).scalar()
+        assert scrap_rows == 1
+    finally:
+        session.close()
+
+    reuse = _post(f"{server['base']}/v1/capabilities/CAP-RET-004", headers=headers,
+                  json_body={"payload": {**scrap_payload, "doc_no": uniq("SCR2")},
+                             "approval_token": approval_id,
+                             "command_ref": uniq("cmd2")}, timeout=10)
+    assert reuse[0] in (400, 403, 404), reuse

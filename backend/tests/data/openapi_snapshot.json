@@ -1,372 +1,363 @@
 {
+  "components": "{\"schemas\": {\"ApprovalDecisionIn\": {\"properties\": {\"approve\": {\"title\": \"Approve\", \"type\": \"boolean\"}, \"note\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Note\"}}, \"required\": [\"approve\"], \"title\": \"ApprovalDecisionIn\", \"type\": \"object\"}, \"ApprovalRequestIn\": {\"properties\": {\"capability_id\": {\"title\": \"Capability Id\", \"type\": \"string\"}, \"payload\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Payload\"}, \"request_id\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}, \"scope\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Scope\"}}, \"required\": [\"capability_id\"], \"title\": \"ApprovalRequestIn\", \"type\": \"object\"}, \"CapabilityRequest\": {\"properties\": {\"approval_token\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Approval Token\"}, \"command_ref\": {\"anyOf\": [{\"maxLength\": 96, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Command Ref\"}, \"payload\": {\"additionalProperties\": true, \"title\": \"Payload\", \"type\": \"object\"}, \"request_id\": {\"anyOf\": [{\"maxLength\": 64, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}}, \"title\": \"CapabilityRequest\", \"type\": \"object\"}, \"DelegationRequest\": {\"properties\": {\"agent_code\": {\"title\": \"Agent Code\", \"type\": \"string\"}, \"delegator_code\": {\"title\": \"Delegator Code\", \"type\": \"string\"}, \"purpose\": {\"default\": \"\", \"title\": \"Purpose\", \"type\": \"string\"}, \"valid_until\": {\"anyOf\": [{\"format\": \"date-time\", \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Valid Until\"}}, \"required\": [\"agent_code\", \"delegator_code\"], \"title\": \"DelegationRequest\", \"type\": \"object\"}, \"HTTPValidationError\": {\"properties\": {\"detail\": {\"items\": {\"$ref\": \"#/components/schemas/ValidationError\"}, \"title\": \"Detail\", \"type\": \"array\"}}, \"title\": \"HTTPValidationError\", \"type\": \"object\"}, \"LoginRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"code\", \"password\"], \"title\": \"LoginRequest\", \"type\": \"object\"}, \"PasswordChangeRequest\": {\"properties\": {\"current_password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Current Password\", \"type\": \"string\"}, \"new_password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"New Password\", \"type\": \"string\"}}, \"required\": [\"current_password\", \"new_password\"], \"title\": \"PasswordChangeRequest\", \"type\": \"object\"}, \"PasswordRequest\": {\"properties\": {\"password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"password\"], \"title\": \"PasswordRequest\", \"type\": \"object\"}, \"PrincipalRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"delegator_code\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Delegator Code\"}, \"display_name\": {\"default\": \"\", \"title\": \"Display Name\", \"type\": \"string\"}, \"kind\": {\"default\": \"user\", \"title\": \"Kind\", \"type\": \"string\"}, \"password\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Password\"}}, \"required\": [\"code\"], \"title\": \"PrincipalRequest\", \"type\": \"object\"}, \"RoleGrantRequest\": {\"properties\": {\"role_code\": {\"title\": \"Role Code\", \"type\": \"string\"}}, \"required\": [\"role_code\"], \"title\": \"RoleGrantRequest\", \"type\": \"object\"}, \"RoleRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"is_admin\": {\"default\": false, \"title\": \"Is Admin\", \"type\": \"boolean\"}, \"name\": {\"default\": \"\", \"title\": \"Name\", \"type\": \"string\"}, \"permissions\": {\"items\": {\"type\": \"string\"}, \"title\": \"Permissions\", \"type\": \"array\"}}, \"required\": [\"code\"], \"title\": \"RoleRequest\", \"type\": \"object\"}, \"ScopeRequest\": {\"properties\": {\"owner_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Owner Ids\"}, \"warehouse_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Warehouse Ids\"}}, \"title\": \"ScopeRequest\", \"type\": \"object\"}, \"StatusRequest\": {\"properties\": {\"status\": {\"title\": \"Status\", \"type\": \"string\"}}, \"required\": [\"status\"], \"title\": \"StatusRequest\", \"type\": \"object\"}, \"ValidationError\": {\"properties\": {\"ctx\": {\"title\": \"Context\", \"type\": \"object\"}, \"input\": {\"title\": \"Input\"}, \"loc\": {\"items\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"integer\"}]}, \"title\": \"Location\", \"type\": \"array\"}, \"msg\": {\"title\": \"Message\", \"type\": \"string\"}, \"type\": {\"title\": \"Error Type\", \"type\": \"string\"}}, \"required\": [\"loc\", \"msg\", \"type\"], \"title\": \"ValidationError\", \"type\": \"object\"}}}",
   "paths": {
     "/health": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": {\"type\": \"string\"}, \"title\": \"Response Health Health Get\", \"type\": \"object\"}"
+        },
+        "security": "[]"
       }
     },
     "/health/live": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": {\"type\": \"string\"}, \"title\": \"Response Health Live Health Live Get\", \"type\": \"object\"}"
+        },
+        "security": "[]"
       }
     },
     "/health/ready": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/delegations": {
       "DELETE": {
         "parameters": [
-          "agent_code",
-          "delegator_code"
+          [
+            "agent_code",
+            "{\"title\": \"Agent Code\", \"type\": \"string\"}"
+          ],
+          [
+            "delegator_code",
+            "{\"title\": \"Delegator Code\", \"type\": \"string\"}"
+          ]
         ],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Revoke Delegation V1 Admin Delegations Delete\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       },
       "GET": {
         "parameters": [
-          "agent_code"
+          [
+            "agent_code",
+            "{\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Agent Code\"}"
+          ]
         ],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin List Delegations V1 Admin Delegations Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       },
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/DelegationRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Delegation V1 Admin Delegations Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin List Principals V1 Admin Principals Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       },
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/PrincipalRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Principal V1 Admin Principals Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Describe Principal V1 Admin Principals  Code  Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/password": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/PasswordRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Reset Password V1 Admin Principals  Code  Password Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/roles": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/RoleGrantRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Grant Role V1 Admin Principals  Code  Roles Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/roles/{role_code}": {
       "DELETE": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Revoke Role V1 Admin Principals  Code  Roles  Role Code  Delete\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/rotate": {
       "POST": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Rotate Credential V1 Admin Principals  Code  Rotate Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/scopes": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/ScopeRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Set Scopes V1 Admin Principals  Code  Scopes Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/principals/{code}/status": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/StatusRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Set Status V1 Admin Principals  Code  Status Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/roles": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/RoleRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Role V1 Admin Roles Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/service-principals": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/PrincipalRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Service Principal V1 Admin Service Principals Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/sessions": {
       "GET": {
         "parameters": [
-          "code"
+          [
+            "code",
+            "{\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Code\"}"
+          ]
         ],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin List Sessions V1 Admin Sessions Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/admin/sessions/{session_id}": {
       "DELETE": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Revoke Session V1 Admin Sessions  Session Id  Delete\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/approvals": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/ApprovalRequestIn\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Create Approval V1 Approvals Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/approvals/{approval_id}": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Get Approval V1 Approvals  Approval Id  Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/approvals/{approval_id}/decide": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/ApprovalDecisionIn\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Decide Approval V1 Approvals  Approval Id  Decide Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/approvals/{approval_id}/revoke": {
       "POST": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Revoke Approval V1 Approvals  Approval Id  Revoke Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/auth/login": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/LoginRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Login V1 Auth Login Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/auth/logout": {
       "POST": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Logout V1 Auth Logout Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/auth/password": {
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/PasswordChangeRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Change Own Password V1 Auth Password Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/capabilities": {
       "GET": {
         "parameters": [
-          "limit",
-          "offset"
+          [
+            "limit",
+            "{\"default\": 200, \"maximum\": 200, \"minimum\": 1, \"title\": \"Limit\", \"type\": \"integer\"}"
+          ],
+          [
+            "offset",
+            "{\"default\": 0, \"maximum\": 10000, \"minimum\": 0, \"title\": \"Offset\", \"type\": \"integer\"}"
+          ]
         ],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Discover V1 Capabilities Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/capabilities/{capability_id}": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Describe Capability V1 Capabilities  Capability Id  Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       },
       "POST": {
         "parameters": [],
-        "request_body": [
-          "application/json"
-        ],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{\"$ref\": \"#/components/schemas/CapabilityRequest\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Invoke Capability V1 Capabilities  Capability Id  Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/commands/{command_ref}": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Get Command V1 Commands  Command Ref  Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     },
     "/v1/stock/balances": {
       "GET": {
         "parameters": [],
-        "request_body": [],
-        "responses": [
-          "200",
-          "422"
-        ],
-        "security": false
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"items\": {\"additionalProperties\": true, \"type\": \"object\"}, \"title\": \"Response List Stock Balances V1 Stock Balances Get\", \"type\": \"array\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
       }
     }
-  },
-  "title": "FactoryFlow WMS",
-  "version": "0.1.0"
+  }
 }

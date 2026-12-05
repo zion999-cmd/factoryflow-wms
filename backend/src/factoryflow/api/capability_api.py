@@ -246,7 +246,7 @@ def invoke_capability(
     if body.command_ref and replay is None:
         # Claim the reference *before* executing: the unique index decides who runs.
         try:
-            claimed, _ = claim_command(
+            claimed, already = claim_command(
                 db,
                 command_ref=body.command_ref,
                 capability_id=capability_id,
@@ -260,11 +260,45 @@ def invoke_capability(
                 global_scope=bool(context.global_scope),
                 principal_type=str(context.principal.principal_type.value),
                 delegated_by=getattr(context.delegation, "delegator_id", None),
+                delegation_id=getattr(context.delegation, "delegation_id", None)
+                if context.delegation is not None else None,
             )
+            if already:
+                # Someone else won the reference (or this is a retry): authorise the
+                # *stored* command and answer it - never call the handler again.
+                _authorize_stored_command(claimed, context, capability_id, contract)
+                audit_refusal(action="capability.idempotent_replay",
+                              entity="api_command", entity_id=claimed.command_ref,
+                              actor=context.principal.principal_id,
+                              reason_code="IDEMPOTENT_REPLAY",
+                              metadata={"capability_id": capability_id})
+                return {
+                    "capability_id": capability_id,
+                    "status": claimed.status,
+                    "result": claimed.result,
+                    "command_ref": claimed.command_ref,
+                    "replayed": True,
+                }
             db.flush()
         except IntegrityError:
+            # Another caller won the reference between our lookup and our insert. Re-read
+            # it: an identical request is a replay (authorised), anything else conflicts.
             db.rollback()
-            raise HTTPException(status_code=409, detail="conflict") from None
+            existing = lookup_command(db, body.command_ref)
+            if existing is None:
+                raise HTTPException(status_code=409, detail="conflict") from None
+            if (existing.payload_hash != payload_digest(body.payload)
+                    or existing.capability_id != capability_id):
+                raise HTTPException(status_code=409, detail="conflict") from None
+            _authorize_stored_command(existing, context, capability_id, contract)
+            audit_refusal(action="capability.idempotent_replay", entity="api_command",
+                          entity_id=existing.command_ref,
+                          actor=context.principal.principal_id,
+                          reason_code="IDEMPOTENT_REPLAY",
+                          metadata={"capability_id": capability_id})
+            return {"capability_id": capability_id, "status": existing.status,
+                    "result": existing.result, "command_ref": existing.command_ref,
+                    "replayed": True}
 
     client = CapabilityClient(
         db,
@@ -558,6 +592,8 @@ def create_approval(
         request_id=body.request_id,
         approved_for=context.principal.principal_id,
         data_scope=DataScope.from_context(context),
+        requester_delegator=getattr(context.delegation, "delegator_id", None),
+        requester_delegation_id=getattr(context.delegation, "delegation_id", None),
     )
     db.commit()
     return {"approval_id": row.approval_id, "status": row.status,
@@ -586,24 +622,47 @@ def _validate_payload_against_contract(contract, payload: dict[str, Any]) -> Non
 
 
 def _assert_separation_of_duties(row, context: AuthorizationContext) -> None:
-    """The requester may not approve, *including* through a delegated identity."""
+    """Compare the *responsible humans*, not the usernames.
+
+    A request filed by `alice` is also filed by `alice` when an agent acts for her, and
+    approving as `alice-bot-2` does not make it a different person (P0005.1 third review
+    §1 B).
+    """
     from factoryflow.security import PermissionDenied
 
-    me = context.principal.principal_id
-    requester = row.requested_by
-    delegated_by = getattr(context.delegation, "delegator_id", None)
-    requester_delegator = getattr(row, "requested_by", None)
-    if me == requester or (delegated_by is not None and delegated_by == requester):
+    approver_principal = context.principal.principal_id
+    approver_human = getattr(context.delegation, "delegator_id", None) or approver_principal
+    requester_principal = row.requested_by
+    requester_human = row.requester_delegator or requester_principal
+
+    if approver_human == requester_human or approver_principal == requester_principal:
         raise PermissionDenied("the requester cannot approve its own request")
-    if requester_delegator and me == requester_delegator:  # pragma: no cover - defensive
-        raise PermissionDenied("the requester cannot approve its own request")
+    if row.requester_delegation_id is not None and \
+            getattr(context.delegation, "delegation_id", None) == row.requester_delegation_id:
+        raise PermissionDenied("the same delegation cannot approve its own request")
 
 
 def _may_view_approval(row, context: AuthorizationContext) -> bool:
+    """Requester / approver / executor / platform admin - and only inside their scope."""
     principal = context.principal.principal_id
-    return (principal in (row.requested_by, row.decided_by, row.approved_for)
-            or ADMIN_PERMISSION in set(context.permissions)
-            or ADMIN_PERMISSION_APPROVAL in set(context.permissions))
+    if ADMIN_PERMISSION in set(context.permissions):
+        return True
+    if principal not in (row.requested_by, row.decided_by, row.approved_for,
+                         row.requester_delegator):
+        return False
+    return _scope_covers_row(row, context)
+
+
+def _scope_covers_row(row, context: AuthorizationContext) -> bool:
+    """The caller's current scope must still cover the approval's proven sets."""
+    if context.global_scope:
+        return True
+    required_warehouses = {int(x) for x in (row.warehouse_ids or [])}
+    required_owners = {int(x) for x in (row.owner_ids or [])}
+    if not required_warehouses or not required_owners:
+        return False
+    return (required_warehouses <= set(context.warehouse_ids)
+            and required_owners <= set(context.owner_ids))
 
 
 @router.post("/v1/approvals/{approval_id}/decide")
@@ -618,6 +677,9 @@ def decide_approval(
     _ = row
     row = approval_request_row(db, approval_id)
     _assert_separation_of_duties(row, context)
+    if not _scope_covers_row(row, context):
+        # Deciding *anything* (approve or reject) is an action on the object.
+        raise HTTPException(status_code=404, detail="not found")
     decided = approval_decide(
         db, approval_id=approval_id, approver=context.principal.principal_id,
         approve=body.approve, note=body.note,
@@ -730,8 +792,13 @@ def _authorize_stored_command(
         # that ran it (P0005.1 rework §2).
         raise HTTPException(status_code=404, detail="not found")
     delegated_by = getattr(context.delegation, "delegator_id", None)
+    delegation_id = getattr(context.delegation, "delegation_id", None) \
+        if context.delegation is not None else None
     if (record.delegated_by or None) != (delegated_by or None):
         raise PermissionDenied("the delegation this command ran under is no longer valid")
+    if (record.delegation_id or None) != (delegation_id or None):
+        # A re-issued delegation is a different authority, even for the same human.
+        raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
     if record.global_scope is True:

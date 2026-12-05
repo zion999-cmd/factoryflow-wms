@@ -525,7 +525,8 @@ class DatabaseCredentialVerifier:
                 warehouses = warehouses & d_wh
                 owners = owners & d_owners
                 delegation = Delegation(
-                    agent_id=principal.code, delegator_id=delegator.code
+                    agent_id=principal.code, delegator_id=delegator.code,
+                    delegation_id=active.id if active is not None else None,
                 )
             record.last_seen_at = now
             session.commit()

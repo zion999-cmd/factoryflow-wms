@@ -98,21 +98,23 @@ def test_request_approve_verify_consume(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk", warehouse_id=site["wh"].id,
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
     with pytest.raises(PermissionDenied):
         decide(db, approval_id=request.approval_id, approver="clerk", approve=True)
     db.rollback()
 
     decide(db, approval_id=request.approval_id, approver="supervisor", approve=True,
-           note="ok", approver_warehouse_ids={site["wh"].id})
+           note="ok", approver_warehouse_ids={site["wh"].id},
+           approved_for="supervisor")
     db.commit()
     verifier = DatabaseApprovalVerifier(db)
     grant = verifier.verify(ApprovalToken(token=request.approval_id, signature=""))
     assert grant.capability_id == "CAP-MV-002" and grant.approver == "supervisor"
     assert grant.covers("CAP-MV-002", scope_of(site))
 
-    verifier.consume(grant)
+    verifier.consume(grant, executor="supervisor")
     db.commit()
     assert describe(db, request.approval_id)["status"] == "consumed"
     with pytest.raises(ApprovalError, match="already consumed"):
@@ -123,7 +125,8 @@ def test_approver_scope_must_cover_the_request(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk", warehouse_id=site["wh"].id,
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
     with pytest.raises(PermissionDenied):
         decide(db, approval_id=request.approval_id, approver="supervisor", approve=True,
@@ -138,7 +141,8 @@ def test_rejected_and_revoked_are_not_usable(db, site):
                                 authorised_warehouse_ids={site["wh"].id},
                                 authorised_owner_ids={site["ox"].id})
     db.commit()
-    decide(db, approval_id=rejected.approval_id, approver="boss", approve=False)
+    decide(db, approval_id=rejected.approval_id, approver="boss", approve=False,
+           approved_for="supervisor")
     db.commit()
     with pytest.raises(ApprovalError, match="not approved"):
         DatabaseApprovalVerifier(db).verify(
@@ -147,9 +151,11 @@ def test_rejected_and_revoked_are_not_usable(db, site):
     revocable = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                  requested_by="clerk",
                                  authorised_warehouse_ids={site["wh"].id},
-                                 authorised_owner_ids={site["ox"].id})
+                                 authorised_owner_ids={site["ox"].id},
+                                 approved_for="supervisor")
     db.commit()
-    decide(db, approval_id=revocable.approval_id, approver="boss", approve=True)
+    decide(db, approval_id=revocable.approval_id, approver="boss", approve=True,
+           approved_for="supervisor")
     db.commit()
     revoke(db, approval_id=revocable.approval_id, actor="boss")
     db.commit()
@@ -164,9 +170,11 @@ def test_expired_approval_is_refused_and_marked(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk",
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
-    decide(db, approval_id=request.approval_id, approver="boss", approve=True)
+    decide(db, approval_id=request.approval_id, approver="boss", approve=True,
+           approved_for="supervisor")
     # Expire it after approval: the execution must recompute the validity window.
     row = db.scalar(select(ApprovalRequest).where(
         ApprovalRequest.approval_id == request.approval_id))
@@ -183,9 +191,11 @@ def test_exactly_one_execution_can_consume(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk",
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
-    decide(db, approval_id=request.approval_id, approver="boss", approve=True)
+    decide(db, approval_id=request.approval_id, approver="boss", approve=True,
+           approved_for="supervisor")
     db.commit()
 
     first = other_session()
@@ -195,17 +205,17 @@ def test_exactly_one_execution_can_consume(db, site):
             ApprovalToken(token=request.approval_id, signature=""))
         grant_b = DatabaseApprovalVerifier(second).verify(
             ApprovalToken(token=request.approval_id, signature=""))
-        DatabaseApprovalVerifier(first).consume(grant_a)
+        DatabaseApprovalVerifier(first).consume(grant_a, executor="supervisor")
         first.commit()
         with pytest.raises(ApprovalError, match="could not be consumed"):
-            DatabaseApprovalVerifier(second).consume(grant_b)
+            DatabaseApprovalVerifier(second).consume(grant_b, executor="supervisor")
         second.rollback()
     finally:
         first.close()
         second.close()
     db.expire_all()
     assert describe(db, request.approval_id)["status"] == "consumed"
-    assert describe(db, request.approval_id)["consumed_by"] == "boss"
+    assert describe(db, request.approval_id)["consumed_by"] == "supervisor"
 
 
 def test_failed_execution_rolls_the_consumption_back(db, site):
@@ -213,13 +223,15 @@ def test_failed_execution_rolls_the_consumption_back(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk",
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
-    decide(db, approval_id=request.approval_id, approver="boss", approve=True)
+    decide(db, approval_id=request.approval_id, approver="boss", approve=True,
+           approved_for="supervisor")
     db.commit()
     verifier = DatabaseApprovalVerifier(db)
     grant = verifier.verify(ApprovalToken(token=request.approval_id, signature=""))
-    verifier.consume(grant)
+    verifier.consume(grant, executor="supervisor")
     db.rollback()                              # the business step failed
     assert describe(db, request.approval_id)["status"] == "approved"
     # ...and the approval is still usable after the rollback.
@@ -232,9 +244,11 @@ def test_a_revoked_approval_cannot_race_into_a_consumption(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
                                requested_by="clerk",
                                authorised_warehouse_ids={site["wh"].id},
-                               authorised_owner_ids={site["ox"].id})
+                               authorised_owner_ids={site["ox"].id},
+                               approved_for="supervisor")
     db.commit()
-    decide(db, approval_id=request.approval_id, approver="boss", approve=True)
+    decide(db, approval_id=request.approval_id, approver="boss", approve=True,
+           approved_for="supervisor")
     db.commit()
     winner = other_session()
     try:
@@ -243,7 +257,7 @@ def test_a_revoked_approval_cannot_race_into_a_consumption(db, site):
         revoke(db, approval_id=request.approval_id, actor="boss")
         db.commit()
         with pytest.raises(ApprovalError, match="could not be consumed"):
-            DatabaseApprovalVerifier(winner).consume(grant)
+            DatabaseApprovalVerifier(winner).consume(grant, executor="supervisor")
         winner.rollback()
     finally:
         winner.close()

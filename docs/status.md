@@ -17,7 +17,10 @@
   命令绑权与重放再授权、自助改密/管理员初始化/并发锁定、审计真实 actor、真实撤销竞争与写并发、
   确定性故障注入、OpenAPI 快照扩展（迁移 `0020`）。**第二次复审整改完成**：审批范围改为**集合**并由服务端解析真实对象（迁移 `0021`）、payload 契约校验、
 职责分离含委托、生产路径拒绝未绑定凭证、命令授权快照（集合+委托+权限，缺失即拒绝）、`claim_command`
-占位窗口关闭。**状态：DONE / PENDING REVIEW**。
+占位窗口关闭。**第三次复审整改完成**：`claim_command` 竞争窗口关闭（含 IntegrityError→重放）、委托责任链持久化
+（`requester_delegator`/`requester_delegation_id`/`delegation_id`，迁移 `0022`）、`consume()` 校验执行主体与
+有效期、查询/拒绝/撤销集合授权、`subject_facts` 支持重解析、重启测试改用高风险写、执行竞争与同 `command_ref`
+并发写、OpenAPI 完整 schema 快照。**状态：DONE / PENDING REVIEW**。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源

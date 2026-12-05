@@ -55,6 +55,11 @@ class ApprovalRequest(Base):
     #: Proven authorisation sets - never a single scalar, never None-as-unrestricted.
     warehouse_ids: Mapped[list | None] = mapped_column(JSON)
     owner_ids: Mapped[list | None] = mapped_column(JSON)
+    #: Responsibility chain: the human behind a requesting agent, and the delegation row.
+    requester_delegator: Mapped[str | None] = mapped_column(String(64))
+    requester_delegation_id: Mapped[int | None] = mapped_column(Integer)
+    #: The raw business facts the narrow digest was computed from, for re-verification.
+    subject_facts: Mapped[dict | None] = mapped_column(JSON)
 
 
 class ApiCommand(Base):
@@ -74,6 +79,7 @@ class ApiCommand(Base):
     owner_id: Mapped[int | None] = mapped_column(Integer)
     principal_type: Mapped[str | None] = mapped_column(String(16))
     delegated_by: Mapped[str | None] = mapped_column(String(64))
+    delegation_id: Mapped[int | None] = mapped_column(Integer)
     warehouse_ids: Mapped[list | None] = mapped_column(JSON)
     owner_ids: Mapped[list | None] = mapped_column(JSON)
     global_scope: Mapped[bool | None] = mapped_column(default=None)
@@ -108,6 +114,8 @@ def request_approval(
     data_scope=None,
     authorised_warehouse_ids: set[int] | None = None,
     authorised_owner_ids: set[int] | None = None,
+    requester_delegator: str | None = None,
+    requester_delegation_id: int | None = None,
 ) -> ApprovalRequest:
     """Record an approval request.
 
@@ -125,10 +133,15 @@ def request_approval(
         sorted({int(x) for x in authorised_owner_ids})
         if authorised_owner_ids else None
     )
+    subject_facts: dict | None = None
     if payload is not None:
         from factoryflow.approvals.authorization import approval_objects
         from factoryflow.approvals.subject import authoritative_scope
 
+        # The raw payload is kept so an approver can re-derive the subject later even
+        # when the stored scope is a narrow digest (P0005.1 third review §1 D).
+        subject_facts = {key: value for key, value in payload.items()
+                         if key not in ("command_ref", "request_id")}
         scope = authoritative_scope(
             session, capability_id=capability_id, payload=payload
         )
@@ -165,6 +178,9 @@ def request_approval(
         approved_for=approved_for,
         warehouse_ids=warehouse_ids,
         owner_ids=owner_ids,
+        requester_delegator=requester_delegator,
+        requester_delegation_id=requester_delegation_id,
+        subject_facts=subject_facts,
     )
     session.add(row)
     session.flush()
@@ -223,9 +239,16 @@ def decide(
         # own lock, which is where the document is re-derived.
         from factoryflow.approvals.authorization import approval_objects
 
-        recheck_payload = _payload_from_scope(row.scope)
+        recheck_payload = dict(row.subject_facts or {}) or _payload_from_scope(row.scope)
+        if not recheck_payload:
+            # No preserved facts and no resolvable payload: refuse rather than approve a
+            # subject nobody can re-validate.
+            raise ConflictError(
+                "the approval subject cannot be re-validated from preserved facts"
+            )
         if recheck_payload.get("lines") or recheck_payload.get("variance_id") \
-                or recheck_payload.get("task_id") or recheck_payload.get("warehouse_id"):
+                or recheck_payload.get("task_id") or recheck_payload.get("warehouse_id") \
+                or recheck_payload.get("doc_no"):
             warehouses, owners = approval_objects(
                 session, capability_id=row.capability_id,
                 payload=recheck_payload, scope=data_scope,
@@ -330,15 +353,23 @@ class DatabaseApprovalVerifier:
         )
 
     def consume(self, grant: ApprovalGrant, executor: str | None = None) -> None:
+        if not executor:
+            # The executor is part of the consumption condition: an unbound consumption
+            # could not be attributed to anyone (P0005.1 third review §1 C).
+            raise ApprovalError("consuming an approval requires the executing principal")
+        now = _now()
         result = self._session.execute(
             update(ApprovalRequest)
             .where(
                 ApprovalRequest.approval_id == grant.grant_id,
                 ApprovalRequest.status == "approved",
                 ApprovalRequest.consumed_at.is_(None),
+                ApprovalRequest.approved_for.isnot(None),
+                ApprovalRequest.approved_for == executor,
+                (ApprovalRequest.expires_at.is_(None))
+                | (ApprovalRequest.expires_at > now),
             )
-            .values(status="consumed", consumed_at=_now(),
-                    consumed_by=executor or grant.approver)
+            .values(status="consumed", consumed_at=now, consumed_by=executor)
         )
         if result.rowcount != 1:
             raise ApprovalError(
@@ -347,7 +378,7 @@ class DatabaseApprovalVerifier:
             )
         audit_business(self._session, action="approval.consumed",
                        entity="approval_request", entity_id=grant.grant_id,
-                       actor=grant.approver,
+                       actor=executor,
                        metadata={"capability_id": grant.capability_id})
         self._session.flush()
 
@@ -378,6 +409,7 @@ def claim_command(
     global_scope: bool = False,
     principal_type: str | None = None,
     delegated_by: str | None = None,
+    delegation_id: int | None = None,
 ) -> tuple[ApiCommand, bool]:
     """Insert the command row *before* executing (P0005.1 rework §2).
 
@@ -402,6 +434,7 @@ def claim_command(
         owner_ids=None if owner_ids is None else sorted(int(x) for x in owner_ids),
         global_scope=bool(global_scope),
         principal_type=principal_type, delegated_by=delegated_by,
+        delegation_id=delegation_id,
     )
     session.add(row)
     session.flush()

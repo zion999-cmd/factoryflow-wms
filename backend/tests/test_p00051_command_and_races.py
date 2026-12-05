@@ -191,29 +191,51 @@ def test_revocation_wins_when_it_commits_first(db, scene):
         ApprovalRequest.approval_id == approval_id)) == "revoked"
 
 
-def test_execution_wins_when_it_consumes_first(db, scene):
+def test_execution_and_revocation_race_has_one_consistent_winner(db, scene):
+    """Both sides contend for the same approval row; whichever wins, facts stay coherent."""
     client = http(db)
     headers = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 3, client=client, headers=headers)
+    approval_id, payload = _approved_scrap(db, scene, identity, 3,
+                                           client=client, headers=headers)
     before = _on_hand(db, scene, identity)
 
+    engine = create_engine(settings.database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    outcome: dict = {}
+    start_gate = threading.Event()
+
+    def revoker() -> None:
+        session = factory()
+        try:
+            start_gate.wait(10)
+            result = session.execute(text(
+                "UPDATE approval_request SET status = 'revoked', revoked_at = now() "
+                "WHERE approval_id = :a AND status = 'approved'"), {"a": approval_id})
+            session.commit()
+            outcome["revoked"] = result.rowcount
+        finally:
+            session.close()
+            engine.dispose()
+
+    thread = threading.Thread(target=revoker)
+    thread.start()
+    start_gate.set()
     executed = call(client, headers, "CAP-RET-004", payload, approval=approval_id)
-    assert executed.status_code == 200, executed.text
-    assert _on_hand(db, scene, identity) == before - D(3)
+    thread.join()
 
-    from factoryflow.approvals import ConflictError as _C  # noqa: F401
-    from factoryflow.approvals import revoke as approval_revoke
-
-    try:
-        approval_revoke(db, approval_id=approval_id, actor="supervisor")
-        db.rollback()
-        raised = False
-    except Exception:
-        db.rollback()
-        raised = True
-    assert raised, "a consumed approval cannot be revoked afterwards"
-    assert _on_hand(db, scene, identity) == before - D(3)
+    db.expire_all()
+    status = db.scalar(select(ApprovalRequest.status).where(
+        ApprovalRequest.approval_id == approval_id))
+    on_hand = _on_hand(db, scene, identity)
+    if executed.status_code == 200:
+        assert status == "consumed", status
+        assert on_hand == before - D(3), "the execution took effect exactly once"
+        assert outcome["revoked"] == 0, "a consumed approval cannot be revoked"
+    else:
+        assert executed.status_code in (400, 409), executed.text
+        assert status == "revoked", status
+        assert on_hand == before, "a refused execution leaves the stock untouched"
 
 
 # --------------------------------------------------- §5.2 concurrent write effect
@@ -242,3 +264,42 @@ def test_concurrent_duplicate_document_writes_stock_once(db, scene):
 
     assert outcomes.count(200) == 1, outcomes
     assert _on_hand(db, scene, identity) == before - D(2), "stock moved exactly once"
+
+
+def test_same_command_ref_concurrently_writes_once(db, scene):
+    """Two concurrent calls with the *same* command_ref: one execution, one replay."""
+    client = http(db)
+    headers = operator(db, scene)
+    identity = _stocked(db, client, headers, scene, 8)
+    approval_id, payload = _approved_scrap(db, scene, identity, 2,
+                                           client=client, headers=headers)
+    before = _on_hand(db, scene, identity)
+    ref = uniq("cmd")
+    outcomes: list[tuple[int, bool]] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        local = http(db)
+        response = local.post("/v1/capabilities/CAP-RET-004", headers=headers,
+                              json={"payload": payload, "approval_token": approval_id,
+                                    "command_ref": ref})
+        with lock:
+            outcomes.append((response.status_code,
+                             bool(response.json().get("replayed"))
+                             if response.status_code == 200 else False))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    successful = [o for o in outcomes if o[0] == 200]
+    assert successful, outcomes
+    assert any(replayed for _code, replayed in successful), outcomes
+    assert _on_hand(db, scene, identity) == before - D(2), "stock moved exactly once"
+    from factoryflow.approvals import ApiCommand
+
+    db.expire_all()
+    assert len(db.scalars(select(ApiCommand).where(
+        ApiCommand.command_ref == ref)).all()) == 1

@@ -33,6 +33,35 @@ SNAPSHOT = Path(__file__).parent / "data" / "openapi_snapshot.json"
 
 
 def _shape(schema: dict) -> dict:
+    """Route + method + full contract: parameters, body schema, responses, security."""
+    shape: dict = {}
+    for path, ops in sorted(schema["paths"].items()):
+        entry = {}
+        for method, op in ops.items():
+            if method == "parameters":
+                continue
+            body = (op.get("requestBody") or {}).get("content", {}).get("application/json", {})
+            entry[method.upper()] = {
+                "parameters": sorted(
+                    (p.get("name"), json.dumps(p.get("schema", {}), sort_keys=True))
+                    for p in op.get("parameters", []) if p.get("in") == "query"
+                ),
+                "request_schema": json.dumps(body.get("schema", {}), sort_keys=True),
+                "responses": {
+                    code: json.dumps(
+                        (resp.get("content") or {}).get("application/json", {})
+                        .get("schema", {}), sort_keys=True)
+                    for code, resp in sorted(op.get("responses", {}).items())
+                },
+                "security": json.dumps(op.get("security")
+                                       or schema.get("security") or [], sort_keys=True),
+            }
+        shape[path] = entry
+    return {"paths": shape,
+            "components": json.dumps(schema.get("components", {}), sort_keys=True)}
+
+
+def _legacy_shape(schema: dict) -> dict:
     """Route + method + query params + body media types + response codes.
 
     Coarse enough to be stable, specific enough to catch an unintended contract change.
@@ -63,8 +92,7 @@ def test_openapi_surface_matches_the_committed_snapshot():
 
     app = create_app()
     schema = app.openapi()
-    current = {"title": schema["info"]["title"], "version": schema["info"]["version"],
-               "paths": _shape(schema)}
+    current = json.loads(json.dumps(_shape(schema)))   # same normalisation as the file
     expected = json.loads(SNAPSHOT.read_text())
     for path, methods in expected["paths"].items():
         assert path in current["paths"], f"route {path} disappeared"
@@ -74,7 +102,8 @@ def test_openapi_surface_matches_the_committed_snapshot():
                 f"{method} {path} contract changed: "
                 f"{current['paths'][path][method]} != {contract}"
             )
-    assert current["version"] == expected["version"]
+    assert current["components"] == expected["components"], "component schemas changed"
+
 
 
 def test_request_body_size_is_bounded(db, scene):

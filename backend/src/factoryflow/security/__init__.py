@@ -129,6 +129,8 @@ class Delegation:
 
     agent_id: str
     delegator_id: str
+    #: The persisted delegation row this context acts under (P0005.1 third review §1 B).
+    delegation_id: int | None = None
 
     def intersect(self, agent: "AuthorizationContext", delegator: "AuthorizationContext") -> "Delegation":
         return Delegation(agent_id=agent.principal.principal_id, delegator_id=delegator.principal.principal_id)
