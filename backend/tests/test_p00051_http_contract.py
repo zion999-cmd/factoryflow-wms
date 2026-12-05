@@ -20,6 +20,8 @@ from factoryflow.config import settings
 from factoryflow.identity import DatabaseCredentialVerifier, login
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
+    _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -156,15 +158,39 @@ def test_audit_trail_covers_the_security_events(db, scene):
 
 
 def test_approval_lifecycle_is_audited(db, scene):
-    from factoryflow.approvals import decide as approval_decide, request_approval
+    """Requesting and approving a real subject leaves both events in the trail."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.task import TaskLine
 
-    approval = request_approval(db, capability_id="CAP-MV-002",
-                                scope={"task_id": 1, "action": "compensate"},
-                                requested_by="clerk", warehouse_id=scene["wh"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="boss", approve=True)
-    db.commit()
+    client, headers = http(db), operator(db, scene)
+    order_id = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": "6"}]}).json()[
+            "result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    receipt_id = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    call(client, headers, "CAP-IN-008", {"receipt_id": receipt_id, "line_no": 1,
+                                         "qty": "6", "command_ref": uniq("arr")})
+    task_id = call(client, headers, "CAP-PA-004",
+                   {"warehouse_id": scene["wh"].id}).json()["result"]["tasks"][0]["task_id"]
+    call(client, headers, "CAP-TASK-008", {"task_id": task_id, "assignee": "clerk"})
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+    call(client, headers, "CAP-TASK-010", {"task_id": task_id, "line_no": line_no,
+                                           "to_location_id": scene["bin"].id})
+    call(client, headers, "CAP-PA-005", {"task_id": task_id})
+    db.expire_all()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id))
+
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004", {
+        "doc_no": uniq("SCR"), "warehouse_id": scene["wh"].id, "reason": "broken",
+        "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
+                   "qty": "1"}]})
     db.expire_all()
     actions = {row.action for row in db.scalars(select(AuditEvent)).all()}
     assert "approval.requested" in actions
     assert "approval.approved" in actions
+    assert approval_id

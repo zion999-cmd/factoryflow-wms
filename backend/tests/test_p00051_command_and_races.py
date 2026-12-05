@@ -16,6 +16,7 @@ from factoryflow.identity import revoke_role, set_scopes
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -131,31 +132,14 @@ def test_command_replay_requires_the_same_data_scope(db, scene):
 
 
 # ------------------------------------------------------------------- §5.1 races
-def _approved_scrap(db, scene, identity, qty=3):
-    from factoryflow.approvals import decide as approval_decide, request_approval
-    from factoryflow.services import return_service
-
+def _approved_scrap(db, scene, identity, qty=3, *, client=None, headers=None):
     doc_no = uniq("SCR")
     payload = {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
                "lines": [{"identity_id": identity.id,
                           "location_id": scene["bin"].id, "qty": str(qty)}]}
-    facts = return_service.reverse_document_facts(
-        kind="scrap", warehouse_id=scene["wh"].id, receipt_id=None, source_ref=None,
-        reason="broken",
-        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
-                "qty": D(qty)}], session=db)
-    scope = {"doc_no": doc_no, "action": "scrap", "mode": "post",
-             "digest": return_service.reverse_document_digest(facts),
-             "warehouse_id": scene["wh"].id}
-    approval = request_approval(db, capability_id="CAP-RET-004", scope=scope,
-                                requested_by="clerk", warehouse_id=scene["wh"].id,
-                                owner_id=scene["ox"].id, approved_for=None)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
-    return approval.approval_id, payload
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004",
+                                      payload)
+    return approval_id, payload
 
 
 def _on_hand(db, scene, identity):
@@ -170,7 +154,7 @@ def test_revocation_wins_when_it_commits_first(db, scene):
     client = http(db)
     headers = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 3)
+    approval_id, payload = _approved_scrap(db, scene, identity, 3, client=client, headers=headers)
     before = _on_hand(db, scene, identity)
 
     engine = create_engine(settings.database_url)
@@ -211,7 +195,7 @@ def test_execution_wins_when_it_consumes_first(db, scene):
     client = http(db)
     headers = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 3)
+    approval_id, payload = _approved_scrap(db, scene, identity, 3, client=client, headers=headers)
     before = _on_hand(db, scene, identity)
 
     executed = call(client, headers, "CAP-RET-004", payload, approval=approval_id)
@@ -237,7 +221,7 @@ def test_concurrent_duplicate_document_writes_stock_once(db, scene):
     client = http(db)
     headers = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 2)
+    approval_id, payload = _approved_scrap(db, scene, identity, 2, client=client, headers=headers)
     before = _on_hand(db, scene, identity)
 
     outcomes: list[int] = []

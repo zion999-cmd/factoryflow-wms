@@ -293,35 +293,18 @@ def test_scrap_and_supplier_return_through_http(db, scene):
     identity = db.scalar(select(InventoryIdentity).where(
         InventoryIdentity.product_id == scene["product"].id))
 
-    # Scrap: needs its own approval, executed through the same HTTP surface. The
-    # approval subject is the document's business facts, so it is computed first.
-    from factoryflow.services import return_service
-
-    doc_no = uniq("SCR")
-    facts = return_service.reverse_document_facts(
-        kind="scrap", warehouse_id=scene["wh"].id, receipt_id=None,
-        source_ref=None, reason="broken",
-        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
-                "qty": D(5)}], session=db)
-    digest = return_service.reverse_document_digest(facts)
-    approval_scope = {
-        "doc_no": doc_no, "action": "scrap", "digest": digest, "mode": "post",
-        "warehouse_id": scene["wh"].id,
-    }
-    approval = request_approval(db, capability_id="CAP-RET-004",
-                                scope=approval_scope, requested_by="clerk",
-                                warehouse_id=scene["wh"].id,
-                                owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
+    # Scrap: filed and approved through the real API (server-resolved subject).
+    payload = {"doc_no": uniq("SCR"), "warehouse_id": scene["wh"].id,
+               "reason": "broken",
+               "lines": [{"identity_id": identity.id,
+                          "location_id": scene["bin"].id, "qty": "5"}]}
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004", payload)
 
     scrapped = call(client, headers, "CAP-RET-004", {
-        "doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
+        "doc_no": payload["doc_no"], "warehouse_id": scene["wh"].id,
+        "reason": "broken",
         "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
-                   "qty": "5"}]}, approval=approval.approval_id)
+                   "qty": "5"}]}, approval=approval_id)
     assert scrapped.status_code == 200, scrapped.text
     db.expire_all()
     balance = db.scalar(select(StockBalance).where(
@@ -329,7 +312,7 @@ def test_scrap_and_supplier_return_through_http(db, scene):
         StockBalance.identity_id == identity.id))
     assert D(balance.on_hand) == D(15), "the scrap really left the bin"
     assert db.scalar(select(ReverseDocument).where(
-        ReverseDocument.doc_no == doc_no)).state == "posted"
+        ReverseDocument.doc_no == payload["doc_no"])).state == "posted"
     scrap_rows = [row for row in db.scalars(select(StockLedger)).all()
                   if row.movement_type == "scrap"]
     assert scrap_rows and D(scrap_rows[-1].qty_change) == D(-5)
@@ -338,7 +321,7 @@ def test_scrap_and_supplier_return_through_http(db, scene):
     replay = call(client, headers, "CAP-RET-004", {
         "doc_no": uniq("SCR"), "warehouse_id": scene["wh"].id, "reason": "broken",
         "lines": [{"identity_id": identity.id, "location_id": scene["bin"].id,
-                   "qty": "1"}]}, approval=approval.approval_id)
+                   "qty": "1"}]}, approval=approval_id)
     assert replay.status_code in (400, 403, 404), replay.text
 
 
@@ -375,3 +358,39 @@ def test_coverage_registry_is_traceable():
     # Every entry must point at a test module that exists.
     for module in set(covered.values()):
         assert module.startswith("test_p00051_"), module
+
+
+# ---------------------------------------------------------------- shared approval
+def approve_via_http(db, client, scene, requester_headers, capability_id: str,
+                     payload: dict, *, password: str = "correct horse battery staple"):
+    """File and approve through the real API, as an operator would.
+
+    Returns (approval_id, requester_headers). The requester must already hold the
+    capability permission; the approver is a separate principal with `approval.decide`
+    and a covering scope - the whole point of the approval contract.
+    """
+    from factoryflow.identity import (
+        create_principal, create_role, grant_role, login, set_scopes,
+    )
+
+    created = client.post("/v1/approvals", headers=requester_headers, json={
+        "capability_id": capability_id, "payload": payload})
+    assert created.status_code == 200, created.text
+    approval_id = created.json()["approval_id"]
+
+    code = uniq("appr")
+    create_principal(db, code=code, kind="user", password=password)
+    role = uniq("appr-role")
+    create_role(db, code=role, permissions={"approval.decide"})
+    grant_role(db, code=code, role_code=role)
+    set_scopes(db, code=code, warehouse_ids={scene["wh"].id},
+               owner_ids={scene["ox"].id})
+    db.commit()
+    token = login(db, code=code, password=password)["access_token"]
+    db.commit()
+
+    decided = client.post(f"/v1/approvals/{approval_id}/decide",
+                          headers={"Authorization": f"Bearer {token}"},
+                          json={"approve": True})
+    assert decided.status_code == 200, decided.text
+    return approval_id, requester_headers

@@ -11,6 +11,7 @@ from factoryflow.domain.models import InventoryIdentity, StockBalance
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -123,21 +124,16 @@ def test_reservation_rebuild_dry_run_and_apply(db, scene):
     run = dry.json()["result"]
     assert run["mismatch_count"] == 1, run
 
-    approval = request_approval(db, capability_id="CAP-INV-016", scope={
-        "warehouse_id": scene["wh"].id, "run_id": run["run_id"],
-        "digest": run["snapshot_digest"], "mismatch_count": run["mismatch_count"]},
-        requested_by="clerk", warehouse_id=scene["wh"].id, owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="manager",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-INV-016", {
+        "warehouse_id": scene["wh"].id, "reason": "repair",
+        "approved_run_id": run["run_id"], "approved_digest": run["snapshot_digest"],
+        "approved_mismatch_count": run["mismatch_count"]})
 
     applied = call(client, headers, "CAP-INV-016", {
         "warehouse_id": scene["wh"].id, "reason": "repair",
         "approved_run_id": run["run_id"], "approved_digest": run["snapshot_digest"],
         "approved_mismatch_count": run["mismatch_count"]},
-        approval=approval.approval_id)
+        approval=approval_id)
     assert applied.status_code == 200, applied.text
     db.expire_all()
     balance = db.scalar(select(StockBalance).where(
@@ -150,5 +146,5 @@ def test_reservation_rebuild_dry_run_and_apply(db, scene):
         "warehouse_id": scene["wh"].id, "reason": "repair",
         "approved_run_id": run["run_id"], "approved_digest": run["snapshot_digest"],
         "approved_mismatch_count": run["mismatch_count"]},
-        approval=approval.approval_id)
+        approval=approval_id)
     assert replay.status_code in (400, 409), replay.text

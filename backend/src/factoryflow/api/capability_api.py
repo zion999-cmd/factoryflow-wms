@@ -62,6 +62,7 @@ from factoryflow.db import get_session
 from factoryflow.identity import AuthorizationContext as _Ctx  # noqa: F401  (doc anchor)
 from factoryflow.identity import login as identity_login
 from factoryflow.identity import logout as identity_logout
+from factoryflow.security.authorization import DataScope
 from factoryflow.security import (
     ADMITTED_CAPABILITIES,
     AuthorizationContext,
@@ -254,6 +255,11 @@ def invoke_capability(
                 required_permissions=sorted(contract.permissions),
                 warehouse_id=_command_scope[0],
                 owner_id=_command_scope[1],
+                warehouse_ids=sorted(context.warehouse_ids),
+                owner_ids=sorted(context.owner_ids),
+                global_scope=bool(context.global_scope),
+                principal_type=str(context.principal.principal_type.value),
+                delegated_by=getattr(context.delegation, "delegator_id", None),
             )
             db.flush()
         except IntegrityError:
@@ -266,6 +272,13 @@ def invoke_capability(
         registry=_registry(),
         approval_verifier=DatabaseApprovalVerifier(db),
     )
+    if body.approval_token:
+        approval_row = approval_request_row(db, body.approval_token)
+        if approval_row.approved_for is None:
+            # A grant with no proven executor is not usable on the production path.
+            raise HTTPException(status_code=400, detail="approval is not bound to an executor")
+        if approval_row.approved_for != context.principal.principal_id:
+            raise HTTPException(status_code=404, detail="not found")
     token = (
         ApprovalToken(token=body.approval_token, signature="")
         if body.approval_token
@@ -536,6 +549,7 @@ def create_approval(
             status_code=422,
             detail="scope is resolved by the server; send the business payload instead",
         )
+    _validate_payload_against_contract(contract, body.payload)
     row = request_approval(
         db,
         capability_id=body.capability_id,
@@ -543,6 +557,7 @@ def create_approval(
         requested_by=context.principal.principal_id,
         request_id=body.request_id,
         approved_for=context.principal.principal_id,
+        data_scope=DataScope.from_context(context),
     )
     db.commit()
     return {"approval_id": row.approval_id, "status": row.status,
@@ -556,6 +571,32 @@ def approval_request_row(db: Session, approval_id: str) -> ApprovalRequestRow:
     if row is None:
         raise HTTPException(status_code=404, detail="not found")
     return row
+
+
+def _validate_payload_against_contract(contract, payload: dict[str, Any]) -> None:
+    """The payload must satisfy the capability schema before it can be approved."""
+    import jsonschema
+
+    try:
+        jsonschema.validate(payload, contract.input_schema)
+    except jsonschema.ValidationError as exc:  # noqa: PERF203 - message is public-safe
+        raise HTTPException(status_code=422,
+                            detail=f"payload does not satisfy the contract: {exc.message}"
+                            ) from None
+
+
+def _assert_separation_of_duties(row, context: AuthorizationContext) -> None:
+    """The requester may not approve, *including* through a delegated identity."""
+    from factoryflow.security import PermissionDenied
+
+    me = context.principal.principal_id
+    requester = row.requested_by
+    delegated_by = getattr(context.delegation, "delegator_id", None)
+    requester_delegator = getattr(row, "requested_by", None)
+    if me == requester or (delegated_by is not None and delegated_by == requester):
+        raise PermissionDenied("the requester cannot approve its own request")
+    if requester_delegator and me == requester_delegator:  # pragma: no cover - defensive
+        raise PermissionDenied("the requester cannot approve its own request")
 
 
 def _may_view_approval(row, context: AuthorizationContext) -> bool:
@@ -575,12 +616,15 @@ def decide_approval(
     _require_approval_authority(context)
     row = approval_describe(db, approval_id)          # 404 for an unknown id
     _ = row
+    row = approval_request_row(db, approval_id)
+    _assert_separation_of_duties(row, context)
     decided = approval_decide(
         db, approval_id=approval_id, approver=context.principal.principal_id,
         approve=body.approve, note=body.note,
         approver_warehouse_ids=context.warehouse_ids,
         approver_owner_ids=context.owner_ids,
-        approved_for=approval_request_row(db, approval_id).approved_for,
+        approved_for=row.approved_for,
+        data_scope=DataScope.from_context(context) if body.approve else None,
     )
     db.commit()
     return {"approval_id": decided.approval_id, "status": decided.status,
@@ -685,14 +729,22 @@ def _authorize_stored_command(
         # A command reference is not a shared handle: it belongs to the principal
         # that ran it (P0005.1 rework §2).
         raise HTTPException(status_code=404, detail="not found")
-    if not set(contract.permissions) <= set(context.permissions):
+    delegated_by = getattr(context.delegation, "delegator_id", None)
+    if (record.delegated_by or None) != (delegated_by or None):
+        raise PermissionDenied("the delegation this command ran under is no longer valid")
+    if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
-    if record.warehouse_id is not None and not context.global_scope:
-        if int(record.warehouse_id) not in set(context.warehouse_ids):
-            raise ScopeViolation("command is outside the current warehouse scope")
-    if record.owner_id is not None and not context.global_scope:
-        if int(record.owner_id) not in set(context.owner_ids):
-            raise ScopeViolation("command is outside the current owner scope")
+    if record.global_scope is True:
+        if not context.global_scope:
+            raise ScopeViolation("command was executed with a global scope")
+        return
+    if record.warehouse_ids is None or record.owner_ids is None:
+        # No trustworthy snapshot: refuse rather than guess (explicit security trade-off).
+        raise ScopeViolation("the command has no verifiable authorisation snapshot")
+    if not set(int(x) for x in record.warehouse_ids) <= set(context.warehouse_ids):
+        raise ScopeViolation("the current warehouse scope no longer covers this command")
+    if not set(int(x) for x in record.owner_ids) <= set(context.owner_ids):
+        raise ScopeViolation("the current owner scope no longer covers this command")
 
 
 @router.get("/v1/commands/{command_ref}")

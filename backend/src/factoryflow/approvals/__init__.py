@@ -52,6 +52,9 @@ class ApprovalRequest(Base):
     request_id: Mapped[str | None] = mapped_column(String(64))
     #: The principal the grant was issued *to*; another principal cannot present it.
     approved_for: Mapped[str | None] = mapped_column(String(64))
+    #: Proven authorisation sets - never a single scalar, never None-as-unrestricted.
+    warehouse_ids: Mapped[list | None] = mapped_column(JSON)
+    owner_ids: Mapped[list | None] = mapped_column(JSON)
 
 
 class ApiCommand(Base):
@@ -69,6 +72,11 @@ class ApiCommand(Base):
     required_permissions: Mapped[list | None] = mapped_column(JSON)
     warehouse_id: Mapped[int | None] = mapped_column(Integer)
     owner_id: Mapped[int | None] = mapped_column(Integer)
+    principal_type: Mapped[str | None] = mapped_column(String(16))
+    delegated_by: Mapped[str | None] = mapped_column(String(64))
+    warehouse_ids: Mapped[list | None] = mapped_column(JSON)
+    owner_ids: Mapped[list | None] = mapped_column(JSON)
+    global_scope: Mapped[bool | None] = mapped_column(default=None)
     result: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -97,6 +105,9 @@ def request_approval(
     ttl: timedelta | None = None,
     payload: dict[str, Any] | None = None,
     approved_for: str | None = None,
+    data_scope=None,
+    authorised_warehouse_ids: set[int] | None = None,
+    authorised_owner_ids: set[int] | None = None,
 ) -> ApprovalRequest:
     """Record an approval request.
 
@@ -106,20 +117,38 @@ def request_approval(
     """
     if not capability_id.startswith("CAP-"):
         raise ValidationError(f"unknown capability id {capability_id!r}")
+    warehouse_ids: list[int] | None = (
+        sorted({int(x) for x in authorised_warehouse_ids})
+        if authorised_warehouse_ids else None
+    )
+    owner_ids: list[int] | None = (
+        sorted({int(x) for x in authorised_owner_ids})
+        if authorised_owner_ids else None
+    )
     if payload is not None:
-        from factoryflow.approvals.subject import (
-            resolve_approval_scope,
-            scope_warehouse_owner,
-        )
+        from factoryflow.approvals.authorization import approval_objects
+        from factoryflow.approvals.subject import authoritative_scope
 
-        scope = resolve_approval_scope(
+        scope = authoritative_scope(
             session, capability_id=capability_id, payload=payload
         )
-        resolved_warehouse, resolved_owner = scope_warehouse_owner(
-            session, capability_id=capability_id, scope=scope
+        if data_scope is None:
+            raise ValidationError(
+                "an approval request needs the requester's verified data scope"
+            )
+        warehouses, owners = approval_objects(
+            session, capability_id=capability_id, payload=payload, scope=data_scope
         )
-        warehouse_id = warehouse_id if warehouse_id is not None else resolved_warehouse
-        owner_id = owner_id if owner_id is not None else resolved_owner
+        if not warehouses or not owners:
+            # Unprovable subject: refuse rather than approve "nothing in particular".
+            raise ValidationError(
+                "the approval subject could not be fully authorised "
+                "(empty warehouse or owner set)"
+            )
+        warehouse_ids = sorted(warehouses)
+        owner_ids = sorted(owners)
+        warehouse_id = warehouse_ids[0] if len(warehouse_ids) == 1 else None
+        owner_id = owner_ids[0] if len(owner_ids) == 1 else None
     if not scope:
         raise ValidationError("an approval request must bind the business subject")
     row = ApprovalRequest(
@@ -134,6 +163,8 @@ def request_approval(
         expires_at=_now() + (ttl or DEFAULT_TTL),
         request_id=request_id,
         approved_for=approved_for,
+        warehouse_ids=warehouse_ids,
+        owner_ids=owner_ids,
     )
     session.add(row)
     session.flush()
@@ -154,6 +185,7 @@ def decide(
     approver_warehouse_ids: frozenset[int] | set[int] | None = None,
     approver_owner_ids: frozenset[int] | set[int] | None = None,
     approved_for: str | None = None,
+    data_scope=None,
 ) -> ApprovalRequest:
     """Approve or reject. Approval authority is the approver's *own* scope.
 
@@ -171,12 +203,38 @@ def decide(
     if approver == row.requested_by:
         raise PermissionDenied("the requester cannot approve its own request")
     if approve:
-        if approver_warehouse_ids is not None and row.warehouse_id is not None:
-            if int(row.warehouse_id) not in {int(x) for x in approver_warehouse_ids}:
-                raise PermissionDenied("approver scope does not cover this warehouse")
-        if approver_owner_ids is not None and row.owner_id is not None:
-            if int(row.owner_id) not in {int(x) for x in approver_owner_ids}:
-                raise PermissionDenied("approver scope does not cover this owner")
+        required_warehouses = {int(x) for x in (row.warehouse_ids or [])}
+        required_owners = {int(x) for x in (row.owner_ids or [])}
+        if not required_warehouses or not required_owners:
+            # A subject without proven sets is not approvable.
+            raise PermissionDenied(
+                "approval subject has no proven warehouse/owner scope"
+            )
+        if approver_warehouse_ids is not None:
+            if not required_warehouses <= {int(x) for x in approver_warehouse_ids}:
+                raise PermissionDenied("approver scope does not cover this warehouse set")
+        if approver_owner_ids is not None:
+            if not required_owners <= {int(x) for x in approver_owner_ids}:
+                raise PermissionDenied("approver scope does not cover this owner set")
+    if approve and data_scope is not None and row.scope:
+        # The facts must still describe what was requested: re-prove the subject when
+        # the stored subject carries enough business keys to do so. A narrow subject
+        # (e.g. a document number and its hash) is re-proved by the executor under its
+        # own lock, which is where the document is re-derived.
+        from factoryflow.approvals.authorization import approval_objects
+
+        recheck_payload = _payload_from_scope(row.scope)
+        if recheck_payload.get("lines") or recheck_payload.get("variance_id") \
+                or recheck_payload.get("task_id") or recheck_payload.get("warehouse_id"):
+            warehouses, owners = approval_objects(
+                session, capability_id=row.capability_id,
+                payload=recheck_payload, scope=data_scope,
+            )
+            if sorted(warehouses) != sorted(int(x) for x in (row.warehouse_ids or [])) \
+                    or sorted(owners) != sorted(int(x) for x in (row.owner_ids or [])):
+                raise ConflictError(
+                    "the business facts changed since the approval was requested"
+                )
     row.status = "approved" if approve else "rejected"
     row.approved_for = approved_for if approve else None
     row.decided_by = approver
@@ -313,8 +371,13 @@ def claim_command(
     principal_id: str,
     payload: dict[str, Any],
     required_permissions: list[str],
-    warehouse_id: int | None,
-    owner_id: int | None,
+    warehouse_id: int | None = None,
+    owner_id: int | None = None,
+    warehouse_ids: list[int] | None = None,
+    owner_ids: list[int] | None = None,
+    global_scope: bool = False,
+    principal_type: str | None = None,
+    delegated_by: str | None = None,
 ) -> tuple[ApiCommand, bool]:
     """Insert the command row *before* executing (P0005.1 rework §2).
 
@@ -335,6 +398,10 @@ def claim_command(
         payload_hash=digest, status="succeeded",
         required_permissions=list(required_permissions),
         warehouse_id=warehouse_id, owner_id=owner_id,
+        warehouse_ids=None if warehouse_ids is None else sorted(int(x) for x in warehouse_ids),
+        owner_ids=None if owner_ids is None else sorted(int(x) for x in owner_ids),
+        global_scope=bool(global_scope),
+        principal_type=principal_type, delegated_by=delegated_by,
     )
     session.add(row)
     session.flush()
@@ -368,3 +435,30 @@ def record_command(
     session.add(record)
     session.flush()
     return record, False
+
+
+def _payload_from_scope(scope: dict[str, Any]) -> dict[str, Any]:
+    """The subset of a stored scope that the authorisation helpers need as payload."""
+    payload = {key: value for key, value in scope.items()
+               if key in ("warehouse_id", "receipt_id", "variance_id", "task_id",
+                          "lines", "doc_no", "reason", "identity_id", "location_id")}
+    if "lines" not in payload and "identity_id" in scope:
+        payload["lines"] = []
+    return payload
+
+
+def grant_binds(grant, capability_id: str, facts: dict[str, Any]) -> bool:
+    """Does this grant *bind* these facts?
+
+    `ApprovalGrant.covers()` asks "is the grant inside the request". A service that
+    re-derives only a subset of the facts (and whose subject hash already covers the
+    rest) needs the opposite direction: every fact it derived must be present in the
+    grant. Both directions are strict; neither lets a grant authorise a different
+    subject.
+    """
+    if grant is None or grant.capability_id != capability_id:
+        return False
+    for key, value in facts.items():
+        if grant.scope.get(key) != value:
+            return False
+    return True

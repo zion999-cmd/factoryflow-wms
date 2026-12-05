@@ -14,6 +14,7 @@ from factoryflow.services import transfer_service
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -128,25 +129,14 @@ def test_compensation_requires_and_consumes_its_approval(db, scene):
         StockBalance.identity_id == identity.id))
     assert D(target.on_hand) == D(4)
 
-    # The approval binds the compensation facts the service re-derives under the lock.
-    from factoryflow.services import return_service  # noqa: F401  (module import sanity)
-
-    from factoryflow.services.transfer_service import compensation_scope
-
-    task = db.get(WarehouseTask, task_id)
-    scope = compensation_scope(db, task)
-    approval = request_approval(db, capability_id="CAP-MV-002", scope=scope,
-                                requested_by="mover", warehouse_id=scene["wh"].id,
-                                owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
+    # The approval is filed and granted through the real API: the subject is resolved
+    # by the server from the task's actual compensation facts.
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-MV-002",
+                                      {"task_id": task_id, "reason": "wrong bin"})
 
     compensated = call(client, headers, "CAP-MV-002",
                        {"task_id": task_id, "reason": "wrong bin"},
-                       approval=approval.approval_id)
+                       approval=approval_id)
     assert compensated.status_code == 200, compensated.text
     db.expire_all()
     restored = db.scalar(select(StockBalance).where(
@@ -158,5 +148,5 @@ def test_compensation_requires_and_consumes_its_approval(db, scene):
     # Refusal: the consumed approval cannot compensate a second time.
     again = call(client, headers, "CAP-MV-002",
                  {"task_id": task_id, "reason": "again"},
-                 approval=approval.approval_id)
+                 approval=approval_id)
     assert again.status_code in (400, 409), again.text

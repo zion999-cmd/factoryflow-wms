@@ -96,7 +96,9 @@ def scope_of(site):
 # --------------------------------------------------------------- lifecycle
 def test_request_approve_verify_consume(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk", warehouse_id=site["wh"].id)
+                               requested_by="clerk", warehouse_id=site["wh"].id,
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     with pytest.raises(PermissionDenied):
         decide(db, approval_id=request.approval_id, approver="clerk", approve=True)
@@ -119,7 +121,9 @@ def test_request_approve_verify_consume(db, site):
 
 def test_approver_scope_must_cover_the_request(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk", warehouse_id=site["wh"].id)
+                               requested_by="clerk", warehouse_id=site["wh"].id,
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     with pytest.raises(PermissionDenied):
         decide(db, approval_id=request.approval_id, approver="supervisor", approve=True,
@@ -130,7 +134,9 @@ def test_approver_scope_must_cover_the_request(db, site):
 
 def test_rejected_and_revoked_are_not_usable(db, site):
     rejected = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                                requested_by="clerk")
+                                requested_by="clerk",
+                                authorised_warehouse_ids={site["wh"].id},
+                                authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=rejected.approval_id, approver="boss", approve=False)
     db.commit()
@@ -139,7 +145,9 @@ def test_rejected_and_revoked_are_not_usable(db, site):
             ApprovalToken(token=rejected.approval_id, signature=""))
 
     revocable = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                                 requested_by="clerk")
+                                 requested_by="clerk",
+                                 authorised_warehouse_ids={site["wh"].id},
+                                 authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=revocable.approval_id, approver="boss", approve=True)
     db.commit()
@@ -154,7 +162,9 @@ def test_expired_approval_is_refused_and_marked(db, site):
     from datetime import datetime, timezone
 
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk")
+                               requested_by="clerk",
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=request.approval_id, approver="boss", approve=True)
     # Expire it after approval: the execution must recompute the validity window.
@@ -171,7 +181,9 @@ def test_expired_approval_is_refused_and_marked(db, site):
 
 def test_exactly_one_execution_can_consume(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk")
+                               requested_by="clerk",
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=request.approval_id, approver="boss", approve=True)
     db.commit()
@@ -199,7 +211,9 @@ def test_exactly_one_execution_can_consume(db, site):
 def test_failed_execution_rolls_the_consumption_back(db, site):
     """Consumption rides the business transaction: no rollback, no "consumed but not applied"."""
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk")
+                               requested_by="clerk",
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=request.approval_id, approver="boss", approve=True)
     db.commit()
@@ -216,7 +230,9 @@ def test_failed_execution_rolls_the_consumption_back(db, site):
 
 def test_a_revoked_approval_cannot_race_into_a_consumption(db, site):
     request = request_approval(db, capability_id="CAP-MV-002", scope=scope_of(site),
-                               requested_by="clerk")
+                               requested_by="clerk",
+                               authorised_warehouse_ids={site["wh"].id},
+                               authorised_owner_ids={site["ox"].id})
     db.commit()
     decide(db, approval_id=request.approval_id, approver="boss", approve=True)
     db.commit()

@@ -12,6 +12,7 @@ from factoryflow.domain.models import StockBalance
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -84,19 +85,14 @@ def test_counting_cycle_with_approval_and_posting(db, scene):
     db.expire_all()
     assert db.get(CountVariance, variance_id).state in ("reviewed", "approved", "accepted")
 
-    approval = request_approval(
-        db, capability_id="CAP-CNT-009",
-        scope={"variance_id": variance_id, "action": "adjust", "delta": "-2.0000"},
-        requested_by="counter", warehouse_id=scene["wh"].id, owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="manager",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
+    approval_id, _ = approve_via_http(
+        db, client, scene, headers, "CAP-CNT-009",
+        {"variance_id": variance_id, "command_ref": uniq("adj0"),
+         "reason": "counted shortage"})
 
     approved = call(client, headers, "CAP-CNT-009", {
         "variance_id": variance_id, "command_ref": uniq("adj"),
-        "reason": "counted shortage"}, approval=approval.approval_id)
+        "reason": "counted shortage"}, approval=approval_id)
     assert approved.status_code == 200, approved.text
     adjustment_id = approved.json()["result"]["adjustment_id"]
     assert adjustment_id
@@ -117,7 +113,7 @@ def test_counting_cycle_with_approval_and_posting(db, scene):
     # Refusal: the consumed approval cannot adjust the same variance twice.
     again = call(client, headers, "CAP-CNT-009", {
         "variance_id": variance_id, "command_ref": uniq("adj2"),
-        "reason": "again"}, approval=approval.approval_id)
+        "reason": "again"}, approval=approval_id)
     assert again.status_code in (400, 409, 422), again.text
 
 

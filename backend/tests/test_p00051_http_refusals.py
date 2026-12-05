@@ -14,6 +14,7 @@ from factoryflow.identity import create_delegation, revoke_delegation, revoke_ro
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -51,36 +52,20 @@ def _stocked(db, client, headers, scene, qty=10):
         InventoryIdentity.product_id == scene["product"].id))
 
 
-def _approved_scrap(db, scene, identity, qty=3):
-    from factoryflow.services import return_service
-
+def _approved_scrap(db, scene, identity, qty=3, *, client=None, headers=None):
     doc_no = uniq("SCR")
-    facts = return_service.reverse_document_facts(
-        kind="scrap", warehouse_id=scene["wh"].id, receipt_id=None, source_ref=None,
-        reason="broken",
-        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
-                "qty": D(qty)}], session=db)
-    scope = {"doc_no": doc_no, "action": "scrap", "mode": "post",
-             "digest": return_service.reverse_document_digest(facts),
-             "warehouse_id": scene["wh"].id}
-    approval = request_approval(db, capability_id="CAP-RET-004", scope=scope,
-                                requested_by="clerk", warehouse_id=scene["wh"].id,
-                                owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
     payload = {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
                "lines": [{"identity_id": identity.id,
                           "location_id": scene["bin"].id, "qty": str(qty)}]}
-    return approval.approval_id, payload
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004",
+                                      payload)
+    return approval_id, payload
 
 
 def test_expired_approval_is_refused_over_http(db, scene):
     client, headers = http(db), operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 3)
+    approval_id, payload = _approved_scrap(db, scene, identity, 3, client=client, headers=headers)
     row = db.scalar(select(ApprovalRequest).where(
         ApprovalRequest.approval_id == approval_id))
     row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
@@ -105,7 +90,7 @@ def test_expired_approval_is_refused_over_http(db, scene):
 def test_approval_for_other_facts_is_refused_over_http(db, scene):
     client, headers = http(db), operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
-    approval_id, payload = _approved_scrap(db, scene, identity, 3)
+    approval_id, payload = _approved_scrap(db, scene, identity, 3, client=client, headers=headers)
     # The document changes after approval: the approved facts no longer describe it.
     altered = {**payload, "lines": [{**payload["lines"][0], "qty": "6"}]}
     before = db.scalar(select(StockBalance.on_hand).where(

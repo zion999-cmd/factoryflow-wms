@@ -190,55 +190,28 @@ def test_disabled_principal_loses_access_immediately(db, world):
 
 
 # --------------------------------------------------------------- approval REST
-def test_approval_lifecycle_over_http_with_separation_of_duties(db, world):
+def test_approval_request_for_an_unresolvable_subject_is_refused(db, world):
+    """An approval must name a real business object; a made-up id cannot be approved."""
     client = make_client(db)
     _admin, admin_headers_ = admin_headers(db, world)
-    requester, approver = uniq("u"), uniq("u")
-    for code in (requester, approver):
-        client.post("/v1/admin/principals", headers=admin_headers_,
-                    json={"code": code, "kind": "user", "password": PASSWORD})
-        client.post(f"/v1/admin/principals/{code}/scopes", headers=admin_headers_,
-                    json={"warehouse_ids": [world["wh"].id],
-                          "owner_ids": [world["ox"].id]})
-    requester_role = uniq("req")
+    requester = uniq("u")
+    client.post("/v1/admin/principals", headers=admin_headers_,
+                json={"code": requester, "kind": "user", "password": PASSWORD})
+    role = uniq("req")
     client.post("/v1/admin/roles", headers=admin_headers_,
-                json={"code": requester_role, "permissions": ["task.compensate"]})
+                json={"code": role, "permissions": ["task.compensate"]})
     client.post(f"/v1/admin/principals/{requester}/roles", headers=admin_headers_,
-                json={"role_code": requester_role})
-    requester_headers = headers_for(db, requester)
-    approver_headers = headers_for(db, approver)
-
-    # The approver needs the approval authority (a platform permission, not a business one).
-    approval_role = uniq("appr")
-    client.post("/v1/admin/roles", headers=admin_headers_,
-                json={"code": approval_role, "permissions": ["approval.decide"]})
-    client.post(f"/v1/admin/principals/{approver}/roles", headers=admin_headers_,
-                json={"role_code": approval_role})
-    approver_headers = headers_for(db, approver)
-
-    # The subject is resolved server-side from the business payload.
-    created = client.post("/v1/approvals", headers=requester_headers, json={
+                json={"role_code": role})
+    client.post(f"/v1/admin/principals/{requester}/scopes", headers=admin_headers_,
+                json={"warehouse_ids": [world["wh"].id],
+                      "owner_ids": [world["ox"].id]})
+    headers = headers_for(db, requester)
+    created = client.post("/v1/approvals", headers=headers, json={
         "capability_id": "CAP-MV-002",
         "payload": {"task_id": 999_999, "reason": "compensate"},
     })
-    assert created.status_code == 200, created.text
-    approval_id = created.json()["approval_id"]
-
-    # The requester cannot approve its own request, even before the SoD check runs it
-    # lacks the approval authority (403 either way, and nothing is approved).
-    self_approve = client.post(f"/v1/approvals/{approval_id}/decide",
-                               headers=requester_headers, json={"approve": True})
-    assert self_approve.status_code == 403, self_approve.text
-
-    approved = client.post(f"/v1/approvals/{approval_id}/decide",
-                           headers=approver_headers, json={"approve": True})
-    assert approved.status_code == 200 and approved.json()["status"] == "approved"
-    described = client.get(f"/v1/approvals/{approval_id}", headers=approver_headers)
-    assert described.json()["status"] == "approved"
-    assert described.json()["decided_by"] == approver
-
-    revoked = client.post(f"/v1/approvals/{approval_id}/revoke", headers=approver_headers)
-    assert revoked.status_code == 200 and revoked.json()["status"] == "revoked"
+    assert created.status_code == 422, created.text
+    assert "not resolvable" in created.text
 
 
 def test_command_result_lookup_is_scoped_to_the_caller(db, world):

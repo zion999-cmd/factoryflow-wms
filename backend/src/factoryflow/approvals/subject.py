@@ -22,7 +22,12 @@ def resolve_approval_scope(
     """The binding facts of `capability_id` for this payload (server-derived)."""
     if not isinstance(payload, dict) or not payload:
         raise ValidationError("a high-risk capability needs its business payload")
-    scope: dict[str, Any] = dict(payload)
+    # Volatile request plumbing is not part of the business subject: binding it would
+    # make every retry a different approval (and `post` is already carried by `mode`).
+    volatile = {"command_ref", "request_id", "post"}
+    scope: dict[str, Any] = {
+        key: value for key, value in payload.items() if key not in volatile
+    }
     # Historical rebuild aliases: an existing grant keeps working.
     scope.update(
         {
@@ -120,3 +125,28 @@ def scope_warehouse_owner(
             owner_id = owners.pop()
     return (int(warehouse_id) if warehouse_id is not None else None,
             int(owner_id) if owner_id is not None else None)
+
+
+#: The fields each service re-derives and compares against the grant. The approval row
+#: stores exactly these, so a full-payload request and a narrow service check agree.
+AUTHORITATIVE_FIELDS = {
+    "CAP-IN-011": ("variance_id", "receipt_line_id", "qty", "action"),
+    "CAP-CNT-009": ("variance_id", "delta", "action"),
+    "CAP-MV-002": ("task_id", "task_no", "action", "digest"),
+    "CAP-RET-002": ("doc_no", "action", "digest", "mode"),
+    "CAP-RET-004": ("doc_no", "action", "digest", "mode"),
+    "CAP-INV-016": ("warehouse_id", "run_id", "digest", "mismatch_count"),
+}
+
+
+def authoritative_scope(
+    session: Session, *, capability_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """The narrow subject the executing service will compare, resolved server-side."""
+    resolved = resolve_approval_scope(
+        session, capability_id=capability_id, payload=payload
+    )
+    fields = AUTHORITATIVE_FIELDS.get(capability_id)
+    if fields is None:
+        return resolved
+    return {key: resolved.get(key) for key in fields}

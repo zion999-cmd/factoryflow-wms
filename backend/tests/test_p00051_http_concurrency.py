@@ -26,6 +26,7 @@ from factoryflow.services import inbound_service
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     _dispatch,
+    approve_via_http,
     call,
     http,
     operator,
@@ -63,30 +64,13 @@ def _stocked(db, client, headers, scene, qty=10):
 
 
 def _scrap_setup(db, client, headers, scene, identity, qty=3):
-    """An approved scrap whose subject the service will re-derive under the lock."""
-    from factoryflow.services import return_service
-
+    """File and approve a scrap through the real API; returns (approval_id, payload)."""
     doc_no = uniq("SCR")
-    facts = return_service.reverse_document_facts(
-        kind="scrap", warehouse_id=scene["wh"].id, receipt_id=None, source_ref=None,
-        reason="broken",
-        lines=[{"identity_id": identity.id, "location_id": scene["bin"].id,
-                "qty": D(qty)}], session=db)
-    scope = {"doc_no": doc_no, "action": "scrap", "mode": "post",
-             "digest": return_service.reverse_document_digest(facts),
-             "warehouse_id": scene["wh"].id}
-    approval = request_approval(db, capability_id="CAP-RET-004", scope=scope,
-                                requested_by="clerk", warehouse_id=scene["wh"].id,
-                                owner_id=scene["ox"].id)
-    db.commit()
-    approval_decide(db, approval_id=approval.approval_id, approver="supervisor",
-                    approve=True, approver_warehouse_ids={scene["wh"].id},
-                    approver_owner_ids={scene["ox"].id})
-    db.commit()
     payload = {"doc_no": doc_no, "warehouse_id": scene["wh"].id, "reason": "broken",
                "lines": [{"identity_id": identity.id,
                           "location_id": scene["bin"].id, "qty": str(qty)}]}
-    return approval.approval_id, payload
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004", payload)
+    return approval_id, payload
 
 
 # ------------------------------------------------------------------ concurrency
