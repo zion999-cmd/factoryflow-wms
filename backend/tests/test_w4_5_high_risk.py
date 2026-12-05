@@ -774,7 +774,7 @@ def test_mv002_refuses_cross_warehouse_custody_change(db, world):
 
 def test_pair_is_admitted_and_the_remaining_two_are_not(db, world):
     """W4-5-ADMIT-1/2: four capabilities are in, and the gate still refuses the rest."""
-    assert len(ADMITTED_CAPABILITIES) == 45
+    assert len(ADMITTED_CAPABILITIES) == 47
     for capability_id in (*PAIR, "CAP-RET-002", "CAP-RET-004", "CAP-INV-015",
                           "CAP-INV-016"):
         assert capability_id in ADMITTED_CAPABILITIES

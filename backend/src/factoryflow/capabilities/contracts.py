@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from factoryflow.audit.security import audit_business
 from factoryflow.capabilities import (
     CapabilityContract,
     CapabilityRegistry,
@@ -192,6 +193,95 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=("VALIDATION_ERROR",),
             audit_events=(),
             documentation_ref="help/capabilities/cap-hu-007-query-hu-contents.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-HU-008",
+            name="Maintain HU types",
+            description=(
+                "Create, list, enable and disable handling-unit types: capacity, allowed "
+                "nesting, allowed carrier types and the exclusive mixing policy."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create", "list", "disable", "enable"]},
+                    "code": {"type": "string", "maxLength": 32},
+                    "name": {"type": "string", "maxLength": 120},
+                    "mixing_policy": {"type": "string",
+                                      "enum": ["SINGLE_IDENTITY", "SINGLE_PRODUCT",
+                                               "MIXED_PRODUCT"]},
+                    "max_weight_kg": {"type": "string"},
+                    "capacity_l": {"type": "string"},
+                    "can_hold": {"type": "array", "items": {"type": "string"}},
+                    "allowed_carrier_types": {"type": "array",
+                                              "items": {"type": "string"}},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "hu_type": {"type": "object"},
+                               "hu_types": {"type": "array"}},
+            },
+            preconditions=("the caller holds hu.write",),
+            permissions=("hu.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by type code (create is unique)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("hu_type.created", "hu_type.status_changed"),
+            documentation_ref="help/capabilities/cap-hu-008-hu-types.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-HU-009",
+            name="Carrier lifecycle",
+            description=(
+                "Register a physical carrier, bind or unbind it to a handling unit, retire "
+                "it, and list carriers. One carrier carries one HU at a time and becomes "
+                "reusable once released."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["register", "bind", "unbind", "retire", "list"]},
+                    "carrier_code": {"type": "string", "maxLength": 64},
+                    "carrier_type": {"type": "string", "maxLength": 16},
+                    "model": {"type": "string", "maxLength": 64},
+                    "hu_code": {"type": "string", "maxLength": 64},
+                    "reason": {"type": "string", "maxLength": 200},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "carrier": {"type": "object"},
+                               "carriers": {"type": "array"}},
+            },
+            preconditions=("the HU and carrier are inside the caller's scope",),
+            permissions=("carrier.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by carrier code (register is unique)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("carrier.registered", "carrier.bound", "carrier.unbound",
+                          "carrier.retired"),
+            documentation_ref="help/capabilities/cap-hu-009-carrier.md",
         )
     )
 
@@ -2222,6 +2312,123 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             **({"reason": result.reason} if result.reason else {}),
         }
 
+    def _actor() -> str:
+        """The invoking principal, for audit attribution (never a payload field)."""
+        scope = _require_scope()
+        return scope.principal if hasattr(scope, "principal") else "system"
+
+    def _authorize_hu(hu) -> None:
+        from factoryflow.security.authorization import authorize_hu
+
+        authorize_hu(session, _require_scope(), hu_id=hu.id,
+                     expected_owner=hu.owner_id, expected_warehouse=hu.warehouse_id)
+
+    def hu_type_admin(payload: dict) -> dict:
+        """HU type master data (P0005.2 §3.2)."""
+        from factoryflow.services import equipment_service
+        from factoryflow.security import ScopeViolation
+
+        action = payload["action"]
+        if action == "list":
+            from factoryflow.domain.hu import HuType
+
+            rows = session.scalars(select(HuType).order_by(HuType.code)).all()
+            return {
+                "action": action,
+                "hu_types": [
+                    {"code": row.code, "name": row.name,
+                     "mixing_policy": row.mixing_policy, "status": row.status}
+                    for row in rows
+                ],
+            }
+        if action == "create":
+            row = equipment_service.create_hu_type(
+                session, code=payload["code"], name=payload.get("name", ""),
+                mixing_policy=payload.get("mixing_policy", "SINGLE_IDENTITY"),
+                max_weight_kg=payload.get("max_weight_kg"),
+                capacity_l=payload.get("capacity_l"),
+                can_hold=payload.get("can_hold"),
+                allowed_carrier_types=payload.get("allowed_carrier_types"),
+            )
+            audit_business(session, action="hu_type.created", entity="hu_type",
+                           entity_id=row.code, actor=_actor(),
+                           metadata={"mixing_policy": row.mixing_policy})
+            session.flush()
+            return {"action": action,
+                    "hu_type": {"code": row.code, "mixing_policy": row.mixing_policy,
+                                "status": row.status}}
+        status = "disabled" if action == "disable" else "active"
+        row = equipment_service.set_hu_type_status(session, code=payload["code"],
+                                                   status=status)
+        audit_business(session, action="hu_type.status_changed", entity="hu_type",
+                       entity_id=row.code, actor=_actor(), metadata={"status": status})
+        session.flush()
+        return {"action": action, "hu_type": {"code": row.code, "status": row.status}}
+
+    def carrier_lifecycle(payload: dict) -> dict:
+        """Carrier registration and binding (P0005.2 §3.3)."""
+        from factoryflow.domain.hu import Carrier, HandlingUnit
+        from factoryflow.security import ScopeViolation
+
+        from factoryflow.services import equipment_service
+
+        action = payload["action"]
+        if action == "list":
+            rows = session.scalars(select(Carrier).order_by(Carrier.code)).all()
+            return {
+                "action": action,
+                "carriers": [
+                    {"code": row.code, "carrier_type": row.carrier_type,
+                     "model": row.model, "carrier_status": row.carrier_status,
+                     "current_hu_id": row.current_hu_id}
+                    for row in rows
+                ],
+            }
+        if action == "register":
+            row = equipment_service.register_carrier(
+                session, code=payload["carrier_code"],
+                carrier_type=payload.get("carrier_type", "pallet"),
+                model=payload.get("model"),
+            )
+            audit_business(session, action="carrier.registered", entity="carrier",
+                           entity_id=row.code, actor=_actor())
+            session.flush()
+            return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_status": row.carrier_status}}
+        if action == "retire":
+            row = equipment_service.retire_carrier(
+                session, carrier_code=payload["carrier_code"])
+            audit_business(session, action="carrier.retired", entity="carrier",
+                           entity_id=row.code, actor=_actor())
+            session.flush()
+            return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_status": row.carrier_status}}
+        if action == "unbind":
+            row = equipment_service.unbind_carrier(
+                session, carrier_code=payload["carrier_code"],
+                reason=payload.get("reason"))
+            audit_business(session, action="carrier.unbound", entity="carrier",
+                           entity_id=row.code, actor=_actor())
+            session.flush()
+            return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_status": row.carrier_status}}
+        # bind
+        hu = session.scalar(
+            select(HandlingUnit).where(HandlingUnit.code == payload["hu_code"])
+        )
+        if hu is None:
+            raise ScopeViolation("handling unit is not available")
+        _authorize_hu(hu)
+        row = equipment_service.bind_carrier(
+            session, carrier_code=payload["carrier_code"], hu=hu)
+        audit_business(session, action="carrier.bound", entity="carrier",
+                       entity_id=row.code, actor=_actor(),
+                       metadata={"hu": hu.code})
+        session.flush()
+        return {"action": action,
+                "carrier": {"code": row.code, "carrier_status": row.carrier_status,
+                            "current_hu_id": row.current_hu_id}}
+
     def query_hu_contents(payload: dict) -> dict:
         from sqlalchemy import select
 
@@ -3537,6 +3744,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-MD-001": query_product_stock,
         "CAP-INV-014": query_available,
         "CAP-HU-007": query_hu_contents,
+        "CAP-HU-008": hu_type_admin,
+        "CAP-HU-009": carrier_lifecycle,
         "CAP-MD-008": create_zone,
         "CAP-INV-015": rebuild_dry,
         "CAP-INV-016": rebuild_apply,

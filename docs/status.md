@@ -23,12 +23,14 @@
 并发写、OpenAPI 完整 schema 快照。**最终定点收口完成**：管理员不再绕过数据范围、重启重放断言严格化（CAP-RET-004 + 200 +
 `replayed` + 结果一致）、claim 竞争用 monkeypatch 确定性进入 `already=True`、OpenAPI 快照双向集合比较。
 **状态：REVIEWED / PASS / CLOSED**（合并提交 `d6b2880`；迁移 head `0022`）。
-- **P0005.2 主数据、HU、载具及包装：AUTHORIZED / DOING**（分支 `p0005.2`）。已完成：迁移 `0023`
+- **P0005.2 主数据、HU、载具及包装：AUTHORIZED / DOING**（分支 `p0005.2`，检查点 2）。已完成：迁移 `0023`
   （HUType 主数据 + `handling_unit.hu_type_code` + `carrier.model/carrier_status`，旧值显式映射，
   `UNVERIFIED` 最严策略）、混装策略校验（单身份/单物料/混装，**跨货主一律拒绝**）、类型与嵌套主数据维护、
   `load`/`repack` 入口接线、Carrier 生命周期（绑定/解绑/退役/复用/重复占用拒绝）。
-  **未完成**：Capability 契约与 HTTP 证据、PackingUnit 换装闭环、包装换算接入、非标准载具完整闭环、
-  批次/序列号维护、并发专项、文档与矩阵更新。
+  **检查点 2 完成**：`CAP-HU-008`/`CAP-HU-009` 契约 + HTTP 证据（准入 47/47）、嵌套规则单一来源、
+  混装覆盖 load/repack/split/merge/nest、跨货主嵌套拒绝、上述操作审计。
+  **未完成**：PackingUnit 换装闭环、包装换算接入、非标准载具完整闭环、批次/序列号维护、并发专项、
+  覆盖矩阵/AI Eligibility/API 文档定稿。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源

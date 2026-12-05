@@ -433,11 +433,14 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
         raise ValidationError("a HU cannot contain itself")
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
-    from factoryflow.services.equipment_service import assert_nesting_allowed
+    from factoryflow.services.equipment_service import (
+        allowed_children,
+        assert_nesting_allowed,
+    )
 
     assert_nesting_allowed(session, child=hu, parent=parent)
-    allowed = CAN_HOLD.get(parent.hu_type, ())
-    if hu.hu_type not in allowed:
+    allowed = allowed_children(session, parent)
+    if allowed and hu.hu_type not in allowed and hu.hu_type_code not in allowed:
         raise ValidationError(
             f"a {parent.hu_type} cannot hold a {hu.hu_type}",
             details={"parent_type": parent.hu_type, "child_type": hu.hu_type},
@@ -795,6 +798,9 @@ def split(
         session, hu_ids=[hu.id], action="split", relocate_reservations=False,
         allow_held=allow_held, reason=reason,
     )
+    from factoryflow.services.equipment_service import assert_mixing_allowed
+
+    assert_mixing_allowed(session, hu=new_hu, identity_ids=[identity_id])
     if hu.location_id is not None:
         _guard_source_balance(
             session, location_id=hu.location_id, identity_id=identity_id, action="split"
@@ -828,6 +834,12 @@ def merge_hus(
         allow_held=allow_held,
         reason=reason,
     )
+    from factoryflow.services.equipment_service import assert_mixing_allowed
+
+    moved = [item["identity_id"] for source in sources for item in contents(session, source)]
+    if moved:
+        # Merging changes the target's content: its policy applies to every identity.
+        assert_mixing_allowed(session, hu=target, identity_ids=moved)
     new_ids: list[int] = []
     index = 0
     for source in sources:

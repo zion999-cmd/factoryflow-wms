@@ -112,7 +112,7 @@ def _facts(db):
 # ---------------------------------------------------------------- the gate
 def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
     """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
-    assert len(ADMITTED_CAPABILITIES) == 45
+    assert len(ADMITTED_CAPABILITIES) == 47
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
     # W4-5-ADMIT-3 admitted the last two: the registry and the allowlist now agree.

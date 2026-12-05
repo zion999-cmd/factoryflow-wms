@@ -50,11 +50,11 @@ def client_and_headers(db):
     }
 
 
-def test_registry_equals_admission_and_has_45(client_and_headers):
+def test_registry_equals_admission(client_and_headers):
     registry = build_registry()
     registered = {c.capability_id for c in registry.all()}
     assert registered == set(ADMITTED_CAPABILITIES)
-    assert len(ADMITTED) == 45
+    assert len(ADMITTED) == len(registered), "admission must track the registry"
 
 
 @pytest.mark.parametrize("capability_id", ADMITTED)

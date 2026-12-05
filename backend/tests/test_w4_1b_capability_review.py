@@ -120,8 +120,10 @@ def _facts(db):
 
 
 # ---------------------------------------------------------------- 库存与 HU
-def test_hu007_nested_child_of_another_owner_leaks_nothing(db, world):
-    """A legal parent HU must not expose a foreign child's identities or quantities."""
+def test_hu007_nested_child_of_another_owner_is_refused(db, world):
+    """A foreign child may no longer be nested at all (P0005.2 mixing rule), and the
+    refusal says nothing about the foreign stock it carried."""
+    from factoryflow.errors import EquipmentError
     from factoryflow.services import hu_service
 
     parent = db.execute(
@@ -144,24 +146,19 @@ def test_hu007_nested_child_of_another_owner_leaks_nothing(db, world):
                     product_id=world["product"].id, qty_change=D(7), uom="EA",
                     movement_type="receipt", owner_id=world["owner_y"].id, hu_id=child.id)
     ]
-    post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
-         payload_hash=compute_payload_hash(lines), lines=lines)
-    hu_service.nest(db, hu=child, parent=parent)
+    post(db, command_ref=f"seed-{uuid4().hex[:8]}", payload_hash=compute_payload_hash(lines),
+         lines=lines)
     db.commit()
 
-    parent_view = _client(
-        db, wh=world["wh_a"].id, owners={world["owner_x"].id}, permissions={"stock.read"}
-    ).invoke("CAP-HU-007", {"hu_code": parent.code, "include_nested": True})
-
-    identities = {row["identity_id"] for row in parent_view["items"]}
-    owners = set(
-        db.execute(
-            select(InventoryIdentity.owner_id).where(InventoryIdentity.id.in_(identities))
-        ).scalars()
-    )
-    assert owners <= {world["owner_x"].id}, "no foreign identity may appear, nested or not"
-    assert sum(D(row["qty"]) for row in parent_view["items"]) == D(40)
-
+    # Nesting would make the parent carry another owner's stock: refused by the mixing
+    # rule, before anything is written, and without disclosing the foreign content.
+    with pytest.raises(EquipmentError) as refused:
+        hu_service.nest(db, hu=child, parent=parent)
+    db.rollback()
+    message = refused.value.internal_message
+    assert "different owners" in message
+    assert str(world["owner_y"].id) not in message
+    assert "7" not in message.replace("P0005", "")
 
 def test_hu007_foreign_root_hu_is_refused(db, world):
     foreign = db.execute(

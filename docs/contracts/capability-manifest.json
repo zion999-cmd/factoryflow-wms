@@ -592,6 +592,193 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-HU-008",
+    "name": "Maintain HU types",
+    "description": "Create, list, enable and disable handling-unit types: capacity, allowed nesting, allowed carrier types and the exclusive mixing policy.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list",
+            "disable",
+            "enable"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "mixing_policy": {
+          "type": "string",
+          "enum": [
+            "SINGLE_IDENTITY",
+            "SINGLE_PRODUCT",
+            "MIXED_PRODUCT"
+          ]
+        },
+        "max_weight_kg": {
+          "type": "string"
+        },
+        "capacity_l": {
+          "type": "string"
+        },
+        "can_hold": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_carrier_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "hu_type": {
+          "type": "object"
+        },
+        "hu_types": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the caller holds hu.write"
+    ],
+    "permissions": [
+      "hu.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by type code (create is unique)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "hu_type.created",
+      "hu_type.status_changed"
+    ],
+    "documentation_ref": "help/capabilities/cap-hu-008-hu-types.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-HU-009",
+    "name": "Carrier lifecycle",
+    "description": "Register a physical carrier, bind or unbind it to a handling unit, retire it, and list carriers. One carrier carries one HU at a time and becomes reusable once released.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "register",
+            "bind",
+            "unbind",
+            "retire",
+            "list"
+          ]
+        },
+        "carrier_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "carrier_type": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hu_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "carrier": {
+          "type": "object"
+        },
+        "carriers": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the HU and carrier are inside the caller's scope"
+    ],
+    "permissions": [
+      "carrier.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by carrier code (register is unique)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "carrier.registered",
+      "carrier.bound",
+      "carrier.unbound",
+      "carrier.retired"
+    ],
+    "documentation_ref": "help/capabilities/cap-hu-009-carrier.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-IN-005",
     "name": "Query inbound documents",
     "description": "Read one inbound order or one receipt with its lines, HU allocations, variances and pending putaway demand. Read-only.",

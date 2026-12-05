@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 45 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 47 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -38,6 +38,8 @@
 | `CAP-CNT-010` | CAP-CNT-004 | Post a count adjustment | write | count.post | 否 | 无（CallContext 无 warehouse/owner） | APPROVAL_REQUIRED | **NOT_READY** | B1 身份与范围；B2 生产审批平台；B3 受控入口；B5 结果核验；B4 契约无 approval_scope_fields | `make capabilities`；manifest |
 | `CAP-CNT-011` | CAP-CNT-007 | Close or cancel a count plan | write | count.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-HU-007` | CAP-HU-007 | Query HU contents | read | stock.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串）；仅按 hu_code 全局查找 | `make capabilities`；manifest |
+| `CAP-HU-008` | — | Maintain HU types | write | hu.write | 否 | 无需库存作用域（主数据） | HUMAN_ONLY | **NOT_READY** | P0005.2 新增：主数据写入，无『不落库』提案路径 | `tests/test_p00052_http_equipment.py` |
+| `CAP-HU-009` | — | Carrier lifecycle | write | carrier.write | 否 | 需仓库/货主作用域（HU 归属） | HUMAN_ONLY | **NOT_READY** | P0005.2 新增：载具绑定改变 HU 事实，无『不落库』提案路径；B1 身份与范围 | `tests/test_p00052_http_equipment.py` |
 | `CAP-IN-005` | CAP-IN-001 | Query inbound documents | read | inbound.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |
 | `CAP-IN-006` | CAP-IN-001 | Create inbound order (demand) | write | inbound.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-IN-007` | CAP-IN-001 | Register arrival | write | inbound.receive | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
@@ -82,16 +84,16 @@
 |---|---:|
 | `READ_ONLY_ELIGIBLE` | 10 |
 | `APPROVAL_REQUIRED` | 16 |
-| `HUMAN_ONLY` | 19 |
+| `HUMAN_ONLY` | 21 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
-| **合计** | **45** |
+| **合计** | **47** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 45 |
+| NOT_READY | 47 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；

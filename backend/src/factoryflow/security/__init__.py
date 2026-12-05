@@ -466,6 +466,9 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         # W4-5 third batch, admitted after independent review (W4-5-ADMIT-3)
         "CAP-INV-015",
         "CAP-INV-016",
+        # P0005.2 first module: HU types and carrier lifecycle (with their contracts)
+        "CAP-HU-008",
+        "CAP-HU-009",
     }
 )
 

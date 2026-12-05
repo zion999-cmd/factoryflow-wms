@@ -193,3 +193,15 @@ class InfrastructureError(AppError):
     default_message = "dependency unavailable"
     expose_message = False
     expose_details = False
+
+
+class EquipmentError(AppError):
+    """A logistics-unit or carrier rule was violated (P0005.2).
+
+    Grouping, mixing and carrier occupancy are business rules, not validation trivia, so
+    they get their own stable code instead of borrowing VALIDATION_ERROR.
+    """
+
+    code = "EQUIPMENT_RULE_VIOLATION"
+    http_status = 422
+    default_message = "equipment rule violated"

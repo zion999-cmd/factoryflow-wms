@@ -41,10 +41,7 @@ DEFAULT_POLICIES = {
 }
 
 
-class EquipmentError(AppError):
-    code = "EQUIPMENT_RULE_VIOLATION"
-    http_status = 422
-    default_message = "equipment rule violated"
+from factoryflow.errors import EquipmentError  # re-exported for callers
 
 
 # ------------------------------------------------------------------ HU types
@@ -143,14 +140,37 @@ def assert_mixing_allowed(
         raise EquipmentError(reason or "mixing policy refused", details={"hu": hu.code})
 
 
+def allowed_children(session: Session, parent: HandlingUnit) -> set[str]:
+    """One rule source: the type master row, with the built-in matrix as default.
+
+    A configured `can_hold` list *is* the rule; only when it is empty does the legacy
+    `CAN_HOLD` matrix apply, so the two can never disagree (P0005.2 §2).
+    """
+    from factoryflow.domain.hu import CAN_HOLD
+
+    parent_type = hu_type_of(session, parent)
+    configured = set(parent_type.can_hold or [])
+    if configured:
+        return configured
+    return set(CAN_HOLD.get(parent.hu_type, ()))
+
+
 def assert_nesting_allowed(session: Session, *, child: HandlingUnit, parent: HandlingUnit) -> None:
     parent_type = hu_type_of(session, parent)
-    allowed = set(parent_type.can_hold or [])
-    if allowed and child.hu_type not in allowed and child.hu_type_code not in allowed:
+    allowed = allowed_children(session, parent)
+    child_codes = {child.hu_type, child.hu_type_code} - {None}
+    if allowed and not (child_codes & allowed):
         raise EquipmentError(
             f"HU type {parent_type.code} cannot hold a {child.hu_type}",
             details={"parent": parent.code, "child": child.code},
         )
+    # Nesting changes the parent's content, so its mixing policy applies to what the
+    # child actually holds (not just to the child HU itself).
+    from factoryflow.services import hu_service
+
+    nested = [item["identity_id"] for item in hu_service.contents(session, child)]
+    if nested:
+        assert_mixing_allowed(session, hu=parent, identity_ids=nested)
 
 
 def _current_identities(session: Session, hu: HandlingUnit) -> list[int]:
