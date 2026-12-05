@@ -2036,6 +2036,228 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-MD-012",
+    "name": "Warehouse structure maintenance",
+    "description": "Maintain the physical hierarchy - site, warehouse, zone, location and location type - and retire rows without deleting the history that references them.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "entity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list",
+            "disable"
+          ]
+        },
+        "entity": {
+          "type": "string",
+          "enum": [
+            "site",
+            "warehouse",
+            "zone",
+            "location",
+            "location_type"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "site_id": {
+          "type": "integer"
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "zone_id": {
+          "type": "integer"
+        },
+        "location_type_id": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "access": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "mixing": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "capacity": {
+          "type": "string"
+        },
+        "capacity_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "max_weight": {
+          "type": "string"
+        },
+        "pick_sequence": {
+          "type": "integer"
+        },
+        "allocatable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "entity"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the parent entity exists and the caller may write master data"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by code within parent",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "masterdata.created",
+      "masterdata.disabled"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-012-warehouse-structure.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-MD-013",
+    "name": "Product master data",
+    "description": "Maintain products (stock keeping units) with their base unit and tracking flags, and retire them without breaking the identities that reference them.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "list",
+            "disable",
+            "set_flags"
+          ]
+        },
+        "sku": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "batch_tracked": {
+          "type": "boolean"
+        },
+        "serial_controlled": {
+          "type": "boolean"
+        },
+        "decimals_allowed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "product": {
+          "type": "object"
+        },
+        "products": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the base unit exists and the caller may write master data"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by sku",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "product.created",
+      "product.flags_changed",
+      "product.disabled"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-013-product.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-MV-001",
     "name": "Post transfer (conserving movement)",
     "description": "Move the stock for confirmed transfer lines: one conserving pair per line, reservations relocated with the stock, arrival recorded on the in-transit rows. Partial posting is a real state.",
@@ -2803,6 +3025,120 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-out-009-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-012",
+    "name": "Packing unit lifecycle",
+    "description": "Pack into an HU, seal, reopen, unpack, repack into another container, link to a shipment and cancel before shipment. Stock moves only through the existing HU posting, so quantities are conserved.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "open",
+            "seal",
+            "reopen",
+            "unpack",
+            "repack",
+            "link_shipment",
+            "cancel",
+            "describe"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hu_id": {
+          "type": "integer"
+        },
+        "target_hu_id": {
+          "type": "integer"
+        },
+        "new_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hu_type": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "shipment_id": {
+          "type": "integer"
+        },
+        "packaging_spec_id": {
+          "type": "integer"
+        },
+        "packages": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "object"
+        },
+        "content": {
+          "type": "string"
+        },
+        "moved": {
+          "type": "string"
+        },
+        "replacement": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the packing unit is bound to an HU in the caller's scope"
+    ],
+    "permissions": [
+      "outbound.write"
+    ],
+    "effects": [
+      "write:outbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by packing unit code and state",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "packing_unit.opened",
+      "packing_unit.sealed",
+      "packing_unit.reopened",
+      "packing_unit.unpacked",
+      "packing_unit.repacked",
+      "packing_unit.linked",
+      "packing_unit.cancelled"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-012-packing-unit.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

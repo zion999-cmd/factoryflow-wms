@@ -903,6 +903,17 @@ def post_pick_task(
         actor_id=actor,
         metadata={"task_no": task.task_no, "kind": "pick", "lines": len(posted)},
     )
+    # A pallet picked as a whole physically sits at the stage now, so its position follows
+    # its content. A partial pick leaves the content in two locations and is reported by
+    # I-B6 instead of being silently teleported.
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.services import hu_service
+
+    for hu_id in {line.hu_id for line in task.lines if line.hu_id is not None}:
+        hu = session.get(HandlingUnit, hu_id)
+        if hu is not None:
+            hu_service.sync_position(session, hu)
+
     return {"task_id": task.id, "task_state": task.state, "posted_lines": posted}
 
 
@@ -1275,6 +1286,10 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
 
     shipment.state = "shipped"
     shipment.shipped_at = _now()
+    # Box-level traceability: linked packing units follow the shipment state (P0005.2).
+    from factoryflow.services import packing_unit_service
+
+    packing_unit_service.mark_shipped(session, shipment=shipment, actor=actor)
     if all(ln.state == "shipped" for ln in order.lines):
         order.state = "shipped"
     else:

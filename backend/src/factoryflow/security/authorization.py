@@ -331,7 +331,7 @@ def _receipt_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
 
 
 def _outbound_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
-    from factoryflow.domain.outbound import OutboundOrder
+    from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment
 
     return _document_predicates(OutboundOrder.warehouse_id, OutboundOrder.owner_id)(scope)
 
@@ -405,7 +405,7 @@ def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[boo
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.inbound import InboundOrder, Receipt
     from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
-    from factoryflow.domain.outbound import OutboundOrder
+    from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment
     from factoryflow.domain.inbound import PutawayDemand, ReceiptVariance
     from factoryflow.domain.returns import ReturnOrder, ReverseDocument
     from factoryflow.domain.task import WarehouseTask
@@ -455,7 +455,7 @@ def _object_ownership(session: Session, obj: Any) -> tuple[int | None, int | Non
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.inbound import InboundOrder, Receipt, ReceiptLine
     from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
-    from factoryflow.domain.outbound import OutboundOrder
+    from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment
     from factoryflow.domain.task import TaskLine, WarehouseTask
 
     if isinstance(obj, StockBalance):
@@ -473,6 +473,19 @@ def _object_ownership(session: Session, obj: Any) -> tuple[int | None, int | Non
         return parent.warehouse_id, parent.owner_id
     if isinstance(obj, OutboundOrder):
         return obj.warehouse_id, obj.owner_id
+    if isinstance(obj, PackingUnit):
+        # A packing unit carries no owner of its own: it is a shipping instance over an
+        # HU, so its authority is the HU's (warehouse + owner). Missing HU = deny.
+        hu = session.get(HandlingUnit, obj.hu_id) if obj.hu_id else None
+        if hu is None:
+            raise KeyError("PackingUnit without an HU cannot be authorised")
+        return hu.warehouse_id, hu.owner_id
+    if isinstance(obj, Shipment):
+        # Shipments belong to an outbound order; the order carries the owner.
+        order = session.get(OutboundOrder, obj.outbound_order_id)
+        if order is None:
+            raise KeyError("Shipment without an order cannot be authorised")
+        return obj.warehouse_id, order.owner_id
     if isinstance(obj, WarehouseTask):
         # A task's owner is not inferable from one line: use authorize_task().
         raise KeyError("WarehouseTask requires authorize_task()")
@@ -1326,7 +1339,7 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
     nothing to check, not a reason to refuse.
     """
     from factoryflow.domain.models import InventoryIdentity, Location
-    from factoryflow.domain.outbound import OutboundOrder, Shipment, ShipmentLine
+    from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment, Shipment, ShipmentLine
     from factoryflow.domain.returns import ReturnLine, ReturnOrder
 
     order = session.get(ReturnOrder, order_id)

@@ -24,6 +24,7 @@ from factoryflow.capabilities import (
     SideEffect,
 )
 from factoryflow.domain.masterdata import ZONE_KINDS
+from factoryflow.errors import ValidationError
 from factoryflow.services import hu_service, inventory_service, masterdata_service
 
 # ------------------------------------------------------------------ schemas
@@ -408,6 +409,160 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=("VALIDATION_ERROR", "CONFLICT"),
             audit_events=("lot.created", "serial.created"),
             documentation_ref="help/capabilities/cap-md-011-lot-serial.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-012",
+            name="Packing unit lifecycle",
+            description=(
+                "Pack into an HU, seal, reopen, unpack, repack into another container, "
+                "link to a shipment and cancel before shipment. Stock moves only through "
+                "the existing HU posting, so quantities are conserved."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["open", "seal", "reopen", "unpack", "repack",
+                                        "link_shipment", "cancel", "describe"]},
+                    "code": {"type": "string", "maxLength": 64},
+                    "hu_id": {"type": "integer"},
+                    "target_hu_id": {"type": "integer"},
+                    "new_code": {"type": "string", "maxLength": 64},
+                    "hu_type": {"type": "string", "maxLength": 16},
+                    "shipment_id": {"type": "integer"},
+                    "packaging_spec_id": {"type": "integer"},
+                    "packages": {"type": "string"},
+                    "reason": {"type": "string", "maxLength": 500},
+                    "command_ref": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "unit": {"type": "object"},
+                               "content": {"type": "string"},
+                               "moved": {"type": "string"},
+                               "replacement": {"type": "object"}},
+            },
+            preconditions=("the packing unit is bound to an HU in the caller's scope",),
+            permissions=("outbound.write",),
+            effects=("write:outbound",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by packing unit code and state",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("packing_unit.opened", "packing_unit.sealed",
+                          "packing_unit.reopened", "packing_unit.unpacked",
+                          "packing_unit.repacked", "packing_unit.linked",
+                          "packing_unit.cancelled"),
+            documentation_ref="help/capabilities/cap-out-012-packing-unit.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MD-012",
+            name="Warehouse structure maintenance",
+            description=(
+                "Maintain the physical hierarchy - site, warehouse, zone, location and "
+                "location type - and retire rows without deleting the history that "
+                "references them."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "entity"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create", "list", "disable"]},
+                    "entity": {"type": "string",
+                               "enum": ["site", "warehouse", "zone", "location",
+                                        "location_type"]},
+                    "code": {"type": "string", "maxLength": 64},
+                    "name": {"type": "string", "maxLength": 128},
+                    "timezone": {"type": "string", "maxLength": 64},
+                    "site_id": {"type": "integer"},
+                    "warehouse_id": {"type": "integer"},
+                    "zone_id": {"type": "integer"},
+                    "location_type_id": {"type": "integer"},
+                    "kind": {"type": "string", "maxLength": 16},
+                    "access": {"type": "string", "maxLength": 16},
+                    "mixing": {"type": "string", "maxLength": 16},
+                    "capacity": {"type": "string"},
+                    "capacity_uom": {"type": "string", "maxLength": 16},
+                    "max_weight": {"type": "string"},
+                    "pick_sequence": {"type": "integer"},
+                    "allocatable": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action", "entity"],
+                "properties": {"action": {"type": "string"},
+                               "entity": {"type": "string"},
+                               "id": {"type": "integer"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the parent entity exists and the caller may write master data",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by code within parent",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("masterdata.created", "masterdata.disabled"),
+            documentation_ref="help/capabilities/cap-md-012-warehouse-structure.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MD-013",
+            name="Product master data",
+            description=(
+                "Maintain products (stock keeping units) with their base unit and tracking "
+                "flags, and retire them without breaking the identities that reference them."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create", "list", "disable", "set_flags"]},
+                    "sku": {"type": "string", "maxLength": 64},
+                    "product_id": {"type": "integer"},
+                    "name": {"type": "string", "maxLength": 128},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "owner_id": {"type": "integer"},
+                    "batch_tracked": {"type": "boolean"},
+                    "serial_controlled": {"type": "boolean"},
+                    "decimals_allowed": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "product": {"type": "object"},
+                               "products": {"type": "array"}},
+            },
+            preconditions=("the base unit exists and the caller may write master data",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by sku",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("product.created", "product.flags_changed",
+                          "product.disabled"),
+            documentation_ref="help/capabilities/cap-md-013-product.md",
         )
     )
 
@@ -2458,6 +2613,240 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         authorize_hu(session, _require_scope(), hu_id=hu.id,
                      expected_owner=hu.owner_id, expected_warehouse=hu.warehouse_id)
 
+    def _audit_unit(action: str, unit, metadata: dict) -> None:
+        audit_business(session, action=action, entity="packing_unit",
+                       entity_id=unit.code, actor=_actor(), metadata=metadata)
+
+    def warehouse_structure_admin(payload: dict) -> dict:
+        """Site / warehouse / zone / location maintenance (P0005.2 §3.1)."""
+        from factoryflow.domain.masterdata import LocationType, Site, Zone
+        from factoryflow.domain.models import Location as _Location
+        from factoryflow.domain.models import Warehouse
+
+        action, entity = payload["action"], payload["entity"]
+        if action == "list":
+            model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
+                     "location": _Location, "location_type": LocationType}[entity]
+            rows = session.scalars(select(model).order_by(model.id)).all()
+            return {"action": action, "entity": entity,
+                    "rows": [{"id": row.id, "code": row.code,
+                              "active": getattr(row, "active", True)} for row in rows]}
+        if action == "disable":
+            model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
+                     "location": _Location, "location_type": LocationType}[entity]
+            row = session.scalar(select(model).where(model.code == payload["code"]))
+            if row is None:
+                raise ValidationError(f"unknown {entity} {payload['code']!r}")
+            masterdata_service.deactivate(session, row)
+            audit_business(session, action="masterdata.disabled", entity=entity,
+                           entity_id=payload["code"], actor=_actor())
+            session.flush()
+            return {"action": action, "entity": entity, "id": row.id}
+        if entity == "site":
+            row = masterdata_service.create_site(
+                session, code=payload["code"], name=payload["name"],
+                timezone=payload.get("timezone", "Asia/Shanghai"))
+        elif entity == "warehouse":
+            row = masterdata_service.create_warehouse(
+                session, code=payload["code"], name=payload["name"],
+                site_id=payload.get("site_id"))
+        elif entity == "zone":
+            row = masterdata_service.create_zone(
+                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                name=payload["name"], kind=payload.get("kind", "bulk"))
+        elif entity == "location_type":
+            row = masterdata_service.create_location_type(
+                session, code=payload["code"], name=payload["name"],
+                kind=payload.get("kind", "shelf"),
+                allocatable=payload.get("allocatable", True))
+        else:
+            row = masterdata_service.create_location(
+                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                name=payload["name"], zone_id=payload.get("zone_id"),
+                location_type_id=payload.get("location_type_id"),
+                kind=payload.get("kind", "bulk"),
+                access=payload.get("access", "ground"),
+                mixing=payload.get("mixing", "mixed"),
+                capacity=payload.get("capacity"),
+                capacity_uom=payload.get("capacity_uom"),
+                max_weight=payload.get("max_weight"),
+                pick_sequence=payload.get("pick_sequence", 0))
+        audit_business(session, action="masterdata.created", entity=entity,
+                       entity_id=row.id, actor=_actor(),
+                       metadata={"code": row.code})
+        session.flush()
+        return {"action": action, "entity": entity, "id": row.id}
+
+    def product_admin(payload: dict) -> dict:
+        """Product master data (P0005.2 §3.1)."""
+        from factoryflow.domain.models import Product
+
+        action = payload["action"]
+        if action == "list":
+            rows = session.scalars(select(Product).order_by(Product.id)).all()
+            return {"action": action, "products": [
+                {"id": row.id, "sku": row.sku, "uom": row.uom,
+                 "batch_tracked": row.batch_tracked,
+                 "serial_controlled": row.serial_controlled,
+                 "active": getattr(row, "active", True)} for row in rows]}
+        if action == "create":
+            product = masterdata_service.create_product(
+                session, sku=payload["sku"], name=payload["name"],
+                uom=payload.get("uom", "EA"), owner_id=payload.get("owner_id"),
+                batch_tracked=payload.get("batch_tracked", False),
+                serial_controlled=payload.get("serial_controlled", False),
+                decimals_allowed=payload.get("decimals_allowed", False))
+            audit_business(session, action="product.created", entity="product",
+                           entity_id=product.id, actor=_actor(),
+                           metadata={"sku": product.sku, "uom": product.uom})
+            session.flush()
+            return {"action": action, "product": {"id": product.id,
+                                                  "sku": product.sku,
+                                                  "uom": product.uom}}
+        product = session.get(Product, payload["product_id"])
+        if product is None:
+            raise ValidationError(f"unknown product {payload['product_id']}")
+        if action == "disable":
+            if payload.get("sku") is not None:
+                raise ValidationError("disable identifies the product by product_id only")
+            masterdata_service.deactivate(session, product)
+            audit_business(session, action="product.disabled", entity="product",
+                           entity_id=product.id, actor=_actor(),
+                           metadata={"sku": product.sku})
+            session.flush()
+            return {"action": action, "product": {"id": product.id,
+                                                  "active": product.active}}
+        # set_flags: tracking flags are facts about how the product is handled; changing
+        # them is allowed only while the product has no stock (history must stay true).
+        if masterdata_service.referenced_by_stock(session, product_id=product.id):
+            raise ValidationError(
+                f"product {product.sku} already has stock; tracking flags are frozen"
+            )
+        if "batch_tracked" in payload:
+            product.batch_tracked = bool(payload["batch_tracked"])
+        if "serial_controlled" in payload:
+            product.serial_controlled = bool(payload["serial_controlled"])
+        if product.batch_tracked and product.serial_controlled:
+            raise ValidationError("batch and serial tracking are alternatives")
+        if product.serial_controlled and product.decimals_allowed:
+            raise ValidationError("serial-controlled products cannot allow decimals")
+        audit_business(session, action="product.flags_changed", entity="product",
+                       entity_id=product.id, actor=_actor(),
+                       metadata={"batch_tracked": product.batch_tracked,
+                                 "serial_controlled": product.serial_controlled})
+        session.flush()
+        return {"action": action, "product": {"id": product.id,
+                                              "batch_tracked": product.batch_tracked,
+                                              "serial_controlled":
+                                                  product.serial_controlled}}
+
+    def packing_unit_lifecycle(payload: dict) -> dict:
+        """Packing unit lifecycle over the existing HU posting (P0005.2 §3.5)."""
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.domain.outbound import PackingUnit, Shipment
+        from factoryflow.services import packing_unit_service
+
+        action = payload["action"]
+        scope = _require_scope()
+
+        def _unit(code: str) -> PackingUnit:
+            from factoryflow.security.authorization import authorize_object
+
+            unit = session.scalar(select(PackingUnit).where(PackingUnit.code == code))
+            if unit is None:
+                raise ValidationError(f"unknown packing unit {code!r}")
+            # Every unit is authorised through its HU (warehouse + owner), so a unit
+            # outside the caller's scope is a 404 - never a silent view of someone else.
+            _authorize_hu(_hu(unit))
+            authorize_object(session, scope, unit)
+            return unit
+
+        def _hu(unit: PackingUnit) -> HandlingUnit:
+            hu = session.get(HandlingUnit, unit.hu_id) if unit.hu_id else None
+            if hu is None:
+                raise ValidationError(f"packing unit {unit.code} has no HU")
+            return hu
+
+        def _hu_by_id(hu_id: int) -> HandlingUnit:
+            hu = session.get(HandlingUnit, hu_id)
+            if hu is None:
+                raise ValidationError(f"unknown HU {hu_id}")
+            _authorize_hu(hu)
+            return hu
+
+        if action == "describe":
+            return {"action": action,
+                    "unit": packing_unit_service.describe(session, _unit(payload["code"]))}
+        if action == "open":
+            hu = _hu_by_id(payload["hu_id"])
+            unit = packing_unit_service.open_unit(
+                session, code=payload["code"], hu=hu, actor=_actor(),
+                packaging_spec_id=payload.get("packaging_spec_id"),
+                note=payload.get("reason"))
+            _audit_unit("packing_unit.opened", unit, {"hu_code": hu.code})
+            return {"action": action,
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "seal":
+            unit = _unit(payload["code"])
+            result = packing_unit_service.seal_unit(
+                session, unit=unit, actor=_actor(), packages=payload.get("packages"))
+            _audit_unit("packing_unit.sealed", unit, result)
+            return {"action": action, "content": result["content"],
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "reopen":
+            unit = _unit(payload["code"])
+            packing_unit_service.reopen_unit(session, unit=unit, actor=_actor(),
+                                             reason=payload.get("reason"))
+            _audit_unit("packing_unit.reopened", unit, {"reason": payload.get("reason")})
+            return {"action": action,
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "unpack":
+            unit = _unit(payload["code"])
+            target = _hu_by_id(payload["target_hu_id"])
+            result = packing_unit_service.unpack_unit(
+                session, unit=unit, target_hu=target, actor=_actor(),
+                command_ref=payload.get("command_ref")
+                or packing_unit_service.payload_ref(unit, "unpack"),
+                reason=payload.get("reason"))
+            _audit_unit("packing_unit.unpacked", unit, {"moved": result["moved"],
+                                                  "target": target.code})
+            return {"action": action, "moved": result["moved"],
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "repack":
+            unit = _unit(payload["code"])
+            result = packing_unit_service.repack_unit(
+                session, unit=unit, new_code=payload["new_code"], actor=_actor(),
+                hu_type=payload.get("hu_type"),
+                packaging_spec_id=payload.get("packaging_spec_id"),
+                command_ref=payload.get("command_ref")
+                or packing_unit_service.payload_ref(unit, "repack"),
+                reason=payload.get("reason"))
+            _audit_unit("packing_unit.repacked", unit, {"moved": result["moved"],
+                                                  "into": result["replacement"]["hu_code"]})
+            return {"action": action, "moved": result["moved"],
+                    "replacement": result["replacement"],
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "link_shipment":
+            unit = _unit(payload["code"])
+            shipment = session.get(Shipment, payload["shipment_id"])
+            if shipment is None:
+                raise ValidationError(f"unknown shipment {payload['shipment_id']}")
+            from factoryflow.security.authorization import authorize_object
+
+            authorize_object(session, scope, shipment)
+            packing_unit_service.link_shipment(session, unit=unit, shipment=shipment,
+                                               actor=_actor())
+            _audit_unit("packing_unit.linked", unit,
+                   {"shipment_no": shipment.shipment_no})
+            return {"action": action,
+                    "unit": packing_unit_service.describe(session, unit)}
+        unit = _unit(payload["code"])
+        packing_unit_service.cancel_unit(session, unit=unit, actor=_actor(),
+                                         reason=payload.get("reason"))
+        _audit_unit("packing_unit.cancelled", unit, {"reason": payload.get("reason")})
+        return {"action": action,
+                "unit": packing_unit_service.describe(session, unit)}
+
     def packaging_admin(payload: dict) -> dict:
         """Packaging specs and package→base-unit conversion (P0005.2 §3.4)."""
         from factoryflow.services import packaging_service
@@ -3969,6 +4358,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-INV-014": query_available,
         "CAP-HU-007": query_hu_contents,
         "CAP-HU-008": hu_type_admin,
+        "CAP-OUT-012": packing_unit_lifecycle,
+        "CAP-MD-012": warehouse_structure_admin,
+        "CAP-MD-013": product_admin,
         "CAP-MD-009": packaging_admin,
         "CAP-MD-010": uom_conversion_admin,
         "CAP-MD-011": lot_serial_admin,

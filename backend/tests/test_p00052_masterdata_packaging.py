@@ -198,3 +198,88 @@ def test_masterdata_write_requires_permission(db, scene):
     reader = operator(db, scene, permissions=("stock.read",))
     assert call(client, reader, "CAP-MD-009", {"action": "list"}).status_code == 404
     assert call(client, reader, "CAP-MD-011", {"action": "list_lots"}).status_code == 404
+
+
+def test_warehouse_structure_and_product_over_http(db, scene):
+    """Site → warehouse → zone → location → product, all through the standard API."""
+    client = http(db)
+    headers = operator(db, scene, permissions=("masterdata.write", "stock.read"))
+    suffix = uniq("Z")
+
+    site = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "site", "code": f"S-{suffix}", "name": "Plant"})
+    assert site.status_code == 200, site.text
+    site_id = site.json()["result"]["id"]
+
+    warehouse = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "warehouse", "code": f"W-{suffix}",
+        "name": "Warehouse", "site_id": site_id})
+    assert warehouse.status_code == 200, warehouse.text
+    warehouse_id = warehouse.json()["result"]["id"]
+
+    # Zones and locations live inside the caller's warehouse scope; the new warehouse is
+    # therefore created but not used for stock-bearing structure here.
+    foreign_zone = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "zone", "warehouse_id": warehouse_id,
+        "code": f"Z-{suffix}", "name": "Bulk", "kind": "bulk"})
+    assert foreign_zone.status_code in (403, 404), foreign_zone.text
+
+    zone = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "zone", "warehouse_id": scene["wh"].id,
+        "code": f"Z-{suffix}", "name": "Bulk", "kind": "bulk"})
+    assert zone.status_code == 200, zone.text
+
+    location = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "location", "warehouse_id": scene["wh"].id,
+        "zone_id": zone.json()["result"]["id"], "code": f"L-{suffix}", "name": "Bin",
+        "kind": "bulk", "capacity": "100", "capacity_uom": "EA"})
+    assert location.status_code == 200, location.text
+
+    listed = call(client, headers, "CAP-MD-012", {"action": "list",
+                                                 "entity": "location"})
+    assert listed.status_code == 200
+    assert f"L-{suffix}" in {row["code"] for row in listed.json()["result"]["rows"]}
+
+    duplicate = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "zone", "warehouse_id": scene["wh"].id,
+        "code": f"Z-{suffix}", "name": "again"})
+    assert duplicate.status_code in (400, 409, 422), duplicate.text
+
+    product = call(client, headers, "CAP-MD-013", {
+        "action": "create", "sku": f"SKU-{suffix}", "name": "Widget", "uom": "EA"})
+    assert product.status_code == 200, product.text
+    product_id = product.json()["result"]["product"]["id"]
+
+    no_stock = call(client, headers, "CAP-MD-013", {
+        "action": "set_flags", "product_id": product_id, "batch_tracked": True})
+    assert no_stock.status_code == 200, no_stock.text
+
+    disabled = call(client, headers, "CAP-MD-013", {"action": "disable",
+                                                    "product_id": product_id})
+    assert disabled.status_code == 200
+    assert disabled.json()["result"]["product"]["active"] is False
+
+    from factoryflow.audit.models import AuditEvent
+
+    db.expire_all()
+    actions = {row.action for row in db.scalars(select(AuditEvent)).all()}
+    assert {"masterdata.created", "product.created", "product.flags_changed",
+            "product.disabled"} <= actions
+
+
+def test_tracking_flags_are_frozen_once_the_product_has_stock(db, scene):
+    client = http(db)
+    headers = operator(db, scene, permissions=("masterdata.write", "stock.read"))
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    product = scene["product"]
+    lines = [PostingLine(location_id=scene["bin"].id,
+                         product_id=product.id, qty_change=D(5), uom="EA",
+                         movement_type="receipt", owner_id=scene["ox"].id)]
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash(lines),
+         lines=lines)
+    db.commit()
+    refused = call(client, headers, "CAP-MD-013", {
+        "action": "set_flags", "product_id": product.id, "batch_tracked": True})
+    assert refused.status_code in (400, 422), refused.text
+    assert "frozen" in refused.text

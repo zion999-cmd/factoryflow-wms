@@ -116,6 +116,8 @@ class LocationType(Base):
     kind: Mapped[str] = mapped_column(String(32), default="shelf")
     allocatable: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Owner(Base):
     __tablename__ = "owner"

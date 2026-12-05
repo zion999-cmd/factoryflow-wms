@@ -23,7 +23,7 @@
 并发写、OpenAPI 完整 schema 快照。**最终定点收口完成**：管理员不再绕过数据范围、重启重放断言严格化（CAP-RET-004 + 200 +
 `replayed` + 结果一致）、claim 竞争用 monkeypatch 确定性进入 `already=True`、OpenAPI 快照双向集合比较。
 **状态：REVIEWED / PASS / CLOSED**（合并提交 `d6b2880`；迁移 head `0022`）。
-- **P0005.2 主数据、HU、载具及包装：AUTHORIZED / DOING**（分支 `p0005.2`，检查点 3）。已完成：迁移 `0023`
+- **P0005.2 主数据、HU、载具及包装：AUTHORIZED / DOING**（分支 `p0005.2`，检查点 5）。已完成：迁移 `0023`
   （HUType 主数据 + `handling_unit.hu_type_code` + `carrier.model/carrier_status`，旧值显式映射，
   `UNVERIFIED` 最严策略）、混装策略校验（单身份/单物料/混装，**跨货主一律拒绝**）、类型与嵌套主数据维护、
   `load`/`repack` 入口接线、Carrier 生命周期（绑定/解绑/退役/复用/重复占用拒绝）。
@@ -31,7 +31,10 @@
   混装覆盖 load/repack/split/merge/nest、跨货主嵌套拒绝、上述操作审计。
   **检查点 3 完成**：主数据生命周期（迁移 `0024`）、包装规格与精确换算（`CAP-MD-009`）、
   UoM 换算维护（`CAP-MD-010`）、批次/序列号（`CAP-MD-011`），准入 **50**；库存过账仍用基本单位。
-  **未完成**：PackingUnit 换装闭环、非标准载具完整闭环、并发装载专项、阶段最终文档定稿。
+  **检查点 4–5 完成**：`CAP-OUT-012` 包装单元生命周期（装箱/封箱/重开/拆箱/换装/发运关联/取消/追溯）、
+  迁移 `0025`/`0026`、载具发运释放、非标载具闭环、并发与失败回滚专项、`hu_service.sync_position()` 修复
+  HU 位置漂移；主数据收口 `CAP-MD-012`/`CAP-MD-013`。准入 **53**；全量 `make ci` backend **1257 passed**。
+  **未完成**：阶段最终 Handoff 定稿与 DONE/PENDING REVIEW 提交（下一步）。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源

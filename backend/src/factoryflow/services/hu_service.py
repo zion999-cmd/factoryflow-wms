@@ -518,6 +518,30 @@ def contents(session: Session, hu: HandlingUnit, *, include_nested: bool = False
     return out
 
 
+def sync_position(session: Session, hu: HandlingUnit) -> int | None:
+    """Point the HU at the location that actually holds its content.
+
+    A pallet that is picked as a whole stays one physical thing: when all of its content
+    sits in a single location, its `location_id` must follow. When the content is spread
+    over several locations the HU is **not** silently teleported - the position is left
+    alone and `I-B6` reports it, because a pallet cannot be in two places at once and the
+    fix has to be a real split, not a guess.
+    """
+    rows = session.execute(
+        select(StockBalance.location_id, func.sum(StockBalance.on_hand))
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.hu_id == hu.id)
+        .group_by(StockBalance.location_id)
+    ).all()
+    occupied = [location_id for location_id, qty in rows if qty and qty != 0]
+    if len(occupied) != 1:
+        return None
+    if hu.location_id != occupied[0]:
+        hu.location_id = occupied[0]
+        session.flush()
+    return occupied[0]
+
+
 def content_total(session: Session, hu: HandlingUnit, *, include_nested: bool = False) -> Decimal:
     return sum(
         (Decimal(item["qty"]) for item in contents(session, hu, include_nested=include_nested)),

@@ -39,6 +39,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -76,6 +77,9 @@ BINDING_STATES = ("bound", "partially_shipped", "fulfilled", "released")
 
 SHIPMENT_STATES = ("draft", "shipped", "cancelled")
 SHIPMENT_LINE_STATES = ("draft", "shipped", "cancelled")
+
+#: A packing unit is a shipping instance over an HU (P0005.2 §3.5).
+PACKING_UNIT_STATES = ("open", "sealed", "unpacked", "repacked", "shipped", "cancelled")
 
 
 class OutboundOrder(Base):
@@ -317,15 +321,42 @@ class ShipmentLine(Base):
 
 
 class PackingUnit(Base):
-    """A shipping container (carton/pallet). Free-text code; site data."""
+    """A shipping instance over exactly one HU (carton/pallet/box).
+
+    Division of responsibility (P0005.2 §3.5): the HU owns the physical container and the
+    stock; the packing unit owns the shipping lifecycle (open -> sealed -> shipped, plus
+    unpacked/repacked/cancelled) and the traceability chain. Contents are never copied
+    here - they are always read through the HU, so there is no second content ledger.
+    """
 
     __tablename__ = "packing_unit"
-    __table_args__ = (UniqueConstraint("code", name="uq_packing_unit_code"),)
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_packing_unit_code"),
+        CheckConstraint(
+            "state IN ('" + "','".join(PACKING_UNIT_STATES) + "')",
+            name="ck_packing_unit_state",
+        ),
+        Index("ix_packing_unit_state", "state"),
+        Index("ix_packing_unit_shipment", "shipment_id"),
+        Index(
+            "uq_packing_unit_live_hu", "hu_id", unique=True,
+            postgresql_where=text("state IN ('open', 'sealed') AND hu_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(64))
     hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
     shipment_id: Mapped[int | None] = mapped_column(ForeignKey("shipment.id"))
+    warehouse_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse.id"))
+    packaging_spec_id: Mapped[int | None] = mapped_column(
+        ForeignKey("packaging_spec.id")
+    )
+    state: Mapped[str] = mapped_column(String(16), default="open")
+    sealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sealed_by: Mapped[str | None] = mapped_column(String(64))
+    repack_of_id: Mapped[int | None] = mapped_column(ForeignKey("packing_unit.id"))
+    note: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

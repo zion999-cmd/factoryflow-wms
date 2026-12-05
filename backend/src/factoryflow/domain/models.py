@@ -44,6 +44,8 @@ class Warehouse(Base):
         DateTime(timezone=True), server_default=func.now()
     )
 
+    #: Retire without deleting: history keeps its reference (P0005.2).
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Location(Base):
     __tablename__ = "location"
