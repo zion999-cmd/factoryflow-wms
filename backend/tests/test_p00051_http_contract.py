@@ -102,6 +102,16 @@ def test_openapi_surface_matches_the_committed_snapshot():
                 f"{method} {path} contract changed: "
                 f"{current['paths'][path][method]} != {contract}"
             )
+    # A complete comparison: a *new* route or method must also be reviewed, not only a
+    # changed or removed one.
+    current_endpoints = {(path, method) for path, ops in current["paths"].items()
+                         for method in ops}
+    expected_endpoints = {(path, method) for path, ops in expected["paths"].items()
+                          for method in ops}
+    assert current_endpoints == expected_endpoints, (
+        f"added: {sorted(current_endpoints - expected_endpoints)}; "
+        f"removed: {sorted(expected_endpoints - current_endpoints)}"
+    )
     assert current["components"] == expected["components"], "component schemas changed"
 
 

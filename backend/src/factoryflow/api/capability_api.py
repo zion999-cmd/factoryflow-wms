@@ -643,12 +643,17 @@ def _assert_separation_of_duties(row, context: AuthorizationContext) -> None:
 
 
 def _may_view_approval(row, context: AuthorizationContext) -> bool:
-    """Requester / approver / executor / platform admin - and only inside their scope."""
+    """Requester / approver / executor / platform admin - always inside their scope.
+
+    An identity administrator is *not* a data authority: `admin.identity` grants the
+    management surface, not the right to read another warehouse's or owner's approval.
+    Only a genuine global authorisation (`context.global_scope`) is global.
+    """
     principal = context.principal.principal_id
-    if ADMIN_PERMISSION in set(context.permissions):
-        return True
-    if principal not in (row.requested_by, row.decided_by, row.approved_for,
-                         row.requester_delegator):
+    is_admin = ADMIN_PERMISSION in set(context.permissions)
+    if not is_admin and principal not in (
+        row.requested_by, row.decided_by, row.approved_for, row.requester_delegator,
+    ):
         return False
     return _scope_covers_row(row, context)
 

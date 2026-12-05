@@ -72,8 +72,15 @@ def _scrap_payload(scene, identity, qty=2):
 
 
 # ------------------------------- A. claim window: B commits before A claims ----------
-def test_claim_window_replays_instead_of_executing(db, scene):
-    """A finds the command already committed by B and must not run the handler again."""
+def test_claim_window_replays_instead_of_executing(db, scene, monkeypatch):
+    """Deterministically hit `already=True`: the first lookup misses, the claim finds it.
+
+    A real command is committed first; then a *second* request runs with the API's first
+    lookup blinded, so the only way it can learn about the existing row is inside
+    `claim_command` - which must replay rather than execute the handler again.
+    """
+    import factoryflow.api.capability_api as api
+
     client = http(db)
     headers = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
@@ -84,20 +91,32 @@ def test_claim_window_replays_instead_of_executing(db, scene):
         StockBalance.location_id == scene["bin"].id,
         StockBalance.identity_id == identity.id))
 
-    # B: a complete execution under the same reference, committed first.
+    # The committed command, written by an earlier (complete) execution.
     first = client.post("/v1/capabilities/CAP-RET-004", headers=headers,
                         json={"payload": payload, "approval_token": approval_id,
                               "command_ref": ref})
     assert first.status_code == 200, first.text
 
-    # A: same reference and payload. It must be answered as a replay, so the handler
-    # never runs a second time - and the stock reflects exactly one scrap.
+    # Blind the API's pre-claim lookup exactly once: the second request cannot find the
+    # row there, so it must discover it in claim_command (already=True).
+    real_lookup = api.lookup_command
+    calls = {"n": 0}
+
+    def blind_once(session, command_ref):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return real_lookup(session, command_ref)
+
+    monkeypatch.setattr(api, "lookup_command", blind_once)
     second = client.post("/v1/capabilities/CAP-RET-004", headers=headers,
                          json={"payload": payload, "approval_token": approval_id,
                                "command_ref": ref})
+    assert calls["n"] >= 1, "the pre-claim lookup ran and missed"
     assert second.status_code == 200, second.text
     assert second.json()["replayed"] is True
     assert second.json()["result"] == first.json()["result"]
+    # The handler did not run again: the stock still reflects exactly one scrap.
     db.expire_all()
     assert db.scalar(select(StockBalance.on_hand).where(
         StockBalance.location_id == scene["bin"].id,
@@ -220,3 +239,42 @@ def pytest_raises(exc):
             yield
 
     return _ctx()
+
+
+def test_admin_permission_does_not_bypass_the_data_scope(db, scene):
+    """`admin.identity` is a management right, not a data right."""
+    client = http(db)
+    requester = operator(db, scene)
+    identity = _stocked(db, client, requester, scene, 4)
+    created = client.post("/v1/approvals", headers=requester, json={
+        "capability_id": "CAP-RET-004", "payload": _scrap_payload(scene, identity)})
+    assert created.status_code == 200, created.text
+    approval_id = created.json()["approval_id"]
+
+    # An administrator whose scope is *another* warehouse/owner.
+    admin = uniq("adm")
+    create_principal(db, code=admin, kind="user", password=PASSWORD)
+    role = uniq("adm-role")
+    create_role(db, code=role, permissions={"admin.identity", "approval.decide"})
+    grant_role(db, code=admin, role_code=role)
+    # A real *other* warehouse (same database, different scope).
+    from factoryflow.domain.models import Warehouse as _Warehouse
+
+    other_wh = _Warehouse(code=uniq("WH"), name="Other")
+    db.add(other_wh)
+    db.flush()
+    set_scopes(db, code=admin, warehouse_ids={other_wh.id},
+               owner_ids={scene["oy"].id})
+    db.commit()
+    token = login(db, code=admin, password=PASSWORD)["access_token"]
+    db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.get(f"/v1/approvals/{approval_id}", headers=headers).status_code == 404
+    assert client.post(f"/v1/approvals/{approval_id}/revoke",
+                       headers=headers).status_code == 404
+    assert client.post(f"/v1/approvals/{approval_id}/decide", headers=headers,
+                       json={"approve": True}).status_code in (403, 404)
+    db.expire_all()
+    assert db.scalar(select(ApprovalRequest.status).where(
+        ApprovalRequest.approval_id == approval_id)) == "requested"

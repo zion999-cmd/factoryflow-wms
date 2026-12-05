@@ -246,6 +246,7 @@ def test_committed_command_survives_a_real_restart(db, server):
 
     # After the restart: the session still authenticates, and the committed command is
     # recoverable by its own reference without re-executing anything.
+    # Recover the committed result by its own reference before replaying.
     status, command_payload = _get(f"{server['base']}/v1/commands/{command_ref}",
                                    headers=headers, timeout=10)
     assert status == 200, command_payload
@@ -253,9 +254,11 @@ def test_committed_command_survives_a_real_restart(db, server):
     assert command_payload["status"] == "succeeded"
 
     # Re-submitting the same command replays instead of executing again.
-    status, replay = _post(f"{server['base']}/v1/capabilities/CAP-INV-014",
+    status, replay = _post(f"{server['base']}/v1/capabilities/CAP-RET-004",
                            json_body=body, headers=headers, timeout=10)
-    assert status in (200, 409), replay
+    assert status == 200, replay
+    assert replay["replayed"] is True
+    assert replay["result"] == command_payload["result"]
 
     # After the replay the stock is still the result of exactly one scrap, and the
     # consumed approval cannot authorise anything new.

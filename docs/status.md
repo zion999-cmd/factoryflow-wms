@@ -20,7 +20,9 @@
 占位窗口关闭。**第三次复审整改完成**：`claim_command` 竞争窗口关闭（含 IntegrityError→重放）、委托责任链持久化
 （`requester_delegator`/`requester_delegation_id`/`delegation_id`，迁移 `0022`）、`consume()` 校验执行主体与
 有效期、查询/拒绝/撤销集合授权、`subject_facts` 支持重解析、重启测试改用高风险写、执行竞争与同 `command_ref`
-并发写、OpenAPI 完整 schema 快照。**状态：DONE / PENDING REVIEW**。
+并发写、OpenAPI 完整 schema 快照。**最终定点收口完成**：管理员不再绕过数据范围、重启重放断言严格化（CAP-RET-004 + 200 +
+`replayed` + 结果一致）、claim 竞争用 monkeypatch 确定性进入 `already=True`、OpenAPI 快照双向集合比较。
+**状态：DONE / PENDING REVIEW**。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源
