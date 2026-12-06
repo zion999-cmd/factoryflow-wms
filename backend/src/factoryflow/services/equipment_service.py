@@ -199,12 +199,14 @@ def assert_nesting_allowed(session: Session, *, child: HandlingUnit, parent: Han
 def _goods_key(identity: InventoryIdentity) -> tuple:
     """What makes two stock rows "the same goods" for a mixing decision.
 
-    Deliberately excludes `hu_id` and the row id: the same product, lot, quality and owner
-    in two containers is one business identity, and moving it into a single-identity pallet
-    is the normal case rather than a second identity.
+    Deliberately excludes `hu_id` (and the row id) and nothing else: the same goods split
+    over two containers are one identity and may share a single-identity pallet, while a
+    different serial, lot, quality or unit still counts as a second identity.
     """
-    return (identity.product_id, identity.lot_id, identity.quality_status,
-            identity.owner_id)
+    # Every identity dimension except `hu_id`: serial control and the unit of measure are
+    # part of what the goods *are*, and dropping them would merge distinct identities.
+    return (identity.owner_id, identity.product_id, identity.uom, identity.lot_id,
+            identity.serial_id, identity.quality_status)
 
 
 def _loaded_owners(session: Session, ids: set[int], known: dict) -> set[int]:
@@ -253,6 +255,15 @@ def assert_ancestors_allow(session: Session, *, hu: HandlingUnit,
     """
     for ancestor in _ancestors(session, hu):
         assert_mixing_allowed(session, hu=ancestor, identity_ids=identity_ids)
+
+
+def assert_hu_type_active(session: Session, hu: HandlingUnit) -> None:
+    """A disabled or unverified type cannot receive new load."""
+    hu_type = hu_type_of(session, hu)
+    if hu_type.status != "active":
+        raise ValidationError(
+            f"HU type {hu_type.code} is {hu_type.status}; it cannot be loaded"
+        )
 
 
 def carrier_allowed_for(session: Session, *, hu: HandlingUnit, carrier: Carrier) -> None:

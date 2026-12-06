@@ -25,20 +25,28 @@ from sqlalchemy.orm import Session
 from factoryflow.domain.errors import ConflictError, ValidationError
 from factoryflow.errors import EquipmentError
 from factoryflow.domain.hu import Carrier, HandlingUnit, HuRelation
-from factoryflow.domain.masterdata import PackagingSpec
-from factoryflow.domain.models import InventoryIdentity
+from factoryflow.domain.masterdata import Lot, PackagingSpec, Serial
+from factoryflow.domain.models import InventoryIdentity, Product
 from factoryflow.domain.outbound import PACKING_UNIT_STATES, PackingUnit, Shipment
+from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.domain.posting import compute_payload_hash
 from factoryflow.services import hu_service, packaging_service
 
 TRYING_STATES = ("open", "sealed")
 
 
-def live_unit_state(session: Session, hu: HandlingUnit) -> str | None:
-    """The state of the *live* unit over this HU, if any (used to freeze sealed boxes)."""
+def live_unit_state(session: Session, hu: HandlingUnit | int | None) -> str | None:
+    """The state of the *live* unit over this HU (or HU id), if any.
+
+    Accepts an id as well as a row so the posting core can ask the question with what it
+    has in hand without loading the object first.
+    """
+    hu_id = hu.id if isinstance(hu, HandlingUnit) else hu
+    if hu_id is None:
+        return None
     unit = session.scalar(
         select(PackingUnit).where(
-            PackingUnit.hu_id == hu.id, PackingUnit.state.in_(TRYING_STATES)
+            PackingUnit.hu_id == hu_id, PackingUnit.state.in_(TRYING_STATES)
         )
     )
     return None if unit is None else unit.state
@@ -262,12 +270,12 @@ def link_shipment(
 
 def _assert_unit_ships_with(session: Session, *, unit: PackingUnit,
                            shipment: Shipment) -> None:
-    """The box may only ride with a shipment that actually contains its goods.
+    """The box may only ride with a shipment that ships *this* stock, in this quantity.
 
-    Matching is by the staging binding's HU: the shipment lines that were picked from this
-    very container are the manual proof that the goods in it are shipping. Identity ids are
-    *not* used here - a pick or a location move creates new identity rows, so an id
-    comparison would refuse the normal flow while still accepting a look-alike box.
+    Comparison is per inventory identity and quantity - not a total and not just a set of
+    products - because "60 units of the same product" is not the same fact as "the 60 units
+    that are in this box". A sealed box is shipped whole: the shipment must cover every
+    identity in it completely. Partial quantities require a legal unpack/split/repack first.
     """
     from factoryflow.domain.outbound import ShipmentLine, StagingBinding
 
@@ -280,39 +288,34 @@ def _assert_unit_ships_with(session: Session, *, unit: PackingUnit,
         .join(StagingBinding, StagingBinding.id == ShipmentLine.binding_id)
         .where(ShipmentLine.shipment_id == shipment.id)
     ).all()
-    own = [line for line, binding in rows if binding.hu_id == hu.id]
-    if not own:
-        raise EquipmentError(
-            f"packing unit {unit.code} is not part of shipment "
-            f"{shipment.shipment_no}: no line was picked from this container"
+    if not rows:
+        raise ConflictError(f"shipment {shipment.shipment_no} has no lines to pack for")
+    shipped: dict[int, Decimal] = {}
+    for line, _binding in rows:
+        shipped[line.identity_id] = shipped.get(line.identity_id, Decimal(0)) + Decimal(
+            line.qty
         )
-    shipped_qty = sum((Decimal(line.qty) for line in own), Decimal(0))
-    content_qty = sum((Decimal(item["qty"]) for item in contents), Decimal(0))
-    if content_qty > shipped_qty:
-        raise EquipmentError(
-            f"packing unit {unit.code} holds {content_qty} but "
-            f"{shipment.shipment_no} only ships {shipped_qty} from it"
-        )
-    shipped_products = set()
-    for line in own:
-        identity = session.get(InventoryIdentity, line.identity_id)
-        if identity is not None:
-            shipped_products.add(_goods_key(identity))
-    held_products = set()
     for item in contents:
-        identity = session.get(InventoryIdentity, int(item["identity_id"]))
-        if identity is not None:
-            held_products.add(_goods_key(identity))
-    if shipped_products and not held_products <= shipped_products:
-        raise EquipmentError(
-            f"packing unit {unit.code} holds goods that "
-            f"{shipment.shipment_no} does not ship"
-        )
+        identity_id = int(item["identity_id"])
+        qty = Decimal(item["qty"])
+        covered = shipped.get(identity_id, Decimal(0))
+        if covered == 0:
+            raise EquipmentError(
+                f"packing unit {unit.code} holds identity {identity_id} which shipment "
+                f"{shipment.shipment_no} does not ship"
+            )
+        if qty > covered:
+            raise EquipmentError(
+                f"packing unit {unit.code} holds {qty} of identity {identity_id} but "
+                f"{shipment.shipment_no} only ships {covered}; a sealed box ships whole - "
+                "unpack, split or repack for a partial shipment"
+            )
 
 
 def _goods_key(identity) -> tuple:
-    return (identity.product_id, identity.lot_id, identity.quality_status,
-            identity.owner_id)
+    """Identity semantics minus `hu_id` (serial and uom included)."""
+    return (identity.owner_id, identity.product_id, identity.uom, identity.lot_id,
+            identity.serial_id, identity.quality_status)
 
 
 def mark_shipped(session: Session, *, shipment: Shipment, actor: str = "system") -> list[str]:
@@ -375,6 +378,158 @@ def cancel_unit(
     return unit
 
 
+# ------------------------------------------------------------ repack task
+def create_repack_task(
+    session: Session,
+    *,
+    unit: PackingUnit,
+    new_code: str,
+    actor: str = "system",
+    hu_type: str | None = None,
+    packaging_spec_id: int | None = None,
+    reason: str | None = None,
+) -> WarehouseTask:
+    """Book the repack as a warehouse task. **No stock changes here.**
+
+    The task lists the identities that will move, so the operator has a real work order and
+    the audit trail says what was planned. The conserving conversion happens only on
+    confirmation, through the same HU functions the direct repack uses.
+    """
+    _require_state(unit, "open", action="book a repack for")
+    if unit.shipment_id is not None:
+        raise ConflictError(f"packing unit {unit.code} is already linked to a shipment")
+    hu = _hu(session, unit)
+    contents = hu_service.contents(session, hu, include_nested=True)
+    if not contents:
+        raise ValidationError(f"HU {hu.code} is empty; nothing to repack")
+    if hu.location_id is None:
+        raise ValidationError(f"HU {hu.code} has no location")
+    task = WarehouseTask(
+        task_no=_task_no(session, "RPK"), kind="repack", state="created",
+        warehouse_id=hu.warehouse_id, source_type="packing_unit",
+        source_id=str(unit.id), note=_repack_note(unit.code, new_code, hu_type,
+                                                 packaging_spec_id, reason),
+    )
+    session.add(task)
+    session.flush()
+    for index, item in enumerate(contents, start=1):
+        identity = session.get(InventoryIdentity, int(item["identity_id"]))
+        session.add(TaskLine(
+            task_id=task.id, line_no=index,
+            product_id=identity.product_id, identity_id=identity.id,
+            hu_id=hu.id, qty=Decimal(item["qty"]), uom=item["uom"],
+            from_location_id=hu.location_id, suggested_location_id=hu.location_id,
+            state="pending", confirmed_qty=Decimal(0), posted_qty=Decimal(0),
+        ))
+    session.flush()
+    return task
+
+
+def _repack_note(unit_code: str, new_code: str, hu_type: str | None,
+                 packaging_spec_id: int | None, reason: str | None) -> str:
+    text = f"repack {unit_code} -> {new_code}"
+    if hu_type:
+        text += f" ({hu_type})"
+    text += f"|spec={packaging_spec_id}"
+    if reason:
+        text += f"|{reason}"
+    return text[:500]
+
+
+def confirm_repack_task(
+    session: Session, *, task_id: int, actor: str = "system"
+) -> dict[str, Any]:
+    """Execute a booked repack: the conserving conversion happens exactly now."""
+    from factoryflow.services import task_service
+
+    task = session.get(WarehouseTask, task_id)
+    if task is None:
+        raise ValidationError(f"unknown task {task_id}")
+    if task.kind != "repack":
+        raise ValidationError(f"task {task.task_no} is a {task.kind} task, not a repack")
+    if task.state in ("posted", "confirmed", "cancelled"):
+        raise ConflictError(f"task {task.task_no} is already {task.state}")
+    if task.source_id is None:
+        raise ValidationError(f"task {task.task_no} has no packing unit")
+    unit = session.get(PackingUnit, task.source_id)
+    if unit is None:
+        raise ValidationError(f"task {task.task_no} references a missing packing unit")
+    target = _repack_target(session, unit=unit, note=task.note or "")
+    task_service.start_task(session, task_id=task.id, actor=actor)
+    # The operator statement (confirmed) and the posting (posted) are separate facts and
+    # both are recorded here: the repack is executed by this call, not invented later.
+    task.confirmed_at = _now()
+    for line in task.lines:
+        line.state = "confirmed"
+        line.confirmed_qty = line.qty
+    session.flush()
+    result = repack_unit(
+        session, unit=unit, new_code=target["new_code"], hu_type=target["hu_type"],
+        packaging_spec_id=target["packaging_spec_id"], actor=actor,
+        command_ref=f"repack-task:{task.task_no}",
+        reason=f"task {task.task_no}",
+    )
+    task.state = "posted"
+    task.posted_at = _now()
+    for line in task.lines:
+        line.state = "posted"
+        line.posted_qty = line.qty
+    session.flush()
+    return {"task_id": task.id, "task_no": task.task_no, "state": task.state,
+            **result}
+
+
+def cancel_repack_task(
+    session: Session, *, task_id: int, reason: str | None = None,
+    actor: str = "system",
+) -> WarehouseTask:
+    from factoryflow.services import task_service
+
+    task = session.get(WarehouseTask, task_id)
+    if task is None:
+        raise ValidationError(f"unknown task {task_id}")
+    if task.kind != "repack":
+        raise ValidationError(f"task {task.task_no} is a {task.kind} task, not a repack")
+    if task.state in ("posted", "cancelled"):
+        raise ConflictError(f"task {task.task_no} is already {task.state}")
+    task_service.cancel_task(session, task_id=task.id, reason=reason or "cancelled",
+                             actor=actor)
+    return task
+
+
+def _task_no(session: Session, prefix: str) -> str:
+    from sqlalchemy import func
+
+    count = session.scalar(select(func.count()).select_from(WarehouseTask)) or 0
+    while True:
+        candidate = f"{prefix}-{count + 1:06d}"
+        if session.scalar(select(WarehouseTask).where(
+                WarehouseTask.task_no == candidate)) is None:
+            return candidate
+        count += 1
+
+
+def _repack_target(session: Session, *, unit: PackingUnit, note: str) -> dict[str, Any]:
+    """Read back what the booking recorded (new code / type / spec) from the task note."""
+    marker = f"repack {unit.code} -> "
+    if marker not in note:
+        raise ValidationError(f"task for {unit.code} does not name a target container")
+    rest = note.split(marker, 1)[1]
+    head = rest.split("|spec=")[0]
+    spec_part = rest.split("|spec=")[1] if "|spec=" in rest else ""
+    hu_type = None
+    if head.endswith(")"):
+        new_code, _, hu_type = head.partition(" (")
+        hu_type = hu_type.rstrip(")")
+    else:
+        new_code = head
+    try:
+        spec_id = int(spec_part) if spec_part not in ("", "None") else None
+    except ValueError:
+        spec_id = None
+    return {"new_code": new_code.strip(), "hu_type": hu_type, "packaging_spec_id": spec_id}
+
+
 # ---------------------------------------------------------------- traceability
 def unit_of_hu(session: Session, hu_id: int) -> dict[str, Any] | None:
     unit = session.scalar(
@@ -410,7 +565,9 @@ def describe(session: Session, unit: PackingUnit) -> dict[str, Any]:
             for row in rows
         ]
     shipment = session.get(Shipment, unit.shipment_id) if unit.shipment_id else None
+    shipped_facts = _shipped_facts(session, unit=unit)
     return {
+        "shipped_contents": shipped_facts,
         "code": unit.code,
         "state": unit.state,
         "warehouse_id": unit.warehouse_id,
@@ -426,6 +583,48 @@ def describe(session: Session, unit: PackingUnit) -> dict[str, Any]:
             "state": shipment.state,
         },
     }
+
+
+def _shipped_facts(session: Session, *, unit: PackingUnit) -> list[dict[str, Any]]:
+    """What this box actually shipped: product, lot, serial, quantity - from the real facts.
+
+    Sources are `ShipmentLine` (what the document says), `StagingBinding` (which container it
+    was picked from) and `InventoryIdentity` (product/lot/serial/uom). Nothing is copied into
+    a second content ledger.
+    """
+    from factoryflow.domain.outbound import ShipmentLine, StagingBinding
+
+    if unit.shipment_id is None or unit.hu_id is None:
+        return []
+    rows = session.execute(
+        select(ShipmentLine, StagingBinding)
+        .join(StagingBinding, StagingBinding.id == ShipmentLine.binding_id)
+        .where(ShipmentLine.shipment_id == unit.shipment_id,
+               StagingBinding.hu_id == unit.hu_id)
+        .order_by(ShipmentLine.line_no)
+    ).all()
+    facts = []
+    for line, binding in rows:
+        identity = session.get(InventoryIdentity, line.identity_id)
+        product = session.get(Product, identity.product_id) if identity else None
+        lot = session.get(Lot, identity.lot_id) if identity and identity.lot_id else None
+        serial = (session.get(Serial, identity.serial_id)
+                  if identity and identity.serial_id else None)
+        facts.append({
+            "line_no": line.line_no,
+            "identity_id": line.identity_id,
+            "product_id": identity.product_id if identity else None,
+            "sku": product.sku if product else None,
+            "lot_id": identity.lot_id if identity else None,
+            "lot_code": lot.code if lot else None,
+            "serial_id": identity.serial_id if identity else None,
+            "serial_no": serial.serial_no if serial else None,
+            "qty": str(line.qty),
+            "uom": line.uom,
+            "state": line.state,
+            "staging_location_id": binding.staging_location_id,
+        })
+    return facts
 
 
 # -------------------------------------------------------------------- helpers

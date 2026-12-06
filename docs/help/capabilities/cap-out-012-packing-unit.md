@@ -43,3 +43,17 @@
 - **载具随货离库**：发运时载具转 `departed`（不是 `available`），需 `CAP-HU-009 recover` 回收。
 - 箱级追溯 `describe` 返回单元 → HU → 当前内容 → `hu_relation` 关系链 → 发运单，可回答
   "该包装发运过哪些物料及数量"（依据流水与发运明细，不新增内容账）。
+
+## 最终收口（本轮）
+
+- **封箱守卫覆盖全部内容变更路径**：`load` / `unload` / `split` / `merge` / `repack` /
+  `nest` / `unnest`，以及过账核心本身（向封箱 HU 增加库存一律拒绝；清空只允许
+  `movement_type='shipment'`）；同时检查**祖先 HU** 的封箱状态。
+- **停用或未确认 HUType 不得继续装载**：新装载在 `load`/`merge`/`split`/`repack`/`nest`
+  统一拒绝。
+- **封箱包装默认整箱发运**：关联发运单时按**库存身份 + 数量**逐条核对；发运单未覆盖全部
+  身份或数量不足即拒绝，需先合法拆箱/拆分/换装再做部分发运。
+- **换装任务**：`create_repack_task`（只建任务、不动库存）→ `confirm_repack_task`
+  （执行时经既有 HU 合并做守恒转换）→ `cancel_repack_task`（取消不动库存）。
+- **箱级追溯**：`describe` 返回 `shipped_contents`，直接给出实际发运的物料、批次、序列号、
+  数量与单位（来源 `ShipmentLine`/`StagingBinding`/`InventoryIdentity`），不新增内容账。

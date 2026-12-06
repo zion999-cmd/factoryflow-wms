@@ -327,6 +327,36 @@ def test_unbind_requires_scope_over_the_bound_hu(db, scene):
 
 
 # ---------------------------------------- packing / shipment consistency
+def _draft_shipment(db, scene, client, headers, stage, identity, qty):
+    """Order → allocate → reserve → pick to the stage → draft shipment for that stock."""
+    from factoryflow.domain.task import TaskLine
+    from factoryflow.services import outbound_service
+
+    order = call(client, headers, "CAP-OUT-001", {
+        "order_no": uniq("OUT"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "staging_location_id": stage.id,
+        "lines": [{"product_id": scene["product"].id, "qty": str(qty)}]})
+    order_id = order.json()["result"]["order_id"]
+    call(client, headers, "CAP-OUT-002", {"order_id": order_id, "command_ref": uniq("a")})
+    call(client, headers, "CAP-OUT-003", {"order_id": order_id, "command_ref": uniq("r")})
+    pick = outbound_service.create_pick_task(db, order_id=order_id,
+                                            staging_location_id=stage.id)
+    db.commit()
+    call(client, headers, "CAP-TASK-008", {"task_id": pick.id, "assignee": "p"})
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == pick.id))
+    call(client, headers, "CAP-OUT-004", {"task_id": pick.id, "line_no": line_no})
+    assert call(client, headers, "CAP-OUT-004", {"task_id": pick.id}).status_code == 200
+    db.expire_all()
+    view = call(client, headers, "CAP-OUT-009",
+                {"order_id": order_id}).json()["result"]["order"]
+    binding = view["lines"][0]["bindings"][0]
+    shipment = outbound_service.create_shipment(
+        db, order_id=order_id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding["id"], "qty": D(qty)}], actor="test")
+    db.commit()
+    return shipment
+
+
 def _shipped_setup(db, scene, qty=10):
     """Staged stock + draft shipment, using the same helpers as the other suites."""
     from test_p00051_http_concurrency import _stocked  # real receiving + putaway
@@ -364,7 +394,7 @@ def test_link_shipment_refuses_unrelated_packing(db, scene):
     with pytest.raises(EquipmentError) as refused:
         packing_unit_service.link_shipment(db, unit=wrong, shipment=shipment)
     db.rollback()
-    assert "not part of shipment" in refused.value.internal_message
+    assert "does not ship" in refused.value.internal_message
 
 
 def test_shipment_releases_the_carrier_as_departed_not_available(db, scene):
@@ -374,31 +404,22 @@ def test_shipment_releases_the_carrier_as_departed_not_available(db, scene):
                                                  owner_id=scene["ox"].id)
     equipment_service.bind_carrier(db, carrier_code=carrier.code, hu=hu)
     db.commit()
+    # Legal order: pick first, then pack what is actually on the stage.
+    shipment = _draft_shipment(db, scene, client, headers, stage, identity, 5)
     code = uniq("PU")
     packing_unit_service.open_unit(db, code=code, hu=hu)
-    packing_unit_service.seal_unit(db, unit=db.scalar(
-        select(PackingUnit).where(PackingUnit.code == code)))
+    unit = db.scalar(select(PackingUnit).where(PackingUnit.code == code))
+    packing_unit_service.seal_unit(db, unit=unit)
     db.commit()
-
-    # mark_shipped refuses while the shipment has not actually shipped.
-    shipment = _draft_shipment(db, scene, client, headers, stage, identity, 5)
-    packing_unit_service.link_shipment(
-        db, unit=db.scalar(select(PackingUnit).where(PackingUnit.code == code)),
-        shipment=shipment)
+    packing_unit_service.link_shipment(db, unit=unit, shipment=shipment)
     db.commit()
     # The goods have not left yet, so the unit may not be reported as shipped.
     with pytest.raises(ConflictError):
         packing_unit_service.mark_shipped(db, shipment=shipment)
     db.rollback()
 
-    from factoryflow.services import outbound_service as _os
-
-    try:
-        _os.ship(db, shipment.id, actor="test")
-        db.commit()
-    except Exception as exc:  # pragma: no cover - diagnostic
-        print("SHIP FAILED:", getattr(exc, "internal_message", exc))
-        raise
+    shipped = call(client, headers, "CAP-OUT-005", {"shipment_id": shipment.id})
+    assert shipped.status_code == 200, shipped.text
     db.expire_all()
     carrier_after = db.scalar(select(Carrier).where(Carrier.code == carrier.code))
     assert carrier_after.carrier_status == "departed", \
@@ -409,16 +430,71 @@ def test_shipment_releases_the_carrier_as_departed_not_available(db, scene):
     with pytest.raises(ConflictError):
         equipment_service.bind_carrier(db, carrier_code=carrier.code, hu=fresh)
     db.rollback()
+
     recovered = call(client, headers, "CAP-HU-009",
                      {"action": "recover", "carrier_code": carrier.code})
-    if recovered.status_code != 200:
-        print("RECOVER FAILED", recovered.text)
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["result"]["carrier"]["carrier_status"] == "available"
+    # Recovered means reusable: it carries a fresh HU, and its history is intact.
+    return it_again(db, client, headers, carrier.code, fresh)
 
 
-def _draft_shipment(db, scene, client, headers, stage, identity, qty):
-    from factoryflow.domain.task import TaskLine
+def it_again(db, client, headers, carrier_code, hu):
+    rebound = call(client, headers, "CAP-HU-009", {
+        "action": "bind", "carrier_code": carrier_code, "hu_code": hu.code})
+    assert rebound.status_code == 200, rebound.text
+    assert rebound.json()["result"]["carrier"]["carrier_status"] == "occupied"
+    db.expire_all()
+    carrier = db.scalar(select(Carrier).where(Carrier.code == carrier_code))
+    assert carrier.current_hu_id == hu.id
+    return carrier
+
+
+def test_sealed_box_cannot_be_picked_and_a_partial_shipment_cannot_claim_it(db, scene):
+    """A sealed box ships whole: partial shipping needs a legal unpack/split/repack first."""
+    client, headers, stage, hu, identity = _shipped_setup(db, scene, 6)
+    # Sealing before the pick blocks the pick itself: the box is closed.
+    code = uniq("PU")
+    packing_unit_service.open_unit(db, code=code, hu=hu)
+    unit = db.scalar(select(PackingUnit).where(PackingUnit.code == code))
+    packing_unit_service.seal_unit(db, unit=unit)
+    db.commit()
+    task_id, order_id = _pick_task_only(db, scene, client, headers, stage, identity, 6)
+    refused_pick = call(client, headers, "CAP-OUT-004", {"task_id": task_id})
+    assert refused_pick.status_code == 409, refused_pick.text
+    assert "sealed" in refused_pick.text
+
+    # Reopen, pick with the same task, and seal again: the legal path.
+    packing_unit_service.reopen_unit(db, unit=unit, reason="pick after all")
+    db.commit()
+    assert call(client, headers, "CAP-OUT-004",
+                {"task_id": task_id}).status_code == 200, "the reopened box may be picked"
+    db.expire_all()
+    view = call(client, headers, "CAP-OUT-009",
+                {"order_id": order_id}).json()["result"]["order"]
+    from factoryflow.services import outbound_service
+
+    shipment = outbound_service.create_shipment(
+        db, order_id=order_id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": view["lines"][0]["bindings"][0]["id"], "qty": D(6)}],
+        actor="test")
+    db.commit()
+    packing_unit_service.seal_unit(db, unit=unit)
+    db.commit()
+    # A shipment that only covers part of the box cannot claim the whole box.
+    from factoryflow.domain.outbound import ShipmentLine
+
+    line = db.scalar(select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id))
+    line.qty = D(3)
+    db.commit()
+    with pytest.raises(EquipmentError) as refused:
+        packing_unit_service.link_shipment(db, unit=unit, shipment=shipment)
+    db.rollback()
+    assert "ships whole" in refused.value.internal_message
+
+
+def _pick_task_only(db, scene, client, headers, stage, identity, qty):
+    """Reserve an order and create its pick task, returning the task id."""
     from factoryflow.services import outbound_service
 
     order = call(client, headers, "CAP-OUT-001", {
@@ -431,19 +507,14 @@ def _draft_shipment(db, scene, client, headers, stage, identity, qty):
     pick = outbound_service.create_pick_task(db, order_id=order_id,
                                             staging_location_id=stage.id)
     db.commit()
+    from factoryflow.domain.task import TaskLine
+
     call(client, headers, "CAP-TASK-008", {"task_id": pick.id, "assignee": "p"})
     line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == pick.id))
-    call(client, headers, "CAP-OUT-004", {"task_id": pick.id, "line_no": line_no})
-    assert call(client, headers, "CAP-OUT-004", {"task_id": pick.id}).status_code == 200
-    db.expire_all()
-    view = call(client, headers, "CAP-OUT-009",
-                {"order_id": order_id}).json()["result"]["order"]
-    binding = view["lines"][0]["bindings"][0]
-    shipment = outbound_service.create_shipment(
-        db, order_id=order_id, shipment_no=uniq("SHP"),
-        lines=[{"binding_id": binding["id"], "qty": D(qty)}], actor="test")
-    db.commit()
-    return shipment
+    # Confirm the line (no stock change yet), then post: posting is what the box refuses.
+    assert call(client, headers, "CAP-OUT-004",
+                {"task_id": pick.id, "line_no": line_no}).status_code == 200
+    return pick.id, order_id
 
 
 def test_sealed_content_cannot_change_from_outside(db, scene):
@@ -459,36 +530,3 @@ def test_sealed_content_cannot_change_from_outside(db, scene):
     db.rollback()
     assert "sealed" in refused.value.internal_message
     assert hu_service.content_total(db, hu) == D(4)
-
-
-def test_partial_shipment_keeps_the_unit_sealed_and_the_carrier_here(db, scene):
-    client, headers, stage, hu, identity = _shipped_setup(db, scene, 6)
-    carrier = equipment_service.register_carrier(db, code=uniq("PLT"),
-                                                 carrier_type="pallet",
-                                                 owner_id=scene["ox"].id)
-    equipment_service.bind_carrier(db, carrier_code=carrier.code, hu=hu)
-    db.commit()
-    shipment = _draft_shipment(db, scene, client, headers, stage, identity, 6)
-    code = uniq("PU")
-    packing_unit_service.open_unit(db, code=code, hu=hu)
-    unit = db.scalar(select(PackingUnit).where(PackingUnit.code == code))
-    packing_unit_service.seal_unit(db, unit=unit)
-    packing_unit_service.link_shipment(db, unit=unit, shipment=shipment)
-    db.commit()
-
-    # Only part of the box ships: the unit must not be reported as gone, and its carrier
-    # must not be released while the goods are still here.
-    from factoryflow.domain.outbound import ShipmentLine
-
-    line = db.scalar(select(ShipmentLine).where(ShipmentLine.shipment_id == shipment.id))
-    line.qty = D(3)
-    shipment.state = "shipped"
-    db.commit()
-    shipped_codes = packing_unit_service.mark_shipped(db, shipment=shipment)
-    db.commit()
-    assert shipped_codes == [], "a partially shipped box is not 'shipped'"
-    db.expire_all()
-    assert db.scalar(select(PackingUnit).where(
-        PackingUnit.code == code)).state == "sealed"
-    assert db.scalar(select(Carrier).where(
-        Carrier.code == carrier.code)).carrier_status == "occupied"

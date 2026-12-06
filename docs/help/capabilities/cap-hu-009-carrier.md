@@ -44,3 +44,8 @@
 - `bind`/`unbind`/`retire`/`recover` 都必须通过载具或其 HU 的范围校验，越权一律 404。
 - `register` 需显式 `owner_id`，或调用方恰好只有一个货主范围。
 - HU 类型若配置了 `allowed_carrier_types`，绑定不匹配的载具类型会被拒绝。
+
+## 回收与再次绑定（证据）
+
+发运 → `departed` → `recover` → `available` → 再次 `bind` 到新 HU 是完整闭环；
+`departed` 状态下直接绑定会被拒绝（`carrier has departed the warehouse; recover it first`）。

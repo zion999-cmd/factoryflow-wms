@@ -22,6 +22,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import (
+    ConflictError,
     IdempotencyConflict,
     InsufficientStock,
     PostingConflict,
@@ -364,6 +365,26 @@ def _is_retryable(exc: OperationalError) -> bool:
     return sqlstate in ("40001", "40P01")  # serialization_failure, deadlock_detected
 
 
+def _assert_hus_changeable(session, lines) -> None:
+    """Sealed packing units accept no content change except the shipment itself."""
+    from factoryflow.services import packing_unit_service
+
+    for line in lines:
+        if line.hu_id is None:
+            continue
+        state = packing_unit_service.live_unit_state(session, line.hu_id)
+        if state != "sealed":
+            continue
+        if line.qty_change > 0:
+            raise ConflictError(
+                f"HU {line.hu_id} is sealed in a packing unit; stock cannot be added to it"
+            )
+        if getattr(line, "movement_type", None) != "shipment":
+            raise ConflictError(
+                f"HU {line.hu_id} is sealed in a packing unit; only a shipment may empty it"
+            )
+
+
 def post(
     session: Session,
     *,
@@ -378,6 +399,11 @@ def post(
     - Same command_ref with different payload_hash raises IdempotencyConflict.
     - Command record, ledger rows and balance updates share one transaction.
     """
+    # A sealed packing unit is closed: no stock may be added to it, and it may only be
+    # emptied by the sanctioned shipment posting. Every other path (receipt, pick, move,
+    # adjustment) has to reopen the unit first.
+    _assert_hus_changeable(session, lines)
+
     if not command_ref or not payload_hash:
         raise ValueError("command_ref and payload_hash are required")
 
