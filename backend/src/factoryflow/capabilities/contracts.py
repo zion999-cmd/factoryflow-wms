@@ -3411,7 +3411,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             return {"action": action, "tasks": created}
         if action == "list_tasks":
             return {"action": action, "tasks": optimization_service.list_tasks(
-                session, warehouse_id=payload["warehouse_id"])}
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload.get("owner_id"))}
         if action == "cancel_task":
             task = optimization_service.cancel_task(
                 session, task_id=payload["task_id"], reason=payload.get("reason"),

@@ -154,6 +154,7 @@ def plan(session: Session, *, warehouse_id: int, owner_id: int,
             moves.append({
                 "from_location_id": place, "product_id": product_id, "qty": str(qty),
                 "uom": uom, "identity_id": identity_id, "hu_id": hu_id,
+                "owner_id": owner_id,
                 "to_location_id": target["location_id"], "to_code": target["code"],
                 "reason": finding["kind"],
                 "expected_effect": "consolidates stock into one legal location",
@@ -277,7 +278,9 @@ def _open_task_for(session: Session, move: dict[str, Any]) -> WarehouseTask | No
         params = row.params or {}
         if (params.get("from_location_id") == move["from_location_id"]
                 and params.get("to_location_id") == move["to_location_id"]
-                and params.get("product_id") == move["product_id"]):
+                and params.get("product_id") == move["product_id"]
+                and params.get("owner_id") == move.get("owner_id")
+                and params.get("identity_id") == move.get("identity_id")):
             return row
     return None
 
@@ -303,13 +306,17 @@ def _relocation_task(session: Session, *, warehouse_id: int, owner_id: int,
         raise ConflictError(
             "reserved or frozen stock is protected; the move cannot take it"
         )
+    if (identity.quality_status or "AVAILABLE") != "AVAILABLE":
+        raise ConflictError(
+            f"stock is {identity.quality_status}; it cannot be relocated as available stock"
+        )
     task = WarehouseTask(
         task_no=_task_no(session, "OPT"), kind="relocation", state="created",
         warehouse_id=warehouse_id, source_type="layout_optimization",
         source_id=str(product_id), note=reason or move.get("reason"),
-        params={"product_id": product_id, "from_location_id": source_id,
-                "to_location_id": target_id, "qty": str(qty),
-                "uom": balance.uom, "identity_id": identity.id,
+        params={"product_id": product_id, "owner_id": owner_id,
+                "from_location_id": source_id, "to_location_id": target_id,
+                "qty": str(qty), "uom": balance.uom, "identity_id": identity.id,
                 "hu_id": identity.hu_id},
     )
     session.add(task)
@@ -350,6 +357,10 @@ def confirm_task(session: Session, *, task_id: int,
     qty = D(line.qty)
     if balance is None or D(balance.on_hand) - D(balance.reserved) - D(balance.held) < qty:
         raise ConflictError("the planned stock is reserved or gone; re-run the analysis")
+    if (identity.quality_status or "AVAILABLE") != "AVAILABLE":
+        raise ConflictError(
+            f"stock is {identity.quality_status}; it cannot be moved as available stock"
+        )
 
     hu = None
     if identity.hu_id is not None:
@@ -369,16 +380,21 @@ def confirm_task(session: Session, *, task_id: int,
                             command_ref=f"relocation:{task.task_no}", actor=actor,
                             reason=f"relocation {task.task_no}")
         else:
+            # Split at the source, then move for real: split alone is same-location.
             new_hu = hu_service.create_hu(
                 session, code=f"{hu.code}-{task.task_no}", owner_id=hu.owner_id,
                 hu_type=hu.hu_type, warehouse_id=hu.warehouse_id)
-            new_hu.location_id = target.id
+            new_hu.location_id = hu.location_id
             new_hu.hu_type_code = hu.hu_type_code
             session.flush()
             hu_service.split(session, hu=hu, identity_id=identity.id, qty=qty,
                              new_hu=new_hu,
                              command_ref=f"relocation:{task.task_no}", actor=actor,
                              reason=f"relocation {task.task_no}")
+            session.flush()
+            hu_service.move(session, hu=new_hu, to_location_id=target.id,
+                            command_ref=f"relocation:{task.task_no}:move", actor=actor,
+                            reason=f"relocation {task.task_no}")
     else:
         from factoryflow.domain.posting import move as posting_move
 
@@ -400,12 +416,16 @@ def confirm_task(session: Session, *, task_id: int,
             "moved": str(qty)}
 
 
-def list_tasks(session: Session, *, warehouse_id: int) -> list[dict[str, Any]]:
-    """Relocation tasks with their plan facts (plan ↔ task traceability)."""
+def list_tasks(session: Session, *, warehouse_id: int,
+               owner_id: int | None = None) -> list[dict[str, Any]]:
+    """Relocation tasks with their plan facts, filtered by the caller's owner scope."""
     rows = session.scalars(select(WarehouseTask).where(
         WarehouseTask.kind == "relocation",
         WarehouseTask.warehouse_id == warehouse_id).order_by(
             WarehouseTask.id.desc())).all()
+    if owner_id is not None:
+        rows = [row for row in rows
+                if (row.params or {}).get("owner_id") == owner_id]
     return [{"task_id": row.id, "task_no": row.task_no, "state": row.state,
              "params": row.params} for row in rows]
 

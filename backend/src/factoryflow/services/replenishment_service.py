@@ -78,28 +78,51 @@ def set_rule_enabled(session: Session, *, rule_id: int, enabled: bool) -> Replen
 
 
 def _free_at(session: Session, *, location_id: int, product_id: int,
-             owner_id: int) -> tuple[Decimal, Decimal]:
+             owner_id: int, uom: str | None = None) -> tuple[Decimal, Decimal]:
     """(present, free) quantity in one location for one product/owner.
 
-    `present` is what is physically there; `free` subtracts reservations and holds, because
-    stock promised to another order is not available for replenishment.
+    `present` is what is physically there; `free` subtracts reservations and holds, and only
+    counts AVAILABLE stock, because stock promised elsewhere or blocked by quality is not
+    available for replenishment. When `uom` is given, only balances in that unit are counted -
+    quantities in different units are never added together.
     """
     rows = session.execute(
         select(StockBalance.on_hand, StockBalance.reserved, StockBalance.held,
-               InventoryIdentity.quality_status)
+               InventoryIdentity.quality_status, StockBalance.uom)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .where(StockBalance.location_id == location_id,
                InventoryIdentity.product_id == product_id,
                InventoryIdentity.owner_id == owner_id,
                StockBalance.on_hand > 0)
     ).all()
-    present = sum((D(on_hand) for on_hand, _r, _h, _q in rows), D(0))
-    # Only AVAILABLE, unreserved, unfrozen stock is usable. Anything else is present
-    # stock but not a usable one, and must never be promised to a pickface.
+    if uom is not None:
+        rows = [row for row in rows if row[4] == uom]
+    present = sum((D(on_hand) for on_hand, _r, _h, _q, _u in rows), D(0))
     free = sum((D(0) if (quality or "AVAILABLE") != "AVAILABLE"
                 else max(D(0), D(on_hand) - D(reserved) - D(held))
-                for on_hand, reserved, held, quality in rows), D(0))
+                for on_hand, reserved, held, quality, _u in rows), D(0))
     return present, free
+
+
+def _committed_at(session: Session, *, rule: ReplenishmentRule,
+                  location_id: int) -> Decimal:
+    """Quantity already promised *out of this source* by open tasks.
+
+    Without this, two evaluations would each believe the whole source is available and book
+    two tasks against the same physical stock.
+    """
+    rows = session.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind.in_(("replenish", "relocation")),
+        WarehouseTask.state.in_(OPEN_STATES))).all()
+    total = D(0)
+    for task in rows:
+        params = task.params or {}
+        if params.get("product_id") != rule.product_id:
+            continue
+        if params.get("from_location_id") != location_id:
+            continue
+        total += D(str(params.get("qty", "0")))
+    return total
 
 
 def _booked(session: Session, *, rule: ReplenishmentRule) -> Decimal:
@@ -145,14 +168,15 @@ def evaluate(session: Session, *, rule: ReplenishmentRule,
     """What (if anything) should move. Pure read - no task, no stock."""
     present, free_pick = _free_at(session, location_id=rule.to_location_id,
                                   product_id=rule.product_id,
-                                  owner_id=rule.owner_id)
+                                  owner_id=rule.owner_id, uom=rule.uom)
     booked = _booked(session, rule=rule)
     reserved = _reserved_at(session, location_id=rule.to_location_id,
                             product_id=rule.product_id, owner_id=rule.owner_id)
     # `safety_stock` is stock that must stay at the source: the refill may not eat into it,
     # and the trigger accounts for promised stock, not just what is physically present.
     trigger_level = D(rule.min_level) + D(rule.safety_stock)
-    free_pick = free_pick - reserved
+    # `free_pick` already excludes reservations and holds; subtracting `reserved` again
+    # would double-count the same promise and make the gap look larger than it is.
     deficit = D(rule.target_level) - present
     ready = deficit - booked
     result: dict[str, Any] = {
@@ -241,8 +265,10 @@ def _source(session: Session, *, rule: ReplenishmentRule,
             # source cannot serve the rule (never summed across units).
             continue
         _present, free = _free_at(session, location_id=location.id,
-                                  product_id=rule.product_id, owner_id=rule.owner_id)
-        free = free - D(rule.safety_stock)
+                                  product_id=rule.product_id, owner_id=rule.owner_id,
+                                  uom=rule.uom)
+        committed = _committed_at(session, rule=rule, location_id=location.id)
+        free = free - D(rule.safety_stock) - committed
         if free <= 0:
             continue
         # The source must be able to hand the stock over: nothing reserved or frozen.
@@ -352,6 +378,10 @@ def confirm_task(session: Session, *, task_id: int,
         raise ConflictError(
             "the planned quantity is reserved or gone; evaluate the rule again"
         )
+    if (identity.quality_status or "AVAILABLE") != "AVAILABLE":
+        raise ConflictError(
+            f"stock is {identity.quality_status}; only AVAILABLE stock may be replenished"
+        )
     target = session.get(Location, int(params["to_location_id"]))
     if target is None:
         raise ValidationError("the target location no longer exists")
@@ -412,16 +442,22 @@ def _move_stock(session: Session, *, task: WarehouseTask, line: TaskLine,
                                 command_ref=f"replenish:{task.task_no}", actor=actor,
                                 reason=f"replenishment {task.task_no}")
                 return
-            # Break-bulk: the moved quantity gets its own HU at the target location.
+            # Break-bulk: split at the *source* (split is a same-location identity
+            # transition), then move the new HU to the target with the real move. Setting
+            # `new_hu.location_id` beforehand would fake a move that never happened.
             new_hu = hu_service.create_hu(
                 session, code=f"{hu.code}-{task.task_no}", owner_id=hu.owner_id,
                 hu_type=hu.hu_type, warehouse_id=hu.warehouse_id)
-            new_hu.location_id = target.id
+            new_hu.location_id = hu.location_id
             new_hu.hu_type_code = hu.hu_type_code
             session.flush()
             hu_service.split(session, hu=hu, identity_id=identity.id, qty=qty,
                              new_hu=new_hu, command_ref=f"replenish:{task.task_no}",
                              actor=actor, reason=f"replenishment {task.task_no}")
+            session.flush()
+            hu_service.move(session, hu=new_hu, to_location_id=target.id,
+                            command_ref=f"replenish:{task.task_no}:move", actor=actor,
+                            reason=f"replenishment {task.task_no}")
             return
     from factoryflow.domain.posting import move as posting_move
 

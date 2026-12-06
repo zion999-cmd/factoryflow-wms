@@ -418,11 +418,12 @@ def test_f_optimization_cancel_and_reanalyse(db, scene):
     db.commit()
     _receipt(db, scene, bulk, 5)
     _receipt(db, scene, pickface, 5)
-    plan = optimization_service.plan(db, warehouse_id=scene["wh"].id,
-                                     owner_id=scene["ox"].id)
+    plan = optimization_service.plan(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        findings=[{"kind": "scattered_stock", "product_id": scene["product"].id,
+                   "locations": [bulk.id, pickface.id]}])
     moves = [move for move in plan["moves"] if move.get("to_location_id")]
-    if not moves:
-        pytest.skip("no movable finding in this fixture")
+    assert moves, plan
     created = optimization_service.apply(db, warehouse_id=scene["wh"].id,
                                          owner_id=scene["ox"].id, moves=[moves[0]])
     db.commit()
@@ -620,11 +621,14 @@ def test_capacity_change_after_booking_refuses_execution(db, scene):
     bulk = _shelf(db, scene, storage_mode="random", capacity=D(6), capacity_uom="EA")
     db.commit()
     _receipt(db, scene, bulk, 5)
-    plan = optimization_service.plan(db, warehouse_id=scene["wh"].id,
-                                     owner_id=scene["ox"].id)
+    # The finding is stated explicitly: this test is about plan/apply/confirm, not
+    # about the analysis heuristic (which has its own tests).
+    plan = optimization_service.plan(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        findings=[{"kind": "scattered_stock", "product_id": scene["product"].id,
+                   "locations": [bulk.id, pickface.id]}])
     moves = [move for move in plan["moves"] if move.get("to_location_id")]
-    if not moves:
-        pytest.skip("no movable finding")
+    assert moves, plan
     created = optimization_service.apply(db, warehouse_id=scene["wh"].id,
                                          owner_id=scene["ox"].id, moves=[moves[0]])
     db.commit()
@@ -635,3 +639,168 @@ def test_capacity_change_after_booking_refuses_execution(db, scene):
     with pytest.raises(EquipmentError):
         optimization_service.confirm_task(db, task_id=created[0]["task_id"])
     db.rollback()
+
+
+# ------------------------------------------ break-bulk is a real cross-location move
+def test_break_bulk_really_moves_between_locations(db, scene):
+    """Split at the source, then move: source shrinks, target grows, new HU is really there."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    reserve = _shelf(db, scene, storage_mode="random")
+    pickface = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    hu = hu_service.create_hu(db, code=uniq("HU"), owner_id=scene["ox"].id,
+                              hu_type="pallet", warehouse_id=scene["wh"].id)
+    hu.location_id = reserve.id
+    hu.tare_weight_kg = D("2")
+    db.commit()
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    line = PostingLine(location_id=reserve.id, product_id=scene["product"].id,
+                       qty_change=D(10), uom="EA", movement_type="receipt",
+                       owner_id=scene["ox"].id, hu_id=hu.id)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([line]),
+         lines=[line])
+    db.commit()
+    rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=reserve.id,
+        to_location_id=pickface.id, min_level=D(2), target_level=D(4), uom="EA")
+    db.commit()
+    task = replenishment_service.create_task(db, rule=rule, qty="4")
+    db.commit()
+    result = replenishment_service.confirm_task(db, task_id=task.id)
+    db.commit()
+    assert D(result["moved"]) == D(4)
+
+    db.expire_all()
+    source = db.get(HandlingUnit, hu.id)
+    assert source.location_id == reserve.id
+    assert hu_service.content_total(db, source) == D(6)
+    # The target really holds 4, in an HU that really stands there.
+    target_stock = sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.location_id == pickface.id, StockBalance.on_hand > 0)).all()), D(0))
+    assert target_stock == D(4)
+    target_hus = [row for row in db.scalars(select(HandlingUnit).where(
+        HandlingUnit.location_id == pickface.id)).all()]
+    assert target_hus, "the split load has its own HU at the target"
+    moved_hu = target_hus[0]
+    assert hu_service.content_total(db, moved_hu) == D(4)
+    assert db.scalar(select(TaskLine.posted_qty).where(
+        TaskLine.task_id == task.id)) == D(4)
+    # A failed replenishment leaves every balance untouched.
+    blocked_target = _shelf(db, scene, storage_mode="random", capacity=D(1),
+                            capacity_uom="EA")
+    _receipt(db, scene, blocked_target, 1)   # already full
+    rule2 = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=reserve.id,
+        to_location_id=blocked_target.id,
+        min_level=D(1), target_level=D(2), uom="EA")
+    db.commit()
+    before = {row.id: D(row.on_hand) for row in db.scalars(select(StockBalance)).all()}
+    with pytest.raises((EquipmentError, ConflictError)):
+        replenishment_service.create_task(db, rule=rule2, qty="1")
+    db.rollback()
+    db.expire_all()
+    after = {row.id: D(row.on_hand) for row in db.scalars(select(StockBalance)).all()}
+    assert after == before
+
+
+def test_relocation_break_bulk_moves_and_keeps_hu_consistency(db, scene):
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    bulk = _shelf(db, scene, storage_mode="random")
+    other = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    hu = hu_service.create_hu(db, code=uniq("HU"), owner_id=scene["ox"].id,
+                              hu_type="pallet", warehouse_id=scene["wh"].id)
+    hu.location_id = bulk.id
+    hu.tare_weight_kg = D("2")
+    db.commit()
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    line = PostingLine(location_id=bulk.id, product_id=scene["product"].id,
+                       qty_change=D(9), uom="EA", movement_type="receipt",
+                       owner_id=scene["ox"].id, hu_id=hu.id)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([line]),
+         lines=[line])
+    db.commit()
+    _receipt(db, scene, other, 3)
+    plan = optimization_service.plan(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        findings=[{"kind": "scattered_stock", "product_id": scene["product"].id,
+                   "locations": [bulk.id, other.id]}])
+    moves = [move for move in plan["moves"] if move.get("to_location_id")]
+    assert moves, plan
+    created = optimization_service.apply(db, warehouse_id=scene["wh"].id,
+                                         owner_id=scene["ox"].id, moves=[moves[0]])
+    db.commit()
+    source_id = moves[0]["from_location_id"]
+    target_id = moves[0]["to_location_id"]
+    before_source = sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.location_id == source_id, StockBalance.on_hand > 0)).all()), D(0))
+    before_target = sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.location_id == target_id, StockBalance.on_hand > 0)).all()), D(0))
+
+    optimization_service.confirm_task(db, task_id=created[0]["task_id"])
+    db.commit()
+    db.expire_all()
+    moved_qty = D(moves[0]["qty"])
+    after_source = sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.location_id == source_id, StockBalance.on_hand > 0)).all()), D(0))
+    after_target = sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.location_id == target_id, StockBalance.on_hand > 0)).all()), D(0))
+    assert before_source - after_source == moved_qty
+    assert after_target - before_target == moved_qty
+    # Whatever HU moved, its position agrees with where its stock is.
+    for identity in db.scalars(select(InventoryIdentity).where(
+            InventoryIdentity.product_id == scene["product"].id)).all():
+        content = {row.location_id for row in db.execute(
+            select(StockBalance.location_id).where(
+                StockBalance.identity_id == identity.id,
+                StockBalance.on_hand > 0)).all()}
+        if content and identity.hu_id is not None:
+            assert db.get(HandlingUnit, identity.hu_id).location_id in content
+
+
+def test_wave_zone_conversion_leaves_started_work_alone(db, scene):
+    """A task that already has confirmed lines is not re-planned into a zone task."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)
+    from test_p00052_container_flows import _stock_in
+
+    _stock_in(db, scene, hu_type="pallet", qty=20)
+    stage = _stage(db, scene)
+    order_id = _order(db, client, headers, scene, 4, stage)
+    wave_id = call(client, headers, "CAP-OUT-014", {
+        "action": "create", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "wave_no": uniq("W")}).json()["result"]["wave"]["id"]
+    call(client, headers, "CAP-OUT-014", {"action": "add_orders", "wave_id": wave_id,
+                                          "order_ids": [order_id]})
+    assert call(client, headers, "CAP-OUT-014", {
+        "action": "release", "wave_id": wave_id,
+        "staging_location_id": stage.id}).status_code == 200
+    db.expire_all()
+    task = db.scalar(select(WarehouseTask).where(
+        WarehouseTask.kind == "pick", WarehouseTask.source_id == str(order_id)))
+    call(client, headers, "CAP-TASK-008", {"task_id": task.id, "assignee": "p"})
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task.id))
+    # Confirming a line is a recorded fact; converting must not move it.
+    assert call(client, headers, "CAP-OUT-004",
+                {"task_id": task.id, "line_no": line_no}).status_code == 200
+    db.expire_all()
+    confirmed_before = db.scalar(select(TaskLine.confirmed_qty).where(
+        TaskLine.task_id == task.id))
+
+    created = call(client, headers, "CAP-OUT-014", {
+        "action": "generate_zone_tasks", "wave_id": wave_id})
+    assert created.status_code == 200, created.text
+    db.expire_all()
+    assert db.get(WarehouseTask, task.id).state != "cancelled"
+    assert db.scalar(select(TaskLine.confirmed_qty).where(
+        TaskLine.task_id == task.id)) == confirmed_before
+    zone_tasks = [row for row in db.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind == "pick")).all()
+        if (row.params or {}).get("wave_id") == wave_id]
+    for zone_task in zone_tasks:
+        for line in zone_task.lines:
+            assert line.state == "pending", (zone_task.task_no, line.state)

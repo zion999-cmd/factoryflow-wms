@@ -263,9 +263,12 @@ def create_zone_pick_tasks(session: Session, *, wave_id: int,
 
     by_zone: dict[int | None, list[TaskLine]] = {}
     for task in source_tasks:
+        # A task that has already started (any line confirmed or posted) keeps its own
+        # execution: moving those lines would reset recorded picking facts.
+        if any(line.state != "pending" or D(line.confirmed_qty or 0) > 0
+               for line in task.lines):
+            continue
         for line in task.lines:
-            if line.state in ("posted", "cancelled"):
-                continue
             location = session.get(Location, line.from_location_id)
             zone_id = None if location is None else location.zone_id
             by_zone.setdefault(zone_id, []).append(line)
@@ -282,11 +285,9 @@ def create_zone_pick_tasks(session: Session, *, wave_id: int,
         session.add(task)
         session.flush()
         for index, line in enumerate(lines, start=1):
+            # Only untouched lines are moved, so nothing recorded is reset here.
             line.task_id = task.id
             line.line_no = index
-            line.state = "pending"
-            line.confirmed_qty = D(0)
-            line.posted_qty = D(0)
         session.flush()
         created.append({"task_id": task.id, "task_no": task.task_no,
                         "zone_id": zone_id, "lines": len(lines),
@@ -410,16 +411,18 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
                 group_id = allocation.reservation_group_id
                 if group_id is None:
                     continue
+                from factoryflow.domain.reservation import ReservationGroup
                 from factoryflow.services import reservation_service
 
-                try:
-                    reservation_service.release(
-                        session, group_id=group_id,
-                        command_ref=f"wave-cancel:{wave.wave_no}:{order.id}:{allocation.id}",
-                        reason="wave cancelled")
-                    released_groups.append(group_id)
-                except Exception:  # noqa: BLE001 - already terminal is fine, others surface
-                    pass
+                group = session.get(ReservationGroup, group_id)
+                if group is None or group.state not in ("open", "partially_fulfilled"):
+                    # Already terminal: idempotent, nothing to release, nothing to hide.
+                    continue
+                reservation_service.release(
+                    session, group_id=group_id,
+                    command_ref=f"wave-cancel:{wave.wave_no}:{order.id}:{allocation.id}",
+                    reason="wave cancelled")
+                released_groups.append(group_id)
     # Verify the promise is really gone: cancelling a task must release its reservation.
     leaked = []
     for order in orders_of(session, wave_id=wave.id):
@@ -447,11 +450,18 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
                         leaked.append({"order_id": order.id,
                                        "line_no": line.line_no,
                                        "allocation_id": allocation.id})
+    if leaked:
+        # A wave whose promises are still held is not cancelled: report it instead.
+        raise ConflictError(
+            f"wave {wave.wave_no} still holds {len(leaked)} unreleased reservation(s); "
+            "fix them before cancelling"
+        )
     wave.state = "cancelled"
     wave.closed_at = _now()
     session.flush()
     return {"wave_no": wave.wave_no, "state": wave.state,
-            "cancelled_tasks": cancelled_tasks, "unreleased_reservations": leaked}
+            "cancelled_tasks": cancelled_tasks, "released_groups": released_groups,
+            "unreleased_reservations": leaked}
 
 
 def close(session: Session, *, wave_id: int, actor: str = "system") -> Wave:
