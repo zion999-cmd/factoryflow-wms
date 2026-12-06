@@ -116,6 +116,7 @@
 | D 波次/分区/暂存汇合/独立发运 + 短拣取消 | `test_d_wave_release_pick_and_independent_shipment`、`test_d_short_pick_and_cancel_keep_the_truth` + `test_p00054_ops.py` 波次用例 |
 | E 优化重排真实执行与重新评估 | `test_e_relocation_executes_and_analysis_improves`（计划→任务→过账→重新分析） |
 | F 策略配置/运行记录/API 闭环 | `test_f_strategy_runs_are_recorded_and_config_gates_scoring`（版本化配置、停用后仍给合法候选、越权 403/404） |
+| 复审 A–G 补充 | `tests/test_p00054_rework.py`：停用策略回退、冻结/隔离库存不补货、单位不累加、整托与拆零执行一致、跨库区独立分区任务、波次取消释放预占、容量变化拒绝、重复计划幂等、越权拒绝 |
 
 保留限制（据实）：空间模型无二维/三维坐标；`SHUTTLE_REQUIRED` 受控拒绝；优化不声称全局最优与节省；
 补货/重排执行经 API，无 PDA/Web 界面；AI Copilot 运行时未接入（AI Eligibility 与 READY 分离）。

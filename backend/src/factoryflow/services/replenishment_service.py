@@ -85,16 +85,20 @@ def _free_at(session: Session, *, location_id: int, product_id: int,
     stock promised to another order is not available for replenishment.
     """
     rows = session.execute(
-        select(StockBalance.on_hand, StockBalance.reserved, StockBalance.held)
+        select(StockBalance.on_hand, StockBalance.reserved, StockBalance.held,
+               InventoryIdentity.quality_status)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .where(StockBalance.location_id == location_id,
                InventoryIdentity.product_id == product_id,
                InventoryIdentity.owner_id == owner_id,
                StockBalance.on_hand > 0)
     ).all()
-    present = sum((D(on_hand) for on_hand, _r, _h in rows), D(0))
-    free = sum((max(D(0), D(on_hand) - D(reserved) - D(held))
-                for on_hand, reserved, held in rows), D(0))
+    present = sum((D(on_hand) for on_hand, _r, _h, _q in rows), D(0))
+    # Only AVAILABLE, unreserved, unfrozen stock is usable. Anything else is present
+    # stock but not a usable one, and must never be promised to a pickface.
+    free = sum((D(0) if (quality or "AVAILABLE") != "AVAILABLE"
+                else max(D(0), D(on_hand) - D(reserved) - D(held))
+                for on_hand, reserved, held, quality in rows), D(0))
     return present, free
 
 
@@ -304,6 +308,7 @@ def _free_identity(session: Session, *, location_id: int, product_id: int,
         .where(StockBalance.location_id == location_id,
                InventoryIdentity.product_id == product_id,
                InventoryIdentity.owner_id == owner_id,
+               InventoryIdentity.quality_status == "AVAILABLE",
                StockBalance.on_hand > 0)
     ).all()
     best = None

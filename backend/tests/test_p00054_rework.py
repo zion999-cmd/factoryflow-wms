@@ -486,3 +486,152 @@ def test_g_new_operations_enforce_scope_and_permission(db, scene):
             "action": "add_orders", "wave_id": wid,
             "order_ids": [foreign_order]})
         assert refused.status_code in (400, 403, 404, 409, 422), refused.text
+
+
+# --------------------------------------------------- cross-zone independent work
+def test_zone_tasks_are_independent_and_keep_order_ownership(db, scene):
+    """Two zones: each zone task is confirmed, posted and completed on its own."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)
+    from factoryflow.domain.masterdata import Zone
+    from test_p00052_container_flows import _stock_in
+
+    # Two storage zones with stock, so the wave has work in two areas.
+    zone_a = Zone(warehouse_id=scene["wh"].id, code=uniq("ZA"), name="A", kind="bulk")
+    zone_b = Zone(warehouse_id=scene["wh"].id, code=uniq("ZB"), name="B", kind="bulk")
+    db.add_all([zone_a, zone_b])
+    db.commit()
+    bins = {}
+    for zone in (zone_a, zone_b):
+        location = Location(warehouse_id=scene["wh"].id, code=uniq("BIN"),
+                            name="bin", kind="bulk", zone_id=zone.id)
+        db.add(location)
+        db.commit()
+        bins[zone.id] = location
+        _receipt(db, scene, location, 10)
+    stage = _stage(db, scene)
+    first = _order(db, client, headers, scene, 4, stage)
+    second = _order(db, client, headers, scene, 3, stage)
+    wave_id = call(client, headers, "CAP-OUT-014", {
+        "action": "create", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "wave_no": uniq("W")}).json()["result"]["wave"]["id"]
+    call(client, headers, "CAP-OUT-014", {"action": "add_orders", "wave_id": wave_id,
+                                          "order_ids": [first, second]})
+    assert call(client, headers, "CAP-OUT-014", {
+        "action": "release", "wave_id": wave_id,
+        "staging_location_id": stage.id}).status_code == 200
+
+    created = call(client, headers, "CAP-OUT-014", {
+        "action": "generate_zone_tasks", "wave_id": wave_id})
+    assert created.status_code == 200, created.text
+    tasks = created.json()["result"]["tasks"]
+    assert len(tasks) == 2, tasks
+    assert {task["zone_id"] for task in tasks} == {zone_a.id, zone_b.id}
+
+    # Execute one zone completely; the wave is then only partly done.
+    db.expire_all()
+    zone_task = db.get(WarehouseTask, tasks[0]["task_id"])
+    call(client, headers, "CAP-TASK-008", {"task_id": zone_task.id, "assignee": "p"})
+    for line in zone_task.lines:
+        assert call(client, headers, "CAP-OUT-004",
+                    {"task_id": zone_task.id, "line_no": line.line_no}).status_code == 200
+    assert call(client, headers, "CAP-OUT-004",
+                {"task_id": zone_task.id}).status_code == 200
+    db.expire_all()
+    progress = call(client, headers, "CAP-OUT-014", {
+        "action": "progress", "wave_id": wave_id}).json()["result"]["progress"]
+    assert progress["complete"] is False, progress
+
+    # Every posted line still belongs to its own order and allocation.
+    bindings = db.scalars(select(
+        __import__("factoryflow.domain.outbound",
+                  fromlist=["StagingBinding"]).StagingBinding)).all()
+    assert bindings
+    for binding in bindings:
+        allocation = db.get(OutboundAllocation, binding.allocation_id)
+        assert allocation is not None
+    with pytest.raises(ConflictError):
+        wave_service.close(db, wave_id=wave_id)
+    db.rollback()
+
+    # The second zone completes independently and then the wave closes.
+    other = db.get(WarehouseTask, tasks[1]["task_id"])
+    call(client, headers, "CAP-TASK-008", {"task_id": other.id, "assignee": "p"})
+    for line in other.lines:
+        assert call(client, headers, "CAP-OUT-004",
+                    {"task_id": other.id, "line_no": line.line_no}).status_code == 200
+    assert call(client, headers, "CAP-OUT-004", {"task_id": other.id}).status_code == 200
+    db.expire_all()
+    assert call(client, headers, "CAP-OUT-014",
+                {"action": "progress", "wave_id": wave_id}).json()["result"][
+        "progress"]["complete"] is True
+
+
+def test_frozen_and_quarantine_stock_is_not_replenished(db, scene):
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    reserve = _shelf(db, scene, storage_mode="random")
+    pickface = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    _receipt(db, scene, reserve, 10)
+    rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=reserve.id,
+        to_location_id=pickface.id, min_level=D(5), target_level=D(10), uom="EA")
+    db.commit()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.owner_id == scene["ox"].id))
+    identity.quality_status = "QUARANTINE"
+    db.commit()
+    evaluation = replenishment_service.evaluate(db, rule=rule)
+    assert D(evaluation["suggested_qty"]) == D(0)
+    assert "no_free_source_stock" in evaluation["reasons"]
+    with pytest.raises(ConflictError):
+        replenishment_service.create_task(db, rule=rule, qty="1")
+    db.rollback()
+
+
+def test_capacity_change_after_booking_refuses_execution(db, scene):
+    """Both replenishment and relocation re-validate the target before moving."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    reserve = _shelf(db, scene, storage_mode="random")
+    pickface = _shelf(db, scene, storage_mode="random", capacity=D(10),
+                      capacity_uom="EA")
+    db.commit()
+    _receipt(db, scene, reserve, 20)
+    _receipt(db, scene, pickface, 1)
+    rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=reserve.id,
+        to_location_id=pickface.id, min_level=D(5), target_level=D(9), uom="EA")
+    db.commit()
+    task = replenishment_service.create_task(db, rule=rule, qty="8")
+    db.commit()
+    # The pickface fills up after booking: execution must refuse (4 + 8 > 10).
+    _receipt(db, scene, pickface, 3)
+    from factoryflow.domain.models import InventoryIdentity as _I
+
+    with pytest.raises(EquipmentError):
+        replenishment_service.confirm_task(db, task_id=task.id)
+    db.rollback()
+    assert db.get(WarehouseTask, task.id).state != "posted"
+
+    # Same for relocation: a target that no longer fits refuses at confirmation.
+    bulk = _shelf(db, scene, storage_mode="random", capacity=D(6), capacity_uom="EA")
+    db.commit()
+    _receipt(db, scene, bulk, 5)
+    plan = optimization_service.plan(db, warehouse_id=scene["wh"].id,
+                                     owner_id=scene["ox"].id)
+    moves = [move for move in plan["moves"] if move.get("to_location_id")]
+    if not moves:
+        pytest.skip("no movable finding")
+    created = optimization_service.apply(db, warehouse_id=scene["wh"].id,
+                                         owner_id=scene["ox"].id, moves=[moves[0]])
+    db.commit()
+    target = db.get(Location, moves[0]["to_location_id"])
+    target.capacity = D("1")
+    target.capacity_uom = "EA"
+    db.commit()
+    with pytest.raises(EquipmentError):
+        optimization_service.confirm_task(db, task_id=created[0]["task_id"])
+    db.rollback()

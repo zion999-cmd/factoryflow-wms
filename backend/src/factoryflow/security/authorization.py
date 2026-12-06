@@ -855,21 +855,27 @@ def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
     from factoryflow.domain.outbound import OutboundAllocation, OutboundOrder
     from factoryflow.domain.task import TaskLine
 
-    if task.source_type != "outbound_order":
+    zone_task = task.source_type == "wave_zone"
+    if not zone_task and task.source_type != "outbound_order":
         raise ScopeViolation("task is not an outbound pick task")
-    if task.source_id is None:
-        raise ScopeViolation("task has no outbound source")
-    try:
-        source_order_id = int(task.source_id)
-    except (TypeError, ValueError):
-        raise ScopeViolation("task source is not an outbound order reference") from None
-    source_order = session.get(OutboundOrder, source_order_id)
-    if source_order is None:
-        raise ScopeViolation("task source order does not exist")
-    if source_order.warehouse_id != task.warehouse_id:
-        raise ScopeViolation("task warehouse disagrees with its source order")
+    source_order_id = None
+    if not zone_task:
+        if task.source_id is None:
+            raise ScopeViolation("task has no outbound source")
+        try:
+            source_order_id = int(task.source_id)
+        except (TypeError, ValueError):
+            raise ScopeViolation(
+                "task source is not an outbound order reference") from None
+        source_order = session.get(OutboundOrder, source_order_id)
+        if source_order is None:
+            raise ScopeViolation("task source order does not exist")
+        if source_order.warehouse_id != task.warehouse_id:
+            raise ScopeViolation("task warehouse disagrees with its source order")
 
-    order_ids: set[int] = {source_order.id}
+    # A zone task groups lines from several orders: its authority is proven per line
+    # through each line's own allocation, not through a single source reference.
+    order_ids: set[int] = set() if zone_task else {source_order_id}
     for line in session.execute(
         select(TaskLine).where(TaskLine.task_id == task.id)
     ).scalars():
@@ -889,13 +895,18 @@ def authorize_task_outbound_resources(session: Session, scope: DataScope, task):
         out_line = session.get(OutboundLine, allocation.order_line_id)
         if out_line is None:
             raise ScopeViolation("pick task line allocation has no outbound line")
-        if out_line.order_id != source_order.id:
+        if not zone_task and out_line.order_id != source_order_id:
             raise ScopeViolation("pick task line allocation belongs to another order")
         order_ids.add(out_line.order_id)
     if not order_ids:
         raise ScopeViolation("pick task has no outbound resources")
-    if len(order_ids) != 1:
+    if not zone_task and len(order_ids) != 1:
         raise ScopeViolation("pick task spans several outbound orders")
+    if zone_task:
+        # Every order the zone task touches must be authorised, not just the first.
+        for order_id in order_ids:
+            authorize_outbound_resources(session, scope, order_id=order_id)
+        return
     return authorize_outbound_resources(session, scope, order_id=next(iter(order_ids)))
 
 

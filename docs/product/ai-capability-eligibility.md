@@ -53,7 +53,7 @@
 | `CAP-RES-012` | — | Warehouse space model and distances | write | masterdata.write | 否 | 需仓库作用域 | HUMAN_ONLY | **NOT_READY** | P0005.4 新增：空间主数据写入，无提案路径 | `tests/test_p00054_space_abc_slotting.py` |
 | `CAP-ANA-001` | — | ABC classification and turnover | write | stock.read | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 重算与人工覆盖会写库，无『不落库』提案路径 | `tests/test_p00054_space_abc_slotting.py` |
 | `CAP-RES-013` | CAP-RES-002 | Putaway recommendation with scoring | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读推荐且不改库存；运行时未接入 | `tests/test_p00054_space_abc_slotting.py` |
-| `CAP-IE-001` | CAP-MV-003 | Replenishment and put-back | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | P0005.4 新增：创建/执行搬运任务，无提案路径 | `tests/test_p00054_replenishment.py` |
+| `CAP-IE-001` | CAP-IE-001 | Replenishment and put-back | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | P0005.4 实现：创建/执行搬运任务，无『不落库』提案路径 | `tests/test_p00054_rework.py` |
 | `CAP-OUT-014` | CAP-OUT-001 | Wave planning and zone picking | write | outbound.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 释放波次会分配与预占库存，无提案路径 | `tests/test_p00054_waves.py` |
 | `CAP-RES-014` | CAP-IE-004 | Layout optimisation and relocation | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 生成并执行移库任务，无提案路径 | `tests/test_p00054_optimization.py` |
 | `CAP-IN-005` | CAP-IN-001 | Query inbound documents | read | inbound.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |

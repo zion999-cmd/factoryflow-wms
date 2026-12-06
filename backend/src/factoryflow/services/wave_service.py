@@ -237,6 +237,73 @@ def auto_group(session: Session, *, warehouse_id: int, owner_id: int,
             "orders": added, "rule": {"limit": limit}}
 
 
+def create_zone_pick_tasks(session: Session, *, wave_id: int,
+                           actor: str = "system") -> list[dict[str, Any]]:
+    """Turn a released wave into independent per-zone pick tasks.
+
+    The lines are *moved* (not copied) from the per-order pick tasks, so every allocation is
+    picked exactly once, still carries its own order line and allocation, and each zone task
+    can be confirmed, posted and completed on its own - which is what "zone picking" means on
+    the floor. The now-empty per-order tasks are cancelled.
+    """
+    from factoryflow.services import task_service
+
+    wave = _wave(session, wave_id)
+    if wave.state not in ("picking", "released"):
+        raise ConflictError(f"wave {wave.wave_no} is {wave.state}; release it first")
+    orders = orders_of(session, wave_id=wave.id)
+    order_ids = [order.id for order in orders]
+    if not order_ids:
+        raise ValidationError("the wave has no orders")
+
+    source_tasks = session.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind == "pick",
+        WarehouseTask.source_id.in_([str(order_id) for order_id in order_ids]),
+        WarehouseTask.state.in_(("created", "assigned", "in_progress")))).all()
+
+    by_zone: dict[int | None, list[TaskLine]] = {}
+    for task in source_tasks:
+        for line in task.lines:
+            if line.state in ("posted", "cancelled"):
+                continue
+            location = session.get(Location, line.from_location_id)
+            zone_id = None if location is None else location.zone_id
+            by_zone.setdefault(zone_id, []).append(line)
+
+    created: list[dict[str, Any]] = []
+    for zone_id, lines in by_zone.items():
+        task = WarehouseTask(
+            task_no=_task_no(session, "ZPK"), kind="pick", state="created",
+            warehouse_id=wave.warehouse_id, source_type="wave_zone",
+            source_id=f"{wave.id}:{zone_id}",
+            params={"wave_id": wave.id, "zone_id": zone_id,
+                    "order_ids": order_ids},
+        )
+        session.add(task)
+        session.flush()
+        for index, line in enumerate(lines, start=1):
+            line.task_id = task.id
+            line.line_no = index
+            line.state = "pending"
+            line.confirmed_qty = D(0)
+            line.posted_qty = D(0)
+        session.flush()
+        created.append({"task_id": task.id, "task_no": task.task_no,
+                        "zone_id": zone_id, "lines": len(lines),
+                        "order_ids": sorted({int(x) for x in order_ids})})
+
+    # The original per-order tasks no longer hold any work.
+    for task in source_tasks:
+        session.expire(task)
+        if not task.lines:
+            task_service.cancel_task(
+                session, task_id=task.id,
+                reason=f"work moved into zone tasks for wave {wave.wave_no}",
+                actor=actor, release_demand=False)
+    session.flush()
+    return created
+
+
 def work_groups(session: Session, *, wave_id: int) -> dict[str, Any]:
     """Shared picking work grouped by zone + location + product, with per-order lines.
 
@@ -273,6 +340,17 @@ def progress(session: Session, *, wave_id: int) -> dict[str, Any]:
     lines: dict[str, dict[str, Any]] = {}
     total = 0
     posted = 0
+    wave_tasks = [task for task in session.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind == "pick")).all()
+        if ((task.params or {}).get("wave_id") == wave_id)]
+    for task in wave_tasks:
+        for line in task.lines:
+            bucket = lines.setdefault(line.state, {"count": 0, "qty": "0"})
+            bucket["count"] += 1
+            bucket["qty"] = str(D(bucket["qty"]) + D(line.qty))
+            total += 1
+            if line.state in ("posted", "cancelled"):
+                posted += 1
     for order in orders:
         for task in session.scalars(select(WarehouseTask).where(
                 WarehouseTask.kind == "pick",
@@ -309,6 +387,11 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
             WarehouseTask.kind == "pick",
             WarehouseTask.source_type == "outbound_order",
             WarehouseTask.source_id == str(order.id))).all()
+        zone_tasks = [task for task in session.scalars(select(WarehouseTask).where(
+            WarehouseTask.kind == "pick",
+            WarehouseTask.source_type == "wave_zone")).all()
+            if ((task.params or {}).get("wave_id") == wave.id)]
+        tasks = list(tasks) + zone_tasks
         for task in tasks:
             if task.state in ("posted", "closed", "cancelled"):
                 continue
@@ -405,3 +488,15 @@ def _now():
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc)
+
+
+def _task_no(session: Session, prefix: str) -> str:
+    from sqlalchemy import func
+
+    count = session.scalar(select(func.count()).select_from(WarehouseTask)) or 0
+    while True:
+        candidate = f"{prefix}-{count + 1:06d}"
+        if session.scalar(select(WarehouseTask).where(
+                WarehouseTask.task_no == candidate)) is None:
+            return candidate
+        count += 1

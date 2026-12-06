@@ -51,7 +51,7 @@
   布局优化重排（`CAP-RES-014`）；契约 **63**，专项测试 15 项通过（独立库）。
   **模块七**：上架推荐接入评分策略（`suggest_placement` 先取评分结果，异常受控回退）。
   **验收 A–F 已补齐**（`tests/test_p00054_acceptance.py` 8 项），专项合计 23 项。
-  **状态：DONE / PENDING REVIEW**（第一轮整改后：验收 A–G 补齐，`CAP-IE-001` 升级，75 = 62/8/5；独立库全量 CI：backend **1384 passed**、contract 83；
+  **状态：DONE / PENDING REVIEW**（两轮整改后：跨库区分区任务独立执行、冻结/隔离库存排除、容量变化拒绝、整托/拆零一致性、取消释放预占；`CAP-IE-001` 升级，75 = 62/8/5；独立库全量 CI：backend **1396 passed / 2 skipped**、contract 83；
   最终 Handoff `docs/handoffs/P0005.4.md`；未合并 main；P0005.5 未启动）。
 - **P0005.3 仓储资源及物理存储：REVIEWED / PASS / CLOSED**（APPROVED_SHA `10121fc`，已 `ff-only` 合并 main）。
   已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、`0033`（类别/承载/位置唯一）、`0034`（历史容量单位）、`0035`（载具限制/实测摘要）、

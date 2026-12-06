@@ -3438,6 +3438,7 @@
             "release",
             "progress",
             "zone_tasks",
+            "generate_zone_tasks",
             "work_groups",
             "history",
             "cancel",

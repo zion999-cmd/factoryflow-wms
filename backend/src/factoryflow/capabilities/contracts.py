@@ -1035,7 +1035,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "action": {"type": "string",
                                "enum": ["create", "auto_group", "add_orders",
                                         "remove_order", "preview", "release", "progress",
-                                        "zone_tasks", "work_groups", "history",
+                                        "zone_tasks", "generate_zone_tasks", "work_groups", "history",
                                         "cancel", "close"]},
                     "warehouse_id": {"type": "integer"},
                     "owner_id": {"type": "integer"},
@@ -3327,6 +3327,13 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         if action == "history":
             return {"action": action,
                     "tasks": wave_service.membership_history(session, wave_id=wave.id)}
+        if action == "generate_zone_tasks":
+            created = wave_service.create_zone_pick_tasks(session, wave_id=wave.id,
+                                                         actor=_actor())
+            audit_business(session, action="wave.zone_tasks_created", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor(),
+                           metadata={"tasks": len(created)})
+            return {"action": action, "tasks": created}
         if action == "work_groups":
             return {"action": action,
                     "tasks": wave_service.work_groups(session, wave_id=wave.id)["groups"]}
