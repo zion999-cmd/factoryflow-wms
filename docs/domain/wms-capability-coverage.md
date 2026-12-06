@@ -131,7 +131,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **62** | **8** | 5 | 100% | **82.7%** |
+| `STANDARD` | 75 | **62** | **8** | 5 | 100% | **82.7%** |（P0005.4 结案确认）
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -443,3 +443,12 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
   逐项依据见 `docs/product/standard-wms-capability-gap.md` §2.3。
 - 只读查询面（供 P0005.4/未来 Copilot）：`CAP-RES-009`（可用性/判定/候选）与 `CAP-RES-011`
   的 `reachability`/`plan`；推荐与规划不改变库存事实。
+## 八、P0005.4 结案记录（REVIEWED / PASS / CLOSED）
+
+- 契约：57 → **63**（新增 `CAP-RES-012`、`CAP-ANA-001`、`CAP-RES-013`、`CAP-IE-001`、
+  `CAP-OUT-014`、`CAP-RES-014`），全部经 `require_admission` 准入并有真实 HTTP 证据。
+- 标准能力：`CAP-IE-001`（补货水位策略）由 DESIGNED → **IMPLEMENTED**，即
+  **62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED = 82.7%**（分母仍为 75，结案确认值）。
+- 新增智能策略产品能力（空间/ABC/评分/波次/优化）不属于 75 项口径，单独记录于
+  `docs/product/standard-wms-acceptance.md` §P0005.4，**未计入上表任何一行**。
+- 迁移链：`0001` → **`0038`**。

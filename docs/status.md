@@ -41,30 +41,38 @@
   lint、docs-check C1–C26、capabilities、OpenAPI 快照一致。
   **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
   最终 Handoff：`docs/handoffs/P0005.2-final.md`。
-  **P0005.3 未启动**，等待正式任务书。
-- **P0005.4 标准仓储策略与智能优化：DONE / PENDING REVIEW**（分支 `p0005.4`，BASE `27d7ac9`）。
-  已完成：迁移 `0036`（空间坐标/布局版本/类型化距离、`abc_class`、`strategy_config`）、
-  `CAP-RES-012`（空间与距离）、`CAP-ANA-001`（ABC，真实发运/拣货数据）、
-  `CAP-RES-013`（两阶段上架推荐与可解释评分）；契约 57 → 60。
-  专项测试 `tests/test_p00054_space_abc_slotting.py`（8 项）。
-  **模块四–六已完成**：补货与退料（`CAP-IE-001`，迁移 `0037`）、波次与分区拣选（`CAP-OUT-014`）、
-  布局优化重排（`CAP-RES-014`）；契约 **63**，专项测试 15 项通过（独立库）。
-  **模块七**：上架推荐接入评分策略（`suggest_placement` 先取评分结果，异常受控回退）。
-  **验收 A–F 已补齐**（`tests/test_p00054_acceptance.py` 8 项），专项合计 23 项。
-  **状态：DONE / PENDING REVIEW**（两轮整改后：跨库区分区任务独立执行、冻结/隔离库存排除、容量变化拒绝、整托/拆零一致性、取消释放预占；`CAP-IE-001` 升级，75 = 62/8/5；最终收口后独立库全量 CI：backend **1404 passed / 0 skipped**、contract 83；
-  最终 Handoff `docs/handoffs/P0005.4.md`；未合并 main；P0005.5 未启动）。
 - **P0005.3 仓储资源及物理存储：REVIEWED / PASS / CLOSED**（APPROVED_SHA `10121fc`，已 `ff-only` 合并 main）。
   已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、`0033`（类别/承载/位置唯一）、`0034`（历史容量单位）、`0035`（载具限制/实测摘要）、
   `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、
   契约 `CAP-RES-008`~`CAP-RES-011`（契约 53 → 57）、上架确认/推荐/整托移库接入物理校验。
   专项测试 `test_p00053_resources.py`(7) + `test_p00053_stacking.py`(7)。
-  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`；\n  批准 SHA 全量 `make ci` backend **1343 passed**、contract 83、lint/docs-check/capabilities 全绿。\n  **标准业务能力：61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%（75 分母不变）**；\n  最终 Handoff `docs/handoffs/P0005.3.md`；**P0005.4 未启动**。\n  最终 Handoff：`docs/handoffs/P0005.3.md`；**P0005.4 未启动**。
+  75 项分母不变，当时重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**（P0005.4 结案后为 62/8/5）。迁移 head `0035`；
+  批准 SHA 全量 `make ci` backend **1343 passed**、contract 83、lint/docs-check/capabilities 全绿。
+  **标准业务能力：61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%（75 分母不变）**；
+  最终 Handoff `docs/handoffs/P0005.3.md`；P0005.4 已结案。
+- **P0005.4 标准仓储策略与智能优化：REVIEWED / PASS / CLOSED**（APPROVED_SHA `c8f6dac`，已 `ff-only` 合并 main）。
+  交付内容：
+  1. 空间模型与类型化距离（`0036`，`CAP-RES-012`）、ABC 分类（`CAP-ANA-001`）、
+     两阶段上架评分（`CAP-RES-013`）。
+  2. 补货与退料（`CAP-IE-001`，`0037`）、波次与分区拣选（`CAP-OUT-014`）、
+     布局优化与重排（`CAP-RES-014`）。
+  3. 策略进入真实业务：`suggest_placement` 先取评分推荐（异常受控回退）。
+  4. 三轮整改：统一执行约束（物理/可达性/整托与拆零真实移动）、来源承诺按事实隔离、
+     波次分区任务独立执行且不重置已确认事实、取消按真实预占行判定并保留他单预占、
+     优化幂等与计划内目标容量扣减。
+  **验证**：批准 SHA 的全量 CI = backend **1404 passed / 0 skipped**、contract **83 passed**、
+  lint、docs-check C1–C26、capabilities；迁移 head **`0038`**；契约 **63 / 63**。
+  **标准业务能力：62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED = 82.7%（75 分母未变）**。
+  新增智能策略产品能力单独记录（`docs/product/standard-wms-acceptance.md` §P0005.4），
+  最终 Handoff `docs/handoffs/P0005.4.md`；**P0005.5 未启动**。
+
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
-- **标准业务能力完成度：Core 61/75 = 81.3%**（8 PARTIAL、6 DESIGNED）；权威来源
-  `docs/domain/wms-capability-coverage.md` §0.4。
-- **未建设**：标准 REST API 面（当前仅 `/v1/health`、`/v1/stock/balances`）、生产身份认证、
-  生产审批平台、Web / PDA / AI Copilot 运行时、真机 RCS/MES 联调、发行形态。
+- **标准业务能力完成度：Core 62/75 = 82.7%**（8 PARTIAL、5 DESIGNED）；权威来源
+  `docs/domain/wms-capability-coverage.md` §0.4（P0005.4 结案确认）。
+- **未建设**：Web / PDA 操作界面、Warehouse Designer 交互工具、AI Copilot 运行时、
+  RCS/MES 真机联调与调度、SAP 等外部系统正式集成、多仓转运异常与 LOST 账务、发行形态。
+  （标准 REST API、生产身份认证与审批平台已于 P0005.1 交付。）
 - **结论**：具备可信的仓储核心后端，**不具备正式发行条件**。
 
 ## 产物索引（本次收口）

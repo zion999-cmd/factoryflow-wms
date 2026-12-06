@@ -106,7 +106,7 @@
 | E 异常与恢复：无合法位置、确认时容量被占、并发同占一位、计划变化、取消、失败回滚 | `tests/test_p00053_business_paths.py`、`tests/test_p00053_physical_limits.py`、`tests/test_p00053_final_fixes.py` |
 | F 产品接口：数据范围、权限、审计与真实身份 | `test_resource_operations_over_http`、`test_stacking_and_accessibility_over_http`、`test_accessibility_requires_scope` |
 
-## P0005.4 标准仓储策略与智能优化 — 验收记录（DONE / PENDING REVIEW）
+## P0005.4 标准仓储策略与智能优化 — 验收记录（REVIEWED / PASS / CLOSED，APPROVED_SHA `c8f6dac`）
 
 | 场景 | 证据 |
 |---|---|
@@ -121,3 +121,10 @@
 
 保留限制（据实）：空间模型无二维/三维坐标；`SHUTTLE_REQUIRED` 受控拒绝；优化不声称全局最优与节省；
 补货/重排执行经 API，无 PDA/Web 界面；AI Copilot 运行时未接入（AI Eligibility 与 READY 分离）。
+
+### P0005.4 结案确认
+
+- 批准 SHA `c8f6dacef2d5ed7f15f407d25e23628401744baf`，全量 CI：backend **1404 passed / 0 skipped**、
+  contract 83、lint、docs-check C1–C26、capabilities；迁移 head `0038`；契约 63 / 63。
+- 标准业务能力 **62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED = 82.7%**（75 分母不变）。
+- 上述智能策略产品能力（空间、ABC、评分、补货、波次、优化）**单独记录验收状态，不计入 75 项分母**。
