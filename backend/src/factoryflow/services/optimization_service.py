@@ -111,51 +111,49 @@ def analyze(session: Session, *, warehouse_id: int, owner_id: int,
 
 def plan(session: Session, *, warehouse_id: int, owner_id: int,
          findings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Turn findings into concrete, legal moves with an explainable rationale.
+    """Concrete, legal moves with an explainable rationale - a recommendation only.
 
-    Targets are checked against real capacity and booked inside the plan, so two moves will
-    not fight for the same space. Nothing is executed here.
+    Rules that keep it honest: only *free, available* stock is proposed; the source is never
+    its own target; the unit comes from the stock itself; and capacity already promised earlier
+    in the same plan is deducted before the next move is allowed to use it.
     """
     if findings is None:
         findings = analyze(session, warehouse_id=warehouse_id,
                            owner_id=owner_id)["findings"]
     moves: list[dict[str, Any]] = []
-    reserved: dict[int, Decimal] = {}
+    promised: dict[int, Decimal] = {}
     for finding in findings:
         if finding["kind"] not in ("fast_mover_in_bulk", "scattered_stock"):
             continue
         product_id = finding["product_id"]
-        places = [place for place in finding["locations"]]
+        places = list(finding["locations"])
         keep = _best_location(session, warehouse_id=warehouse_id, owner_id=owner_id,
                               product_id=product_id, places=places)
+        keep_id = None if keep is None else keep["location_id"]
         for place in places:
-            if keep is not None and place == keep["location_id"]:
+            if keep_id is not None and place == keep_id:
                 continue
-            rows = session.execute(
-                select(InventoryIdentity.id, StockBalance.on_hand,
-                       StockBalance.identity_id)
-                .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
-                .where(StockBalance.location_id == place,
-                       InventoryIdentity.product_id == product_id,
-                       InventoryIdentity.owner_id == owner_id,
-                       StockBalance.on_hand > 0)).all()
-            if not rows:
+            stock = _movable(session, location_id=place, product_id=product_id,
+                             owner_id=owner_id)
+            if stock is None:
                 continue
-            qty = sum((D(on_hand) for _iid, on_hand, _bid in rows), D(0))
+            qty, uom, identity_id, hu_id = stock
+            exclude = set(promised) | {place}
+            if keep_id is not None:
+                exclude.add(keep_id)
             target = _legal_target(session, warehouse_id=warehouse_id, owner_id=owner_id,
-                                   product_id=product_id, qty=qty,
-                                   exclude_location_ids=set(reserved))
+                                   product_id=product_id, qty=qty, uom=uom,
+                                   exclude_location_ids=exclude)
             if target is None:
                 moves.append({"from_location_id": place, "product_id": product_id,
-                              "qty": str(qty), "to_location_id": None,
-                              "reason": "no_legal_target"})
+                              "qty": str(qty), "uom": uom, "to_location_id": None,
+                              "reason": finding["kind"], "status": "no_legal_target"})
                 continue
-            room = target["remaining"].get("quantity")
-            if room is not None:
-                reserved[target["location_id"]] = reserved.get(
-                    target["location_id"], D(0)) + qty
+            promised[target["location_id"]] = promised.get(
+                target["location_id"], D(0)) + qty
             moves.append({
                 "from_location_id": place, "product_id": product_id, "qty": str(qty),
+                "uom": uom, "identity_id": identity_id, "hu_id": hu_id,
                 "to_location_id": target["location_id"], "to_code": target["code"],
                 "reason": finding["kind"],
                 "expected_effect": "consolidates stock into one legal location",
@@ -166,28 +164,61 @@ def plan(session: Session, *, warehouse_id: int, owner_id: int,
     return {"moves": moves, "note": "plan only: no task and no stock change"}
 
 
+def _movable(session: Session, *, location_id: int, product_id: int,
+             owner_id: int) -> tuple[Decimal, str, int, int | None] | None:
+    """Free, available stock at a location, with its real unit; None when not movable."""
+    rows = session.execute(
+        select(StockBalance, InventoryIdentity)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(StockBalance.location_id == location_id,
+               InventoryIdentity.product_id == product_id,
+               InventoryIdentity.owner_id == owner_id,
+               StockBalance.on_hand > 0)).all()
+    free = D(0)
+    uom = None
+    identity_id = None
+    hu_id = None
+    for balance, identity in rows:
+        if (identity.quality_status or "AVAILABLE") != "AVAILABLE":
+            continue
+        available = D(balance.on_hand) - D(balance.reserved) - D(balance.held)
+        if available <= 0:
+            continue
+        if uom is not None and balance.uom != uom:
+            return None  # mixed units: not a single, provable move
+        uom = balance.uom
+        free += available
+        identity_id = identity.id
+        hu_id = identity.hu_id
+    if free <= 0 or identity_id is None:
+        return None
+    return free, uom, identity_id, hu_id
+
+
+def _legal_target(session: Session, *, warehouse_id: int, owner_id: int,
+                  product_id: int, qty: Decimal, uom: str,
+                  exclude_location_ids: set[int]) -> dict[str, Any] | None:
+    candidates = resource_service.legal_candidates(
+        session, warehouse_id=warehouse_id, product_id=product_id, owner_id=owner_id,
+        qty=qty, uom=uom, exclude_location_ids=exclude_location_ids)
+    return candidates[0] if candidates else None
+
+
 def _best_location(session: Session, *, warehouse_id: int, owner_id: int,
                    product_id: int, places: list[int]) -> dict[str, Any] | None:
-    """Keep the pickface / most-utilised location when consolidating."""
+    """Keep the pickface (or the largest holding) when consolidating."""
     best = None
+    best_score = -1
     for place in places:
         location = session.get(Location, place)
         if location is None:
             continue
-        if best is None or (location.kind == "pickface"
-                            and session.get(Location, best["location_id"]).kind
-                            != "pickface"):
-            best = {"location_id": place, "code": location.code}
+        qty = session.scalar(select(func.sum(StockBalance.on_hand)).where(
+            StockBalance.location_id == place, StockBalance.on_hand > 0)) or 0
+        score = (1 if location.kind == "pickface" else 0, D(qty))
+        if best is None or score > best_score:
+            best, best_score = {"location_id": place, "code": location.code}, score
     return best
-
-
-def _legal_target(session: Session, *, warehouse_id: int, owner_id: int,
-                  product_id: int, qty: Decimal,
-                  exclude_location_ids: set[int]) -> dict[str, Any] | None:
-    candidates = resource_service.legal_candidates(
-        session, warehouse_id=warehouse_id, product_id=product_id, owner_id=owner_id,
-        qty=qty, uom="EA", exclude_location_ids=exclude_location_ids)
-    return candidates[0] if candidates else None
 
 
 def _distance_note(session: Session, *, warehouse_id: int, from_location_id: int,
@@ -205,12 +236,21 @@ def _distance_note(session: Session, *, warehouse_id: int, from_location_id: int
 def apply(session: Session, *, warehouse_id: int, owner_id: int,
           moves: list[dict[str, Any]], actor: str = "system",
           reason: str | None = None) -> list[dict[str, Any]]:
-    """Book relocation tasks for a plan. Nothing moves until they are confirmed."""
+    """Book relocation tasks for a plan. Nothing moves until they are confirmed.
+
+    Applying the same plan twice does not book the same move twice: an existing open task for
+    the same source and target is reported back instead of duplicated.
+    """
     created = []
     for move in moves:
         if move.get("to_location_id") is None:
             created.append({"from_location_id": move["from_location_id"],
                             "skipped": "no_legal_target"})
+            continue
+        existing = _open_task_for(session, move)
+        if existing is not None:
+            created.append({"task_id": existing.id, "task_no": existing.task_no,
+                            "skipped": "already_booked"})
             continue
         task = _relocation_task(session, warehouse_id=warehouse_id,
                                 owner_id=owner_id, move=move, actor=actor,
@@ -220,17 +260,30 @@ def apply(session: Session, *, warehouse_id: int, owner_id: int,
                         "to_location_id": move["to_location_id"]})
     run = StrategyRun(code=RUN_CODE, warehouse_id=warehouse_id, owner_id=owner_id,
                       params={"moves": len(moves)},
-                      result={"tasks": len([c for c in created if "task_id" in c])},
+                      result={"tasks": len([c for c in created if "task_no" in c])},
                       source="apply", actor=actor)
     session.add(run)
     session.flush()
     return created
 
 
+def _open_task_for(session: Session, move: dict[str, Any]) -> WarehouseTask | None:
+    """An open relocation task already booked for the same source, target and product."""
+    rows = session.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind == "relocation",
+        WarehouseTask.state.in_(("created", "assigned", "in_progress")),
+        WarehouseTask.source_type == "layout_optimization")).all()
+    for row in rows:
+        params = row.params or {}
+        if (params.get("from_location_id") == move["from_location_id"]
+                and params.get("to_location_id") == move["to_location_id"]
+                and params.get("product_id") == move["product_id"]):
+            return row
+    return None
+
+
 def _relocation_task(session: Session, *, warehouse_id: int, owner_id: int,
                      move: dict[str, Any], actor: str, reason: str | None) -> WarehouseTask:
-    from factoryflow.domain.models import Product  # noqa: F401  (kept for clarity)
-
     source_id = move["from_location_id"]
     target_id = move["to_location_id"]
     product_id = move["product_id"]
@@ -256,7 +309,8 @@ def _relocation_task(session: Session, *, warehouse_id: int, owner_id: int,
         source_id=str(product_id), note=reason or move.get("reason"),
         params={"product_id": product_id, "from_location_id": source_id,
                 "to_location_id": target_id, "qty": str(qty),
-                "identity_id": identity.id, "hu_id": identity.hu_id},
+                "uom": balance.uom, "identity_id": identity.id,
+                "hu_id": identity.hu_id},
     )
     session.add(task)
     session.flush()
@@ -272,7 +326,8 @@ def _relocation_task(session: Session, *, warehouse_id: int, owner_id: int,
 
 def confirm_task(session: Session, *, task_id: int,
                  actor: str = "system") -> dict[str, Any]:
-    from factoryflow.services import task_service
+    """Execute a relocation: whole pallet as a pallet, partial as a real split."""
+    from factoryflow.services import hu_service, stack_service, task_service
 
     task = session.get(WarehouseTask, task_id)
     if task is None:
@@ -281,35 +336,94 @@ def confirm_task(session: Session, *, task_id: int,
         raise ValidationError(f"task {task.task_no} is a {task.kind} task")
     if task.state in ("posted", "confirmed", "cancelled"):
         raise ConflictError(f"task {task.task_no} is already {task.state}")
+    params = task.params or {}
     line = session.scalar(select(TaskLine).where(TaskLine.task_id == task.id))
     if line is None:
         raise ValidationError(f"task {task.task_no} has no line")
     identity = session.get(InventoryIdentity, line.identity_id)
+    target = session.get(Location, int(params["to_location_id"]))
+    if identity is None or target is None:
+        raise ConflictError("the planned stock or target no longer exists")
     balance = session.scalar(select(StockBalance).where(
         StockBalance.identity_id == identity.id,
-        StockBalance.location_id == line.from_location_id)) if identity else None
-    if balance is None or D(balance.on_hand) - D(balance.reserved) - D(balance.held) < D(line.qty):
+        StockBalance.location_id == line.from_location_id))
+    qty = D(line.qty)
+    if balance is None or D(balance.on_hand) - D(balance.reserved) - D(balance.held) < qty:
         raise ConflictError("the planned stock is reserved or gone; re-run the analysis")
-    target = session.get(Location, int((task.params or {})["to_location_id"]))
-    task_service.start_task(session, task_id=task.id, actor=actor)
-    from factoryflow.domain.posting import move as posting_move
 
-    posting_move(
-        session, command_ref=f"relocation:{task.task_no}",
-        from_location_id=line.from_location_id, to_location_id=target.id,
-        product_id=identity.product_id, qty=D(line.qty), uom=line.uom,
-        identity_id=identity.id, owner_id=identity.owner_id,
-        quality_status=identity.quality_status, actor=actor,
-        note=f"relocation {task.task_no}", hu_id=identity.hu_id,
-    )
+    hu = None
+    if identity.hu_id is not None:
+        hu = session.get(__import__("factoryflow.domain.hu",
+                                    fromlist=["HandlingUnit"]).HandlingUnit,
+                         identity.hu_id)
+        if hu is not None and hu.location_id is not None:
+            stack_service.assert_reachable(session, hu)
+    resource_service.assert_location_accepts(
+        session, location=target, hu=hu, product_id=identity.product_id, qty=qty,
+        uom=line.uom, owner_id=identity.owner_id)
+
+    task_service.start_task(session, task_id=task.id, actor=actor)
+    if hu is not None:
+        if hu_service.content_total(session, hu, include_nested=True) == qty:
+            hu_service.move(session, hu=hu, to_location_id=target.id,
+                            command_ref=f"relocation:{task.task_no}", actor=actor,
+                            reason=f"relocation {task.task_no}")
+        else:
+            new_hu = hu_service.create_hu(
+                session, code=f"{hu.code}-{task.task_no}", owner_id=hu.owner_id,
+                hu_type=hu.hu_type, warehouse_id=hu.warehouse_id)
+            new_hu.location_id = target.id
+            new_hu.hu_type_code = hu.hu_type_code
+            session.flush()
+            hu_service.split(session, hu=hu, identity_id=identity.id, qty=qty,
+                             new_hu=new_hu,
+                             command_ref=f"relocation:{task.task_no}", actor=actor,
+                             reason=f"relocation {task.task_no}")
+    else:
+        from factoryflow.domain.posting import move as posting_move
+
+        posting_move(
+            session, command_ref=f"relocation:{task.task_no}",
+            from_location_id=line.from_location_id, to_location_id=target.id,
+            product_id=identity.product_id, qty=qty, uom=line.uom,
+            identity_id=identity.id, owner_id=identity.owner_id,
+            quality_status=identity.quality_status, actor=actor,
+            note=f"relocation {task.task_no}", hu_id=None,
+        )
     task.confirmed_at = task.confirmed_at or _now()
     line.state = "posted"
-    line.confirmed_qty = line.posted_qty = D(line.qty)
+    line.confirmed_qty = line.posted_qty = qty
     task.state = "posted"
     task.posted_at = _now()
     session.flush()
     return {"task_id": task.id, "task_no": task.task_no, "state": task.state,
-            "moved": str(line.qty)}
+            "moved": str(qty)}
+
+
+def list_tasks(session: Session, *, warehouse_id: int) -> list[dict[str, Any]]:
+    """Relocation tasks with their plan facts (plan ↔ task traceability)."""
+    rows = session.scalars(select(WarehouseTask).where(
+        WarehouseTask.kind == "relocation",
+        WarehouseTask.warehouse_id == warehouse_id).order_by(
+            WarehouseTask.id.desc())).all()
+    return [{"task_id": row.id, "task_no": row.task_no, "state": row.state,
+             "params": row.params} for row in rows]
+
+
+def cancel_task(session: Session, *, task_id: int, reason: str | None = None,
+                actor: str = "system") -> WarehouseTask:
+    from factoryflow.services import task_service
+
+    task = session.get(WarehouseTask, task_id)
+    if task is None:
+        raise ValidationError(f"unknown task {task_id}")
+    if task.kind != "relocation":
+        raise ValidationError(f"task {task.task_no} is a {task.kind} task")
+    if task.state in ("posted", "cancelled"):
+        raise ConflictError(f"task {task.task_no} is already {task.state}")
+    task_service.cancel_task(session, task_id=task.id, reason=reason or "cancelled",
+                             actor=actor)
+    return task
 
 
 def _task_no(session: Session, prefix: str) -> str:

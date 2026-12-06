@@ -55,9 +55,17 @@ def _receive_task(db, client, headers, scene, qty):
 
 
 # ---------------------------------------------------------------- scenario A
+def _enable_strategy(db, scene):
+    """Scoring is a configuration; a test must state it rather than inherit it."""
+    slotting_service.set_config(db, warehouse_id=scene["wh"].id,
+                                owner_id=scene["ox"].id, weights=None, enabled=True)
+    db.commit()
+
+
 def test_a_scored_recommendation_drives_the_putaway_task(db, scene):
     """A: the suggester in the real putaway flow uses the scored recommendation."""
     _weigh(db, scene, weight=D("1"), volume=D("1"))
+    _enable_strategy(db, scene)
     client, headers = http(db), operator(db, scene)
     far = _shelf(db, scene, storage_mode="random")
     near = _shelf(db, scene, storage_mode="random")
@@ -116,6 +124,7 @@ def test_a_scored_recommendation_drives_the_putaway_task(db, scene):
 def test_b_abc_class_changes_the_recommendation_not_the_stock(db, scene):
     """B: an A-class product prefers a pickface; the classification moves no stock."""
     _weigh(db, scene, weight=D("1"), volume=D("1"))
+    _enable_strategy(db, scene)
     bulk = _shelf(db, scene, storage_mode="random")
     pickface = _shelf(db, scene, storage_mode="random")
     pickface.kind = "pickface"

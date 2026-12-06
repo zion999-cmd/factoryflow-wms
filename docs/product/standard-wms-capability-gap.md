@@ -2,7 +2,7 @@
 
 > 权威状态源：`docs/domain/wms-capability-coverage.md`。本文件不另立统计，只补证据、主域与依赖。
 > 基线 `09e8dd7`（业务状态），可信授权基线更新于 RP-01 结案（`dfceeae`，RP-01 CLOSED / REVIEWED / PASS）。
-> `STANDARD` 75 = **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED**（分母未调整；P0005.3 结案后由独立复审确认）。
+> `STANDARD` 75 = **62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED**（分母未调整；P0005.3 结案后由独立复审确认）。
 > 证据等级：**E1** 源码+测试+业务场景；**E2** 源码+针对性测试；**E3** 原语/现状存在，仅领域级测试；**E4** 仅设计依据。
 > 引用约定：只引用矩阵中**已登记**的正式 CAP；契约（如 `CAP-INV-016` 受控 apply）与领域对象按名称引用，不冒充能力项。
 
@@ -25,7 +25,7 @@
 | CAP-HU-004 | IMPLEMENTED | 拆分/合并/换装 + 双向追溯 | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
 | CAP-HU-005 | IMPLEMENTED | 非标准载具（IBC/桶） | 设计依据：`docs/domain/wms-domain-model.md` §4.1 | —；`tests/test_p00052_container_flows.py`（IBC/托盘全流程）、`tests/test_p00052_rework.py`（载具回收再绑定）| 载具容量/承重等物理阈值仅登记不强制（归 CAP-RES-002/007） | F03 | — | 候选 C-01（HUType）；CAP-RES-002（库位约束） | E4 |
 | CAP-HU-006 | IMPLEMENTED | HU 位置与内容位置一致性对账 | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
-| CAP-IE-001 | DESIGNED | 补货（水位策略） | 设计依据：`docs/domain/wms-business-capabilities.md` §补货；无实现 | — | 无补货策略与补货任务生成（设计态） | F10 | F07, F08, F13 | CAP-INV-001（余额）；`inventory_service.available()`（可用量原语，非能力项）；CAP-MV-001（补货移库）；CAP-TASK-001（任务） | E4 |
+| CAP-IE-001 | IMPLEMENTED | 补货（水位策略） | 设计依据：`docs/domain/wms-business-capabilities.md` §补货；无实现 | —；`tests/test_p00054_rework.py`（水位/安全库存/预占保护/整托与拆零）| — | F10 | F07, F08, F13 | CAP-INV-001（余额）；`inventory_service.available()`（可用量原语，非能力项）；CAP-MV-001（补货移库）；CAP-TASK-001（任务） | E4 |
 | CAP-IE-002 | DESIGNED | 冻结/解冻 | 原语：`domain/reservation.py` (StockHold)；策略层无实现 | `tests/test_counting.py::test_cf1_failed_posting_restores_the_freeze` | 策略编排未实现（原语有） | F07 | F11 | CAP-INV-006（StockHold 原语）；CAP-AUD-003（留痕） | E3 |
 | CAP-IE-003 | DESIGNED | 质量状态转换 | 原语：`services/return_service.py::release_quarantine` | `tests/test_returns.py::test_s12_customer_return_lands_in_quarantine` | 可配置状态迁移矩阵与审批联动未实现（守恒转换原语有） | F07 | F05, F12 | CAP-INV-003（身份属性）；CAP-AUD-003（留痕） | E3 |
 | CAP-IE-004 | IMPLEMENTED | 重排任务（堆叠取货前置） | 设计依据：`docs/domain/wms-domain-model.md` §4.3 | —；`tests/test_p00053_stacking.py`（plan/create/confirm/cancel + 确认前不可达）| 重排仅覆盖堆叠阻挡；全仓效率优化重排属 P0005.4 | F08 | F04 | CAP-RES-005/CAP-RES-006；CAP-MV-001（守恒移库） | E4 |
@@ -94,7 +94,7 @@
 | DESIGNED | 9 |
 | **STANDARD 合计** | **75** |
 
-实现覆盖率 61/75 = **81.3%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
+实现覆盖率 62/75 = **82.7%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
 矩阵中 `CAP-HU-002` 曾把原因写在状态列（`PARTIAL（P0004.3-D…`），已修正为纯枚举值。
 
 ## 三、新增能力候选登记（A3，不进入 75 分母）

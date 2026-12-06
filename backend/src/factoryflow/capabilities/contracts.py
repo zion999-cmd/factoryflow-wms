@@ -974,9 +974,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create_rule", "set_rule_enabled", "evaluate",
-                                        "create_task", "confirm_task", "cancel_task",
-                                        "return_to_reserve"]},
+                               "enum": ["create_rule", "set_rule_enabled", "list_rules",
+                                        "evaluate", "create_task", "confirm_task",
+                                        "cancel_task", "return_to_reserve",
+                                        "cancel_put_back", "list_tasks"]},
                     "warehouse_id": {"type": "integer"},
                     "owner_id": {"type": "integer"},
                     "product_id": {"type": "integer"},
@@ -1032,9 +1033,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create", "add_orders", "remove_order", "preview",
-                                        "release", "progress", "zone_tasks", "cancel",
-                                        "close"]},
+                               "enum": ["create", "auto_group", "add_orders",
+                                        "remove_order", "preview", "release", "progress",
+                                        "zone_tasks", "work_groups", "history",
+                                        "cancel", "close"]},
                     "warehouse_id": {"type": "integer"},
                     "owner_id": {"type": "integer"},
                     "wave_no": {"type": "string", "maxLength": 64},
@@ -1045,6 +1047,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "zone_id": {"type": "integer"},
                     "note": {"type": "string", "maxLength": 255},
                     "reason": {"type": "string", "maxLength": 255},
+                    "params": {"type": "object"},
                 },
             },
             output_schema={
@@ -1085,7 +1088,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["analyze", "plan", "apply", "confirm_task"]},
+                               "enum": ["analyze", "plan", "apply", "confirm_task",
+                                        "list_tasks", "cancel_task"]},
                     "warehouse_id": {"type": "integer"},
                     "owner_id": {"type": "integer"},
                     "moves": {"type": "array", "items": {"type": "object"}},
@@ -3171,6 +3175,20 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         from factoryflow.services import replenishment_service
 
         action = payload["action"]
+        if action == "list_rules":
+            from factoryflow.domain.masterdata import ReplenishmentRule as _Rule
+
+            rows = session.scalars(select(_Rule).where(
+                _Rule.warehouse_id == payload["warehouse_id"])).all()
+            return {"action": action, "rows": [
+                {"id": row.id, "product_id": row.product_id,
+                 "to_location_id": row.to_location_id,
+                 "min_level": str(row.min_level), "target_level": str(row.target_level),
+                 "safety_stock": str(row.safety_stock), "enabled": row.enabled}
+                for row in rows], "task": {}}
+        if action == "list_tasks":
+            return {"action": action, "rows": replenishment_service.list_tasks(
+                session, rule_id=payload["rule_id"])}
         if action == "create_rule":
             rule = replenishment_service.create_rule(
                 session, warehouse_id=payload["warehouse_id"],
@@ -3187,6 +3205,38 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             return {"action": action, "rule": {"id": rule.id,
                                               "min_level": str(rule.min_level),
                                               "target_level": str(rule.target_level)}}
+        # Every task-based action is authorised through its rule's owner scope.
+        if action in ("confirm_task", "cancel_task", "cancel_put_back", "list_tasks"):
+            task_id = payload.get("task_id")
+            if task_id is not None:
+                from factoryflow.domain.task import WarehouseTask as _T
+
+                _task = session.get(_T, task_id)
+                if _task is None:
+                    raise ValidationError(f"unknown task {task_id}")
+                _rule_id = (_task.params or {}).get("rule_id")
+                if _rule_id is not None:
+                    from factoryflow.domain.masterdata import (
+                        ReplenishmentRule as _R,
+                    )
+
+                    _rule = session.get(_R, int(_rule_id))
+                    if _rule is not None:
+                        scope = _require_scope()
+                        if not scope.is_global and _rule.owner_id not in scope.owner_ids:
+                            from factoryflow.security import ScopeViolation
+
+                            raise ScopeViolation("task is not available")
+        if action == "cancel_put_back":
+            task = replenishment_service.cancel_put_back(
+                session, task_id=payload["task_id"], reason=payload.get("reason"),
+                actor=_actor())
+            audit_business(session, action="replenishment.task_cancelled",
+                           entity="warehouse_task", entity_id=task.task_no,
+                           actor=_actor())
+            return {"action": action, "task": {"task_id": task.id,
+                                              "task_no": task.task_no,
+                                              "state": task.state}}
         if action in ("confirm_task", "cancel_task"):
             if action == "confirm_task":
                 result = replenishment_service.confirm_task(
@@ -3258,10 +3308,28 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                            entity_id=wave.wave_no, actor=_actor())
             return {"action": action, "wave": {"id": wave.id, "wave_no": wave.wave_no,
                                               "state": wave.state}}
+        if action == "auto_group":
+            result = wave_service.auto_group(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], wave_no=payload["wave_no"],
+                params=payload.get("params"))
+            audit_business(session, action="wave.created", entity="wave",
+                           entity_id=result["wave_no"], actor=_actor(),
+                           metadata={"orders": len(result["orders"]), "auto": True})
+            return {"action": action, "wave": {"id": result["wave_id"],
+                                              "wave_no": result["wave_no"],
+                                              "state": result["state"]},
+                    "released": result["orders"]}
         wave = session.get(__import__("factoryflow.domain.masterdata",
                                       fromlist=["Wave"]).Wave, payload["wave_id"])
         if wave is None:
             raise ValidationError(f"unknown wave {payload.get('wave_id')}")
+        if action == "history":
+            return {"action": action,
+                    "tasks": wave_service.membership_history(session, wave_id=wave.id)}
+        if action == "work_groups":
+            return {"action": action,
+                    "tasks": wave_service.work_groups(session, wave_id=wave.id)["groups"]}
         if action == "add_orders":
             added = wave_service.add_orders(session, wave_id=wave.id,
                                             order_ids=payload.get("order_ids") or [])
@@ -3334,6 +3402,19 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                            entity_id=str(payload["warehouse_id"]), actor=_actor(),
                            metadata={"tasks": len(created)})
             return {"action": action, "tasks": created}
+        if action == "list_tasks":
+            return {"action": action, "tasks": optimization_service.list_tasks(
+                session, warehouse_id=payload["warehouse_id"])}
+        if action == "cancel_task":
+            task = optimization_service.cancel_task(
+                session, task_id=payload["task_id"], reason=payload.get("reason"),
+                actor=_actor())
+            audit_business(session, action="optimization.task_cancelled",
+                           entity="warehouse_task", entity_id=task.task_no,
+                           actor=_actor())
+            return {"action": action, "task": {"task_id": task.id,
+                                              "task_no": task.task_no,
+                                              "state": task.state}}
         result = optimization_service.confirm_task(
             session, task_id=payload["task_id"], actor=_actor())
         audit_business(session, action="optimization.task_confirmed",

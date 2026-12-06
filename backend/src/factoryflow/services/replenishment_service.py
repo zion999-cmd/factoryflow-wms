@@ -99,15 +99,41 @@ def _free_at(session: Session, *, location_id: int, product_id: int,
 
 
 def _booked(session: Session, *, rule: ReplenishmentRule) -> Decimal:
-    """Quantity already booked by open replenishment tasks for this rule's target."""
+    """Quantity already promised by open tasks **for this rule**.
+
+    The scope matters: another owner's replenishment of the same product, or one with a
+    different unit, is not a promise made against this pickface.
+    """
     rows = session.execute(
-        select(TaskLine.qty).join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
+        select(TaskLine.qty, WarehouseTask.params, WarehouseTask.warehouse_id,
+               TaskLine.uom).join(WarehouseTask,
+                                  WarehouseTask.id == TaskLine.task_id)
         .where(WarehouseTask.kind.in_(LIVE_TASK_KINDS),
                WarehouseTask.state.in_(OPEN_STATES),
+               WarehouseTask.warehouse_id == rule.warehouse_id,
                TaskLine.product_id == rule.product_id,
-               TaskLine.suggested_location_id == rule.to_location_id)
+               TaskLine.suggested_location_id == rule.to_location_id,
+               TaskLine.uom == rule.uom)
     ).all()
-    return sum((D(qty) for (qty,) in rows), D(0))
+    total = D(0)
+    for qty, params, _warehouse_id, _uom in rows:
+        if int((params or {}).get("rule_id", -1)) != rule.id:
+            continue
+        total += D(qty)
+    return total
+
+
+def _reserved_at(session: Session, *, location_id: int, product_id: int,
+                 owner_id: int) -> Decimal:
+    """Stock at this location already promised to outbound work."""
+    rows = session.execute(
+        select(StockBalance.reserved)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(StockBalance.location_id == location_id,
+               InventoryIdentity.product_id == product_id,
+               InventoryIdentity.owner_id == owner_id)
+    ).all()
+    return sum((D(reserved or 0) for (reserved,) in rows), D(0))
 
 
 def evaluate(session: Session, *, rule: ReplenishmentRule,
@@ -117,6 +143,12 @@ def evaluate(session: Session, *, rule: ReplenishmentRule,
                                   product_id=rule.product_id,
                                   owner_id=rule.owner_id)
     booked = _booked(session, rule=rule)
+    reserved = _reserved_at(session, location_id=rule.to_location_id,
+                            product_id=rule.product_id, owner_id=rule.owner_id)
+    # `safety_stock` is stock that must stay at the source: the refill may not eat into it,
+    # and the trigger accounts for promised stock, not just what is physically present.
+    trigger_level = D(rule.min_level) + D(rule.safety_stock)
+    free_pick = free_pick - reserved
     deficit = D(rule.target_level) - present
     ready = deficit - booked
     result: dict[str, Any] = {
@@ -125,7 +157,9 @@ def evaluate(session: Session, *, rule: ReplenishmentRule,
         "present": str(present), "free": str(free_pick),
         "booked": str(booked), "min_level": str(rule.min_level),
         "target_level": str(rule.target_level),
-        "triggered": present < D(rule.min_level),
+        "triggered": (free_pick < trigger_level) or (reserved > 0 and present < D(rule.target_level)),
+        "safety_stock": str(rule.safety_stock), "reserved": str(reserved),
+        "free_at_target": str(free_pick),
         "suggested_qty": "0", "source_location_id": None,
         "reasons": [], "run": None,
     }
@@ -147,6 +181,8 @@ def evaluate(session: Session, *, rule: ReplenishmentRule,
                 room = None
                 if remaining.get("quantity") is not None:
                     room = D(remaining["quantity"])
+                if room is not None:
+                    room = room - booked
                 if room is not None and room <= 0:
                     result["reasons"].append("target_location_full")
                 else:
@@ -189,8 +225,20 @@ def _source(session: Session, *, rule: ReplenishmentRule,
     for location in candidates:
         if location is None:
             continue
+        units = {row for row in session.scalars(
+            select(StockBalance.uom).join(
+                InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(StockBalance.location_id == location.id,
+                   InventoryIdentity.product_id == rule.product_id,
+                   InventoryIdentity.owner_id == rule.owner_id,
+                   StockBalance.on_hand > 0)).all()}
+        if units and units != {rule.uom}:
+            # Different unit of measure: the quantities are not comparable, so this
+            # source cannot serve the rule (never summed across units).
+            continue
         _present, free = _free_at(session, location_id=location.id,
                                   product_id=rule.product_id, owner_id=rule.owner_id)
+        free = free - D(rule.safety_stock)
         if free <= 0:
             continue
         # The source must be able to hand the stock over: nothing reserved or frozen.
@@ -201,11 +249,19 @@ def _source(session: Session, *, rule: ReplenishmentRule,
 def create_task(session: Session, *, rule: ReplenishmentRule, qty: Decimal | str,
                 to_location_id: int | None = None, actor: str = "system",
                 reason: str | None = None) -> WarehouseTask:
-    """Book the movement. Nothing moves until the task is confirmed."""
+    """Book the movement. Nothing moves until the task is confirmed.
+
+    The target is the rule's target: overriding it would let a caller bypass the rule and
+    its data scope, so an override is refused rather than silently honoured.
+    """
     quantity = D(str(qty))
     if quantity <= 0:
         raise ValidationError("a replenishment quantity must be positive")
-    target_id = to_location_id or rule.to_location_id
+    if to_location_id is not None and to_location_id != rule.to_location_id:
+        raise ValidationError(
+            "a replenishment task must target the rule's pickface; change the rule instead"
+        )
+    target_id = rule.to_location_id
     verdict = evaluate(session, rule=rule, source="task-create", actor=actor)
     if D(verdict["suggested_qty"]) <= 0:
         raise ConflictError(
@@ -266,13 +322,13 @@ def _free_identity(session: Session, *, location_id: int, product_id: int,
 
 def confirm_task(session: Session, *, task_id: int,
                  actor: str = "system") -> dict[str, Any]:
-    """Execute the movement through the existing conserving move."""
+    """Execute a replenishment **or put-back** through the existing conserving move."""
     from factoryflow.services import task_service
 
     task = session.get(WarehouseTask, task_id)
     if task is None:
         raise ValidationError(f"unknown task {task_id}")
-    if task.kind != "replenish":
+    if task.kind not in ("replenish", "relocation"):
         raise ValidationError(f"task {task.task_no} is a {task.kind} task")
     if task.state in ("posted", "confirmed", "cancelled"):
         raise ConflictError(f"task {task.task_no} is already {task.state}")
@@ -294,6 +350,15 @@ def confirm_task(session: Session, *, task_id: int,
     target = session.get(Location, int(params["to_location_id"]))
     if target is None:
         raise ValidationError("the target location no longer exists")
+    if task.kind == "replenish" and target.id != rule_target(session, task):
+        raise ConflictError("the task target no longer matches its rule")
+    hu_at_source = (session.get(__import__("factoryflow.domain.hu",
+                                           fromlist=["HandlingUnit"]).HandlingUnit,
+                                identity.hu_id) if identity.hu_id else None)
+    resource_service.assert_location_accepts(
+        session, location=target, hu=hu_at_source,
+        product_id=identity.product_id, qty=qty, uom=line.uom,
+        owner_id=identity.owner_id)
 
     task_service.start_task(session, task_id=task.id, actor=actor)
     _move_stock(session, task=task, line=line, identity=identity, target=target,
@@ -314,24 +379,47 @@ def confirm_task(session: Session, *, task_id: int,
 def _move_stock(session: Session, *, task: WarehouseTask, line: TaskLine,
                 identity: InventoryIdentity, target: Location, qty: Decimal,
                 actor: str) -> None:
-    """Conserving movement through the existing posting path.
+    """Conserving movement that respects the warehouse's real constraints.
 
-    A whole pallet moves as a pallet (`hu_service.move` keeps its position with it); a partial
-    quantity breaks the pallet, so the picked pieces become loose stock in the pickface - which
-    is what physically happens when a pallet is opened.
+    A whole pallet moves as a pallet (`hu_service.move`, which keeps HU, stack and position in
+    step). A partial quantity is *split out of* the pallet (`hu_service.split`, which gives the
+    moved goods their own HU), never a loose posting that leaves the original HU listed at a
+    location it no longer fully occupies.
     """
-    from factoryflow.domain.posting import move as posting_move
+    source = session.get(Location, line.from_location_id)
+    if source is not None:
+        from factoryflow.services import stack_service
 
+        if identity.hu_id is not None:
+            hu = session.get(__import__("factoryflow.domain.hu",
+                                        fromlist=["HandlingUnit"]).HandlingUnit,
+                             identity.hu_id)
+            if hu is not None and hu.location_id is not None:
+                stack_service.assert_reachable(session, hu)
     if identity.hu_id is not None:
         hu = session.get(__import__("factoryflow.domain.hu",
                                     fromlist=["HandlingUnit"]).HandlingUnit,
                          identity.hu_id)
-        whole = hu_service.content_total(session, hu, include_nested=True) == qty
-        if whole:
-            hu_service.move(session, hu=hu, to_location_id=target.id,
-                            command_ref=f"replenish:{task.task_no}", actor=actor,
-                            reason=f"replenishment {task.task_no}")
+        if hu is not None:
+            whole = hu_service.content_total(session, hu, include_nested=True) == qty
+            if whole:
+                hu_service.move(session, hu=hu, to_location_id=target.id,
+                                command_ref=f"replenish:{task.task_no}", actor=actor,
+                                reason=f"replenishment {task.task_no}")
+                return
+            # Break-bulk: the moved quantity gets its own HU at the target location.
+            new_hu = hu_service.create_hu(
+                session, code=f"{hu.code}-{task.task_no}", owner_id=hu.owner_id,
+                hu_type=hu.hu_type, warehouse_id=hu.warehouse_id)
+            new_hu.location_id = target.id
+            new_hu.hu_type_code = hu.hu_type_code
+            session.flush()
+            hu_service.split(session, hu=hu, identity_id=identity.id, qty=qty,
+                             new_hu=new_hu, command_ref=f"replenish:{task.task_no}",
+                             actor=actor, reason=f"replenishment {task.task_no}")
             return
+    from factoryflow.domain.posting import move as posting_move
+
     posting_move(
         session, command_ref=f"replenish:{task.task_no}",
         from_location_id=line.from_location_id, to_location_id=target.id,
@@ -396,6 +484,41 @@ def return_to_reserve(session: Session, *, rule: ReplenishmentRule,
         confirmed_qty=D(0), posted_qty=D(0),
     ))
     session.flush()
+    return task
+
+
+def rule_target(session: Session, task: WarehouseTask) -> int | None:
+    """The rule's current target for this task (the rule may have been edited)."""
+    rule_id = (task.params or {}).get("rule_id")
+    if rule_id is None:
+        return None
+    rule = session.get(ReplenishmentRule, int(rule_id))
+    return None if rule is None else rule.to_location_id
+
+
+def list_tasks(session: Session, *, rule_id: int) -> list[dict[str, Any]]:
+    """Every replenishment/put-back task booked from this rule, newest first."""
+    rows = session.scalars(select(WarehouseTask).where(
+        WarehouseTask.source_type == "replenishment_rule",
+        WarehouseTask.source_id == str(rule_id)).order_by(WarehouseTask.id.desc())).all()
+    return [{"task_id": row.id, "task_no": row.task_no, "kind": row.kind,
+             "state": row.state, "params": row.params} for row in rows]
+
+
+def cancel_put_back(session: Session, *, task_id: int, reason: str | None = None,
+                    actor: str = "system") -> WarehouseTask:
+    """Cancel a put-back that has not been executed."""
+    from factoryflow.services import task_service
+
+    task = session.get(WarehouseTask, task_id)
+    if task is None:
+        raise ValidationError(f"unknown task {task_id}")
+    if task.kind != "relocation":
+        raise ValidationError(f"task {task.task_no} is a {task.kind} task, not a put-back")
+    if task.state in ("posted", "cancelled"):
+        raise ConflictError(f"task {task.task_no} is already {task.state}")
+    task_service.cancel_task(session, task_id=task.id, reason=reason or "cancelled",
+                             actor=actor)
     return task
 
 

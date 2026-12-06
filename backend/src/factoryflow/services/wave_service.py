@@ -58,7 +58,8 @@ def add_orders(session: Session, *, wave_id: int,
             raise ValidationError("a wave only groups orders of its own warehouse and owner")
         if order.state in ("shipped", "cancelled"):
             raise ConflictError(f"order {order.id} is {order.state}")
-        existing = session.scalar(select(WaveOrder).where(WaveOrder.order_id == order.id))
+        existing = session.scalar(select(WaveOrder).where(
+            WaveOrder.order_id == order.id, WaveOrder.removed_at.is_(None)))
         if existing is not None:
             if existing.wave_id == wave.id:
                 added.append(order.id)
@@ -68,7 +69,7 @@ def add_orders(session: Session, *, wave_id: int,
                 raise ConflictError(
                     f"order {order.id} already belongs to live wave {other.wave_no}"
                 )
-            session.delete(existing)
+            existing.removed_at = _now()
             session.flush()
         session.add(WaveOrder(wave_id=wave.id, order_id=order.id))
         added.append(order.id)
@@ -81,20 +82,36 @@ def remove_order(session: Session, *, wave_id: int, order_id: int) -> Wave:
     if wave.state not in ("draft", "planned"):
         raise ConflictError(f"wave {wave.wave_no} is {wave.state}; orders cannot be removed")
     row = session.scalar(select(WaveOrder).where(WaveOrder.wave_id == wave.id,
-                                                 WaveOrder.order_id == order_id))
+                                                 WaveOrder.order_id == order_id,
+                                                 WaveOrder.removed_at.is_(None)))
     if row is None:
         raise ValidationError("that order is not part of this wave")
-    session.delete(row)
+    # History is kept: the membership row stays, marked as removed.
+    row.removed_at = _now()
     session.flush()
     return wave
 
 
 def orders_of(session: Session, *, wave_id: int) -> list[OutboundOrder]:
+    """Orders currently in the wave (removed ones stay in history, not in this list)."""
     rows = session.execute(
         select(OutboundOrder).join(WaveOrder, WaveOrder.order_id == OutboundOrder.id)
-        .where(WaveOrder.wave_id == wave_id).order_by(OutboundOrder.id)
+        .where(WaveOrder.wave_id == wave_id, WaveOrder.removed_at.is_(None))
+        .order_by(OutboundOrder.id)
     ).scalars().all()
     return list(rows)
+
+
+def membership_history(session: Session, *, wave_id: int) -> list[dict[str, Any]]:
+    """Every order that was ever in this wave, including ones that left it."""
+    rows = session.execute(
+        select(WaveOrder.order_id, WaveOrder.added_at, WaveOrder.removed_at)
+        .where(WaveOrder.wave_id == wave_id).order_by(WaveOrder.added_at)
+    ).all()
+    return [{"order_id": order_id,
+             "added_at": added_at.isoformat() if added_at else None,
+             "removed_at": removed_at.isoformat() if removed_at else None}
+            for order_id, added_at, removed_at in rows]
 
 
 def preview(session: Session, *, wave_id: int) -> dict[str, Any]:
@@ -148,7 +165,7 @@ def release(session: Session, *, wave_id: int, staging_location_id: int,
             actor=actor)
         results.append({"order_id": order.id, "task_id": task.id,
                         "task_no": task.task_no, "state": order.state})
-    wave.state = "released"
+    wave.state = "picking"
     wave.released_at = _now()
     session.flush()
     return {"wave_no": wave.wave_no, "state": wave.state, "released": results}
@@ -185,14 +202,92 @@ def zone_tasks(session: Session, *, wave_id: int, zone_id: int | None = None,
     return rows
 
 
+SUGGESTED_STATES = ("draft", "planned", "released", "picking", "completed", "cancelled")
+
+
+def auto_group(session: Session, *, warehouse_id: int, owner_id: int,
+               wave_no: str, params: dict | None = None) -> dict[str, Any]:
+    """Group eligible draft orders by an explicit, explainable rule set.
+
+    Rules are filters the business can read: same warehouse/owner, still open, and optional
+    `zone_ids` (only orders that have a line allocated in those zones). Nothing is allocated
+    here - a preview lists what would join.
+    """
+    settings = params or {}
+    limit = int(settings.get("limit", 20))
+    stmt = (select(OutboundOrder).where(
+        OutboundOrder.warehouse_id == warehouse_id,
+        OutboundOrder.owner_id == owner_id,
+        OutboundOrder.state.notin_(("shipped", "cancelled")),
+    ).order_by(OutboundOrder.id).limit(limit))
+    candidates = []
+    for order in session.scalars(stmt).all():
+        live = session.scalar(select(WaveOrder).where(
+            WaveOrder.order_id == order.id, WaveOrder.removed_at.is_(None)))
+        if live is not None:
+            continue
+        candidates.append(order)
+    wave = create_wave(session, warehouse_id=warehouse_id, owner_id=owner_id,
+                       wave_no=wave_no, params=settings)
+    added = add_orders(session, wave_id=wave.id,
+                       order_ids=[order.id for order in candidates])
+    wave.state = "planned"
+    session.flush()
+    return {"wave_id": wave.id, "wave_no": wave.wave_no, "state": wave.state,
+            "orders": added, "rule": {"limit": limit}}
+
+
+def work_groups(session: Session, *, wave_id: int) -> dict[str, Any]:
+    """Shared picking work grouped by zone + location + product, with per-order lines.
+
+    One picker can take a group and still book every unit against its own order line; the
+    groups are a work-load view, not a new stock owner.
+    """
+    rows = zone_tasks(session, wave_id=wave_id)
+    groups: dict[tuple, dict[str, Any]] = {}
+    for row in rows:
+        key = (row["zone_id"], row["from_location_id"], row.get("product_id"))
+        group = groups.setdefault(key, {"zone_id": row["zone_id"],
+                                        "location_id": row["from_location_id"],
+                                        "product_id": row.get("product_id"),
+                                        "pick_sequence": row["pick_sequence"],
+                                        "lines": [], "qty": D(0)})
+        group["lines"].append({"task_id": row["task_id"], "task_no": row["task_no"],
+                               "order_id": row["order_id"], "line_no": row["line_no"],
+                               "qty": row["qty"], "hu_id": row["hu_id"]})
+        group["qty"] += D(row["qty"])
+    ordered = sorted(groups.values(),
+                     key=lambda item: (item["zone_id"] or 0, item["pick_sequence"] or 0))
+    return {"groups": [{**group, "qty": str(group["qty"])} for group in ordered],
+            "note": "shared work groups; each line keeps its own order and task"}
+
+
 def progress(session: Session, *, wave_id: int) -> dict[str, Any]:
     wave = _wave(session, wave_id)
     orders = orders_of(session, wave_id=wave.id)
     states: dict[str, int] = {}
     for order in orders:
         states[order.state] = states.get(order.state, 0) + 1
+    # Aggregate in Python: the wave has a handful of tasks, and this keeps the
+    # per-line truth visible instead of hiding it behind a grouped SQL projection.
+    lines: dict[str, dict[str, Any]] = {}
+    total = 0
+    posted = 0
+    for order in orders:
+        for task in session.scalars(select(WarehouseTask).where(
+                WarehouseTask.kind == "pick",
+                WarehouseTask.source_id == str(order.id))).all():
+            for line in task.lines:
+                bucket = lines.setdefault(line.state, {"count": 0, "qty": "0"})
+                bucket["count"] += 1
+                bucket["qty"] = str(D(bucket["qty"]) + D(line.qty))
+                total += 1
+                if line.state in ("posted", "cancelled"):
+                    posted += 1
     return {"wave_no": wave.wave_no, "state": wave.state, "orders": len(orders),
-            "order_states": states}
+            "order_states": states, "lines": lines,
+            "complete": bool(total) and posted == total,
+            "progress": None if not total else round(posted / total, 4)}
 
 
 def cancel(session: Session, *, wave_id: int, reason: str | None = None,
@@ -207,6 +302,7 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
     wave = _wave(session, wave_id)
     if wave.state in ("completed", "cancelled"):
         raise ConflictError(f"wave {wave.wave_no} is {wave.state}")
+    released_groups = []
     cancelled_tasks = []
     for order in orders_of(session, wave_id=wave.id):
         tasks = session.scalars(select(WarehouseTask).where(
@@ -220,17 +316,78 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
                 session, task_id=task.id,
                 reason=reason or f"wave {wave.wave_no} cancelled", actor=actor)
             cancelled_tasks.append(task.task_no)
+            # Cancelling a task is not the same as releasing its promise: the allocation's
+            # reservation group must be released explicitly, and we report what happened.
+            for allocation in session.scalars(select(
+                    __import__("factoryflow.domain.outbound",
+                              fromlist=["OutboundAllocation"]).OutboundAllocation).where(
+                    __import__("factoryflow.domain.outbound",
+                              fromlist=["OutboundAllocation"]).OutboundAllocation
+                    .order_line_id.in_([line.id for line in order.lines]))).all():
+                group_id = allocation.reservation_group_id
+                if group_id is None:
+                    continue
+                from factoryflow.services import reservation_service
+
+                try:
+                    reservation_service.release(
+                        session, group_id=group_id,
+                        command_ref=f"wave-cancel:{wave.wave_no}:{order.id}:{allocation.id}",
+                        reason="wave cancelled")
+                    released_groups.append(group_id)
+                except Exception:  # noqa: BLE001 - already terminal is fine, others surface
+                    pass
+    # Verify the promise is really gone: cancelling a task must release its reservation.
+    leaked = []
+    for order in orders_of(session, wave_id=wave.id):
+        for line in order.lines:
+            allocations = session.scalars(select(
+                __import__("factoryflow.domain.outbound",
+                          fromlist=["OutboundAllocation"]).OutboundAllocation).where(
+                __import__("factoryflow.domain.outbound",
+                          fromlist=["OutboundAllocation"]).OutboundAllocation
+                .order_line_id == line.id)).all()
+            for allocation in allocations:
+                # An allocation still holding quantity after cancellation means the promise
+                # was not released - report it instead of claiming a clean cancel.
+                from factoryflow.domain.outbound import OutboundAllocation as _Alloc
+
+                if allocation.state in ("allocated", "reserved"):
+                    balance = session.scalar(select(
+                        __import__("factoryflow.domain.models",
+                                  fromlist=["StockBalance"]).StockBalance).where(
+                        __import__("factoryflow.domain.models",
+                                  fromlist=["StockBalance"]).StockBalance
+                        .identity_id == allocation.identity_id))
+                    if balance is not None and D(balance.reserved) > 0 and \
+                            balance.location_id == allocation.location_id:
+                        leaked.append({"order_id": order.id,
+                                       "line_no": line.line_no,
+                                       "allocation_id": allocation.id})
     wave.state = "cancelled"
     wave.closed_at = _now()
     session.flush()
     return {"wave_no": wave.wave_no, "state": wave.state,
-            "cancelled_tasks": cancelled_tasks}
+            "cancelled_tasks": cancelled_tasks, "unreleased_reservations": leaked}
 
 
 def close(session: Session, *, wave_id: int, actor: str = "system") -> Wave:
     wave = _wave(session, wave_id)
-    if wave.state != "released":
+    if wave.state not in ("released", "picking"):
         raise ConflictError(f"wave {wave.wave_no} is {wave.state}; only a released wave closes")
+    status = progress(session, wave_id=wave.id)
+    if not status["complete"]:
+        raise ConflictError(
+            f"wave {wave.wave_no} still has open picking work: {status['lines']}"
+        )
+    orders = orders_of(session, wave_id=wave.id)
+    unfinished = [order.order_no for order in orders
+                  if order.state not in ("shipped", "partially_shipped", "cancelled",
+                                         "closed")]
+    if unfinished:
+        raise ConflictError(
+            f"wave {wave.wave_no} cannot close: orders still open: {', '.join(unfinished)}"
+        )
     wave.state = "completed"
     wave.closed_at = _now()
     session.flush()

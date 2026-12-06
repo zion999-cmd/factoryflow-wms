@@ -926,11 +926,14 @@
           "enum": [
             "create_rule",
             "set_rule_enabled",
+            "list_rules",
             "evaluate",
             "create_task",
             "confirm_task",
             "cancel_task",
-            "return_to_reserve"
+            "return_to_reserve",
+            "cancel_put_back",
+            "list_tasks"
           ]
         },
         "warehouse_id": {
@@ -3428,12 +3431,15 @@
           "type": "string",
           "enum": [
             "create",
+            "auto_group",
             "add_orders",
             "remove_order",
             "preview",
             "release",
             "progress",
             "zone_tasks",
+            "work_groups",
+            "history",
             "cancel",
             "close"
           ]
@@ -3473,6 +3479,9 @@
         "reason": {
           "type": "string",
           "maxLength": 255
+        },
+        "params": {
+          "type": "object"
         }
       }
     },
@@ -4439,7 +4448,9 @@
             "analyze",
             "plan",
             "apply",
-            "confirm_task"
+            "confirm_task",
+            "list_tasks",
+            "cancel_task"
           ]
         },
         "warehouse_id": {

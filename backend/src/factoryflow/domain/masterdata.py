@@ -13,6 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    text,
     JSON,
     Boolean,
     CheckConstraint,
@@ -503,10 +504,13 @@ class Wave(Base):
 
 
 class WaveOrder(Base):
-    """Which orders belong to a wave; the unique order id prevents double membership."""
+    """Wave membership with history: a removed order keeps its row, with `removed_at`."""
 
     __tablename__ = "wave_order"
-    __table_args__ = (UniqueConstraint("order_id", name="uq_wave_order_order"),)
+    __table_args__ = (
+        Index("uq_wave_order_live", "order_id", unique=True,
+              postgresql_where=text("removed_at IS NULL")),
+    )
 
     wave_id: Mapped[int] = mapped_column(ForeignKey("wave.id"), primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("outbound_order.id"),
@@ -514,6 +518,7 @@ class WaveOrder(Base):
     added_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StrategyRun(Base):

@@ -191,7 +191,7 @@ def test_wave_groups_orders_and_releases_them_once(db, scene):
         OutboundOrder.id.in_([first, second]))).all()
     assert all(order.state in ("allocated", "reserved", "picking") for order in orders)
     wave_row = db.get(Wave, wave_id)
-    assert wave_row.state == "released"
+    assert wave_row.state == "picking", "a released wave is in picking"
     assert db.scalar(select(WaveOrder).where(WaveOrder.wave_id == wave_id)) is not None
 
     zone = call(client, headers, "CAP-OUT-014", {"action": "zone_tasks",

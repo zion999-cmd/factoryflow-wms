@@ -15,7 +15,7 @@ replaced by a straight line. A recommendation changes nothing - execution re-val
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -85,19 +85,52 @@ def set_config(session: Session, *, warehouse_id: int, owner_id: int | None,
 
 def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id: int,
               qty: Decimal | str, uom: str, hu=None, lot_id: int | None = None,
-              limit: int = 5) -> dict[str, Any]:
-    """Legal candidates, scored and explained. Nothing here changes stock."""
+              limit: int = 5,
+              exclude_location_ids: Iterable[int] = ()) -> dict[str, Any]:
+    """Legal candidates, scored and explained. Nothing here changes stock.
+
+    When the strategy is disabled the caller gets the **existing deterministic ordering**
+    (`pick_sequence`, then code) with an empty breakdown - a disabled strategy must not keep
+    scoring under default weights.
+    """
     cfg = config_of(session, warehouse_id=warehouse_id, owner_id=owner_id)
     weights = cfg["weights"]
     abc = abc_service.class_of(session, warehouse_id=warehouse_id, owner_id=owner_id,
                                product_id=product_id)
-    legal = resource_service.legal_candidates(
-        session, warehouse_id=warehouse_id, hu=hu, product_id=product_id,
-        qty=qty, uom=uom, owner_id=owner_id)
+    excluded = {int(item) for item in exclude_location_ids}
+    rejected: list[dict[str, Any]] = []
+    legal = []
+    for verdict in resource_service.legal_candidates(
+            session, warehouse_id=warehouse_id, hu=hu, product_id=product_id,
+            qty=qty, uom=uom, owner_id=owner_id):
+        if verdict["location_id"] in excluded:
+            rejected.append({"location_id": verdict["location_id"],
+                             "code": verdict["code"],
+                             "reasons": ["excluded_by_caller"]})
+            continue
+        legal.append(verdict)
     if not legal:
         return {"product_id": product_id, "klass": abc["class"], "candidates": [],
-                "rejected": [], "strategy": cfg, "recommended": None,
+                "rejected": rejected, "strategy": cfg, "recommended": None,
                 "reason": "no_legal_candidate"}
+
+    if not cfg["enabled"]:
+        # Deterministic fallback: the rules the business used before scoring existed.
+        ordered = sorted(legal, key=lambda item: (item["code"],))
+        sessions = [{"location_id": item["location_id"], "code": item["code"],
+                     "score": 0.0, "breakdown": {}, "pick_sequence": item.get("pick_sequence"),
+                     "storage_mode": item.get("storage_mode"),
+                     "remaining": item.get("remaining"),
+                     "explanation": ["strategy disabled: deterministic ordering"],
+                     "facts": item.get("facts", {})} for item in ordered]
+        best = sessions[0]
+        return {"product_id": product_id, "klass": abc["class"], "strategy": cfg,
+                "candidates": sessions[:limit], "total_legal": len(sessions),
+                "rejected": rejected,
+                "recommended": {"location_id": best["location_id"], "code": best["code"],
+                                "score": 0.0,
+                                "explanation": ["strategy disabled: deterministic ordering"]},
+                "reason": None}
 
     scored = [_score(session, verdict=item, warehouse_id=warehouse_id,
                      product_id=product_id, lot_id=lot_id, klass=abc["class"],
@@ -109,6 +142,7 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
             "strategy": {"enabled": cfg["enabled"], "version": cfg["version"],
                          "weights": weights},
             "candidates": scored[:limit], "total_legal": len(scored),
+            "rejected": rejected,
             "recommended": {"location_id": best["location_id"], "code": best["code"],
                             "score": best["score"],
                             "explanation": best["explanation"]},
@@ -144,7 +178,10 @@ def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: in
                 breakdown["same_lot"] = float(weights.get("same_lot", 0))
                 explanation.append("consolidates with the same lot (FIFO/FEFO friendly)")
 
-    if verdict["facts"].get("occupied_qty") in (None, "0"):
+    # Emptiness is a fact about the location, not about whether a capacity was configured.
+    occupancy = resource_service.location_occupancy(session, location)
+    empty = (not occupancy["quantity_by_uom"]) and occupancy["hu_count"] == 0
+    if empty:
         breakdown["empty_location"] = float(weights.get("empty_location", 0))
         explanation.append("empty location")
 

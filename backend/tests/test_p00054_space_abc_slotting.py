@@ -187,6 +187,10 @@ def test_abc_isolated_per_owner(db, scene):
 # ---------------------------------------------------------------- slotting
 def test_recommendation_ranks_legal_candidates_and_explains(db, scene):
     _weigh(db, scene, weight=D("1"), volume=D("1"))
+    # Scoring is configuration: state it, do not inherit whatever another test left behind.
+    slotting_service.set_config(db, warehouse_id=scene["wh"].id,
+                                owner_id=scene["ox"].id, weights=None, enabled=True)
+    db.commit()
     client, headers = http(db), operator(db, scene)
     near = _shelf_at(db, scene, x="1", y="1", storage_mode="random")
     far = _shelf_at(db, scene, x="60", y="60", storage_mode="random")

@@ -131,7 +131,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **61** | **8** | 6 | 100% | **81.3%** |
+| `STANDARD` | 75 | **62** | **8** | 5 | 100% | **82.7%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -308,7 +308,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 |--------|-------|----|------|------|----------|------|------|
 | CAP-MV-001 | STANDARD | 库内 | 移库守恒（同 command）+ 预占携带 | S-04, S-15 | 守恒过账 + 预占迁移 | IMPLEMENTED | PASSED（S-04a/c、S-15） |
 | CAP-MV-002 | STANDARD | 库内 | 取消/补偿/部分完成 | S-04b/c/e | 补偿过账（不删改历史） | IMPLEMENTED | PASSED（S-04b/c/e） |
-| CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS** |（P0005.4：水位/安全库存/在途去重/预占保护/整托与拆零执行，`tests/test_p00054_rework.py`）
 | CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | DESIGNED | NOT_TESTED |
 | CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | DESIGNED | NOT_TESTED |
 | CAP-IE-004 | STANDARD | 库内 | **重排任务**（堆叠取货前置） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS** |
