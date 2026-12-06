@@ -268,11 +268,12 @@ def assert_ancestors_allow(session: Session, *, hu: HandlingUnit,
         assert_mixing_allowed(session, hu=ancestor, identity_ids=identity_ids)
 
 
-def check_loaded_hu(session: Session, hu: HandlingUnit) -> None:
+def check_loaded_hu(session: Session, hu: HandlingUnit, *,
+                    allow_relief: bool = False) -> None:
     """Delegate: does the HU still fit its container, carrier, location and stack?"""
     from factoryflow.services import resource_service
 
-    resource_service.check_loaded_hu(session, hu)
+    resource_service.check_loaded_hu(session, hu, allow_relief=allow_relief)
 
 
 def assert_hu_type_active(session: Session, hu: HandlingUnit) -> None:
@@ -373,6 +374,8 @@ def bind_carrier(session: Session, *, carrier_code: str, hu: HandlingUnit) -> Ca
     carrier.carrier_status = "occupied"
     hu.carrier_id = carrier.id
     session.flush()
+    # The carrier becomes part of the load: its own limits apply from now on.
+    check_loaded_hu(session, hu)
     return carrier
 
 

@@ -342,11 +342,16 @@ def location_occupancy(session: Session, location: Location,
     """
     excluded_ids: set[int] = set()
     if exclude_hu_id is not None:
-        # Excluding an HU must exclude it everywhere - quantity, weight and volume - or the
-        # three answers describe different warehouses.
-        excluded_ids = {exclude_hu_id} | {
-            row.id for row in session.scalars(select(HandlingUnit).where(
-                HandlingUnit.parent_hu_id == exclude_hu_id)).all()}
+        # Excluding an HU excludes its whole subtree: a grandchild's stock belongs to the
+        # load being re-checked, whatever its depth. The three answers (quantity, weight,
+        # volume) use the same set, so they never describe different warehouses.
+        root = session.get(HandlingUnit, exclude_hu_id)
+        if root is not None:
+            from factoryflow.services import hu_service as _hu
+
+            excluded_ids = {root.id} | {item.id for item in _hu.descendants(session, root)}
+        else:
+            excluded_ids = {exclude_hu_id}
 
     rows = session.execute(
         select(StockBalance.uom, StockBalance.identity_id, StockBalance.on_hand)
@@ -390,7 +395,11 @@ def location_occupancy(session: Session, location: Location,
             weight_known = False
         else:
             hu_weight += Decimal(physical["gross_weight_kg"])
-        hu_volume += Decimal(physical["net_volume_l"] or 0)
+        if not physical["volume_known"] or physical["net_volume_l"] is None:
+            # An unknown volume is unknown - never silently zero.
+            volume_known = False
+        else:
+            hu_volume += Decimal(physical["net_volume_l"])
 
     occupied_weight = (loose_weight + hu_weight) if weight_known else None
     occupied_volume = (loose_volume + hu_volume) if volume_known else None
@@ -772,51 +781,110 @@ def _first_not_none(*values):
 
 
 def check_loaded_hu(session: Session, hu: HandlingUnit, *,
-                    check_location: bool = True) -> None:
-    """A change of load must still fit: container, carrier, location and stack.
+                    allow_relief: bool = False) -> None:
+    """A change of load must still fit - every container, its carrier, its location, its stack.
 
-    Called after `load`/`unload`/`repack`/`split`/`merge`/`nest`, so a box cannot accumulate
-    more than its container, its pallet or its location allows simply because the check only
-    ran on a move. Raising here aborts the caller's transaction, so nothing is half-applied.
+    The *complete* physical load is judged once per level: an HU's own content plus its
+    nested children (which are counted through their parent, never twice), the container and
+    its carrier, the location, and the stack the outermost HU stands in.
+
+    ``allow_relief=True`` is used when a load is being *reduced* (unload, split, repack,
+    merge source): a warehouse that is already over a limit must still be able to recover,
+    so an existing exceedance does not block the operation that fixes it. The operation is
+    still atomic - any structural refusal raises and rolls the caller back.
     """
-    from factoryflow.services import stack_service
+    from factoryflow.services import hu_service as _hu
 
-    physical = hu_physical(session, hu)
-    reasons: list[str] = []
-    hu_type = session.scalar(select(HuType).where(
-        HuType.code == (hu.hu_type_code or hu.hu_type)))
-    if hu_type is not None:
-        _check_capacity_limits(reasons, "container", physical,
-                               max_weight=hu_type.max_weight_kg,
-                               max_volume=hu_type.capacity_l)
-    carrier = session.get(Carrier, hu.carrier_id) if hu.carrier_id else None
+    chain = [hu, *_ancestors_hu(session, hu)]
+    outer = chain[-1]
+
+    for node in chain:
+        node_physical = hu_physical(session, node)
+        reasons: list[str] = []
+        hu_type = session.scalar(select(HuType).where(
+            HuType.code == (node.hu_type_code or node.hu_type)))
+        if hu_type is not None:
+            _check_capacity_limits(reasons, "container", node_physical,
+                                   max_weight=hu_type.max_weight_kg,
+                                   max_volume=hu_type.capacity_l)
+        if reasons and not allow_relief:
+            raise EquipmentError(
+                f"HU {node.code} no longer fits its container: "
+                f"{', '.join(sorted(set(reasons)))}"
+            )
+
+    carrier = session.get(Carrier, outer.carrier_id) if outer.carrier_id else None
     if carrier is not None:
-        _check_capacity_limits(reasons, "carrier", physical,
+        reasons = []
+        _check_capacity_limits(reasons, "carrier", hu_physical(session, outer),
                                max_weight=carrier.max_weight_kg,
                                max_volume=carrier.max_capacity_l)
-    if check_location and hu.location_id is not None:
-        location = session.get(Location, hu.location_id)
+        if reasons and not allow_relief:
+            raise EquipmentError(
+                f"HU {outer.code} no longer fits carrier {carrier.code}: "
+                f"{', '.join(sorted(set(reasons)))}"
+            )
+
+    if outer.location_id is not None:
+        location = session.get(Location, outer.location_id)
         if location is not None:
-            verdict = evaluate(session, location=location, hu=hu,
-                               exclude_hu_id=hu.id)
-            reasons.extend(verdict["reasons"])
-    if reasons:
-        raise EquipmentError(
-            f"HU {hu.code} no longer fits: {', '.join(sorted(set(reasons)))}"
-        )
-    position = session.scalar(select(StackPosition).where(
-        StackPosition.occupied_by_hu_id == hu.id))
-    if position is not None:
-        stack = session.get(__import__("factoryflow.domain.masterdata",
-                                       fromlist=["StorageStack"]).StorageStack,
-                            position.stack_id)
-        if stack is not None:
-            stack_service.assert_bearing_chain(session, stack=stack,
-                                               position_no=position.position_no)
+            verdict = evaluate(session, location=location, hu=outer,
+                               exclude_hu_id=outer.id)
+            blocking = [reason for reason in verdict["reasons"]
+                        if reason not in ("weight_unknown", "volume_unknown")
+                        or not allow_relief]
+            if blocking and not allow_relief:
+                raise EquipmentError(
+                    f"HU {outer.code} no longer fits location {location.code}: "
+                    f"{', '.join(sorted(set(blocking)))}"
+                )
+
+    for node in chain:
+        position = session.scalar(select(StackPosition).where(
+            StackPosition.occupied_by_hu_id == node.id))
+        if position is None:
+            continue
+        stack = session.get(StorageStack, position.stack_id)
+        if stack is None:
+            continue
+        if not allow_relief:
+            physical = hu_physical(session, node)
+            if position.weight_limit is not None:
+                if not physical["weight_known"]:
+                    raise EquipmentError(
+                        f"weight of HU {node.code} is unknown; layer "
+                        f"{position.layer_no} has a limit"
+                    )
+                if Decimal(physical["gross_weight_kg"]) > Decimal(position.weight_limit):
+                    raise EquipmentError(
+                        f"HU {node.code} weighs {physical['gross_weight_kg']}kg; layer "
+                        f"{position.layer_no} allows {position.weight_limit}kg"
+                    )
             if stack.max_total_weight is not None:
-                total = stack_service.stack_weight(session, stack=stack)
+                total = _stack_total(session, stack=stack)
                 if total > Decimal(stack.max_total_weight):
                     raise EquipmentError(
                         f"stack {stack.code} allows {stack.max_total_weight}kg; "
                         f"{total}kg would stand in it"
                     )
+        from factoryflow.services import stack_service
+
+        stack_service.assert_bearing_chain(session, stack=stack,
+                                           position_no=position.position_no)
+
+
+def _stack_total(session: Session, *, stack) -> Decimal:
+    from factoryflow.services import stack_service
+
+    return stack_service.stack_weight(session, stack=stack)
+
+
+def _ancestors_hu(session: Session, hu: HandlingUnit) -> list[HandlingUnit]:
+    chain: list[HandlingUnit] = []
+    seen: set[int] = set()
+    current = hu.parent
+    while current is not None and current.id not in seen:
+        seen.add(current.id)
+        chain.append(current)
+        current = current.parent
+    return chain

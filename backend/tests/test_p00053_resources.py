@@ -26,10 +26,10 @@ D = Decimal
 
 
 def _weigh(db, scene, *, weight=D("2.5"), volume=D("1")):
-    """Give the scene product physical facts (per base unit)."""
+    """Give the scene product physical facts (per base unit); None leaves a fact unknown."""
     product = db.get(Product, scene["product"].id)
-    product.unit_net_weight_kg = D(weight)
-    product.unit_volume_l = D(volume)
+    product.unit_net_weight_kg = None if weight is None else D(weight)
+    product.unit_volume_l = None if volume is None else D(volume)
     db.commit()
 
 

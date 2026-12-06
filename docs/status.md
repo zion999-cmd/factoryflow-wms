@@ -47,7 +47,7 @@
   `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、
   契约 `CAP-RES-008`~`CAP-RES-011`（契约 53 → 57）、上架确认/推荐/整托移库接入物理校验。
   专项测试 `test_p00053_resources.py`(7) + `test_p00053_stacking.py`(7)。
-  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`；\n  第二轮物理整改后全量 `make ci` backend **1336 passed**、contract 83、lint/docs-check/capabilities 全绿。\n  最终 Handoff：`docs/handoffs/P0005.3.md`；**P0005.4 未启动**。
+  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`；\n  第三轮定点整改后全量 `make ci` backend **1343 passed**、contract 83、lint/docs-check/capabilities 全绿。\n  最终 Handoff：`docs/handoffs/P0005.3.md`；**P0005.4 未启动**。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 61/75 = 81.3%**（8 PARTIAL、6 DESIGNED）；权威来源

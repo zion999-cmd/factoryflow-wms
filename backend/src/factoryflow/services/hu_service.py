@@ -907,7 +907,9 @@ def unload(
     )
     session.add(HuRelation(kind="unload", from_hu_id=hu.id, identity_id=new_identity,
                            qty=qty, actor=actor, command_ref=command_ref))
-    equipment_service.check_loaded_hu(session, hu)
+    # Reducing a load must stay possible even if the location or stack is already over a
+    # limit - otherwise an over-limit warehouse could never be recovered.
+    equipment_service.check_loaded_hu(session, hu, allow_relief=True)
     session.flush()
     return new_identity
 
@@ -945,6 +947,7 @@ def repack(
     session.add(HuRelation(kind="repack", from_hu_id=from_hu.id, to_hu_id=to_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref, reason=reason))
+    equipment_service.check_loaded_hu(session, from_hu, allow_relief=True)
     equipment_service.check_loaded_hu(session, to_hu)
     session.flush()
     return new_identity
@@ -983,6 +986,7 @@ def split(
     session.add(HuRelation(kind="split", from_hu_id=hu.id, to_hu_id=new_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref))
+    equipment_service.check_loaded_hu(session, hu, allow_relief=True)
     equipment_service.check_loaded_hu(session, new_hu)
     session.flush()
     return new_identity
