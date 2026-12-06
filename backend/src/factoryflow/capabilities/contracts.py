@@ -268,6 +268,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "carrier_type": {"type": "string", "maxLength": 16},
                     "owner_id": {"type": "integer"},
                     "model": {"type": "string", "maxLength": 64},
+                    "tare_weight_kg": {"type": "string"},
+                    "max_weight_kg": {"type": "string"},
+                    "max_capacity_l": {"type": "string"},
+                    "max_bearing_weight_kg": {"type": "string"},
                     "hu_code": {"type": "string", "maxLength": 64},
                     "reason": {"type": "string", "maxLength": 200},
                 },
@@ -3023,6 +3027,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     if value < 0:
                         raise ValidationError(f"{field} cannot be negative")
                     setattr(hu, field, value)
+            if payload.get("net_weight_kg") is not None:
+                # Tie the measurement to the goods it measured: after a repack it is stale.
+                hu.net_weight_digest = resource_service.content_digest(session, hu)
             session.flush()
             _audit_resource("resource.configured", "handling_unit", hu.code,
                             {"fields": [k for k in ("tare_weight_kg", "net_weight_kg",
@@ -3586,6 +3593,14 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 carrier_type=payload.get("carrier_type", "pallet"),
                 model=payload.get("model"), owner_id=owner_id,
             )
+            for field in ("tare_weight_kg", "max_weight_kg", "max_capacity_l",
+                          "max_bearing_weight_kg"):
+                if payload.get(field) is not None:
+                    value = Decimal(str(payload[field]))
+                    if value < 0:
+                        raise ValidationError(f"{field} cannot be negative")
+                    setattr(row, field, value)
+            session.flush()
             audit_business(session, action="carrier.registered", entity="carrier",
                            entity_id=row.code, actor=_actor(),
                            metadata={"carrier_type": row.carrier_type})

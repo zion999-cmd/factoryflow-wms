@@ -57,6 +57,11 @@ def create_hu_type(
     capacity_l: Decimal | str | None = None,
     can_hold: list[str] | None = None,
     allowed_carrier_types: list[str] | None = None,
+    tare_weight_kg: Decimal | str | None = None,
+    max_bearing_weight_kg: Decimal | str | None = None,
+    length_cm: Decimal | str | None = None,
+    width_cm: Decimal | str | None = None,
+    height_cm: Decimal | str | None = None,
     actor: str = "system",
 ) -> HuType:
     if mixing_policy not in POLICIES:
@@ -73,6 +78,12 @@ def create_hu_type(
         can_hold=None if can_hold is None else list(can_hold),
         allowed_carrier_types=(None if allowed_carrier_types is None
                                else list(allowed_carrier_types)),
+        tare_weight_kg=None if tare_weight_kg is None else Decimal(str(tare_weight_kg)),
+        max_bearing_weight_kg=(None if max_bearing_weight_kg is None
+                               else Decimal(str(max_bearing_weight_kg))),
+        length_cm=None if length_cm is None else Decimal(str(length_cm)),
+        width_cm=None if width_cm is None else Decimal(str(width_cm)),
+        height_cm=None if height_cm is None else Decimal(str(height_cm)),
         status="active",
     )
     session.add(row)
@@ -255,6 +266,13 @@ def assert_ancestors_allow(session: Session, *, hu: HandlingUnit,
     """
     for ancestor in _ancestors(session, hu):
         assert_mixing_allowed(session, hu=ancestor, identity_ids=identity_ids)
+
+
+def check_loaded_hu(session: Session, hu: HandlingUnit) -> None:
+    """Delegate: does the HU still fit its container, carrier, location and stack?"""
+    from factoryflow.services import resource_service
+
+    resource_service.check_loaded_hu(session, hu)
 
 
 def assert_hu_type_active(session: Session, hu: HandlingUnit) -> None:

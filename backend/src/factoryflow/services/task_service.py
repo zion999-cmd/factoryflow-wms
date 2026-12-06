@@ -1037,6 +1037,13 @@ def post_task(
                     actor=actor,
                 )
             )
+        # Physical position follows the goods: a whole-HU putaway moves the container with
+        # them, so HU state can never disagree with where its stock really is.
+        hu = session.get(HandlingUnit, hu_id) if hu_id is not None else None
+        if hu is not None:
+            from factoryflow.services import hu_service as _hu_service
+
+            _hu_service.sync_position(session, hu)
         handled.add(hu_id)
 
     for line in actionable:

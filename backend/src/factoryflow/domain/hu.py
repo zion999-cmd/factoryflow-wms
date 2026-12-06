@@ -71,6 +71,8 @@ class HandlingUnit(Base):
     # --- P0005.3 physical facts --------------------------------------------
     tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    #: Digest of the content this measurement belongs to; a mismatch means it is stale.
+    net_weight_digest: Mapped[str | None] = mapped_column(String(64))
     length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
@@ -154,6 +156,10 @@ class Carrier(Base):
     model: Mapped[str | None] = mapped_column(String(64))
     #: The appliance's own weight (a pallet, an IBC frame) - part of a load's gross weight.
     tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    #: What this appliance may carry: total gross, contained volume, and load on top.
+    max_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    max_capacity_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    max_bearing_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     #: available -> occupied -> available (reusable); retired ends the lifecycle.
     carrier_status: Mapped[str] = mapped_column(String(16), default="available")
     current_hu_id: Mapped[int | None] = mapped_column(

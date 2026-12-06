@@ -764,6 +764,9 @@ def move(
     move_held_with_stock(session, rows=occupancy_rows, to_location_id=to_location_id)
     session.add(HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=None,
                            actor=actor, reason=reason or "move"))
+    from factoryflow.services import equipment_service as _equipment
+
+    _equipment.check_loaded_hu(session, hu)
     session.flush()
     return moved
 
@@ -870,6 +873,7 @@ def load(
     hu.status = "loading" if hu.status == "empty" else hu.status
     if hu.location_id is None:
         hu.location_id = location_id
+    equipment_service.check_loaded_hu(session, hu)
     session.add(HuRelation(kind="load", to_hu_id=hu.id, identity_id=new_identity,
                            qty=qty, actor=actor, command_ref=command_ref))
     session.flush()
@@ -903,6 +907,7 @@ def unload(
     )
     session.add(HuRelation(kind="unload", from_hu_id=hu.id, identity_id=new_identity,
                            qty=qty, actor=actor, command_ref=command_ref))
+    equipment_service.check_loaded_hu(session, hu)
     session.flush()
     return new_identity
 
@@ -940,6 +945,7 @@ def repack(
     session.add(HuRelation(kind="repack", from_hu_id=from_hu.id, to_hu_id=to_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref, reason=reason))
+    equipment_service.check_loaded_hu(session, to_hu)
     session.flush()
     return new_identity
 
@@ -977,6 +983,7 @@ def split(
     session.add(HuRelation(kind="split", from_hu_id=hu.id, to_hu_id=new_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref))
+    equipment_service.check_loaded_hu(session, new_hu)
     session.flush()
     return new_identity
 
@@ -1025,6 +1032,10 @@ def merge_hus(
         session.add(HuRelation(kind="merge", from_hu_id=source.id, to_hu_id=target.id,
                                actor=actor, command_ref=command_ref))
     session.flush()
+
+    from factoryflow.services import equipment_service as _equipment
+
+    _equipment.check_loaded_hu(session, target)
     return new_ids
 
 

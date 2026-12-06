@@ -17,6 +17,8 @@ Rules that matter:
 
 from __future__ import annotations
 
+import hashlib
+
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -207,21 +209,30 @@ def set_active(session: Session, *, entity: str, code: str, active: bool,
 
 
 # ------------------------------------------------------- physical evaluation
+def content_digest(session: Session, hu: HandlingUnit) -> str:
+    """A stable fingerprint of an HU's own content (identity + quantity)."""
+    from factoryflow.services import hu_service
+
+    items = sorted((int(item["identity_id"]), str(Decimal(item["qty"])))
+                   for item in hu_service.contents(session, hu, include_nested=False))
+    return hashlib.sha256(repr(items).encode()).hexdigest()
+
+
 def hu_physical(session: Session, hu: HandlingUnit) -> dict[str, Any]:
-    """Weight and volume of a load, with explicit semantics and no double counting.
+    """Weight and volume of a load, with independent known/unknown states.
 
-    Composition (each part counted exactly once):
+    Weight and volume are separate questions: knowing the weight of a mixed pallet says
+    nothing about its volume. Each therefore carries its own `known` flag, and an unknown
+    part makes only *that* total unknown.
 
-    ``gross = own goods net + Σ(child gross) + own container tare + load carrier tare``
+    Composition (each part counted once):
 
-    * *own goods* are the balances whose identity sits directly in this HU;
-    * a nested child contributes its own gross (its goods plus its container), so its stock
-      is never added again at the parent;
-    * *tare* is the container itself (`hu.tare_weight_kg`, else the HU type's tare) and the
-      physical appliance it stands on (`carrier.tare_weight_kg`), which are different things;
-    * an explicitly measured `hu.net_weight_kg` wins over the computed goods weight.
+    ``gross = own goods net + Σ(child gross) + container tare + packaging tare + carrier tare``
+    ``volume = own goods volume + Σ(child volume)``
 
-    Anything unknown makes the total unknown; it is never replaced by zero.
+    A bound carrier with an unknown tare makes the gross unknown - a carrier cannot be
+    assumed weightless. A measured net weight is only trusted while its digest still matches
+    the current content; after a repack the measurement is stale and is ignored.
     """
     from factoryflow.services import hu_service
 
@@ -231,21 +242,30 @@ def hu_physical(session: Session, hu: HandlingUnit) -> dict[str, Any]:
                                hu_type.tare_weight_kg if hu_type else None)
     carrier = session.get(Carrier, hu.carrier_id) if hu.carrier_id else None
     carrier_tare = carrier.tare_weight_kg if carrier is not None else None
+    packaging_tare = _packaging_tare(session, hu)
+
+    weight_known = True
+    volume_known = True
+    stale_measurement = False
+    measured = hu.net_weight_kg
+    if measured is not None and hu.net_weight_digest != content_digest(session, hu):
+        # The container changed since the measurement: it describes other goods now.
+        measured = None
+        stale_measurement = True
 
     contents = hu_service.contents(session, hu, include_nested=False)
-    known = True
-    net = ZERO if hu.net_weight_kg is None else Decimal(hu.net_weight_kg)
+    net = ZERO if measured is None else Decimal(measured)
     volume = ZERO
     for item in contents:
         product = session.get(Product, item["product_id"])
         qty = Decimal(item["qty"])
-        if hu.net_weight_kg is None:
+        if measured is None:
             if product is None or product.unit_net_weight_kg is None:
-                known = False
+                weight_known = False
             else:
                 net += qty * Decimal(product.unit_net_weight_kg)
         if product is None or product.unit_volume_l is None:
-            known = False
+            volume_known = False
         else:
             volume += qty * Decimal(product.unit_volume_l)
 
@@ -255,18 +275,24 @@ def hu_physical(session: Session, hu: HandlingUnit) -> dict[str, Any]:
     for child in children:
         child_physical = hu_physical(session, child)
         if not child_physical["weight_known"]:
-            known = False
+            weight_known = False
         else:
             child_gross += Decimal(child_physical["gross_weight_kg"])
-        if child_physical["net_volume_l"] is None:
-            known = False
+        if not child_physical["volume_known"]:
+            volume_known = False
         else:
             volume += Decimal(child_physical["net_volume_l"])
 
     if own_tare is None:
-        known = False
-    gross = None if not known else net + child_gross + Decimal(own_tare or 0) + Decimal(
-        carrier_tare or 0)
+        weight_known = False
+    if packaging_tare is None:
+        weight_known = False
+    if hu.carrier_id is not None and carrier_tare is None:
+        # Unknown carrier weight: the gross is unprovable, not "a bit lighter".
+        weight_known = False
+
+    gross = (net + child_gross + Decimal(own_tare or 0) + Decimal(packaging_tare or 0)
+             + Decimal(carrier_tare or 0)) if weight_known else None
     dims = {
         "length_cm": _first_not_none(hu.length_cm, hu_type.length_cm if hu_type else None),
         "width_cm": _first_not_none(hu.width_cm, hu_type.width_cm if hu_type else None),
@@ -275,21 +301,35 @@ def hu_physical(session: Session, hu: HandlingUnit) -> dict[str, Any]:
     return {
         "hu_id": hu.id,
         "code": hu.code,
-        "measured_net_weight_kg": None if hu.net_weight_kg is None else str(hu.net_weight_kg),
+        "measured_net_weight_kg": None if measured is None else str(measured),
+        "measurement_stale": stale_measurement,
         "computed_net_weight_kg": str(net),
         "child_weight_kg": str(child_gross),
         "container_tare_kg": None if own_tare is None else str(own_tare),
+        "packaging_tare_kg": None if packaging_tare is None else str(packaging_tare),
         "carrier_tare_kg": None if carrier_tare is None else str(carrier_tare),
-        "net_weight_kg": str(net),
-        "gross_weight_kg": gross,
-        "net_volume_l": str(volume),
-        "weight_known": known,
+        "net_weight_kg": str(net) if weight_known else None,
+        "gross_weight_kg": None if gross is None else str(gross),
+        "net_volume_l": str(volume) if volume_known else None,
+        "weight_known": weight_known,
+        "volume_known": volume_known,
         "dimensions_known": all(value is not None for value in dims.values()),
-        "missing": [name for name, ok in (
-            ("weight", known), ("dimensions", all(v is not None for v in dims.values()))
-        ) if not ok],
         **{key: None if value is None else str(value) for key, value in dims.items()},
     }
+
+
+def _packaging_tare(session: Session, hu: HandlingUnit) -> Decimal | None:
+    """The packaging this HU is sealed in contributes its own weight (counted once)."""
+    from factoryflow.domain.masterdata import PackagingSpec
+    from factoryflow.domain.outbound import PackingUnit
+
+    unit = session.scalar(select(PackingUnit).where(
+        PackingUnit.hu_id == hu.id,
+        PackingUnit.state.in_(("open", "sealed"))))
+    if unit is None or unit.packaging_spec_id is None:
+        return ZERO
+    spec = session.get(PackagingSpec, unit.packaging_spec_id)
+    return spec.tare_weight_kg if spec is not None else None
 
 
 def location_occupancy(session: Session, location: Location,
@@ -300,11 +340,22 @@ def location_occupancy(session: Session, location: Location,
     a balance is a balance. Weight and volume add the loose remainder (no HU) and the HU gross
     (which already contains its own contents), so nothing is counted twice.
     """
+    excluded_ids: set[int] = set()
+    if exclude_hu_id is not None:
+        # Excluding an HU must exclude it everywhere - quantity, weight and volume - or the
+        # three answers describe different warehouses.
+        excluded_ids = {exclude_hu_id} | {
+            row.id for row in session.scalars(select(HandlingUnit).where(
+                HandlingUnit.parent_hu_id == exclude_hu_id)).all()}
+
     rows = session.execute(
         select(StockBalance.uom, StockBalance.identity_id, StockBalance.on_hand)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .where(StockBalance.location_id == location.id, StockBalance.on_hand > 0)
     ).all()
+    if excluded_ids:
+        rows = [row for row in rows
+                if session.get(InventoryIdentity, row.identity_id).hu_id not in excluded_ids]
     per_uom: dict[str, Decimal] = {}
     loose_weight = ZERO
     loose_volume = ZERO
@@ -332,7 +383,7 @@ def location_occupancy(session: Session, location: Location,
     hu_weight = ZERO
     hu_volume = ZERO
     for hu in hus:
-        if exclude_hu_id is not None and hu.id == exclude_hu_id:
+        if hu.id in excluded_ids:
             continue
         physical = hu_physical(session, hu)
         if not physical["weight_known"]:
@@ -426,17 +477,24 @@ def evaluate(
         LocationRestriction.location_id == location.id,
         LocationRestriction.active.is_(True))).all()
     product = session.get(Product, product_id) if product_id is not None else None
+    incoming_products = list(_incoming_products(session, hu=hu, product_id=product_id))
     hu_type_code = (hu.hu_type_code or hu.hu_type) if hu is not None else None
     for row in restrictions:
         if row.kind == "hu_type" and hu_type_code is not None:
             if row.ref_code not in (None, hu_type_code):
                 reasons.append(f"hu_type_not_allowed:{row.ref_code}")
-        if row.kind == "product" and product is not None:
-            if row.ref_code != product.sku:
-                reasons.append(f"product_not_allowed:{row.ref_code}")
-        if row.kind == "product_category" and product is not None:
-            if row.ref_code != (product.category or ""):
-                reasons.append(f"category_not_allowed:{row.ref_code}")
+        if row.kind == "product":
+            # Every product actually inside the load is checked: a mixed pallet cannot slip
+            # past a single-SKU restriction by leaving `product_id` unset.
+            for candidate in incoming_products:
+                if row.ref_code != candidate.sku:
+                    reasons.append(f"product_not_allowed:{row.ref_code}")
+                    break
+        if row.kind == "product_category":
+            for candidate in incoming_products:
+                if row.ref_code != (candidate.category or ""):
+                    reasons.append(f"category_not_allowed:{row.ref_code}")
+                    break
         if row.kind == "owner" and owner_id is not None:
             if row.ref_code != str(owner_id):
                 reasons.append(f"owner_not_allowed:{row.ref_code}")
@@ -497,7 +555,7 @@ def evaluate(
         incoming_volume = None
         if hu is not None:
             physical = hu_physical(session, hu)
-            if physical["net_volume_l"] is not None:
+            if physical["volume_known"]:
                 incoming_volume = Decimal(physical["net_volume_l"])
         elif product is not None and qty is not None and product.unit_volume_l is not None:
             incoming_volume = Decimal(str(qty)) * Decimal(product.unit_volume_l)
@@ -525,25 +583,60 @@ def evaluate(
         if configured:
             facts["dimensions"] = {axis: physical[axis] for axis in configured}
 
-    # --- container limits registered on the HU type (P0005.2) -------------------
+    # --- container and carrier limits ------------------------------------------
     if hu is not None:
+        physical = hu_physical(session, hu)
         hu_type = session.scalar(select(HuType).where(
             HuType.code == (hu.hu_type_code or hu.hu_type)))
         if hu_type is not None:
-            physical = hu_physical(session, hu)
-            if hu_type.max_weight_kg is not None:
-                if not physical["weight_known"]:
-                    reasons.append("container_weight_unknown")
-                elif Decimal(physical["gross_weight_kg"]) > Decimal(hu_type.max_weight_kg):
-                    reasons.append("container_weight_exceeded")
-            if hu_type.capacity_l is not None:
-                if physical["net_volume_l"] is None:
-                    reasons.append("container_volume_unknown")
-                elif Decimal(physical["net_volume_l"]) > Decimal(hu_type.capacity_l):
-                    reasons.append("container_volume_exceeded")
+            _check_capacity_limits(reasons, "container", physical,
+                                   max_weight=hu_type.max_weight_kg,
+                                   max_volume=hu_type.capacity_l)
+        carrier = session.get(Carrier, hu.carrier_id) if hu.carrier_id else None
+        if carrier is not None:
+            _check_capacity_limits(reasons, "carrier", physical,
+                                   max_weight=carrier.max_weight_kg,
+                                   max_volume=carrier.max_capacity_l)
 
     return {"location_id": location.id, "code": location.code,
             "allowed": not reasons, "reasons": reasons, "facts": facts}
+
+
+def _check_capacity_limits(reasons: list[str], prefix: str, physical: dict,
+                           *, max_weight, max_volume) -> None:
+    """Registered limits refuse; an unprovable figure refuses too (never assumed)."""
+    if max_weight is not None:
+        if not physical["weight_known"]:
+            reasons.append(f"{prefix}_weight_unknown")
+        elif Decimal(physical["gross_weight_kg"]) > Decimal(max_weight):
+            reasons.append(f"{prefix}_weight_exceeded")
+    if max_volume is not None:
+        if not physical["volume_known"]:
+            reasons.append(f"{prefix}_volume_unknown")
+        elif Decimal(physical["net_volume_l"]) > Decimal(max_volume):
+            reasons.append(f"{prefix}_volume_exceeded")
+
+
+def _incoming_products(session: Session, *, hu: HandlingUnit | None,
+                       product_id: int | None):
+    """Every product the load actually contains (one item for a plain quantity)."""
+    if product_id is not None:
+        product = session.get(Product, product_id)
+        if product is not None:
+            yield product
+        return
+    if hu is None:
+        return
+    from factoryflow.services import hu_service
+
+    seen: set[int] = set()
+    for item in hu_service.contents(session, hu, include_nested=True):
+        if item["product_id"] in seen:
+            continue
+        seen.add(item["product_id"])
+        product = session.get(Product, item["product_id"])
+        if product is not None:
+            yield product
 
 
 def evaluate_storage_mode(session: Session, *, location: Location,
@@ -676,3 +769,54 @@ def _first_not_none(*values):
         if value is not None:
             return value
     return None
+
+
+def check_loaded_hu(session: Session, hu: HandlingUnit, *,
+                    check_location: bool = True) -> None:
+    """A change of load must still fit: container, carrier, location and stack.
+
+    Called after `load`/`unload`/`repack`/`split`/`merge`/`nest`, so a box cannot accumulate
+    more than its container, its pallet or its location allows simply because the check only
+    ran on a move. Raising here aborts the caller's transaction, so nothing is half-applied.
+    """
+    from factoryflow.services import stack_service
+
+    physical = hu_physical(session, hu)
+    reasons: list[str] = []
+    hu_type = session.scalar(select(HuType).where(
+        HuType.code == (hu.hu_type_code or hu.hu_type)))
+    if hu_type is not None:
+        _check_capacity_limits(reasons, "container", physical,
+                               max_weight=hu_type.max_weight_kg,
+                               max_volume=hu_type.capacity_l)
+    carrier = session.get(Carrier, hu.carrier_id) if hu.carrier_id else None
+    if carrier is not None:
+        _check_capacity_limits(reasons, "carrier", physical,
+                               max_weight=carrier.max_weight_kg,
+                               max_volume=carrier.max_capacity_l)
+    if check_location and hu.location_id is not None:
+        location = session.get(Location, hu.location_id)
+        if location is not None:
+            verdict = evaluate(session, location=location, hu=hu,
+                               exclude_hu_id=hu.id)
+            reasons.extend(verdict["reasons"])
+    if reasons:
+        raise EquipmentError(
+            f"HU {hu.code} no longer fits: {', '.join(sorted(set(reasons)))}"
+        )
+    position = session.scalar(select(StackPosition).where(
+        StackPosition.occupied_by_hu_id == hu.id))
+    if position is not None:
+        stack = session.get(__import__("factoryflow.domain.masterdata",
+                                       fromlist=["StorageStack"]).StorageStack,
+                            position.stack_id)
+        if stack is not None:
+            stack_service.assert_bearing_chain(session, stack=stack,
+                                               position_no=position.position_no)
+            if stack.max_total_weight is not None:
+                total = stack_service.stack_weight(session, stack=stack)
+                if total > Decimal(stack.max_total_weight):
+                    raise EquipmentError(
+                        f"stack {stack.code} allows {stack.max_total_weight}kg; "
+                        f"{total}kg would stand in it"
+                    )

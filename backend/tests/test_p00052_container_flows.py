@@ -32,6 +32,19 @@ from test_p00051_http_outbound import _stage  # noqa: F401  (fixture)
 D = Decimal
 
 
+def _weigh(db, scene, *, weight="2", volume="1"):
+    """Give the scene product physical facts so container limits can be evaluated."""
+    from decimal import Decimal as _D
+
+    product = db.scalar(select(__import__("factoryflow.domain.models",
+                                          fromlist=["Product"]).Product).where(
+        __import__("factoryflow.domain.models", fromlist=["Product"]).Product.id
+        == scene["product"].id))
+    product.unit_net_weight_kg = _D(str(weight))
+    product.unit_volume_l = _D(str(volume))
+    db.commit()
+
+
 def _received_at_bin(db, client, headers, scene, qty):
     """Receive → putaway to a bin through the standard capabilities."""
     order_id = call(client, headers, "CAP-IN-006", {
@@ -99,6 +112,7 @@ def _second_location(db, scene):
 
 def test_ibc_container_completes_the_whole_warehouse_flow(db, scene):
     """IBC: receive → load → bind carrier → move → pick → pack → ship → carrier departed."""
+    _weigh(db, scene)
     client, headers = http(db), operator(db, scene)
 
     type_code = uniq("IBC")
@@ -200,6 +214,7 @@ def test_ibc_container_completes_the_whole_warehouse_flow(db, scene):
 
 
 def test_pallet_flow_releases_the_carrier_as_departed(db, scene):
+    _weigh(db, scene)
     client, headers = http(db), operator(db, scene)
     pallet = hu_service.create_hu(db, code=uniq("HU"), owner_id=scene["ox"].id,
                                  hu_type="pallet", warehouse_id=scene["wh"].id)

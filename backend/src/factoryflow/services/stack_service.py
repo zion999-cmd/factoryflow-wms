@@ -167,47 +167,84 @@ def place(session: Session, *, hu: HandlingUnit, location_id: int, layer_no: int
             )
     position.occupied_by_hu_id = hu.id
     session.flush()
+    assert_bearing_chain(session, stack=stack, position_no=position_no)
     _refresh_accessibility(session, stack=stack)
     return position
 
 
+def _bearing_limit(session: Session, hu: HandlingUnit) -> Decimal | None:
+    """The container's declared bearing capacity - nothing else stands in for it.
+
+    A stack's total limit is not a bearing rating of the container in the middle, and a
+    layer's floor limit says nothing about what the pallet underneath can take.
+    """
+    hu_type = session.scalar(select(HuType).where(
+        HuType.code == (hu.hu_type_code or hu.hu_type)))
+    if hu_type is not None and hu_type.max_bearing_weight_kg is not None:
+        return D(hu_type.max_bearing_weight_kg)
+    carrier = (session.get(__import__("factoryflow.domain.hu", fromlist=["Carrier"]).Carrier,
+                           hu.carrier_id) if hu.carrier_id else None)
+    if carrier is not None and carrier.max_bearing_weight_kg is not None:
+        return D(carrier.max_bearing_weight_kg)
+    return None
+
+
+def assert_bearing_chain(session: Session, *, stack: StorageStack, position_no: int,
+                         incoming: HandlingUnit | None = None,
+                         incoming_layer: int | None = None) -> None:
+    """Every lower container must be able to carry *all* the load standing above it.
+
+    The check is cumulative for each column: a three-layer stack puts the weight of layer 3
+    on layer 2 *and* on layer 1, so each of them is verified against the whole load above.
+    """
+    column = {row.layer_no: row for row in session.scalars(
+        select(StackPosition).where(StackPosition.stack_id == stack.id,
+                                    StackPosition.position_no == position_no)).all()}
+    loads: dict[int, Decimal] = {}
+    for layer, row in column.items():
+        if layer == incoming_layer and incoming is not None:
+            physical = resource_service.hu_physical(session, incoming)
+            if not physical["weight_known"]:
+                raise EquipmentError(
+                    f"weight of HU {incoming.code} is unknown; the stack has bearing limits"
+                )
+            loads[layer] = D(physical["gross_weight_kg"])
+            continue
+        if row.occupied_by_hu_id is None:
+            continue
+        occupant = session.get(HandlingUnit, row.occupied_by_hu_id)
+        if occupant is None:
+            continue
+        physical = resource_service.hu_physical(session, occupant)
+        if not physical["weight_known"]:
+            raise EquipmentError(
+                f"weight of HU {occupant.code} is unknown; the stack has bearing limits"
+            )
+        loads[layer] = D(physical["gross_weight_kg"])
+    for layer in sorted(loads):
+        above = sum((weight for other, weight in loads.items() if other > layer), D(0))
+        if above == 0:
+            continue
+        row = column.get(layer)
+        if row is None or row.occupied_by_hu_id is None:
+            continue
+        bearer = session.get(HandlingUnit, row.occupied_by_hu_id)
+        limit = _bearing_limit(session, bearer) if bearer is not None else None
+        if limit is None:
+            raise EquipmentError(
+                f"HU {bearer.code if bearer else layer} does not state a bearing limit; "
+                f"it cannot carry {above}kg"
+            )
+        if above > limit:
+            raise EquipmentError(
+                f"HU {bearer.code} can bear {limit}kg but {above}kg stands above it"
+            )
+
+
 def _assert_lower_layer_bears(session: Session, *, stack: StorageStack, layer_no: int,
                               position_no: int, incoming: HandlingUnit) -> None:
-    """A load may only stand on something that can carry it.
-
-    The bearing limit belongs to the *lower* HU's container type (`max_bearing_weight_kg`);
-    the layer's own `weight_limit` is the floor/rack limit and is checked separately.
-    """
-    below_position = session.scalar(select(StackPosition).where(
-        StackPosition.stack_id == stack.id, StackPosition.layer_no == layer_no - 1,
-        StackPosition.position_no == position_no))
-    if below_position is None or below_position.occupied_by_hu_id is None:
-        return
-    below = session.get(HandlingUnit, below_position.occupied_by_hu_id)
-    if below is None:
-        return
-    below_type = session.scalar(select(HuType).where(
-        HuType.code == (below.hu_type_code or below.hu_type)))
-    bearing = _first_not_none(
-        below_type.max_bearing_weight_kg if below_type is not None else None,
-        below_position.weight_limit,
-        stack.max_total_weight,
-    )
-    if bearing is None:
-        # The stack has layers, so the lower container must prove it can carry a load.
-        raise EquipmentError(
-            f"HU {below.code} has no bearing limit; it cannot carry {incoming.code}"
-        )
-    physical = resource_service.hu_physical(session, incoming)
-    if not physical["weight_known"]:
-        raise EquipmentError(
-            f"weight of HU {incoming.code} is unknown; {below.code} has a bearing limit"
-        )
-    if D(physical["gross_weight_kg"]) > D(bearing):
-        raise EquipmentError(
-            f"HU {below.code} can bear {bearing}kg; {incoming.code} weighs "
-            f"{physical['gross_weight_kg']}kg"
-        )
+    assert_bearing_chain(session, stack=stack, position_no=position_no,
+                         incoming=incoming, incoming_layer=layer_no)
 
 
 def _first_not_none(*values):

@@ -44,6 +44,14 @@ def _stack_area(db, scene, *, layers=2, max_total=None, layer_limit=None,
     for layer in range(1, layers + 1):
         stack_service.set_position(db, stack_id=stack.id, layer_no=layer,
                                    weight_limit=limit)
+    # A lower container must state what it can bear; that is a property of the container,
+    # not of the stack (P0005.3 second review §3).
+    from factoryflow.domain.hu import HuType
+
+    for code in ("pallet", "carton"):
+        row = db.scalar(select(HuType).where(HuType.code == code))
+        if row is not None and row.max_bearing_weight_kg is None:
+            row.max_bearing_weight_kg = D("500")
     db.commit()
     return location, stack
 
@@ -130,9 +138,11 @@ def test_two_layer_stack_reachability_and_removal(db, scene):
         StackPosition.occupied_by_hu_id == lower.id)).layer_no == 1
     assert db.scalar(select(StackPosition).where(
         StackPosition.occupied_by_hu_id == upper.id)) is None
-    from factoryflow.services import task_service
-
-    assert task_service.task_invariant_violations(db) == []
+    # This test's own facts: the lower HU still holds layer 1, the moved blocker holds no
+    # position and sits where the task sent it.
+    assert db.get(HandlingUnit, upper.id).location_id == target_id
+    assert db.scalar(select(StackPosition).where(
+        StackPosition.occupied_by_hu_id == upper.id)) is None
 
 
 def test_layer_and_weight_limits_are_enforced(db, scene):

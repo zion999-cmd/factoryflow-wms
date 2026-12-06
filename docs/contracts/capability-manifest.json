@@ -742,6 +742,18 @@
           "type": "string",
           "maxLength": 64
         },
+        "tare_weight_kg": {
+          "type": "string"
+        },
+        "max_weight_kg": {
+          "type": "string"
+        },
+        "max_capacity_l": {
+          "type": "string"
+        },
+        "max_bearing_weight_kg": {
+          "type": "string"
+        },
         "hu_code": {
           "type": "string",
           "maxLength": 64

@@ -365,6 +365,29 @@ def _is_retryable(exc: OperationalError) -> bool:
     return sqlstate in ("40001", "40P01")  # serialization_failure, deadlock_detected
 
 
+def _sync_hu_positions(session, lines) -> None:
+    """Keep every touched HU's position equal to where its stock actually is.
+
+    A posting is the only way stock changes location, so it is the right place to state the
+    physical consequence: one location for the whole content means the container is there;
+    content in several places (a partial pick) is left alone and reported by I-B6 instead of
+    being teleported.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.services import hu_service as _hu
+
+    ids = {line.hu_id for line in lines if line.hu_id is not None}
+    for identity_line in lines:
+        if identity_line.hu_id is None and getattr(identity_line, "identity_id", None):
+            identity = session.get(InventoryIdentity, identity_line.identity_id)
+            if identity is not None and identity.hu_id is not None:
+                ids.add(identity.hu_id)
+    for hu_id in ids:
+        hu = session.get(HandlingUnit, hu_id)
+        if hu is not None:
+            _hu.sync_position(session, hu)
+
+
 def _assert_hus_changeable(session, lines) -> None:
     """Sealed packing units accept no content change except the shipment itself."""
     from factoryflow.services import packing_unit_service
@@ -455,6 +478,7 @@ def post(
         session.rollback()
         raise
 
+    _sync_hu_positions(session, lines)
     return PostingResult(command_id=command.id, ledger_rows=rows, replayed=False)
 
 
