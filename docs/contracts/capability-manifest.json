@@ -911,6 +911,131 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-IE-001",
+    "name": "Replenishment and put-back",
+    "description": "Level-based replenishment from reserve to a pickface: evaluate the gap, book a replenishment task, confirm it into a conserving move, and move excess back. Reserved and frozen stock is never used, open tasks are counted once.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_rule",
+            "set_rule_enabled",
+            "evaluate",
+            "create_task",
+            "confirm_task",
+            "cancel_task",
+            "return_to_reserve"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "rule_id": {
+          "type": "integer"
+        },
+        "from_location_id": {
+          "type": "integer"
+        },
+        "to_location_id": {
+          "type": "integer"
+        },
+        "min_level": {
+          "type": "string"
+        },
+        "target_level": {
+          "type": "string"
+        },
+        "safety_stock": {
+          "type": "string"
+        },
+        "batch_qty": {
+          "type": "string"
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "qty": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "object"
+        },
+        "evaluation": {
+          "type": "object"
+        },
+        "task": {
+          "type": "object"
+        },
+        "moved": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the rule scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "evaluation is read-only; tasks by rule and target",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "replenishment.rule_created",
+      "replenishment.suggested",
+      "replenishment.task_created",
+      "replenishment.task_confirmed",
+      "replenishment.task_cancelled",
+      "replenishment.returned"
+    ],
+    "documentation_ref": "help/capabilities/cap-ie-001-replenishment.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-IN-005",
     "name": "Query inbound documents",
     "description": "Read one inbound order or one receipt with its lines, HU allocations, variances and pending putaway demand. Read-only.",
@@ -3289,6 +3414,123 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-OUT-014",
+    "name": "Wave planning and zone picking",
+    "description": "Group existing outbound orders into a wave, preview it, release it through the existing allocation/reservation/pick-task flow, order the work by zone, and cancel or close it without rewriting executed stock facts.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "add_orders",
+            "remove_order",
+            "preview",
+            "release",
+            "progress",
+            "zone_tasks",
+            "cancel",
+            "close"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "wave_no": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "wave_id": {
+          "type": "integer"
+        },
+        "order_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "order_id": {
+          "type": "integer"
+        },
+        "staging_location_id": {
+          "type": "integer"
+        },
+        "zone_id": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "wave": {
+          "type": "object"
+        },
+        "preview": {
+          "type": "object"
+        },
+        "released": {
+          "type": "array"
+        },
+        "progress": {
+          "type": "object"
+        },
+        "tasks": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "orders belong to the wave's warehouse and owner"
+    ],
+    "permissions": [
+      "outbound.write"
+    ],
+    "effects": [
+      "write:outbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by wave number; release reuses order state",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "wave.created",
+      "wave.orders_added",
+      "wave.released",
+      "wave.cancelled",
+      "wave.closed"
+    ],
+    "documentation_ref": "help/capabilities/cap-out-014-waves.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-PA-004",
     "name": "Create putaway task from demand",
     "description": "Turn pending receiving demand into putaway work: one task per receipt, one line per demand piece, each with a suggested location. Claims the demand; moves no stock.",
@@ -4176,6 +4418,98 @@
       "slotting.config_set"
     ],
     "documentation_ref": "help/capabilities/cap-res-013-slotting.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-014",
+    "name": "Layout optimisation and relocation planning",
+    "description": "Deterministic layout findings (fast mover in bulk, scattered stock, slow mover in a pickface, low utilisation), an explainable plan with legal targets, and relocation tasks that move stock only when confirmed.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "analyze",
+            "plan",
+            "apply",
+            "confirm_task"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "findings": {
+          "type": "array"
+        },
+        "moves": {
+          "type": "array"
+        },
+        "tasks": {
+          "type": "array"
+        },
+        "moved": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "analysis read-only; apply creates tasks once per plan",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "optimization.analyzed",
+      "optimization.planned",
+      "optimization.applied",
+      "optimization.task_confirmed"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-014-optimization.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

@@ -961,6 +961,162 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     registry.register(
         CapabilityContract(
+            capability_id="CAP-IE-001",
+            name="Replenishment and put-back",
+            description=(
+                "Level-based replenishment from reserve to a pickface: evaluate the gap, book "
+                "a replenishment task, confirm it into a conserving move, and move excess back. "
+                "Reserved and frozen stock is never used, open tasks are counted once."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create_rule", "set_rule_enabled", "evaluate",
+                                        "create_task", "confirm_task", "cancel_task",
+                                        "return_to_reserve"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "product_id": {"type": "integer"},
+                    "rule_id": {"type": "integer"},
+                    "from_location_id": {"type": "integer"},
+                    "to_location_id": {"type": "integer"},
+                    "min_level": {"type": "string"},
+                    "target_level": {"type": "string"},
+                    "safety_stock": {"type": "string"},
+                    "batch_qty": {"type": "string"},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "enabled": {"type": "boolean"},
+                    "qty": {"type": "string"},
+                    "task_id": {"type": "integer"},
+                    "reason": {"type": "string", "maxLength": 255},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rule": {"type": "object"},
+                               "evaluation": {"type": "object"},
+                               "task": {"type": "object"},
+                               "moved": {"type": "string"}},
+            },
+            preconditions=("the rule scope is inside the caller's data scope",),
+            permissions=("task.write",),
+            effects=("write:task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="evaluation is read-only; tasks by rule and target",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("replenishment.rule_created", "replenishment.suggested",
+                          "replenishment.task_created", "replenishment.task_confirmed",
+                          "replenishment.task_cancelled", "replenishment.returned"),
+            documentation_ref="help/capabilities/cap-ie-001-replenishment.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-OUT-014",
+            name="Wave planning and zone picking",
+            description=(
+                "Group existing outbound orders into a wave, preview it, release it through the "
+                "existing allocation/reservation/pick-task flow, order the work by zone, and "
+                "cancel or close it without rewriting executed stock facts."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create", "add_orders", "remove_order", "preview",
+                                        "release", "progress", "zone_tasks", "cancel",
+                                        "close"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "wave_no": {"type": "string", "maxLength": 64},
+                    "wave_id": {"type": "integer"},
+                    "order_ids": {"type": "array", "items": {"type": "integer"}},
+                    "order_id": {"type": "integer"},
+                    "staging_location_id": {"type": "integer"},
+                    "zone_id": {"type": "integer"},
+                    "note": {"type": "string", "maxLength": 255},
+                    "reason": {"type": "string", "maxLength": 255},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "wave": {"type": "object"},
+                               "preview": {"type": "object"},
+                               "released": {"type": "array"},
+                               "progress": {"type": "object"},
+                               "tasks": {"type": "array"}},
+            },
+            preconditions=("orders belong to the wave's warehouse and owner",),
+            permissions=("outbound.write",),
+            effects=("write:outbound",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by wave number; release reuses order state",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("wave.created", "wave.orders_added", "wave.released",
+                          "wave.cancelled", "wave.closed"),
+            documentation_ref="help/capabilities/cap-out-014-waves.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RES-014",
+            name="Layout optimisation and relocation planning",
+            description=(
+                "Deterministic layout findings (fast mover in bulk, scattered stock, slow mover "
+                "in a pickface, low utilisation), an explainable plan with legal targets, and "
+                "relocation tasks that move stock only when confirmed."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["analyze", "plan", "apply", "confirm_task"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "moves": {"type": "array", "items": {"type": "object"}},
+                    "task_id": {"type": "integer"},
+                    "reason": {"type": "string", "maxLength": 255},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "findings": {"type": "array"},
+                               "moves": {"type": "array"},
+                               "tasks": {"type": "array"},
+                               "moved": {"type": "string"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("task.write",),
+            effects=("write:task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="analysis read-only; apply creates tasks once per plan",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("optimization.analyzed", "optimization.planned",
+                          "optimization.applied", "optimization.task_confirmed"),
+            documentation_ref="help/capabilities/cap-res-014-optimization.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
             capability_id="CAP-MD-008",
             name="Create inventory zone",
             description=(
@@ -3009,6 +3165,184 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _audit_unit(action: str, unit, metadata: dict) -> None:
         audit_business(session, action=action, entity="packing_unit",
                        entity_id=unit.code, actor=_actor(), metadata=metadata)
+
+    def replenishment_admin(payload: dict) -> dict:
+        """Level-based replenishment: evaluate, book, confirm, cancel, put back."""
+        from factoryflow.services import replenishment_service
+
+        action = payload["action"]
+        if action == "create_rule":
+            rule = replenishment_service.create_rule(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], product_id=payload["product_id"],
+                from_location_id=payload.get("from_location_id"),
+                to_location_id=payload["to_location_id"],
+                min_level=payload["min_level"], target_level=payload["target_level"],
+                uom=payload.get("uom", "EA"),
+                safety_stock=payload.get("safety_stock"),
+                batch_qty=payload.get("batch_qty"))
+            audit_business(session, action="replenishment.rule_created",
+                           entity="replenishment_rule", entity_id=str(rule.id),
+                           actor=_actor(), metadata={"target": rule.to_location_id})
+            return {"action": action, "rule": {"id": rule.id,
+                                              "min_level": str(rule.min_level),
+                                              "target_level": str(rule.target_level)}}
+        if action in ("confirm_task", "cancel_task"):
+            if action == "confirm_task":
+                result = replenishment_service.confirm_task(
+                    session, task_id=payload["task_id"], actor=_actor())
+                audit_business(session, action="replenishment.task_confirmed",
+                               entity="warehouse_task", entity_id=result["task_no"],
+                               actor=_actor(), metadata={"moved": result["moved"]})
+                return {"action": action,
+                        "task": {"task_id": result["task_id"],
+                                 "task_no": result["task_no"],
+                                 "state": result["state"]},
+                        "moved": result["moved"]}
+            task = replenishment_service.cancel_task(
+                session, task_id=payload["task_id"], reason=payload.get("reason"),
+                actor=_actor())
+            audit_business(session, action="replenishment.task_cancelled",
+                           entity="warehouse_task", entity_id=task.task_no,
+                           actor=_actor())
+            return {"action": action, "task": {"task_id": task.id,
+                                              "task_no": task.task_no,
+                                              "state": task.state}}
+        rule = session.get(__import__("factoryflow.domain.masterdata",
+                                      fromlist=["ReplenishmentRule"]).ReplenishmentRule,
+                           payload["rule_id"])
+        if rule is None:
+            raise ValidationError(f"unknown replenishment rule {payload.get('rule_id')}")
+        if action == "set_rule_enabled":
+            rule = replenishment_service.set_rule_enabled(
+                session, rule_id=rule.id, enabled=bool(payload.get("enabled", False)))
+            return {"action": action, "rule": {"id": rule.id, "enabled": rule.enabled}}
+        if action == "evaluate":
+            evaluation = replenishment_service.evaluate(session, rule=rule, actor=_actor())
+            audit_business(session, action="replenishment.suggested",
+                           entity="replenishment_rule", entity_id=str(rule.id),
+                           actor=_actor(),
+                           metadata={"suggested_qty": evaluation["suggested_qty"],
+                                     "reasons": evaluation["reasons"]})
+            return {"action": action, "evaluation": evaluation}
+        if action == "create_task":
+            task = replenishment_service.create_task(
+                session, rule=rule, qty=payload["qty"], actor=_actor(),
+                reason=payload.get("reason"))
+            audit_business(session, action="replenishment.task_created",
+                           entity="warehouse_task", entity_id=task.task_no,
+                           actor=_actor(), metadata={"rule_id": rule.id})
+            return {"action": action, "task": {"task_id": task.id,
+                                              "task_no": task.task_no,
+                                              "state": task.state,
+                                              "params": task.params}}
+        task = replenishment_service.return_to_reserve(
+            session, rule=rule, qty=payload["qty"], actor=_actor(),
+            reason=payload.get("reason"))
+        audit_business(session, action="replenishment.returned",
+                       entity="warehouse_task", entity_id=task.task_no, actor=_actor())
+        return {"action": action, "task": {"task_id": task.id, "task_no": task.task_no,
+                                          "state": task.state, "params": task.params}}
+
+    def wave_admin(payload: dict) -> dict:
+        """Waves over existing orders, reusing the single-order release flow."""
+        from factoryflow.services import wave_service
+
+        action = payload["action"]
+        if action == "create":
+            wave = wave_service.create_wave(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], wave_no=payload["wave_no"],
+                note=payload.get("note"))
+            audit_business(session, action="wave.created", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor())
+            return {"action": action, "wave": {"id": wave.id, "wave_no": wave.wave_no,
+                                              "state": wave.state}}
+        wave = session.get(__import__("factoryflow.domain.masterdata",
+                                      fromlist=["Wave"]).Wave, payload["wave_id"])
+        if wave is None:
+            raise ValidationError(f"unknown wave {payload.get('wave_id')}")
+        if action == "add_orders":
+            added = wave_service.add_orders(session, wave_id=wave.id,
+                                            order_ids=payload.get("order_ids") or [])
+            audit_business(session, action="wave.orders_added", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor(),
+                           metadata={"orders": len(added)})
+            return {"action": action, "wave": {"id": wave.id, "orders": added}}
+        if action == "remove_order":
+            wave = wave_service.remove_order(session, wave_id=wave.id,
+                                             order_id=payload["order_id"])
+            return {"action": action, "wave": {"id": wave.id, "state": wave.state}}
+        if action == "preview":
+            return {"action": action, "preview": wave_service.preview(session,
+                                                                      wave_id=wave.id)}
+        if action == "release":
+            released = wave_service.release(
+                session, wave_id=wave.id,
+                staging_location_id=payload["staging_location_id"], actor=_actor())
+            audit_business(session, action="wave.released", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor(),
+                           metadata={"orders": len(released["released"])})
+            return {"action": action, "released": released["released"],
+                    "wave": {"id": wave.id, "state": released["state"]}}
+        if action == "progress":
+            return {"action": action, "progress": wave_service.progress(session,
+                                                                        wave_id=wave.id)}
+        if action == "zone_tasks":
+            return {"action": action, "tasks": wave_service.zone_tasks(
+                session, wave_id=wave.id, zone_id=payload.get("zone_id"),
+                order_ids=payload.get("order_ids"))}
+        if action == "cancel":
+            result = wave_service.cancel(session, wave_id=wave.id,
+                                         reason=payload.get("reason"), actor=_actor())
+            audit_business(session, action="wave.cancelled", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor())
+            return {"action": action, **result}
+        wave = wave_service.close(session, wave_id=wave.id, actor=_actor())
+        audit_business(session, action="wave.closed", entity="wave",
+                       entity_id=wave.wave_no, actor=_actor())
+        return {"action": action, "wave": {"id": wave.id, "state": wave.state}}
+
+    def optimization_admin(payload: dict) -> dict:
+        """Layout findings, an explainable plan, and relocation tasks."""
+        from factoryflow.services import optimization_service
+
+        action = payload["action"]
+        if action == "analyze":
+            result = optimization_service.analyze(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], actor=_actor())
+            audit_business(session, action="optimization.analyzed",
+                           entity="strategy_run", entity_id=str(result["run"]["id"]),
+                           actor=_actor(), metadata={"findings": len(result["findings"])})
+            return {"action": action, "findings": result["findings"],
+                    "run": result["run"]}
+        if action == "plan":
+            plan = optimization_service.plan(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"])
+            audit_business(session, action="optimization.planned", entity="layout_plan",
+                           entity_id=str(payload["warehouse_id"]), actor=_actor(),
+                           metadata={"moves": len(plan["moves"])})
+            return {"action": action, "moves": plan["moves"], "note": plan["note"]}
+        if action == "apply":
+            created = optimization_service.apply(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], moves=payload.get("moves") or [],
+                actor=_actor(), reason=payload.get("reason"))
+            audit_business(session, action="optimization.applied", entity="layout_plan",
+                           entity_id=str(payload["warehouse_id"]), actor=_actor(),
+                           metadata={"tasks": len(created)})
+            return {"action": action, "tasks": created}
+        result = optimization_service.confirm_task(
+            session, task_id=payload["task_id"], actor=_actor())
+        audit_business(session, action="optimization.task_confirmed",
+                       entity="warehouse_task", entity_id=result["task_no"],
+                       actor=_actor(), metadata={"moved": result["moved"]})
+        return {"action": action, "task": {"task_id": result["task_id"],
+                                          "task_no": result["task_no"],
+                                          "state": result["state"]},
+                "moved": result["moved"]}
 
     def space_admin(payload: dict) -> dict:
         """Warehouse space model: coordinates, layout versions and typed distances."""
@@ -5280,6 +5614,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-HU-007": query_hu_contents,
         "CAP-HU-008": hu_type_admin,
         "CAP-OUT-012": packing_unit_lifecycle,
+        "CAP-IE-001": replenishment_admin,
+        "CAP-OUT-014": wave_admin,
+        "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,
         "CAP-ANA-001": abc_admin,
         "CAP-RES-013": slotting_admin,

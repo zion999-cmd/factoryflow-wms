@@ -72,10 +72,13 @@ def compute(session: Session, *, warehouse_id: int, owner_id: int,
     for product_id, value in sorted(metrics.items(), key=lambda item: (-item[1],
                                                                        item[0])):
         share = (value / total) if total else Decimal(0)
+        # The class of an item is decided by where it *starts* in the cumulative curve:
+        # a lone mover is A (it begins at zero), not C because its share reaches 1.0.
+        before = cumulative
         cumulative += share
-        if cumulative <= a_threshold:
+        if before < a_threshold:
             klass = "A"
-        elif cumulative <= b_threshold:
+        elif before < b_threshold:
             klass = "B"
         else:
             klass = "C"

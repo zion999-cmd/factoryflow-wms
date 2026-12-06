@@ -445,3 +445,90 @@ class StrategyConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class ReplenishmentRule(Base):
+    """Where a pickface is topped up from, and to which level (P0005.4 §3.4)."""
+
+    __tablename__ = "replenishment_rule"
+    __table_args__ = (
+        CheckConstraint("target_level > min_level", name="ck_rule_levels"),
+        CheckConstraint("min_level >= 0 AND safety_stock >= 0",
+                        name="ck_rule_non_negative"),
+        UniqueConstraint("warehouse_id", "owner_id", "product_id", "to_location_id",
+                         name="uq_replenishment_rule"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    from_location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    to_location_id: Mapped[int] = mapped_column(ForeignKey("location.id"), index=True)
+    min_level: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    target_level: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    safety_stock: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=0)
+    batch_qty: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Wave(Base):
+    """A group of outbound orders picked together; never an inventory authority."""
+
+    __tablename__ = "wave"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('draft','planned','released','picking','completed','cancelled')",
+            name="ck_wave_state",
+        ),
+        UniqueConstraint("warehouse_id", "wave_no", name="uq_wave_no"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    wave_no: Mapped[str] = mapped_column(String(64))
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    state: Mapped[str] = mapped_column(String(16), default="draft")
+    params: Mapped[dict | None] = mapped_column(JSON)
+    note: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WaveOrder(Base):
+    """Which orders belong to a wave; the unique order id prevents double membership."""
+
+    __tablename__ = "wave_order"
+    __table_args__ = (UniqueConstraint("order_id", name="uq_wave_order_order"),)
+
+    wave_id: Mapped[int] = mapped_column(ForeignKey("wave.id"), primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("outbound_order.id"),
+                                          primary_key=True, index=True)
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StrategyRun(Base):
+    """A recorded policy run: parameters, result summary and source."""
+
+    __tablename__ = "strategy_run"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), index=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"))
+    params: Mapped[dict | None] = mapped_column(JSON)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    source: Mapped[str] = mapped_column(String(32), default="manual")
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
