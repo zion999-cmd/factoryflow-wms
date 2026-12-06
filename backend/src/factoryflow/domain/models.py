@@ -102,6 +102,8 @@ class Product(Base):
     batch_tracked: Mapped[bool] = mapped_column(Boolean, default=False)
     #: Physical facts per base unit; NULL means "unknown", never zero (P0005.3 §3.2).
     unit_net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    #: Real master data used by product-category restrictions (P0005.3 rework).
+    category: Mapped[str | None] = mapped_column(String(64), index=True)
     unit_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     # --- P0004.1 additions -------------------------------------------------
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)

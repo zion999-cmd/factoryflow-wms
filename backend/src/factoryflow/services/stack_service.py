@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ConflictError, ValidationError
-from factoryflow.domain.hu import HandlingUnit
+from factoryflow.domain.hu import HandlingUnit, HuType
 from factoryflow.domain.masterdata import StackPosition, StorageStack
 from factoryflow.domain.models import Location
 from factoryflow.domain.task import TaskLine, WarehouseTask
@@ -44,6 +44,13 @@ def create_stack(session: Session, *, location_id: int, code: str, max_layers: i
         raise ValidationError(f"unknown location {location_id}")
     if max_layers < 1:
         raise ValidationError("a stack needs at least one layer")
+    if max_layers > 1 and max_total_weight is None:
+        # Two layers mean something stands on something: the physical bound must be stated
+        # rather than discovered during the first pick.
+        raise ValidationError(
+            "a multi-layer stack needs its total weight limit; a load cannot be presumed "
+            "light enough"
+        )
     if session.scalar(select(StorageStack).where(
             StorageStack.location_id == location_id, StorageStack.code == code)):
         raise ConflictError(f"stack {code!r} already exists at location {location.code}")
@@ -91,9 +98,16 @@ def place(session: Session, *, hu: HandlingUnit, location_id: int, layer_no: int
     stack = resource_service.stack_of(session, location_id=location_id)
     if stack is None:
         raise ValidationError("that location has no active stack configuration")
-    if hu.location_id != location_id and hu.location_id is not None:
+    # Physical facts must agree with stock facts: an HU carrying goods cannot be recorded
+    # at a location it was not actually moved to.
+    if hu.location_id != location_id:
         raise ValidationError(
             f"HU {hu.code} is at another location; move it first, then place it"
+        )
+    if hu.location_id is None and hu_service.content_total(session, hu,
+                                                          include_nested=True) > 0:
+        raise ValidationError(
+            f"HU {hu.code} carries stock but has no location; move it before placing"
         )
     if stack.allowed_hu_types and (hu.hu_type_code or hu.hu_type) not in set(
             stack.allowed_hu_types):
@@ -102,7 +116,7 @@ def place(session: Session, *, hu: HandlingUnit, location_id: int, layer_no: int
         )
     position = session.scalar(select(StackPosition).where(
         StackPosition.stack_id == stack.id, StackPosition.layer_no == layer_no,
-        StackPosition.position_no == position_no))
+        StackPosition.position_no == position_no).with_for_update())
     if position is None or not position.active:
         raise ValidationError(
             f"stack {stack.code} has no position at layer {layer_no}/{position_no}"
@@ -127,6 +141,9 @@ def place(session: Session, *, hu: HandlingUnit, location_id: int, layer_no: int
                 f"layer {layer_no} cannot be filled while layer {layer_no - 1} is empty "
                 "(no floating stacks)"
             )
+    if layer_no > 1:
+        _assert_lower_layer_bears(session, stack=stack, layer_no=layer_no,
+                                  position_no=position_no, incoming=hu)
     physical = resource_service.hu_physical(session, hu)
     if position.weight_limit is not None:
         if not physical["weight_known"]:
@@ -152,6 +169,52 @@ def place(session: Session, *, hu: HandlingUnit, location_id: int, layer_no: int
     session.flush()
     _refresh_accessibility(session, stack=stack)
     return position
+
+
+def _assert_lower_layer_bears(session: Session, *, stack: StorageStack, layer_no: int,
+                              position_no: int, incoming: HandlingUnit) -> None:
+    """A load may only stand on something that can carry it.
+
+    The bearing limit belongs to the *lower* HU's container type (`max_bearing_weight_kg`);
+    the layer's own `weight_limit` is the floor/rack limit and is checked separately.
+    """
+    below_position = session.scalar(select(StackPosition).where(
+        StackPosition.stack_id == stack.id, StackPosition.layer_no == layer_no - 1,
+        StackPosition.position_no == position_no))
+    if below_position is None or below_position.occupied_by_hu_id is None:
+        return
+    below = session.get(HandlingUnit, below_position.occupied_by_hu_id)
+    if below is None:
+        return
+    below_type = session.scalar(select(HuType).where(
+        HuType.code == (below.hu_type_code or below.hu_type)))
+    bearing = _first_not_none(
+        below_type.max_bearing_weight_kg if below_type is not None else None,
+        below_position.weight_limit,
+        stack.max_total_weight,
+    )
+    if bearing is None:
+        # The stack has layers, so the lower container must prove it can carry a load.
+        raise EquipmentError(
+            f"HU {below.code} has no bearing limit; it cannot carry {incoming.code}"
+        )
+    physical = resource_service.hu_physical(session, incoming)
+    if not physical["weight_known"]:
+        raise EquipmentError(
+            f"weight of HU {incoming.code} is unknown; {below.code} has a bearing limit"
+        )
+    if D(physical["gross_weight_kg"]) > D(bearing):
+        raise EquipmentError(
+            f"HU {below.code} can bear {bearing}kg; {incoming.code} weighs "
+            f"{physical['gross_weight_kg']}kg"
+        )
+
+
+def _first_not_none(*values):
+    for value in values:
+        if value is not None:
+            return value
+    return None
 
 
 def release(session: Session, *, hu: HandlingUnit) -> StackPosition | None:
@@ -269,15 +332,18 @@ def create_removal_task(session: Session, *, hu: HandlingUnit, to_location_id: i
         )
     if target.id == hu.location_id:
         raise ValidationError("a removal task must move the HU somewhere else")
+    contents = hu_service.contents(session, hu, include_nested=True)
     task = WarehouseTask(
         task_no=_task_no(session, "RMV"), kind="removal", state="created",
         warehouse_id=target.warehouse_id, source_type="handling_unit",
         source_id=str(hu.id), note=reason,
-        params={"hu_code": hu.code, "to_location_id": target.id},
+        params={"hu_code": hu.code, "to_location_id": target.id,
+                "from_location_id": hu.location_id,
+                "planned": [{"identity_id": int(item["identity_id"]),
+                             "qty": str(item["qty"])} for item in contents]},
     )
     session.add(task)
     session.flush()
-    contents = hu_service.contents(session, hu, include_nested=True)
     for index, item in enumerate(contents, start=1):
         identity = session.get(__import__(
             "factoryflow.domain.models", fromlist=["InventoryIdentity"]).InventoryIdentity,
@@ -314,6 +380,22 @@ def confirm_removal_task(session: Session, *, task_id: int,
     target_id = params.get("to_location_id")
     if target_id is None:
         raise ValidationError(f"task {task.task_no} has no structured target location")
+    planned_from = params.get("from_location_id")
+    if planned_from is not None and hu.location_id != int(planned_from):
+        raise ConflictError(
+            f"HU {hu.code} is no longer where the plan assumed; book the task again"
+        )
+    planned_contents = {(int(item["identity_id"]), str(item["qty"]))
+                        for item in params.get("planned") or []}
+    current_contents = {(int(item["identity_id"]), str(item["qty"]))
+                        for item in hu_service.contents(session, hu, include_nested=True)}
+    if planned_contents and current_contents != planned_contents:
+        raise ConflictError(
+            f"content of {hu.code} changed since the removal was planned; book it again"
+        )
+    # The blocker must be reachable *before* anything is touched: moving it is what
+    # unblocks the load below, and releasing the position first would hide that check.
+    assert_reachable(session, hu)
     verdict = resource_service.evaluate(
         session, location=session.get(Location, int(target_id)), hu=hu)
     if not verdict["allowed"]:
@@ -322,7 +404,7 @@ def confirm_removal_task(session: Session, *, task_id: int,
         )
 
     task_service.start_task(session, task_id=task.id, actor=actor)
-    release(session, hu=hu)
+    # Release + move + place stay in one transaction: the position never lies about stock.
     hu_service.move(session, hu=hu, to_location_id=int(target_id),
                     command_ref=f"removal:{task.task_no}", actor=actor,
                     reason=f"task {task.task_no}")
@@ -401,8 +483,35 @@ def _has_free_position(session: Session, stack: StorageStack) -> bool:
         StackPosition.occupied_by_hu_id.is_(None))) is not None
 
 
+def free_positions(session: Session, *, stack: StorageStack,
+                   for_hu: HandlingUnit) -> list[StackPosition]:
+    """Positions this HU could legally take right now (type, floating, bearing, weight)."""
+    out: list[StackPosition] = []
+    for position in session.scalars(select(StackPosition).where(
+            StackPosition.stack_id == stack.id,
+            StackPosition.active.is_(True),
+            StackPosition.occupied_by_hu_id.is_(None)).order_by(
+                StackPosition.layer_no, StackPosition.position_no)).all():
+        if stack.allowed_hu_types and (for_hu.hu_type_code or for_hu.hu_type) not in set(
+                stack.allowed_hu_types):
+            continue
+        if position.layer_no > 1:
+            below = session.scalar(select(StackPosition).where(
+                StackPosition.stack_id == stack.id,
+                StackPosition.layer_no == position.layer_no - 1,
+                StackPosition.position_no == position.position_no))
+            if below is None or below.occupied_by_hu_id is None:
+                continue
+        out.append(position)
+    return out
+
+
 def place_in_first_free(session: Session, *, hu: HandlingUnit, location_id: int) -> None:
-    """Public wrapper used when an HU moves into a stacked location."""
+    """Public wrapper used when an HU moves into a stacked location.
+
+    Refuses when no legal position remains - a stacked location that cannot hold the load is
+    a refusal, not a silent "moved anyway".
+    """
     _place_if_stacked(session, hu=hu, location_id=location_id)
 
 
@@ -410,6 +519,10 @@ def _place_if_stacked(session: Session, *, hu: HandlingUnit, location_id: int) -
     stack = resource_service.stack_of(session, location_id=location_id)
     if stack is None:
         return
+    if session.scalar(select(StackPosition).where(
+            StackPosition.stack_id == stack.id,
+            StackPosition.occupied_by_hu_id == hu.id)) is not None:
+        return  # already standing in this stack
     free = session.scalars(select(StackPosition).where(
         StackPosition.stack_id == stack.id,
         StackPosition.active.is_(True),
@@ -426,9 +539,12 @@ def _place_if_stacked(session: Session, *, hu: HandlingUnit, location_id: int) -
         try:
             place(session, hu=hu, location_id=location_id,
                   layer_no=position.layer_no, position_no=position.position_no)
+            return
         except (EquipmentError, ConflictError):
             continue
-        return
+    raise EquipmentError(
+        f"stack {stack.code} at that location has no legal position for {hu.code}"
+    )
 
 
 def _refresh_accessibility(session: Session, *, stack: StorageStack) -> None:

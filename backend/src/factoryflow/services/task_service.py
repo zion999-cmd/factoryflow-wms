@@ -205,10 +205,13 @@ def suggest_placement(
     from factoryflow.services import resource_service
 
     excluded = set(exclude_location_ids)
+    # The suggester knows the real load (quantity and unit), so the physical filter can
+    # evaluate capacity instead of refusing every capacity-limited location as "unknown".
     physical_ok = {
         item["location_id"] for item in resource_service.legal_candidates(
             session, warehouse_id=warehouse_id,
             product_id=identity.product_id, owner_id=identity.owner_id,
+            qty=qty, uom=identity.uom,
         )
     }
     stmt = (
@@ -698,6 +701,8 @@ def _validate_placement(
         session, line=line, identity=identity, target=target, qty=qty
     )
     _validate_identity_rules(session, line=line, identity=identity, qty=qty)
+    _validate_physical(session, location=target, hu_id=line.hu_id,
+                       identity=identity, qty=qty, uom=line.uom)
 
 
 def _validate_location_rules(

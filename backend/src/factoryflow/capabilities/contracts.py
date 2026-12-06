@@ -222,6 +222,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "can_hold": {"type": "array", "items": {"type": "string"}},
                     "allowed_carrier_types": {"type": "array",
                                               "items": {"type": "string"}},
+                    "tare_weight_kg": {"type": "string"},
+                    "max_bearing_weight_kg": {"type": "string"},
+                    "length_cm": {"type": "string"},
+                    "width_cm": {"type": "string"},
+                    "height_cm": {"type": "string"},
                 },
             },
             output_schema={
@@ -551,6 +556,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "batch_tracked": {"type": "boolean"},
                     "serial_controlled": {"type": "boolean"},
                     "decimals_allowed": {"type": "boolean"},
+                    "category": {"type": "string", "maxLength": 64},
                 },
             },
             output_schema={
@@ -703,7 +709,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["create_stack", "set_position", "place",
-                                        "release", "positions"]},
+                                        "release", "positions", "set_hu_physical"]},
                     "location_id": {"type": "integer"},
                     "stack_id": {"type": "integer"},
                     "code": {"type": "string", "maxLength": 64},
@@ -715,6 +721,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "position_no": {"type": "integer"},
                     "weight_limit": {"type": "string"},
                     "hu_code": {"type": "string", "maxLength": 64},
+                    "tare_weight_kg": {"type": "string"},
+                    "net_weight_kg": {"type": "string"},
+                    "length_cm": {"type": "string"},
+                    "width_cm": {"type": "string"},
+                    "height_cm": {"type": "string"},
                 },
             },
             output_schema={
@@ -3003,6 +3014,22 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     "positions": stack_service.positions(session, stack_id=payload["stack_id"])}
         hu = session.scalar(select(HandlingUnit).where(
             HandlingUnit.code == payload["hu_code"]))
+        if hu is not None and action == "set_hu_physical":
+            _authorize_hu(hu)
+            for field in ("tare_weight_kg", "net_weight_kg", "length_cm", "width_cm",
+                          "height_cm"):
+                if payload.get(field) is not None:
+                    value = Decimal(str(payload[field]))
+                    if value < 0:
+                        raise ValidationError(f"{field} cannot be negative")
+                    setattr(hu, field, value)
+            session.flush()
+            _audit_resource("resource.configured", "handling_unit", hu.code,
+                            {"fields": [k for k in ("tare_weight_kg", "net_weight_kg",
+                                                    "length_cm", "width_cm", "height_cm")
+                                        if payload.get(k) is not None]})
+            return {"action": action,
+                    "hu": resource_service.hu_physical(session, hu)}
         if hu is None:
             raise ValidationError(f"unknown HU {payload['hu_code']!r}")
         _authorize_hu(hu)
@@ -3146,6 +3173,8 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 batch_tracked=payload.get("batch_tracked", False),
                 serial_controlled=payload.get("serial_controlled", False),
                 decimals_allowed=payload.get("decimals_allowed", False))
+            if payload.get("category"):
+                product.category = payload["category"]
             audit_business(session, action="product.created", entity="product",
                            entity_id=product.id, actor=_actor(),
                            metadata={"sku": product.sku, "uom": product.uom})
@@ -3465,9 +3494,19 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 can_hold=payload.get("can_hold"),
                 allowed_carrier_types=payload.get("allowed_carrier_types"),
             )
+            for field in ("tare_weight_kg", "max_bearing_weight_kg", "length_cm",
+                          "width_cm", "height_cm"):
+                if payload.get(field) is not None:
+                    value = Decimal(str(payload[field]))
+                    if value < 0:
+                        raise ValidationError(f"{field} cannot be negative")
+                    setattr(row, field, value)
+            session.flush()
             audit_business(session, action="hu_type.created", entity="hu_type",
                            entity_id=row.code, actor=_actor(),
-                           metadata={"mixing_policy": row.mixing_policy})
+                           metadata={"mixing_policy": row.mixing_policy,
+                                     "tare_weight_kg": None if row.tare_weight_kg is None
+                                     else str(row.tare_weight_kg)})
             session.flush()
             return {"action": action,
                     "hu_type": {"code": row.code, "mixing_policy": row.mixing_policy,

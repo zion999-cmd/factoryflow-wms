@@ -126,6 +126,8 @@ class HuType(Base):
     capacity_l: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
     #: The container itself: tare weight and outer dimensions (P0005.3 §3.2).
     tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    #: How much load this container can carry *on top of itself* (stacking).
+    max_bearing_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
@@ -150,6 +152,8 @@ class Carrier(Base):
     #: One carrier carries at most one top-level HU at a time.
     #: Equipment model (e.g. EPAL-1200x800); standard product data, not customer-specific.
     model: Mapped[str | None] = mapped_column(String(64))
+    #: The appliance's own weight (a pallet, an IBC frame) - part of a load's gross weight.
+    tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     #: available -> occupied -> available (reusable); retired ends the lifecycle.
     carrier_status: Mapped[str] = mapped_column(String(16), default="available")
     current_hu_id: Mapped[int | None] = mapped_column(

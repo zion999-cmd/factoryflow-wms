@@ -35,13 +35,16 @@ def _stack_area(db, scene, *, layers=2, max_total=None, layer_limit=None,
     db.commit()
     stack = stack_service.create_stack(
         db, location_id=location.id, code=uniq("S"), max_layers=layers,
-        max_total_weight=max_total, allowed_hu_types=allowed_types)
+        max_total_weight=max_total if max_total is not None else D("1000"),
+        allowed_hu_types=allowed_types)
     db.commit()
-    if layer_limit is not None:
-        for layer in range(1, layers + 1):
-            stack_service.set_position(db, stack_id=stack.id, layer_no=layer,
-                                       weight_limit=layer_limit)
-        db.commit()
+    # A stack with layers must state what each layer can carry; tests default to a
+    # generous limit so the bearing rule is explicit rather than assumed.
+    limit = layer_limit if layer_limit is not None else D("1000")
+    for layer in range(1, layers + 1):
+        stack_service.set_position(db, stack_id=stack.id, layer_no=layer,
+                                   weight_limit=limit)
+    db.commit()
     return location, stack
 
 
@@ -263,7 +266,7 @@ def test_stacking_and_accessibility_over_http(db, scene):
     db.commit()
     created = call(client, headers, "CAP-RES-010", {
         "action": "create_stack", "location_id": location.id,
-        "code": uniq("S"), "max_layers": 2})
+        "code": uniq("S"), "max_layers": 2, "max_total_weight": "1000"})
     assert created.status_code == 200, created.text
     stack = db.scalar(select(StorageStack).where(
         StorageStack.location_id == location.id))

@@ -170,6 +170,8 @@ class PackagingSpec(Base):
     code: Mapped[str] = mapped_column(String(32))
     qty_per: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
+    #: Packaging's own weight (carton, outer box) - part of a loaded HU's gross weight.
+    tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
 
     #: Retire without deleting: history keeps its reference (P0005.2).
     active: Mapped[bool] = mapped_column(Boolean, default=True)

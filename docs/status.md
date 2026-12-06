@@ -42,12 +42,12 @@
   **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
   最终 Handoff：`docs/handoffs/P0005.2-final.md`。
   **P0005.3 未启动**，等待正式任务书。
-- **P0005.3 仓储资源及物理存储：DONE / PENDING REVIEW**（分支 `p0005.3`，BASE `d2b1a48`；未合并 main）。
-  已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、
+- **P0005.3 仓储资源及物理存储：REVIEWED / REWORK 已完成，待复审**（分支 `p0005.3`，BASE `d2b1a48`；未合并 main）。
+  已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、`0033`（类别/承载/位置唯一）、`0034`（历史容量单位）、
   `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、
   契约 `CAP-RES-008`~`CAP-RES-011`（契约 53 → 57）、上架确认/推荐/整托移库接入物理校验。
   专项测试 `test_p00053_resources.py`(7) + `test_p00053_stacking.py`(7)。
-  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`；\n  全量 `make ci` backend **1316 passed**、contract 83、lint/docs-check/capabilities 全绿。\n  最终 Handoff：`docs/handoffs/P0005.3.md`；**P0005.4 未启动**。
+  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`；\n  复审整改后全量 `make ci` backend **1325 passed**、contract 83、lint/docs-check/capabilities 全绿。\n  最终 Handoff：`docs/handoffs/P0005.3.md`；**P0005.4 未启动**。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 61/75 = 81.3%**（8 PARTIAL、6 DESIGNED）；权威来源

@@ -657,6 +657,39 @@ def create_pick_task(
     return task
 
 
+def _task_line(session: Session, task_id: int, line_no: int):
+    from factoryflow.domain.task import TaskLine
+
+    line = session.scalar(select(TaskLine).where(
+        TaskLine.task_id == task_id, TaskLine.line_no == line_no))
+    if line is None:
+        raise ValidationError(f"task {task_id} has no line {line_no}")
+    return line
+
+
+def _assert_pick_reachable(session: Session, line) -> None:
+    """A blocked load cannot be picked: the blocker must be moved first (removal task)."""
+    if line.hu_id is None:
+        return
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.services import stack_service
+
+    hu = session.get(HandlingUnit, line.hu_id)
+    if hu is None:
+        return
+    verdict = stack_service.reachability(session, hu)
+    if verdict["state"] == "SHUTTLE_REQUIRED":
+        raise OutboundError(
+            f"HU {hu.code} sits in device-based storage; picking is not proven"
+        )
+    if verdict["state"] != "DIRECT":
+        raise OutboundError(
+            f"HU {hu.code} is blocked ({verdict['state']}) by "
+            f"{', '.join(verdict.get('blocker_codes') or ['the load above'])}; "
+            "unblock it with a removal task first"
+        )
+
+
 def confirm_pick_line(
     session: Session,
     *,
@@ -677,6 +710,8 @@ def confirm_pick_line(
         raise TaskStateError(f"task {task.task_no} is a {task.kind} task")
     if task.state in ("posted", "closed", "cancelled", "abandoned"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; cannot confirm")
+    _line = _task_line(session, task_id, line_no)
+    _assert_pick_reachable(session, _line)
     if scope is not None:
         from factoryflow.security.authorization import (
             authorize_task,

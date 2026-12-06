@@ -644,6 +644,21 @@
           "items": {
             "type": "string"
           }
+        },
+        "tare_weight_kg": {
+          "type": "string"
+        },
+        "max_bearing_weight_kg": {
+          "type": "string"
+        },
+        "length_cm": {
+          "type": "string"
+        },
+        "width_cm": {
+          "type": "string"
+        },
+        "height_cm": {
+          "type": "string"
         }
       }
     },
@@ -2216,6 +2231,10 @@
         },
         "decimals_allowed": {
           "type": "boolean"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
         }
       }
     },
@@ -3609,7 +3628,8 @@
             "set_position",
             "place",
             "release",
-            "positions"
+            "positions",
+            "set_hu_physical"
           ]
         },
         "location_id": {
@@ -3646,6 +3666,21 @@
         "hu_code": {
           "type": "string",
           "maxLength": 64
+        },
+        "tare_weight_kg": {
+          "type": "string"
+        },
+        "net_weight_kg": {
+          "type": "string"
+        },
+        "length_cm": {
+          "type": "string"
+        },
+        "width_cm": {
+          "type": "string"
+        },
+        "height_cm": {
+          "type": "string"
         }
       }
     },

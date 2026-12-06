@@ -155,9 +155,21 @@ def test_dynamic_locations_update_candidates_and_occupancy(db, scene):
     random = _shelf(db, scene, storage_mode="random", capacity=D(10), capacity_uom="EA")
     hu = _hu(db, scene, qty=0, weight=5)
 
+    # A fixed location without an assignment is a configuration error, not a candidate.
     candidates = {item["location_id"]
                   for item in resource_service.legal_candidates(
-                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(2), uom="EA")}
+                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(2), uom="EA",
+                      product_id=scene["product"].id)}
+    assert fixed.id not in candidates
+    assert random.id in candidates
+    # With a real assignment the fixed location becomes a legal candidate.
+    resource_service.add_restriction(db, location_id=fixed.id, kind="product",
+                                     ref_code=scene["product"].sku)
+    db.commit()
+    candidates = {item["location_id"]
+                  for item in resource_service.legal_candidates(
+                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(2), uom="EA",
+                      product_id=scene["product"].id)}
     assert {fixed.id, random.id} <= candidates
 
     # Occupy most of the random location: it stops being a candidate for 9 EA.
@@ -173,7 +185,8 @@ def test_dynamic_locations_update_candidates_and_occupancy(db, scene):
     db.commit()
     candidates = {item["location_id"]
                   for item in resource_service.legal_candidates(
-                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(9), uom="EA")}
+                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(9), uom="EA",
+                      product_id=scene["product"].id)}
     assert random.id not in candidates
     assert fixed.id in candidates
 
@@ -182,7 +195,8 @@ def test_dynamic_locations_update_candidates_and_occupancy(db, scene):
     db.commit()
     candidates = {item["location_id"]
                   for item in resource_service.legal_candidates(
-                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(1), uom="EA")}
+                      db, warehouse_id=scene["wh"].id, hu=hu, qty=D(1), uom="EA",
+                      product_id=scene["product"].id)}
     assert fixed.id not in candidates
     assert db.scalar(select(StockBalance).where(
         StockBalance.location_id == random.id, StockBalance.on_hand > 0)) is not None

@@ -657,11 +657,25 @@ def move(
         raise EquipmentError(
             f"location {to_location.code} refuses the load: {', '.join(verdict['reasons'])}"
         )
+    # Taking a load out of a stack requires it to be reachable; a blocked load must be
+    # unblocked by a removal task first, never moved "because the caller asked".
+    current = stack_service.reachability(session, hu)
+    if current["state"] == stack_service.SHUTTLE_REQUIRED:
+        raise EquipmentError(
+            f"HU {hu.code} sits in device-based storage; movement is not proven"
+        )
+    if current["state"] != stack_service.DIRECT:
+        raise EquipmentError(
+            f"HU {hu.code} is not directly reachable ({current['state']}); move "
+            f"{', '.join(current.get('blocker_codes') or ['the blocking load'])} first"
+        )
     target_stack = resource_service.stack_of(session, location_id=to_location.id)
-    if target_stack is not None and _stack_position_of(session, hu.id) is None:
-        if not stack_service._has_free_position(session, target_stack):
+    if target_stack is not None:
+        free = stack_service.free_positions(session, stack=target_stack, for_hu=hu)
+        if not free:
             raise EquipmentError(
-                f"stack {target_stack.code} at {to_location.code} has no free position"
+                f"stack {target_stack.code} at {to_location.code} has no legal position "
+                f"for {hu.code}"
             )
     if to_location.warehouse_id != hu.warehouse_id:
         raise ValidationError("use a transfer for another warehouse")
