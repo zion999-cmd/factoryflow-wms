@@ -1,0 +1,189 @@
+"""Quality-status management with conserving conversions (P0005.5 §3.5).
+
+Quality is an identity attribute, so changing it is a *conserving posting* (`-q @ old
+identity / +q @ new identity`), never an UPDATE of the existing row. The vocabulary is the
+one already in the domain (`AVAILABLE`, `QUARANTINE`, `BLOCKED`, …); this module adds the
+business rules around it: which transitions are legal, who may perform them, when an approval
+is required, and the history that makes a conversion traceable.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from factoryflow.domain.errors import ConflictError, ValidationError
+from factoryflow.domain.masterdata import QualityTransition
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    StockBalance,
+)
+from factoryflow.services import reservation_service
+
+D = Decimal
+
+#: Legal target states per source state. `AVAILABLE` may be quarantined (a new inspection),
+#: and anything may be blocked; releasing back to `AVAILABLE` is the "pass" path.
+TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "AVAILABLE": ("QUARANTINE", "BLOCKED"),
+    "QUARANTINE": ("AVAILABLE", "BLOCKED"),
+    "BLOCKED": ("AVAILABLE", "QUARANTINE"),
+}
+
+#: Transitions that need a high-risk approval: releasing stock into sellable/usable state and
+#: blocking stock are both consequential.
+APPROVAL_REQUIRED = {
+    ("QUARANTINE", "AVAILABLE"),
+    ("BLOCKED", "AVAILABLE"),
+    ("AVAILABLE", "BLOCKED"),
+}
+
+
+def assert_transition(from_status: str, to_status: str) -> None:
+    allowed = TRANSITIONS.get(from_status)
+    if allowed is None:
+        raise ValidationError(f"unknown quality status {from_status!r}")
+    if to_status not in allowed:
+        raise ConflictError(
+            f"quality transition {from_status} -> {to_status} is not defined",
+        )
+    if from_status == to_status:
+        raise ValidationError("a quality transition must change the status")
+
+
+def needs_approval(from_status: str, to_status: str) -> bool:
+    return (from_status, to_status) in APPROVAL_REQUIRED
+
+
+def convert(
+    session: Session,
+    *,
+    identity: InventoryIdentity,
+    location_id: int,
+    qty: Decimal | str,
+    to_status: str,
+    command_ref: str,
+    actor: str = "system",
+    approval=None,
+    reason: str | None = None,
+    approval_verifier=None,
+) -> dict[str, Any]:
+    """Convert part of an identity's stock to another quality status, conserving quantity."""
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    quantity = D(str(qty))
+    if quantity <= 0:
+        raise ValidationError("a quality conversion needs a positive quantity")
+    location = session.get(Location, location_id)
+    if location is None:
+        raise ValidationError(f"unknown location {location_id}")
+    assert_transition(identity.quality_status, to_status)
+    if needs_approval(identity.quality_status, to_status):
+        if approval is None or approval_verifier is None:
+            raise ConflictError(
+                f"{identity.quality_status} -> {to_status} requires an approval grant"
+            )
+        approval_verifier.verify(approval, executor=actor)
+
+    balance = session.scalar(select(StockBalance).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location.id))
+    if balance is None or D(balance.on_hand) < quantity:
+        raise ConflictError(
+            f"only {None if balance is None else balance.on_hand} of identity {identity.id} "
+            f"is at location {location.code}; cannot convert {quantity}"
+        )
+    if D(balance.reserved) > 0 or D(balance.held) > 0:
+        raise ConflictError(
+            "reserved or frozen stock cannot change quality status; release it first"
+        )
+
+    common = dict(product_id=identity.product_id, uom=balance.uom,
+                  movement_type="quality", actor=actor, owner_id=identity.owner_id,
+                  lot_id=identity.lot_id, serial_id=identity.serial_id,
+                  hu_id=identity.hu_id, note=reason or f"quality {to_status}")
+    lines = [
+        PostingLine(location_id=location.id, qty_change=-quantity, **common),
+        PostingLine(location_id=location.id, qty_change=quantity,
+                    quality_status=to_status,
+                    product_id=identity.product_id, uom=balance.uom,
+                    movement_type="quality", actor=actor, owner_id=identity.owner_id,
+                    lot_id=identity.lot_id, serial_id=identity.serial_id,
+                    hu_id=identity.hu_id, note=reason or f"quality {to_status}"),
+    ]
+    result = post(session, command_ref=command_ref,
+                  payload_hash=compute_payload_hash(lines), lines=lines,
+                  conserving=True)
+    to_identity = _identity_after(session, lines[-1], location_id=location.id,
+                                  to_status=to_status)
+    record = QualityTransition(
+        warehouse_id=location.warehouse_id, owner_id=identity.owner_id,
+        product_id=identity.product_id, from_identity_id=identity.id,
+        to_identity_id=to_identity.id, location_id=location.id,
+        from_status=identity.quality_status, to_status=to_status,
+        qty=quantity, uom=balance.uom, approval_id=approval, command_ref=command_ref,
+        reason=reason, actor=actor,
+    )
+    session.add(record)
+    session.flush()
+    return {"from_identity_id": identity.id, "to_identity_id": to_identity.id,
+            "from_status": identity.quality_status, "to_status": to_status,
+            "qty": str(quantity), "uom": balance.uom,
+            "command_id": result.command_id, "transition_id": record.id,
+            "approval_used": approval}
+
+
+def _identity_after(session: Session, line, *, location_id: int,
+                    to_status: str) -> InventoryIdentity:
+    row = session.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == line.product_id,
+        InventoryIdentity.owner_id == line.owner_id,
+        InventoryIdentity.uom == line.uom,
+        InventoryIdentity.lot_id == line.lot_id,
+        InventoryIdentity.serial_id == line.serial_id,
+        InventoryIdentity.quality_status == to_status,
+        InventoryIdentity.hu_id == line.hu_id))
+    if row is None:  # pragma: no cover - the posting creates it
+        raise ConflictError("the converted identity was not created by the posting")
+    return row
+
+
+def available_quantity(session: Session, *, identity: InventoryIdentity) -> Decimal:
+    """Free, untransformed quantity of one identity (used by allocation guards)."""
+    rows = session.execute(select(StockBalance.on_hand, StockBalance.reserved,
+                                  StockBalance.held).where(
+        StockBalance.identity_id == identity.id)).all()
+    return sum((max(D(0), D(on) - D(res) - D(held)) for on, res, held in rows), D(0))
+
+
+def history(session: Session, *, warehouse_id: int, product_id: int | None = None,
+            owner_id: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    stmt = select(QualityTransition).where(QualityTransition.warehouse_id == warehouse_id)
+    if product_id is not None:
+        stmt = stmt.where(QualityTransition.product_id == product_id)
+    if owner_id is not None:
+        stmt = stmt.where(QualityTransition.owner_id == owner_id)
+    rows = session.scalars(stmt.order_by(QualityTransition.id.desc()).limit(limit)).all()
+    return [{"id": row.id, "product_id": row.product_id, "owner_id": row.owner_id,
+             "from": row.from_status, "to": row.to_status, "qty": str(row.qty),
+             "uom": row.uom, "location_id": row.location_id,
+             "from_identity_id": row.from_identity_id,
+             "to_identity_id": row.to_identity_id, "command_ref": row.command_ref,
+             "approval_id": row.approval_id, "reason": row.reason, "actor": row.actor,
+             "at": row.created_at.isoformat() if row.created_at else None}
+            for row in rows]
+
+
+def assert_usable(session: Session, *, identity_id: int, qty: Decimal) -> None:
+    """Refuse moves out of non-AVAILABLE stock (allocation/replenishment guard)."""
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        raise ValidationError(f"unknown identity {identity_id}")
+    if identity.quality_status != "AVAILABLE":
+        raise ConflictError(
+            f"identity {identity_id} is {identity.quality_status}; it is not usable stock"
+        )

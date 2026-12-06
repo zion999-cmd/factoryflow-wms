@@ -112,6 +112,8 @@ class Product(Base):
     unit_net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     #: Real master data used by product-category restrictions (P0005.3 rework).
     category: Mapped[str | None] = mapped_column(String(64), index=True)
+    #: `single_piece` / `quantity` — how a serial-controlled product is handled (P0005.5).
+    serial_policy: Mapped[str | None] = mapped_column(String(24))
     unit_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     # --- P0004.1 additions -------------------------------------------------
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)

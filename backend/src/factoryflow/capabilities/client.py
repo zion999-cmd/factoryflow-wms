@@ -79,6 +79,11 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-IE-001": ("write:task",),
     "CAP-OUT-014": ("write:outbound",),
     "CAP-RES-014": ("write:task",),
+    "CAP-IE-002": ("write:hold",),
+    "CAP-IE-003": ("write:stock",),
+    "CAP-MD-006": ("write:masterdata",),
+    "CAP-INV-001": (),
+    "CAP-INV-012": ("write:reconcile",),
 
     "CAP-MD-012": ("write:masterdata",),
     "CAP-MD-013": ("write:masterdata",),

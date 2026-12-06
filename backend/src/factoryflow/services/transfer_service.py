@@ -2044,6 +2044,91 @@ def diagnose_stalled(
     }
 
 
+def persist_position_mismatches(session: Session, *, warehouse_id: int,
+                                actor: str = "system") -> list[dict[str, Any]]:
+    """Store the discrepancies `report_position_mismatch` finds, once each.
+
+    A mismatch is a business fact that someone must verify; recomputing it on every read
+    would lose the "we looked and it disagreed" evidence.
+    """
+    from factoryflow.domain.masterdata import PositionMismatch
+    from factoryflow.domain.models import InventoryIdentity
+
+    findings = report_position_mismatch(session, warehouse_id=warehouse_id)
+    stored = []
+    for finding in findings:
+        key = (finding.get("hu_id"), finding.get("identity_id"),
+               finding.get("kind"))
+        existing = session.scalars(select(PositionMismatch).where(
+            PositionMismatch.warehouse_id == warehouse_id,
+            PositionMismatch.state.in_(("open", "verified")))).all()
+        if any((row.hu_id, row.identity_id, row.kind) == key for row in existing):
+            continue
+        identity = (session.get(InventoryIdentity, finding["identity_id"])
+                    if finding.get("identity_id") else None)
+        row = PositionMismatch(
+            warehouse_id=warehouse_id,
+            owner_id=None if identity is None else identity.owner_id,
+            hu_id=finding.get("hu_id"), identity_id=finding.get("identity_id"),
+            task_id=finding.get("task_id"),
+            expected_location_id=finding.get("expected_location_id"),
+            observed_location_id=finding.get("observed_location_id"),
+            kind=finding.get("kind", "unknown"), state="open",
+            diagnosis=finding,
+        )
+        session.add(row)
+        session.flush()
+        stored.append({"id": row.id, "kind": row.kind, "hu_id": row.hu_id,
+                       "identity_id": row.identity_id})
+    return stored
+
+
+def resolve_position_mismatch(session: Session, *, mismatch_id: int,
+                             action: str, note: str, actor: str = "system") -> dict[str, Any]:
+    """Verify or resolve a stored discrepancy.
+
+    Resolving never moves stock: it records the verification outcome. The actual correction
+    is a normal business movement, so the trace keeps both.
+    """
+    from factoryflow.domain.masterdata import PositionMismatch
+
+    row = session.get(PositionMismatch, mismatch_id)
+    if row is None:
+        raise ValidationError(f"unknown position mismatch {mismatch_id}")
+    if row.state in ("resolved", "rejected"):
+        raise ConflictError(f"mismatch {mismatch_id} is already {row.state}")
+    if action not in ("verify", "resolve", "reject"):
+        raise ValidationError(f"unknown action {action!r}")
+    row.resolution = {"action": action, "note": note}
+    row.resolved_by = actor
+    row.state = {"verify": "verified", "resolve": "resolved",
+                 "reject": "rejected"}[action]
+    from datetime import datetime, timezone
+
+    row.resolved_at = datetime.now(timezone.utc)
+    session.flush()
+    return {"id": row.id, "state": row.state, "kind": row.kind}
+
+
+def list_position_mismatches(session: Session, *, warehouse_id: int,
+                             include_closed: bool = False,
+                             limit: int = 200) -> list[dict[str, Any]]:
+    from factoryflow.domain.masterdata import PositionMismatch
+
+    stmt = select(PositionMismatch).where(PositionMismatch.warehouse_id == warehouse_id)
+    if not include_closed:
+        stmt = stmt.where(PositionMismatch.state.in_(("open", "verified")))
+    rows = session.scalars(stmt.order_by(PositionMismatch.id.desc()).limit(limit)).all()
+    return [{"id": row.id, "kind": row.kind, "state": row.state,
+             "hu_id": row.hu_id, "identity_id": row.identity_id,
+             "task_id": row.task_id,
+             "expected_location_id": row.expected_location_id,
+             "observed_location_id": row.observed_location_id,
+             "diagnosis": row.diagnosis, "resolution": row.resolution,
+             "detected_at": row.detected_at.isoformat() if row.detected_at else None}
+            for row in rows]
+
+
 def report_position_mismatch(
     session: Session, *, warehouse_id: int
 ) -> list[dict[str, Any]]:

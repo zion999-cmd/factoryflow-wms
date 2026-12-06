@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：63 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
+**当前可执行契约：68 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -63,6 +63,11 @@
 | 补货与退料（P0005.4） | `CAP-IE-001` | CAP-IE-001 |
 | 波次与分区拣选（P0005.4） | `CAP-OUT-014` | CAP-OUT-001 / CAP-OUT-004（波次组织与分区拣选） |
 | 布局优化与重排（P0005.4） | `CAP-RES-014` | CAP-IE-004（重排任务）扩展 |
+| 库存冻结与解冻（P0005.5） | `CAP-IE-002` | CAP-IE-002 |
+| 质量状态转换（P0005.5） | `CAP-IE-003` | CAP-IE-003 |
+| 序列号管控（P0005.5） | `CAP-MD-006` | CAP-MD-006 |
+| 业务来源追溯（P0005.5） | `CAP-INV-001` | CAP-INV-001 |
+| 位置不符对账（P0005.5） | `CAP-INV-012` | CAP-INV-012 |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |

@@ -365,6 +365,35 @@ def _is_retryable(exc: OperationalError) -> bool:
     return sqlstate in ("40001", "40P01")  # serialization_failure, deadlock_detected
 
 
+def _assert_serial_rules(session, lines) -> None:
+    """Serialised stock: whole pieces only, one live identity per serial (P0005.5 §3.6)."""
+    from factoryflow.services import serial_service
+
+    for line in lines:
+        product = session.get(Product, line.product_id)
+        if product is None or not product.serial_controlled:
+            continue
+        serial_id = None
+        if line.serial_no:
+            from factoryflow.domain.masterdata import Serial
+
+            serial = session.scalar(select(Serial).where(
+                Serial.product_id == line.product_id,
+                Serial.serial_no == line.serial_no))
+            if serial is None:
+                serial = Serial(product_id=line.product_id, serial_no=line.serial_no)
+                session.add(serial)
+                session.flush()
+            serial_id = serial.id
+        if line.qty_change > 0:
+            serial_service.assert_serial_quantity(
+                session, product=product, serial_no=line.serial_no,
+                qty=line.qty_change)
+            serial_service.assert_serial_unique(
+                session, owner_id=line.owner_id, product_id=line.product_id,
+                serial_id=serial_id)
+
+
 def _sync_hu_positions(session, lines) -> None:
     """Keep every touched HU's position equal to where its stock actually is.
 
@@ -435,6 +464,8 @@ def post(
 
     if not command_ref or not payload_hash:
         raise ValueError("command_ref and payload_hash are required")
+
+    _assert_serial_rules(session, lines)
 
     ordered = _prepare_lines(session, lines, conserving)
 

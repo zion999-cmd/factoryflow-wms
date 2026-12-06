@@ -537,3 +537,61 @@ class StrategyRun(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class QualityTransition(Base):
+    """An auditable quality-status conversion (P0005.5 §3.5)."""
+
+    __tablename__ = "quality_transition"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    from_identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"),
+                                                  index=True)
+    to_identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"))
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"))
+    from_status: Mapped[str] = mapped_column(String(24))
+    to_status: Mapped[str] = mapped_column(String(24))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    source_type: Mapped[str | None] = mapped_column(String(32))
+    source_id: Mapped[str | None] = mapped_column(String(64))
+    approval_id: Mapped[str | None] = mapped_column(String(64))
+    command_ref: Mapped[str | None] = mapped_column(String(64), index=True)
+    reason: Mapped[str | None] = mapped_column(String(255))
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class PositionMismatch(Base):
+    """A persisted physical-position discrepancy with its diagnosis and resolution."""
+
+    __tablename__ = "position_mismatch"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('open','verified','resolved','rejected')",
+            name="ck_position_mismatch_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
+    hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"))
+    identity_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_identity.id"))
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse_task.id"))
+    expected_location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    observed_location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(16), default="open")
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    diagnosis: Mapped[dict | None] = mapped_column(JSON)
+    resolution: Mapped[dict | None] = mapped_column(JSON)
+    resolved_by: Mapped[str | None] = mapped_column(String(64))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -1039,6 +1039,194 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-IE-002",
+    "name": "Stock freeze and unfreeze",
+    "description": "Freeze and release stock through the hold lifecycle: full or partial, per identity, with reason, responsible party and history. Releasing one freeze never releases another business protection.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "freeze",
+            "release",
+            "list"
+          ]
+        },
+        "identity_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "qty": {
+          "type": "string"
+        },
+        "reason_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "responsible": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hold_id": {
+          "type": "integer"
+        },
+        "scope_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "include_released": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "count.write"
+    ],
+    "effects": [
+      "write:hold"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (identity, location, reason)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "freeze.created",
+      "freeze.released"
+    ],
+    "documentation_ref": "help/capabilities/cap-ie-002-freeze.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-IE-003",
+    "name": "Quality-status conversion",
+    "description": "Convert stock quality status through a conserving identity transition, with legal transitions, approval for high-risk moves and an auditable history.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "convert",
+            "history",
+            "set_rule"
+          ]
+        },
+        "identity_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "qty": {
+          "type": "string"
+        },
+        "to_status": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "approval_token": {
+          "type": "string"
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "return.quality"
+    ],
+    "effects": [
+      "write:stock"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "by command_ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "quality.converted"
+    ],
+    "documentation_ref": "help/capabilities/cap-ie-003-quality.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-IN-005",
     "name": "Query inbound documents",
     "description": "Read one inbound order or one receipt with its lines, HU allocations, variances and pending putaway demand. Read-only.",
@@ -1664,6 +1852,172 @@
     ]
   },
   {
+    "capability_id": "CAP-INV-001",
+    "name": "Business trace of stock facts",
+    "description": "Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links are reported as unknown, not invented.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "ledger",
+            "command",
+            "task_chain"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "lot_id": {
+          "type": "integer"
+        },
+        "serial_id": {
+          "type": "integer"
+        },
+        "hu_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-inv-001-trace.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-INV-012",
+    "name": "Position discrepancy reconciliation",
+    "description": "Persist, list, verify and resolve physical position discrepancies; resolution records the verification outcome while the correction stays a normal business movement.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "detect",
+            "list",
+            "verify",
+            "resolve",
+            "reject"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "mismatch_id": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "include_closed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.reconcile"
+    ],
+    "effects": [
+      "write:reconcile"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by mismatch id",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "mismatch.detected",
+      "mismatch.resolved"
+    ],
+    "documentation_ref": "help/capabilities/cap-inv-012-mismatch.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-INV-014",
     "name": "Query available quantity",
     "description": "Compute allocatable quantity for one (location, identity) pair using the quality gate, the zone gate and the raw-availability subtraction. Returns the reason when a gate zeroes the result.",
@@ -1965,6 +2319,87 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-md-001-query-product-stock.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-MD-006",
+    "name": "Serial-number control",
+    "description": "Serial policy, live-serial trace and the uniqueness guarantee for serialised stock: live means on hand or in transit, and a drained historical row is not a duplicate.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "set_policy",
+            "trace"
+          ]
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "policy": {
+          "type": "string",
+          "enum": [
+            "single_piece",
+            "quantity"
+          ]
+        },
+        "serial_no": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (product) / by serial",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "serial.policy_set"
+    ],
+    "documentation_ref": "help/capabilities/cap-md-006-serial.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

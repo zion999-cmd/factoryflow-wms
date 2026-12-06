@@ -1118,6 +1118,334 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             documentation_ref="help/capabilities/cap-res-014-optimization.md",
         )
     )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IE-002",
+            name="Stock freeze and unfreeze",
+            description=('Freeze and release stock through the hold lifecycle: full or partial, per identity, with reason, responsible party and history. Releasing one freeze never releases another business protection.'),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                "action": {
+                                "type": "string",
+                                "enum": [
+                                                "freeze",
+                                                "release",
+                                                "list"
+                                ]
+                },
+                "identity_id": {
+                                "type": "integer"
+                },
+                "location_id": {
+                                "type": "integer"
+                },
+                "qty": {
+                                "type": "string"
+                },
+                "reason_code": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "responsible": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "hold_id": {
+                                "type": "integer"
+                },
+                "scope_ref": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "warehouse_id": {
+                                "type": "integer"
+                },
+                "include_released": {
+                                "type": "boolean"
+                }
+},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("count.write",),
+            effects=["write:hold"],
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (identity, location, reason)",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "CONFLICT"],
+            audit_events=[
+                "freeze.created",
+                "freeze.released"
+],
+            documentation_ref="help/capabilities/cap-ie-002-freeze.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IE-003",
+            name="Quality-status conversion",
+            description=('Convert stock quality status through a conserving identity transition, with legal transitions, approval for high-risk moves and an auditable history.'),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                "action": {
+                                "type": "string",
+                                "enum": [
+                                                "convert",
+                                                "history",
+                                                "set_rule"
+                                ]
+                },
+                "identity_id": {
+                                "type": "integer"
+                },
+                "location_id": {
+                                "type": "integer"
+                },
+                "qty": {
+                                "type": "string"
+                },
+                "to_status": {
+                                "type": "string",
+                                "maxLength": 24
+                },
+                "command_ref": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "reason": {
+                                "type": "string",
+                                "maxLength": 255
+                },
+                "approval_token": {
+                                "type": "string"
+                },
+                "warehouse_id": {
+                                "type": "integer"
+                },
+                "product_id": {
+                                "type": "integer"
+                },
+                "owner_id": {
+                                "type": "integer"
+                }
+},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=('return.quality',),
+            effects=["write:stock"],
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by command_ref",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "CONFLICT"],
+            audit_events=[
+                "quality.converted"
+],
+            documentation_ref="help/capabilities/cap-ie-003-quality.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-MD-006",
+            name="Serial-number control",
+            description=('Serial policy, live-serial trace and the uniqueness guarantee for serialised stock: live means on hand or in transit, and a drained historical row is not a duplicate.'),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                "action": {
+                                "type": "string",
+                                "enum": [
+                                                "set_policy",
+                                                "trace"
+                                ]
+                },
+                "product_id": {
+                                "type": "integer"
+                },
+                "policy": {
+                                "type": "string",
+                                "enum": [
+                                                "single_piece",
+                                                "quantity"
+                                ]
+                },
+                "serial_no": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "warehouse_id": {
+                                "type": "integer"
+                },
+                "owner_id": {
+                                "type": "integer"
+                }
+},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=('masterdata.write',),
+            effects=["write:masterdata"],
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (product) / by serial",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "CONFLICT"],
+            audit_events=[
+                "serial.policy_set"
+],
+            documentation_ref="help/capabilities/cap-md-006-serial.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-INV-001",
+            name="Business trace of stock facts",
+            description=('Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links are reported as unknown, not invented.'),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                "action": {
+                                "type": "string",
+                                "enum": [
+                                                "ledger",
+                                                "command",
+                                                "task_chain"
+                                ]
+                },
+                "warehouse_id": {
+                                "type": "integer"
+                },
+                "owner_id": {
+                                "type": "integer"
+                },
+                "product_id": {
+                                "type": "integer"
+                },
+                "lot_id": {
+                                "type": "integer"
+                },
+                "serial_id": {
+                                "type": "integer"
+                },
+                "hu_id": {
+                                "type": "integer"
+                },
+                "location_id": {
+                                "type": "integer"
+                },
+                "command_ref": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "task_id": {
+                                "type": "integer"
+                },
+                "limit": {
+                                "type": "integer"
+                }
+},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=('stock.read',),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-inv-001-trace.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-INV-012",
+            name="Position discrepancy reconciliation",
+            description=('Persist, list, verify and resolve physical position discrepancies; resolution records the verification outcome while the correction stays a normal business movement.'),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                "action": {
+                                "type": "string",
+                                "enum": [
+                                                "detect",
+                                                "list",
+                                                "verify",
+                                                "resolve",
+                                                "reject"
+                                ]
+                },
+                "warehouse_id": {
+                                "type": "integer"
+                },
+                "mismatch_id": {
+                                "type": "integer"
+                },
+                "note": {
+                                "type": "string",
+                                "maxLength": 255
+                },
+                "include_closed": {
+                                "type": "boolean"
+                }
+},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=('stock.reconcile',),
+            effects=["write:reconcile"],
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by mismatch id",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "CONFLICT"],
+            audit_events=[
+                "mismatch.detected",
+                "mismatch.resolved"
+],
+            documentation_ref="help/capabilities/cap-inv-012-mismatch.md",
+        )
+    )
 
     registry.register(
         CapabilityContract(
@@ -3169,6 +3497,132 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _audit_unit(action: str, unit, metadata: dict) -> None:
         audit_business(session, action=action, entity="packing_unit",
                        entity_id=unit.code, actor=_actor(), metadata=metadata)
+
+    def freeze_admin(payload: dict) -> dict:
+        """Freeze lifecycle over the existing hold records."""
+        from factoryflow.services import freeze_service
+
+        action = payload["action"]
+        if action == "list":
+            return {"action": action, "rows": freeze_service.list_freezes(
+                session, warehouse_id=payload["warehouse_id"],
+                identity_id=payload.get("identity_id"),
+                include_released=bool(payload.get("include_released", False))), "result": {}}
+        if action == "release":
+            view = freeze_service.release_freeze(
+                session, hold_id=payload["hold_id"], qty=payload.get("qty"))
+            audit_business(session, action="freeze.released", entity="stock_hold",
+                           entity_id=str(payload["hold_id"]), actor=_actor(),
+                           metadata={"remaining": view["remaining"]})
+            return {"action": action, "result": view, "rows": []}
+        view = freeze_service.create_freeze(
+            session, identity_id=payload["identity_id"],
+            location_id=payload["location_id"], qty=payload["qty"],
+            reason_code=payload["reason_code"], responsible=payload["responsible"],
+            scope_ref=payload.get("scope_ref"))
+        audit_business(session, action="freeze.created", entity="stock_hold",
+                       entity_id=str(view["hold_id"]), actor=_actor(),
+                       metadata={"qty": view["qty"], "reason": view["reason_code"]})
+        return {"action": action, "result": view, "rows": []}
+
+    def quality_admin(payload: dict) -> dict:
+        """Quality conversions with approval for the risky ones."""
+        from factoryflow.services import quality_service
+
+        action = payload["action"]
+        if action == "history":
+            return {"action": action, "rows": quality_service.history(
+                session, warehouse_id=payload["warehouse_id"],
+                product_id=payload.get("product_id"),
+                owner_id=payload.get("owner_id")), "result": {}}
+        if action == "set_rule":
+            return {"action": action,
+                    "rows": [{"transition": f"{a}->{b}"} for a, targets in
+                             quality_service.TRANSITIONS.items() for b in targets],
+                    "result": {}}
+        from factoryflow.domain.models import InventoryIdentity
+
+        identity = session.get(InventoryIdentity, payload["identity_id"])
+        if identity is None:
+            raise ValidationError(f"unknown identity {payload['identity_id']}")
+        verifier = None
+        if payload.get("approval_token"):
+            from factoryflow.approvals import DatabaseApprovalVerifier
+
+            verifier = DatabaseApprovalVerifier(session)
+        result = quality_service.convert(
+            session, identity=identity, location_id=payload["location_id"],
+            qty=payload["qty"], to_status=payload["to_status"],
+            command_ref=payload.get("command_ref") or f"quality:{identity.id}",
+            actor=_actor(), approval=payload.get("approval_token"),
+            approval_verifier=verifier, reason=payload.get("reason"))
+        audit_business(session, action="quality.converted", entity="inventory_identity",
+                       entity_id=str(identity.id), actor=_actor(),
+                       metadata={"from": result["from_status"], "to": result["to_status"],
+                                 "qty": result["qty"]})
+        return {"action": action, "result": result, "rows": []}
+
+    def serial_admin(payload: dict) -> dict:
+        from factoryflow.services import serial_service
+
+        action = payload["action"]
+        if action == "set_policy":
+            product = serial_service.set_policy(
+                session, product_id=payload["product_id"], policy=payload.get("policy"))
+            audit_business(session, action="serial.policy_set", entity="product",
+                           entity_id=str(product.id), actor=_actor(),
+                           metadata={"policy": product.serial_policy})
+            return {"action": action, "result": {"product_id": product.id,
+                                                "policy": product.serial_policy},
+                    "rows": []}
+        return {"action": action, "result": serial_service.trace(
+            session, warehouse_id=payload["warehouse_id"],
+            serial_no=payload["serial_no"], owner_id=payload.get("owner_id")),
+            "rows": []}
+
+    def trace_admin(payload: dict) -> dict:
+        from factoryflow.services import trace_service
+
+        action = payload["action"]
+        if action == "ledger":
+            return {"action": action, "rows": trace_service.ledger(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], product_id=payload.get("product_id"),
+                lot_id=payload.get("lot_id"), serial_id=payload.get("serial_id"),
+                hu_id=payload.get("hu_id"), location_id=payload.get("location_id"),
+                limit=payload.get("limit", 200)), "result": {}}
+        if action == "command":
+            return {"action": action, "result": trace_service.trace_command(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], command_ref=payload["command_ref"]),
+                "rows": []}
+        return {"action": action, "result": trace_service.document_chain(
+            session, warehouse_id=payload["warehouse_id"],
+            owner_id=payload["owner_id"], task_id=payload["task_id"]), "rows": []}
+
+    def mismatch_admin(payload: dict) -> dict:
+        from factoryflow.services import transfer_service
+
+        action = payload["action"]
+        if action == "detect":
+            rows = transfer_service.persist_position_mismatches(
+                session, warehouse_id=payload["warehouse_id"], actor=_actor())
+            for row in rows:
+                audit_business(session, action="mismatch.detected", entity="position_mismatch",
+                               entity_id=str(row["id"]), actor=_actor(),
+                               metadata={"kind": row["kind"]})
+            return {"action": action, "rows": rows, "result": {}}
+        if action == "list":
+            return {"action": action, "rows": transfer_service.list_position_mismatches(
+                session, warehouse_id=payload["warehouse_id"],
+                include_closed=bool(payload.get("include_closed", False))), "result": {}}
+        result = transfer_service.resolve_position_mismatch(
+            session, mismatch_id=payload["mismatch_id"], action=action,
+            note=payload.get("note", ""), actor=_actor())
+        audit_business(session, action="mismatch.resolved", entity="position_mismatch",
+                       entity_id=str(result["id"]), actor=_actor(),
+                       metadata={"state": result["state"]})
+        return {"action": action, "result": result, "rows": []}
 
     def replenishment_admin(payload: dict) -> dict:
         """Level-based replenishment: evaluate, book, confirm, cancel, put back."""
@@ -5704,6 +6158,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-HU-008": hu_type_admin,
         "CAP-OUT-012": packing_unit_lifecycle,
         "CAP-IE-001": replenishment_admin,
+        "CAP-IE-002": freeze_admin,
+        "CAP-IE-003": quality_admin,
+        "CAP-MD-006": serial_admin,
+        "CAP-INV-001": trace_admin,
+        "CAP-INV-012": mismatch_admin,
         "CAP-OUT-014": wave_admin,
         "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,

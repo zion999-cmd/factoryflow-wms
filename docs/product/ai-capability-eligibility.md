@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 63 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 68 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -56,6 +56,11 @@
 | `CAP-IE-001` | CAP-IE-001 | Replenishment and put-back | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | P0005.4 实现：创建/执行搬运任务，无『不落库』提案路径 | `tests/test_p00054_rework.py` |
 | `CAP-OUT-014` | CAP-OUT-001 | Wave planning and zone picking | write | outbound.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 释放波次会分配与预占库存，无提案路径 | `tests/test_p00054_waves.py` |
 | `CAP-RES-014` | CAP-IE-004 | Layout optimisation and relocation | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 生成并执行移库任务，无提案路径 | `tests/test_p00054_optimization.py` |
+| `CAP-IE-002` | CAP-IE-002 | Stock freeze and unfreeze | write | count.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 冻结改变可用量，无『不落库』提案路径 | `tests/test_p00055_freeze_quality.py` |
+| `CAP-IE-003` | CAP-IE-003 | Quality-status conversion | high_risk | return.quality | **是**（隔离→可用、可用→冻结） | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 高风险质量放行必须人工审批；Copilot 不得决定放行 | `tests/test_p00055_freeze_quality.py` |
+| `CAP-MD-006` | CAP-MD-006 | Serial-number control | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 策略维护写库；追溯为只读但未接入运行时 | `tests/test_p00055_serial_trace.py` |
+| `CAP-INV-001` | CAP-INV-001 | Business trace of stock facts | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读追溯，符合 AI 只读准入；Copilot 运行时未接入 | `tests/test_p00055_serial_trace.py` |
+| `CAP-INV-012` | CAP-INV-012 | Position discrepancy reconciliation | write | stock.reconcile | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 核销改变对账状态，须人工核实 | `tests/test_p00055_mismatch.py` |
 | `CAP-IN-005` | CAP-IN-001 | Query inbound documents | read | inbound.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |
 | `CAP-IN-006` | CAP-IN-001 | Create inbound order (demand) | write | inbound.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-IN-007` | CAP-IN-001 | Register arrival | write | inbound.receive | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
@@ -98,18 +103,18 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 12 |
-| `APPROVAL_REQUIRED` | 16 |
-| `HUMAN_ONLY` | 35 |
+| `READ_ONLY_ELIGIBLE` | 13 |
+| `APPROVAL_REQUIRED` | 17 |
+| `HUMAN_ONLY` | 38 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
-| **合计** | **63** |
+| **合计** | **68** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 63 |
+| NOT_READY | 68 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；

@@ -95,7 +95,7 @@ def test_empty_database_migrates_to_head(temp_databases):
     try:
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert version == "0038"
+            assert version == "0039"
             tables = {row[0] for row in conn.execute(text(
                 "SELECT tablename FROM pg_tables WHERE schemaname='public'"))}
         assert {"app_principal", "user_session", "approval_request",
@@ -170,7 +170,7 @@ def test_upgrade_from_0017_preserves_every_stock_fact(temp_databases):
     try:
         with engine.connect() as conn:
             assert conn.execute(text(
-                "SELECT version_num FROM alembic_version")).scalar() == "0038"
+                "SELECT version_num FROM alembic_version")).scalar() == "0039"
             # The new tables exist and are empty: identity facts are not back-filled
             # with guesses.
             for table in ("app_principal", "approval_request", "app_delegation"):
