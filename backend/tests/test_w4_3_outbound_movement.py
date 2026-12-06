@@ -413,7 +413,7 @@ def test_task011_missing_scope_is_refused(db, world):
 
 
 def test_the_four_are_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 57
+    assert len(ADMITTED_CAPABILITIES) == 63
     for capability_id in FOUR:
         assert capability_id in ADMITTED_CAPABILITIES
 

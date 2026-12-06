@@ -105,3 +105,17 @@
 | D 动态库位：固定/随机模式与容量变化影响候选与剩余容量 | `tests/test_p00053_resources.py::test_dynamic_locations_update_candidates_and_occupancy` |
 | E 异常与恢复：无合法位置、确认时容量被占、并发同占一位、计划变化、取消、失败回滚 | `tests/test_p00053_business_paths.py`、`tests/test_p00053_physical_limits.py`、`tests/test_p00053_final_fixes.py` |
 | F 产品接口：数据范围、权限、审计与真实身份 | `test_resource_operations_over_http`、`test_stacking_and_accessibility_over_http`、`test_accessibility_requires_scope` |
+
+## P0005.4 标准仓储策略与智能优化 — 验收记录（DONE / PENDING REVIEW）
+
+| 场景 | 证据 |
+|---|---|
+| A 空间与库位推荐进入上架流程 | `test_p00054_acceptance.py::test_a_scored_recommendation_drives_the_putaway_task`（真实收货→上架任务建议按评分；非法库位不得入选） |
+| B ABC 参与策略 | `test_b_abc_class_changes_the_recommendation_not_the_stock`（真实发运历史 → A 类 → 选拣选位；库存不变） |
+| C 补货/退料/重复触发/预占保护 | `test_c_replenishment_cancel_and_double_trigger`、`test_c_put_back_returns_only_free_stock` + `test_p00054_ops.py` 补货用例 |
+| D 波次/分区/暂存汇合/独立发运 + 短拣取消 | `test_d_wave_release_pick_and_independent_shipment`、`test_d_short_pick_and_cancel_keep_the_truth` + `test_p00054_ops.py` 波次用例 |
+| E 优化重排真实执行与重新评估 | `test_e_relocation_executes_and_analysis_improves`（计划→任务→过账→重新分析） |
+| F 策略配置/运行记录/API 闭环 | `test_f_strategy_runs_are_recorded_and_config_gates_scoring`（版本化配置、停用后仍给合法候选、越权 403/404） |
+
+保留限制（据实）：空间模型无二维/三维坐标；`SHUTTLE_REQUIRED` 受控拒绝；优化不声称全局最优与节省；
+补货/重排执行经 API，无 PDA/Web 界面；AI Copilot 运行时未接入（AI Eligibility 与 READY 分离）。

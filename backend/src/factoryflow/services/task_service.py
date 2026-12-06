@@ -202,7 +202,32 @@ def suggest_placement(
     "put it away where picking will find it" instinct Q7 uses, minus its
     site-specific rules.
     """
-    from factoryflow.services import resource_service
+    from factoryflow.services import resource_service, slotting_service
+
+    # The recommendation the business actually sees is the scored one: legality first,
+    # then the configured strategy. If the strategy layer is unavailable for any reason,
+    # the plain deterministic ordering below still applies.
+    try:
+        scored = slotting_service.recommend(
+            session, warehouse_id=warehouse_id, product_id=identity.product_id,
+            owner_id=identity.owner_id, qty=qty, uom=identity.uom, lot_id=identity.lot_id,
+            limit=1,
+        )
+    except Exception:  # noqa: BLE001 - a broken strategy must not block putaway
+        import os
+        if os.environ.get("FFWMS_DEBUG_STRATEGY"):
+            raise
+        scored = {"recommended": None}
+    recommended = scored.get("recommended")
+    if recommended is not None and recommended["location_id"] not in set(exclude_location_ids):
+        location = session.get(Location, recommended["location_id"])
+        if location is not None and _mixing_allows(session, location=location,
+                                                   identities=identity):
+            ok, _ = _capacity_allows(session, location=location, qty=qty)
+            if ok and masterdata_service.location_is_allocatable(session, location):
+                reason = "; ".join(recommended.get("explanation") or []) or "strategy score"
+                return SuggestedPlacement(location_id=location.id, code=location.code,
+                                          reason=f"strategy: {reason}")
 
     excluded = set(exclude_location_ids)
     # The suggester knows the real load (quantity and unit), so the physical filter can

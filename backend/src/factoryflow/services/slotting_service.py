@@ -195,6 +195,13 @@ def _workstation_distance(session: Session, *, warehouse_id: int,
                                        from_ref=location_code, to_ref=station.code,
                                        from_kind="location", to_kind="workstation")
         if not found["known"]:
+            # A caller may have recorded the distance to the station's *location*
+            # (same target, other endpoint kind); accept it rather than ignoring a fact
+            # that was explicitly configured.
+            found = space_service.distance(session, warehouse_id=warehouse_id,
+                                           from_ref=location_code, to_ref=station.code,
+                                           from_kind="location", to_kind="location")
+        if not found["known"]:
             continue
         if best["distance_m"] is None or D(found["distance_m"]) < D(best["distance_m"]):
             best = found

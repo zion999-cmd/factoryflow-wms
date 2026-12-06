@@ -42,14 +42,17 @@
   **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
   最终 Handoff：`docs/handoffs/P0005.2-final.md`。
   **P0005.3 未启动**，等待正式任务书。
-- **P0005.4 标准仓储策略与智能优化：AUTHORIZED / DOING**（分支 `p0005.4`，BASE `27d7ac9`）。
+- **P0005.4 标准仓储策略与智能优化：DONE / PENDING REVIEW**（分支 `p0005.4`，BASE `27d7ac9`）。
   已完成：迁移 `0036`（空间坐标/布局版本/类型化距离、`abc_class`、`strategy_config`）、
   `CAP-RES-012`（空间与距离）、`CAP-ANA-001`（ABC，真实发运/拣货数据）、
   `CAP-RES-013`（两阶段上架推荐与可解释评分）；契约 57 → 60。
   专项测试 `tests/test_p00054_space_abc_slotting.py`（8 项）。
   **模块四–六已完成**：补货与退料（`CAP-IE-001`，迁移 `0037`）、波次与分区拣选（`CAP-OUT-014`）、
   布局优化重排（`CAP-RES-014`）；契约 **63**，专项测试 15 项通过（独立库）。
-  **未完成**：验收场景 A–F 的完整端到端、整阶段全量 `make ci`；因此状态仍为 **DOING**。
+  **模块七**：上架推荐接入评分策略（`suggest_placement` 先取评分结果，异常受控回退）。
+  **验收 A–F 已补齐**（`tests/test_p00054_acceptance.py` 8 项），专项合计 23 项。
+  **状态：DONE / PENDING REVIEW**（独立库全量 CI：backend **1384 passed**、contract 83；
+  最终 Handoff `docs/handoffs/P0005.4.md`；未合并 main；P0005.5 未启动）。
 - **P0005.3 仓储资源及物理存储：REVIEWED / PASS / CLOSED**（APPROVED_SHA `10121fc`，已 `ff-only` 合并 main）。
   已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、`0033`（类别/承载/位置唯一）、`0034`（历史容量单位）、`0035`（载具限制/实测摘要）、
   `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、

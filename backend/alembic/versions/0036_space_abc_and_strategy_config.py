@@ -141,9 +141,12 @@ def downgrade() -> None:
     op.drop_table("strategy_config")
     op.drop_table("abc_class")
     op.drop_table("location_distance")
-    for table in ("workstation", "zone", "location"):
-        for column in ("z_m", "y_m", "x_m"):
-            op.drop_column(table, column)
+    # `workstation` only ever received x/y, so it must not drop a z column.
+    for column in ("z_m", "y_m", "x_m"):
+        op.drop_column("zone", column)
+        op.drop_column("location", column)
+    op.drop_column("workstation", "y_m")
+    op.drop_column("workstation", "x_m")
     op.drop_column("zone", "boundary")
     op.drop_column("warehouse", "rotation_deg")
     op.drop_column("warehouse", "origin_y_m")

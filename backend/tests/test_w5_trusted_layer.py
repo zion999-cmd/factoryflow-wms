@@ -133,9 +133,9 @@ def to_bin(db, site, *, owner=None):
 def test_registry_and_allowlist_are_the_same_45_capabilities(db):
     registry = build_registry()
     registered = {c.capability_id for c in registry.all()}
-    assert len(registered) == 57
+    assert len(registered) == 63
     assert registered == set(ADMITTED_CAPABILITIES)
-    assert len(ADMITTED_CAPABILITIES) == 57
+    assert len(ADMITTED_CAPABILITIES) == 63
     for capability_id in sorted(registered):
         require_admission(capability_id)          # no exception for any of them
 
