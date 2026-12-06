@@ -804,3 +804,151 @@ def test_wave_zone_conversion_leaves_started_work_alone(db, scene):
     for zone_task in zone_tasks:
         for line in zone_task.lines:
             assert line.state == "pending", (zone_task.task_no, line.state)
+
+
+# ------------------------------------- shared location: other owners are not deducted
+def test_committed_quantity_is_isolated_per_owner_and_unit(db, scene):
+    """Two owners share one source location: only this rule's own promises count."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    from factoryflow.domain.masterdata import Owner
+
+    other = Owner(code=uniq("OW"), name="Other")
+    db.add(other)
+    db.commit()
+    shared = _shelf(db, scene, storage_mode="random")
+    pickface = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    # The same physical location holds both owners' stock, in the same product.
+    _receipt(db, scene, shared, 10)
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    foreign = PostingLine(location_id=shared.id, product_id=scene["product"].id,
+                          qty_change=D(10), uom="EA", movement_type="receipt",
+                          owner_id=other.id)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([foreign]),
+         lines=[foreign])
+    db.commit()
+
+    mine = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=shared.id,
+        to_location_id=pickface.id, min_level=D(10), target_level=D(14), uom="EA")
+    db.commit()
+    foreign_rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=other.id,
+        product_id=scene["product"].id, from_location_id=shared.id,
+        to_location_id=pickface.id, min_level=D(10), target_level=D(14), uom="EA")
+    db.commit()
+
+    # The other owner books its own promise from the same shelf.
+    foreign_task = replenishment_service.create_task(db, rule=foreign_rule, qty="8")
+    db.commit()
+    evaluation = replenishment_service.evaluate(db, rule=mine)
+    # Their 8 EA promise is against *their* stock: it must not shrink my available stock
+    # (which is my own 10 EA in the same physical location).
+    assert D(evaluation["suggested_qty"]) == D(10), evaluation
+    assert D(evaluation["booked"]) == D(0), "another owner's task is not this rule's promise"
+    assert D(evaluation["present"]) == D(0), "the pickface itself is empty"
+
+    mine_task = replenishment_service.create_task(db, rule=mine, qty="4")
+    db.commit()
+    # My own 4 EA promise is now a commitment against my own source, so only the remaining
+    # 6 EA may be suggested - the same stock cannot be promised twice.
+    again = replenishment_service.evaluate(db, rule=mine)
+    assert D(again["suggested_qty"]) == D(6), again
+
+
+def test_committed_quantity_uses_task_lines_and_the_rule_unit(db, scene):
+    """A task in another unit is not a promise against this rule."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    source = _shelf(db, scene, storage_mode="random")
+    target = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    _receipt(db, scene, source, 10)
+    kg_target = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    kg_rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=source.id,
+        to_location_id=kg_target.id, min_level=D(1), target_level=D(4), uom="KG")
+    db.commit()
+    # A KG rule cannot count EA stock as a promise; nothing is suggested.
+    evaluation = replenishment_service.evaluate(db, rule=kg_rule)
+    assert D(evaluation["suggested_qty"]) == D(0)
+    ea_rule = replenishment_service.create_rule(
+        db, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+        product_id=scene["product"].id, from_location_id=source.id,
+        to_location_id=target.id, min_level=D(1), target_level=D(4), uom="EA")
+    db.commit()
+    task = replenishment_service.create_task(db, rule=ea_rule, qty="4")
+    db.commit()
+    other = replenishment_service.evaluate(db, rule=kg_rule)
+    assert D(other["suggested_qty"]) == D(0)
+    assert D(other["booked"]) == D(0)
+
+
+# ----------------------------------- cancelling one wave keeps the other's reservation
+def test_cancelling_one_wave_keeps_another_orders_reservation(db, scene):
+    """The same identity is reserved by two orders; only one wave is cancelled."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)
+    from test_p00052_container_flows import _stock_in
+    from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+
+    _stock_in(db, scene, hu_type="pallet", qty=12)
+    stage = _stage(db, scene)
+    first = _order(db, client, headers, scene, 4, stage)
+    second = _order(db, client, headers, scene, 4, stage)
+
+    wave_ids = {}
+    for order_id in (first, second):
+        wave_id = call(client, headers, "CAP-OUT-014", {
+            "action": "create", "warehouse_id": scene["wh"].id,
+            "owner_id": scene["ox"].id, "wave_no": uniq("W")}).json()["result"]["wave"]["id"]
+        call(client, headers, "CAP-OUT-014", {"action": "add_orders",
+                                              "wave_id": wave_id,
+                                              "order_ids": [order_id]})
+        assert call(client, headers, "CAP-OUT-014", {
+            "action": "release", "wave_id": wave_id,
+            "staging_location_id": stage.id}).status_code == 200
+        wave_ids[order_id] = wave_id
+
+    assert call(client, headers, "CAP-OUT-014", {
+        "action": "cancel", "wave_id": wave_ids[first],
+        "reason": "cancel only the first"}).status_code == 200
+    db.expire_all()
+
+    # The cancelled wave's group is terminal with nothing remaining.
+    first_group = _group_of_order(db, first)
+    assert first_group.state not in ("open", "partially_fulfilled"), first_group.state
+    open_allocations = [allocation for allocation in db.scalars(
+        select(ReservationAllocation).where(
+            ReservationAllocation.group_id == first_group.id)).all()
+        if (allocation.state or "open") in ("open", "partially_fulfilled")
+        and allocation.remaining > 0]
+    assert open_allocations == [], open_allocations
+
+    # The other order's promise is untouched and still holds real quantity.
+    second_group = _group_of_order(db, second)
+    assert second_group.state in ("open", "partially_fulfilled")
+    second_remaining = sum((allocation.remaining for allocation in db.scalars(
+        select(ReservationAllocation).where(
+            ReservationAllocation.group_id == second_group.id)).all()), D(0))
+    assert second_remaining > 0, "another order's reservation must be preserved"
+    # And it is still reflected on the balance.
+    reserved_total = sum((D(row.reserved or 0) for row in db.scalars(
+        select(StockBalance).join(InventoryIdentity,
+                                  InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.product_id == scene["product"].id)).all()), D(0))
+    assert reserved_total >= second_remaining
+
+
+def _group_of_order(db, order_id):
+    from factoryflow.domain.outbound import OutboundAllocation, OutboundLine
+    from factoryflow.domain.reservation import ReservationGroup
+
+    allocation = db.scalar(select(OutboundAllocation).join(
+        OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id).where(
+        OutboundLine.order_id == order_id,
+        OutboundAllocation.reservation_group_id.is_not(None)))
+    return db.get(ReservationGroup, allocation.reservation_group_id)

@@ -105,23 +105,37 @@ def _free_at(session: Session, *, location_id: int, product_id: int,
 
 
 def _committed_at(session: Session, *, rule: ReplenishmentRule,
-                  location_id: int) -> Decimal:
-    """Quantity already promised *out of this source* by open tasks.
+                  location_id: int, uom: str) -> Decimal:
+    """Remaining quantity already promised **out of this source** by open work.
 
-    Without this, two evaluations would each believe the whole source is available and book
-    two tasks against the same physical stock.
+    Scope is decided by the real facts, not by the caller: the task's line must be the same
+    product, at the same source location, for the same owner as the rule, in the same unit.
+    Only the *unposted remainder* counts, because a partially executed task has already
+    consumed part of the stock it promised.
     """
-    rows = session.scalars(select(WarehouseTask).where(
-        WarehouseTask.kind.in_(("replenish", "relocation")),
-        WarehouseTask.state.in_(OPEN_STATES))).all()
+    rows = session.execute(
+        select(TaskLine, WarehouseTask, InventoryIdentity)
+        .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
+        .join(InventoryIdentity, InventoryIdentity.id == TaskLine.identity_id)
+        .where(WarehouseTask.kind.in_(("replenish", "relocation")),
+               WarehouseTask.state.in_(OPEN_STATES),
+               TaskLine.from_location_id == location_id,
+               TaskLine.product_id == rule.product_id,
+               TaskLine.uom == uom,
+               InventoryIdentity.owner_id == rule.owner_id)
+    ).all()
     total = D(0)
-    for task in rows:
+    for line, task, _identity in rows:
         params = task.params or {}
-        if params.get("product_id") != rule.product_id:
+        if params.get("product_id") not in (None, rule.product_id):
             continue
-        if params.get("from_location_id") != location_id:
+        if params.get("from_location_id") not in (None, location_id):
             continue
-        total += D(str(params.get("qty", "0")))
+        if params.get("owner_id") not in (None, rule.owner_id):
+            continue
+        if (params.get("uom") or line.uom) not in (None, uom):
+            continue
+        total += max(D(0), D(line.qty) - D(line.posted_qty or 0))
     return total
 
 
@@ -267,7 +281,8 @@ def _source(session: Session, *, rule: ReplenishmentRule,
         _present, free = _free_at(session, location_id=location.id,
                                   product_id=rule.product_id, owner_id=rule.owner_id,
                                   uom=rule.uom)
-        committed = _committed_at(session, rule=rule, location_id=location.id)
+        committed = _committed_at(session, rule=rule, location_id=location.id,
+                                  uom=rule.uom)
         free = free - D(rule.safety_stock) - committed
         if free <= 0:
             continue
@@ -310,6 +325,7 @@ def create_task(session: Session, *, rule: ReplenishmentRule, qty: Decimal | str
         warehouse_id=rule.warehouse_id, source_type="replenishment_rule",
         source_id=str(rule.id), note=reason,
         params={"rule_id": rule.id, "product_id": rule.product_id,
+                "owner_id": rule.owner_id, "uom": rule.uom,
                 "from_location_id": source_id, "to_location_id": target_id,
                 "qty": str(quantity), "identity_id": identity.id,
                 "hu_id": identity.hu_id},
@@ -510,6 +526,7 @@ def return_to_reserve(session: Session, *, rule: ReplenishmentRule,
         warehouse_id=rule.warehouse_id, source_type="replenishment_rule",
         source_id=str(rule.id), note=reason or "put-back",
         params={"rule_id": rule.id, "product_id": rule.product_id,
+                "owner_id": rule.owner_id, "uom": rule.uom,
                 "from_location_id": rule.to_location_id,
                 "to_location_id": rule.from_location_id,
                 "qty": str(quantity), "identity_id": identity.id,

@@ -423,33 +423,30 @@ def cancel(session: Session, *, wave_id: int, reason: str | None = None,
                     command_ref=f"wave-cancel:{wave.wave_no}:{order.id}:{allocation.id}",
                     reason="wave cancelled")
                 released_groups.append(group_id)
-    # Verify the promise is really gone: cancelling a task must release its reservation.
+    # Verify against the actual reservation rows of *this wave's* orders: a group that still
+    # has remaining allocation means the promise was not released. Looking at
+    # `StockBalance.reserved` would confuse other orders' legitimate reservations for ours.
+    from factoryflow.domain.outbound import OutboundAllocation
+    from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+
     leaked = []
     for order in orders_of(session, wave_id=wave.id):
-        for line in order.lines:
-            allocations = session.scalars(select(
-                __import__("factoryflow.domain.outbound",
-                          fromlist=["OutboundAllocation"]).OutboundAllocation).where(
-                __import__("factoryflow.domain.outbound",
-                          fromlist=["OutboundAllocation"]).OutboundAllocation
-                .order_line_id == line.id)).all()
-            for allocation in allocations:
-                # An allocation still holding quantity after cancellation means the promise
-                # was not released - report it instead of claiming a clean cancel.
-                from factoryflow.domain.outbound import OutboundAllocation as _Alloc
-
-                if allocation.state in ("allocated", "reserved"):
-                    balance = session.scalar(select(
-                        __import__("factoryflow.domain.models",
-                                  fromlist=["StockBalance"]).StockBalance).where(
-                        __import__("factoryflow.domain.models",
-                                  fromlist=["StockBalance"]).StockBalance
-                        .identity_id == allocation.identity_id))
-                    if balance is not None and D(balance.reserved) > 0 and \
-                            balance.location_id == allocation.location_id:
-                        leaked.append({"order_id": order.id,
-                                       "line_no": line.line_no,
-                                       "allocation_id": allocation.id})
+        group_ids = {allocation.reservation_group_id
+                     for allocation in session.scalars(select(OutboundAllocation).where(
+                         OutboundAllocation.order_line_id.in_(
+                             [line.id for line in order.lines]))).all()
+                     if allocation.reservation_group_id is not None}
+        for group_id in group_ids:
+            group = session.get(ReservationGroup, group_id)
+            if group is None:
+                continue
+            for allocation in session.scalars(select(ReservationAllocation).where(
+                    ReservationAllocation.group_id == group.id)).all():
+                if (allocation.state or "open") in ("open", "partially_fulfilled") \
+                        and allocation.remaining > 0:
+                    leaked.append({"order_id": order.id, "group_id": group.id,
+                                   "allocation_id": allocation.id,
+                                   "remaining": str(allocation.remaining)})
     if leaked:
         # A wave whose promises are still held is not cancelled: report it instead.
         raise ConflictError(
