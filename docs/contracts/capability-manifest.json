@@ -1,5 +1,105 @@
 [
   {
+    "capability_id": "CAP-ANA-001",
+    "name": "ABC classification and turnover analysis",
+    "description": "Compute ABC classes from real shipment or pick history over a stated period, query them, and override them manually. Manual and computed classes are kept separate; no sales value, cost or historical stock is invented.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "compute",
+            "list",
+            "class_of",
+            "set_manual_class"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "period_start": {
+          "type": "string"
+        },
+        "period_end": {
+          "type": "string"
+        },
+        "basis": {
+          "type": "string",
+          "enum": [
+            "shipped_qty",
+            "pick_frequency"
+          ]
+        },
+        "params": {
+          "type": "object"
+        },
+        "abc_id": {
+          "type": "integer"
+        },
+        "manual_class": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B",
+            "C",
+            "UNCLASSIFIED"
+          ]
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "classification": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (scope, period, basis)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "abc.computed",
+      "abc.manual_class_set"
+    ],
+    "documentation_ref": "help/capabilities/cap-ana-001-abc.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-CNT-001",
     "name": "Open count plan (freezes the area)",
     "description": "Open a counting plan for a set of locations and freeze what it covers with stock holds. One active plan per location is enforced by a database index; a second claim is refused.",
@@ -3823,6 +3923,259 @@
       "removal.task_cancelled"
     ],
     "documentation_ref": "help/capabilities/cap-res-011-accessibility.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-012",
+    "name": "Warehouse space model and distances",
+    "description": "Maintain a warehouse's coordinates, layout versions and distances, and read the spatial model. A distance always states its kind; a missing distance stays unknown instead of being replaced by a straight line.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_layout",
+            "activate_layout",
+            "set_origin",
+            "set_coordinates",
+            "set_zone_space",
+            "batch_coordinates",
+            "set_distance",
+            "distance",
+            "euclidean",
+            "model"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "origin_x_m": {
+          "type": "string"
+        },
+        "origin_y_m": {
+          "type": "string"
+        },
+        "rotation_deg": {
+          "type": "string"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "zone_id": {
+          "type": "integer"
+        },
+        "x_m": {
+          "type": "string"
+        },
+        "y_m": {
+          "type": "string"
+        },
+        "z_m": {
+          "type": "string"
+        },
+        "boundary": {
+          "type": "array"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "from_kind": {
+          "type": "string",
+          "enum": [
+            "location",
+            "workstation",
+            "zone"
+          ]
+        },
+        "from_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "to_kind": {
+          "type": "string",
+          "enum": [
+            "location",
+            "workstation",
+            "zone"
+          ]
+        },
+        "to_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "distance_m": {
+          "type": "string"
+        },
+        "distance_kind": {
+          "type": "string",
+          "enum": [
+            "travel",
+            "geometric"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object"
+        },
+        "distance": {
+          "type": "object"
+        },
+        "layout": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (warehouse, version) / (pair)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "layout.created",
+      "layout.activated",
+      "space.configured",
+      "distance.configured"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-012-space.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-013",
+    "name": "Putaway recommendation with scoring",
+    "description": "Two-stage putaway: the existing physical rules decide legality, then a configurable, deterministic score ranks the legal candidates and explains why. A recommendation changes no stock; execution re-validates.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "recommend",
+            "get_config",
+            "set_config"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "qty": {
+          "type": "string"
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "lot_id": {
+          "type": "integer"
+        },
+        "hu_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "weights": {
+          "type": "object"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "recommended": {
+          "type": "object"
+        },
+        "candidates": {
+          "type": "array"
+        },
+        "strategy": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the load is described by real product/quantity or an HU"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "deterministic for identical input",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [
+      "slotting.config_set"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-013-slotting.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

@@ -83,6 +83,12 @@ class Zone(Base):
     code: Mapped[str] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(120))
     kind: Mapped[str] = mapped_column(String(32), default="bulk")
+    # --- P0005.4 space data
+    x_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    y_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    z_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    #: Optional polygon (list of [x, y] metres) for floor blocks / areas.
+    boundary: Mapped[list | None] = mapped_column(JSON)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     #: Explicit override of the kind-derived default. NULL = use the default.
     promisable_override: Mapped[bool | None] = mapped_column(Boolean)
@@ -324,6 +330,8 @@ class Workstation(Base):
     code: Mapped[str] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(120), default="")
     kind: Mapped[str] = mapped_column(String(24))
+    x_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    y_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -337,4 +345,103 @@ class WorkstationLocation(Base):
     )
     location_id: Mapped[int] = mapped_column(
         ForeignKey("location.id"), primary_key=True, index=True
+    )
+
+
+class WarehouseLayout(Base):
+    """A version of a warehouse's layout; coordinates belong to a version (P0005.4)."""
+
+    __tablename__ = "warehouse_layout"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "version", name="uq_layout_version"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(String(255))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LocationDistance(Base):
+    """A distance between two resources, with the *kind* of distance stated."""
+
+    __tablename__ = "location_distance"
+    __table_args__ = (
+        CheckConstraint("distance_kind IN ('geometric','travel','unknown')",
+                        name="ck_distance_kind"),
+        CheckConstraint("distance_m >= 0", name="ck_distance_non_negative"),
+        UniqueConstraint("warehouse_id", "from_kind", "from_ref", "to_kind", "to_ref",
+                         name="uq_distance_pair"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    from_kind: Mapped[str] = mapped_column(String(16))
+    from_ref: Mapped[str] = mapped_column(String(64))
+    to_kind: Mapped[str] = mapped_column(String(16))
+    to_ref: Mapped[str] = mapped_column(String(64))
+    distance_m: Mapped[Decimal] = mapped_column(Numeric(12, 3))
+    distance_kind: Mapped[str] = mapped_column(String(16), default="unknown")
+    source: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class AbcClass(Base):
+    """ABC class of a product over a period, from real history, with manual override."""
+
+    __tablename__ = "abc_class"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "owner_id", "product_id", "period_start",
+                         "period_end", "basis", name="uq_abc_scope_period"),
+        CheckConstraint("basis IN ('shipped_qty','pick_frequency')", name="ck_abc_basis"),
+        CheckConstraint("auto_class IN ('A','B','C','UNCLASSIFIED')",
+                        name="ck_abc_auto_class"),
+        CheckConstraint(
+            "manual_class IS NULL OR manual_class IN ('A','B','C','UNCLASSIFIED')",
+            name="ck_abc_manual_class",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    period_start: Mapped[datetime] = mapped_column(Date)
+    period_end: Mapped[datetime] = mapped_column(Date)
+    basis: Mapped[str] = mapped_column(String(24))
+    params: Mapped[dict | None] = mapped_column(JSON)
+    metric_value: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    share: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    cumulative_share: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    auto_class: Mapped[str] = mapped_column(String(16))
+    manual_class: Mapped[str | None] = mapped_column(String(16))
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StrategyConfig(Base):
+    """A versioned, disable-able policy configuration (never an authority on stock)."""
+
+    __tablename__ = "strategy_config"
+    __table_args__ = (
+        UniqueConstraint("code", "warehouse_id", "owner_id",
+                         name="uq_strategy_config_scope"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(48), index=True)
+    warehouse_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse.id"))
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"))
+    params: Mapped[dict] = mapped_column(JSON)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )

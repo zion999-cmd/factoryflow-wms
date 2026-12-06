@@ -798,6 +798,169 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     registry.register(
         CapabilityContract(
+            capability_id="CAP-RES-012",
+            name="Warehouse space model and distances",
+            description=(
+                "Maintain a warehouse's coordinates, layout versions and distances, and read "
+                "the spatial model. A distance always states its kind; a missing distance "
+                "stays unknown instead of being replaced by a straight line."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create_layout", "activate_layout", "set_origin",
+                                        "set_coordinates", "set_zone_space",
+                                        "batch_coordinates", "set_distance",
+                                        "distance", "euclidean", "model"]},
+                    "warehouse_id": {"type": "integer"},
+                    "version": {"type": "integer"},
+                    "note": {"type": "string", "maxLength": 255},
+                    "origin_x_m": {"type": "string"},
+                    "origin_y_m": {"type": "string"},
+                    "rotation_deg": {"type": "string"},
+                    "location_id": {"type": "integer"},
+                    "zone_id": {"type": "integer"},
+                    "x_m": {"type": "string"},
+                    "y_m": {"type": "string"},
+                    "z_m": {"type": "string"},
+                    "boundary": {"type": "array"},
+                    "rows": {"type": "array", "items": {"type": "object"}},
+                    "from_kind": {"type": "string",
+                                  "enum": ["location", "workstation", "zone"]},
+                    "from_ref": {"type": "string", "maxLength": 64},
+                    "to_kind": {"type": "string",
+                                "enum": ["location", "workstation", "zone"]},
+                    "to_ref": {"type": "string", "maxLength": 64},
+                    "distance_m": {"type": "string"},
+                    "distance_kind": {"type": "string",
+                                      "enum": ["travel", "geometric"]},
+                    "source": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "model": {"type": "object"},
+                               "distance": {"type": "object"},
+                               "layout": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the warehouse is inside the caller's scope",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (warehouse, version) / (pair)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT"),
+            audit_events=("layout.created", "layout.activated", "space.configured",
+                          "distance.configured"),
+            documentation_ref="help/capabilities/cap-res-012-space.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-ANA-001",
+            name="ABC classification and turnover analysis",
+            description=(
+                "Compute ABC classes from real shipment or pick history over a stated period, "
+                "query them, and override them manually. Manual and computed classes are "
+                "kept separate; no sales value, cost or historical stock is invented."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["compute", "list", "class_of",
+                                        "set_manual_class"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "product_id": {"type": "integer"},
+                    "period_start": {"type": "string"},
+                    "period_end": {"type": "string"},
+                    "basis": {"type": "string",
+                              "enum": ["shipped_qty", "pick_frequency"]},
+                    "params": {"type": "object"},
+                    "abc_id": {"type": "integer"},
+                    "manual_class": {"type": "string",
+                                     "enum": ["A", "B", "C", "UNCLASSIFIED"]},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "rows": {"type": "array"},
+                               "classification": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("stock.read",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (scope, period, basis)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=("abc.computed", "abc.manual_class_set"),
+            documentation_ref="help/capabilities/cap-ana-001-abc.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RES-013",
+            name="Putaway recommendation with scoring",
+            description=(
+                "Two-stage putaway: the existing physical rules decide legality, then a "
+                "configurable, deterministic score ranks the legal candidates and explains "
+                "why. A recommendation changes no stock; execution re-validates."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string", "enum": ["recommend", "get_config",
+                                                          "set_config"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "product_id": {"type": "integer"},
+                    "qty": {"type": "string"},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "lot_id": {"type": "integer"},
+                    "hu_code": {"type": "string", "maxLength": 64},
+                    "limit": {"type": "integer"},
+                    "weights": {"type": "object"},
+                    "enabled": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "recommended": {"type": "object"},
+                               "candidates": {"type": "array"},
+                               "strategy": {"type": "object"}},
+            },
+            preconditions=("the load is described by real product/quantity or an HU",),
+            permissions=("stock.read",),
+            effects=(),
+            side_effect_level=SideEffect.READ,
+            idempotency="deterministic for identical input",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=("slotting.config_set",),
+            documentation_ref="help/capabilities/cap-res-013-slotting.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
             capability_id="CAP-MD-008",
             name="Create inventory zone",
             description=(
@@ -2846,6 +3009,156 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
     def _audit_unit(action: str, unit, metadata: dict) -> None:
         audit_business(session, action=action, entity="packing_unit",
                        entity_id=unit.code, actor=_actor(), metadata=metadata)
+
+    def space_admin(payload: dict) -> dict:
+        """Warehouse space model: coordinates, layout versions and typed distances."""
+        from factoryflow.services import space_service
+
+        action = payload["action"]
+        warehouse_id = payload.get("warehouse_id")
+        if action == "model":
+            return {"action": action,
+                    "model": space_service.spatial_model(session,
+                                                         warehouse_id=warehouse_id)}
+        if action == "create_layout":
+            row = space_service.create_layout_version(
+                session, warehouse_id=warehouse_id, version=payload["version"],
+                note=payload.get("note"))
+            _audit_resource("layout.created", "warehouse_layout",
+                            f"{warehouse_id}:v{row.version}", {})
+            return {"action": action, "layout": {"id": row.id, "version": row.version,
+                                                 "active": row.active}}
+        if action == "activate_layout":
+            row = space_service.set_layout_active(
+                session, warehouse_id=warehouse_id, version=payload["version"])
+            _audit_resource("layout.activated", "warehouse_layout",
+                            f"{warehouse_id}:v{row.version}", {})
+            return {"action": action, "layout": {"id": row.id, "version": row.version,
+                                                 "active": row.active}}
+        if action == "set_origin":
+            row = space_service.set_origin(
+                session, warehouse_id=warehouse_id,
+                origin_x_m=payload.get("origin_x_m"),
+                origin_y_m=payload.get("origin_y_m"),
+                rotation_deg=payload.get("rotation_deg"))
+            _audit_resource("space.configured", "warehouse", row.code,
+                            {"origin": [str(row.origin_x_m), str(row.origin_y_m)]})
+            return {"action": action, "model": space_service.spatial_model(
+                session, warehouse_id=warehouse_id)["origin"]}
+        if action == "set_coordinates":
+            row = space_service.set_coordinates(
+                session, location_id=payload["location_id"], x_m=payload.get("x_m"),
+                y_m=payload.get("y_m"), z_m=payload.get("z_m"))
+            _audit_resource("space.configured", "location", row.code,
+                            {"x_m": str(row.x_m), "y_m": str(row.y_m)})
+            return {"action": action, "location": {
+                "id": row.id, "code": row.code,
+                "x_m": None if row.x_m is None else str(row.x_m),
+                "y_m": None if row.y_m is None else str(row.y_m)}}
+        if action == "set_zone_space":
+            row = space_service.set_zone_space(
+                session, zone_id=payload["zone_id"], x_m=payload.get("x_m"),
+                y_m=payload.get("y_m"), boundary=payload.get("boundary"))
+            _audit_resource("space.configured", "zone", row.code,
+                            {"points": len(row.boundary or [])})
+            return {"action": action, "zone": {"id": row.id, "code": row.code}}
+        if action == "batch_coordinates":
+            rows = space_service.batch_set_coordinates(
+                session, warehouse_id=warehouse_id, rows=payload.get("rows") or [])
+            _audit_resource("space.configured", "location",
+                            f"batch:{len(rows)}", {"warehouse_id": warehouse_id})
+            return {"action": action, "rows": rows}
+        if action == "set_distance":
+            row = space_service.set_distance(
+                session, warehouse_id=warehouse_id,
+                from_kind=payload.get("from_kind", "location"),
+                from_ref=payload["from_ref"],
+                to_kind=payload.get("to_kind", "location"), to_ref=payload["to_ref"],
+                distance_m=payload["distance_m"],
+                distance_kind=payload.get("distance_kind", "travel"),
+                source=payload.get("source"))
+            _audit_resource("distance.configured", "location_distance",
+                            f"{row.from_ref}->{row.to_ref}",
+                            {"kind": row.distance_kind})
+            return {"action": action, "distance": {
+                "from": row.from_ref, "to": row.to_ref,
+                "distance_m": str(row.distance_m), "kind": row.distance_kind}}
+        if action == "distance":
+            return {"action": action, "distance": space_service.distance(
+                session, warehouse_id=warehouse_id, from_ref=payload["from_ref"],
+                to_ref=payload["to_ref"],
+                from_kind=payload.get("from_kind", "location"),
+                to_kind=payload.get("to_kind", "location"))}
+        return {"action": action, "distance": space_service.euclidean_m(
+            session, warehouse_id=warehouse_id, from_ref=payload["from_ref"],
+            to_ref=payload["to_ref"])}
+
+    def abc_admin(payload: dict) -> dict:
+        """ABC classes from real history; manual override kept separate."""
+        from factoryflow.services import abc_service
+
+        action = payload["action"]
+        if action == "compute":
+            rows = abc_service.compute(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], period_start=payload["period_start"],
+                period_end=payload["period_end"],
+                basis=payload.get("basis", "shipped_qty"), params=payload.get("params"))
+            audit_business(session, action="abc.computed", entity="abc_class",
+                           entity_id=str(payload["warehouse_id"]), actor=_actor(),
+                           metadata={"rows": len(rows),
+                                     "basis": payload.get("basis", "shipped_qty")})
+            return {"action": action, "rows": rows}
+        if action == "list":
+            return {"action": action, "rows": abc_service.list_classes(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload.get("owner_id"), basis=payload.get("basis"))}
+        if action == "class_of":
+            return {"action": action, "classification": abc_service.class_of(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], product_id=payload["product_id"])}
+        row = abc_service.set_manual_class(
+            session, abc_id=payload["abc_id"], manual_class=payload.get("manual_class"),
+            actor=_actor())
+        audit_business(session, action="abc.manual_class_set", entity="abc_class",
+                       entity_id=str(payload["abc_id"]), actor=_actor(),
+                       metadata={"manual_class": row["manual_class"]})
+        return {"action": action, "rows": [row]}
+
+    def slotting_admin(payload: dict) -> dict:
+        """Legal candidates, scored and explained."""
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.services import slotting_service
+
+        action = payload["action"]
+        if action == "get_config":
+            return {"action": action, "strategy": slotting_service.config_of(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload.get("owner_id"))}
+        if action == "set_config":
+            row = slotting_service.set_config(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload.get("owner_id"), weights=payload.get("weights"),
+                enabled=bool(payload.get("enabled", True)))
+            audit_business(session, action="slotting.config_set", entity="strategy_config",
+                           entity_id=f"{payload['warehouse_id']}", actor=_actor(),
+                           metadata={"version": row.version, "enabled": row.enabled})
+            return {"action": action, "strategy": {"version": row.version,
+                                                    "enabled": row.enabled,
+                                                    "params": row.params}}
+        hu = None
+        if payload.get("hu_code"):
+            hu = session.scalar(select(HandlingUnit).where(
+                HandlingUnit.code == payload["hu_code"]))
+            if hu is None:
+                raise ValidationError(f"unknown HU {payload['hu_code']!r}")
+            _authorize_hu(hu)
+        result = slotting_service.recommend(
+            session, warehouse_id=payload["warehouse_id"],
+            product_id=payload["product_id"], owner_id=payload["owner_id"],
+            qty=payload.get("qty"), uom=payload.get("uom"), hu=hu,
+            lot_id=payload.get("lot_id"), limit=payload.get("limit", 5))
+        return {"action": action, **result}
 
     def resource_admin(payload: dict) -> dict:
         """Aisles, racks, levels, workstations and a location's physical limits."""
@@ -4967,6 +5280,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-HU-007": query_hu_contents,
         "CAP-HU-008": hu_type_admin,
         "CAP-OUT-012": packing_unit_lifecycle,
+        "CAP-RES-012": space_admin,
+        "CAP-ANA-001": abc_admin,
+        "CAP-RES-013": slotting_admin,
         "CAP-RES-008": resource_admin,
         "CAP-RES-009": location_query,
         "CAP-RES-010": stack_admin,

@@ -483,6 +483,10 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-RES-009",
         "CAP-RES-010",
         "CAP-RES-011",
+        # P0005.4 space, analysis and explainable recommendations
+        "CAP-RES-012",
+        "CAP-ANA-001",
+        "CAP-RES-013",
     }
 )
 

@@ -46,6 +46,10 @@ class Warehouse(Base):
     )
 
     #: Retire without deleting: history keeps its reference (P0005.2).
+    #: Local layout origin and orientation for this building (P0005.4).
+    origin_x_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    origin_y_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    rotation_deg: Mapped[Decimal | None] = mapped_column(Numeric(8, 3))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Location(Base):
@@ -86,6 +90,10 @@ class Location(Base):
     max_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
     #: fixed / random / mixed - who may choose this location (P0005.3 §3.3).
     storage_mode: Mapped[str] = mapped_column(String(16), default="mixed")
+    # --- P0005.4 space data (coordinates are additions, not a second location ledger)
+    x_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    y_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    z_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     warehouse: Mapped[Warehouse] = relationship()

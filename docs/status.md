@@ -42,6 +42,12 @@
   **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
   最终 Handoff：`docs/handoffs/P0005.2-final.md`。
   **P0005.3 未启动**，等待正式任务书。
+- **P0005.4 标准仓储策略与智能优化：AUTHORIZED / DOING**（分支 `p0005.4`，BASE `27d7ac9`）。
+  已完成：迁移 `0036`（空间坐标/布局版本/类型化距离、`abc_class`、`strategy_config`）、
+  `CAP-RES-012`（空间与距离）、`CAP-ANA-001`（ABC，真实发运/拣货数据）、
+  `CAP-RES-013`（两阶段上架推荐与可解释评分）；契约 57 → 60。
+  专项测试 `tests/test_p00054_space_abc_slotting.py`（8 项）。
+  **未完成**：补货与退料、波次与分区拣选、布局优化重排、端到端验收与全量 CI。
 - **P0005.3 仓储资源及物理存储：REVIEWED / PASS / CLOSED**（APPROVED_SHA `10121fc`，已 `ff-only` 合并 main）。
   已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、`0033`（类别/承载/位置唯一）、`0034`（历史容量单位）、`0035`（载具限制/实测摘要）、
   `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、
