@@ -94,3 +94,14 @@
 1. **产品发行就绪度 ≠ 能力覆盖率 ≠ 后端测试通过率**：三者分别报告（§二）。
 2. 新增 PS/AI-S 编号**不改变** S-01～S-19 与 75 项 STANDARD 分母。
 3. 状态为 `GAP`/`PARTIAL`/`NOT_READY` 的项**不得**在任何汇报中计为通过。
+
+## P0005.3 仓储资源及物理存储 — 验收记录（REVIEWED / PASS / CLOSED）
+
+| 场景 | 证据（真实业务入口 + HTTP） |
+|---|---|
+| A 标准货架：层级→容量→收货→上架推荐→确认过账→占用查询→拣货发运→容量释放 | `tests/test_p00053_business_paths.py::test_standard_shelf_receive_putaway_query_ship_releases_capacity` |
+| B 双层堆叠：下层被阻挡 → 创建重排任务 → 确认 → 下层实际取货成功 | 同上 `test_stacked_pick_is_blocked_then_unblocked_by_a_removal_task` |
+| C 非标准载具：IBC/桶的尺寸、重量、容器容积参与真实判定 | 同上 `test_non_standard_container_limits_apply_in_the_business_path` |
+| D 动态库位：固定/随机模式与容量变化影响候选与剩余容量 | `tests/test_p00053_resources.py::test_dynamic_locations_update_candidates_and_occupancy` |
+| E 异常与恢复：无合法位置、确认时容量被占、并发同占一位、计划变化、取消、失败回滚 | `tests/test_p00053_business_paths.py`、`tests/test_p00053_physical_limits.py`、`tests/test_p00053_final_fixes.py` |
+| F 产品接口：数据范围、权限、审计与真实身份 | `test_resource_operations_over_http`、`test_stacking_and_accessibility_over_http`、`test_accessibility_requires_scope` |

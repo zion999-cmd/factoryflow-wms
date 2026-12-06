@@ -2,7 +2,7 @@
 
 > 权威状态源：`docs/domain/wms-capability-coverage.md`。本文件不另立统计，只补证据、主域与依赖。
 > 基线 `09e8dd7`（业务状态），可信授权基线更新于 RP-01 结案（`dfceeae`，RP-01 CLOSED / REVIEWED / PASS）。
-> `STANDARD` 75 = **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED**（分母未调整；P0005.3 按实际交付重估）。
+> `STANDARD` 75 = **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED**（分母未调整；P0005.3 结案后由独立复审确认）。
 > 证据等级：**E1** 源码+测试+业务场景；**E2** 源码+针对性测试；**E3** 原语/现状存在，仅领域级测试；**E4** 仅设计依据。
 > 引用约定：只引用矩阵中**已登记**的正式 CAP；契约（如 `CAP-INV-016` 受控 apply）与领域对象按名称引用，不冒充能力项。
 
