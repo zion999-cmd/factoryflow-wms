@@ -82,11 +82,12 @@ def convert(
     if location is None:
         raise ValidationError(f"unknown location {location_id}")
     assert_transition(identity.quality_status, to_status)
-    if needs_approval(identity.quality_status, to_status):
-        if approval is None or approval_verifier is None:
-            raise ConflictError(
-                f"{identity.quality_status} -> {to_status} requires an approval grant"
-            )
+    if needs_approval(identity.quality_status, to_status) and approval is None:
+        raise ConflictError(
+            f"{identity.quality_status} -> {to_status} requires an approval grant"
+        )
+    if approval is not None and approval_verifier is not None:
+        # Only used when a caller passes an explicit verifier (internal flows/test seams).
         approval_verifier.verify(approval, executor=actor)
 
     balance = session.scalar(select(StockBalance).where(
@@ -102,18 +103,22 @@ def convert(
             "reserved or frozen stock cannot change quality status; release it first"
         )
 
+    lot = (session.get(__import__("factoryflow.domain.masterdata",
+                                 fromlist=["Lot"]).Lot, identity.lot_id).code
+           if identity.lot_id else None)
+    serial_no = (session.get(__import__("factoryflow.domain.masterdata",
+                                       fromlist=["Serial"]).Serial,
+                             identity.serial_id).serial_no
+                 if identity.serial_id else None)
     common = dict(product_id=identity.product_id, uom=balance.uom,
                   movement_type="quality", actor=actor, owner_id=identity.owner_id,
-                  lot_id=identity.lot_id, serial_id=identity.serial_id,
-                  hu_id=identity.hu_id, note=reason or f"quality {to_status}")
+                  batch=lot, hu_id=identity.hu_id,
+                  serial_no=serial_no, note=reason or f"quality {to_status}")
     lines = [
-        PostingLine(location_id=location.id, qty_change=-quantity, **common),
+        PostingLine(location_id=location.id, qty_change=-quantity,
+                    quality_status=identity.quality_status, **common),
         PostingLine(location_id=location.id, qty_change=quantity,
-                    quality_status=to_status,
-                    product_id=identity.product_id, uom=balance.uom,
-                    movement_type="quality", actor=actor, owner_id=identity.owner_id,
-                    lot_id=identity.lot_id, serial_id=identity.serial_id,
-                    hu_id=identity.hu_id, note=reason or f"quality {to_status}"),
+                    quality_status=to_status, **common),
     ]
     result = post(session, command_ref=command_ref,
                   payload_hash=compute_payload_hash(lines), lines=lines,
@@ -139,12 +144,22 @@ def convert(
 
 def _identity_after(session: Session, line, *, location_id: int,
                     to_status: str) -> InventoryIdentity:
+    lot_id = (session.scalar(select(__import__("factoryflow.domain.masterdata",
+                                              fromlist=["Lot"]).Lot.id).where(
+        __import__("factoryflow.domain.masterdata", fromlist=["Lot"]).Lot.code
+        == line.batch)) if line.batch else None)
+    serial_id = (session.scalar(select(__import__("factoryflow.domain.masterdata",
+                                                 fromlist=["Serial"]).Serial.id).where(
+        __import__("factoryflow.domain.masterdata", fromlist=["Serial"]).Serial.serial_no
+        == line.serial_no)) if line.serial_no else None)
     row = session.scalar(select(InventoryIdentity).where(
         InventoryIdentity.product_id == line.product_id,
         InventoryIdentity.owner_id == line.owner_id,
         InventoryIdentity.uom == line.uom,
-        InventoryIdentity.lot_id == line.lot_id,
-        InventoryIdentity.serial_id == line.serial_id,
+        InventoryIdentity.lot_id.is_(None) if lot_id is None
+        else InventoryIdentity.lot_id == lot_id,
+        InventoryIdentity.serial_id.is_(None) if serial_id is None
+        else InventoryIdentity.serial_id == serial_id,
         InventoryIdentity.quality_status == to_status,
         InventoryIdentity.hu_id == line.hu_id))
     if row is None:  # pragma: no cover - the posting creates it

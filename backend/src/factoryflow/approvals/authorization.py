@@ -12,6 +12,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from sqlalchemy import select
+
 from factoryflow.errors import ValidationError
 
 #: Capabilities that take an approval and the business objects they bind.
@@ -22,7 +24,18 @@ HIGH_RISK = {
     "CAP-RET-002": "reverse_document",
     "CAP-RET-004": "reverse_document",
     "CAP-INV-016": "reservation_rebuild",
+    # P0005.5: releasing quarantine/blocked stock, or blocking sellable stock, changes what
+    # may be picked - it is a consequential decision and takes an approval.
+    "CAP-IE-003": "quality_transition",
 }
+
+
+def select_balance(session, identity_id: int, location_id: int):
+    from factoryflow.domain.models import StockBalance
+
+    return session.scalar(select(StockBalance).where(
+        StockBalance.identity_id == identity_id,
+        StockBalance.location_id == location_id))
 
 
 def approval_objects(
@@ -36,6 +49,7 @@ def approval_objects(
     """
     from factoryflow.security.authorization import (
         authorize_count_variance,
+        authorize_hu,
         authorize_receipt_variance,
         authorize_reservation_rebuild,
         authorize_reverse_document,
@@ -45,6 +59,33 @@ def approval_objects(
     kind = HIGH_RISK.get(capability_id)
     if kind is None:
         raise ValidationError(f"{capability_id} does not take approvals")
+
+    if kind == "quality_transition":
+        # The subject is the stock identity and the location it sits at: the approval must
+        # prove both inside the requester's scope, not just "a warehouse".
+        from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
+
+        from factoryflow.security.authorization import authorize_object
+
+        identity_id = payload.get("identity_id")
+        location_id = payload.get("location_id")
+        if identity_id is None or location_id is None:
+            raise ValidationError(
+                "a quality approval needs the stock identity and its location")
+        identity = session.get(InventoryIdentity, int(identity_id))
+        location = session.get(Location, int(location_id))
+        if identity is None or location is None:
+            raise ValidationError("the approved stock or location does not exist")
+        authorize_object(session, scope, identity)
+        authorize_object(session, scope, location)
+        if identity.hu_id is not None:
+            authorize_hu(session, scope, hu_id=identity.hu_id,
+                         expected_owner=identity.owner_id,
+                         expected_warehouse=location.warehouse_id)
+        balance = select_balance(session, identity.id, location.id)
+        if balance is None:
+            raise ValidationError("the approved stock is not at that location")
+        return {location.warehouse_id}, {identity.owner_id}
 
     if kind == "receipt_variance":
         variance_id = payload.get("variance_id")

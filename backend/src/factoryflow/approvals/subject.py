@@ -83,6 +83,36 @@ def resolve_approval_scope(
         )
         scope["mode"] = "post" if payload.get("post", True) else "approve"
 
+    if capability_id == "CAP-IE-003":
+        # Bind the *facts* of the conversion: which stock, where, how much, from and to.
+        from factoryflow.domain.models import InventoryIdentity, StockBalance
+
+        identity_id = payload.get("identity_id")
+        location_id = payload.get("location_id")
+        scope["qty"] = str(payload.get("qty"))
+        scope["to_status"] = payload.get("to_status")
+        identity = (session.get(InventoryIdentity, int(identity_id))
+                    if identity_id is not None else None)
+        if identity is not None:
+            scope["from_status"] = identity.quality_status
+            scope["owner_id"] = identity.owner_id
+            scope["product_id"] = identity.product_id
+            scope["lot_id"] = identity.lot_id
+            scope["serial_id"] = identity.serial_id
+            scope["hu_id"] = identity.hu_id
+        if location_id is not None:
+            from factoryflow.domain.models import Location
+
+            location = session.get(Location, int(location_id))
+            if location is not None:
+                scope["warehouse_id"] = location.warehouse_id
+                balance = session.scalar(
+                    __import__("sqlalchemy").select(StockBalance).where(
+                        StockBalance.identity_id == int(identity_id),
+                        StockBalance.location_id == location.id))
+                if balance is not None:
+                    scope["uom"] = balance.uom
+
     if capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
         from factoryflow.domain.counting import CountVariance
 
@@ -136,6 +166,8 @@ AUTHORITATIVE_FIELDS = {
     "CAP-RET-002": ("doc_no", "action", "digest", "mode"),
     "CAP-RET-004": ("doc_no", "action", "digest", "mode"),
     "CAP-INV-016": ("warehouse_id", "run_id", "digest", "mismatch_count"),
+    # The executing service compares exactly these facts against the grant.
+    "CAP-IE-003": ("identity_id", "location_id", "qty", "from_status", "to_status"),
 }
 
 

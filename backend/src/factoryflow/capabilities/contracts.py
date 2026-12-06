@@ -1252,9 +1252,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             preconditions=("the scope is inside the caller's data scope",),
             permissions=('return.quality',),
             effects=["write:stock"],
-            side_effect_level=SideEffect.HIGH_RISK,
+            side_effect_level=SideEffect.WRITE,
             idempotency="by command_ref",
             completion_semantics=Completion.SYNC,
+            approval_scope_fields=("identity_id", "location_id", "qty", "from_status",
+                                   "to_status"),
             error_codes=["VALIDATION_ERROR", "CONFLICT"],
             audit_events=[
                 "quality.converted"
@@ -3502,6 +3504,9 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         """Freeze lifecycle over the existing hold records."""
         from factoryflow.services import freeze_service
 
+        from factoryflow.security.authorization import authorize_object
+
+        scope = _require_scope()
         action = payload["action"]
         if action == "list":
             return {"action": action, "rows": freeze_service.list_freezes(
@@ -3509,12 +3514,32 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                 identity_id=payload.get("identity_id"),
                 include_released=bool(payload.get("include_released", False))), "result": {}}
         if action == "release":
+            from factoryflow.domain.reservation import StockHold as _Hold
+            from factoryflow.domain.models import InventoryIdentity as _I2
+            from factoryflow.domain.models import Location as _L2
+
+            hold = session.get(_Hold, payload["hold_id"])
+            if hold is None:
+                raise ValidationError(f"unknown freeze {payload['hold_id']}")
+            for obj in (session.get(_I2, hold.identity_id) if hold.identity_id else None,
+                        session.get(_L2, hold.location_id) if hold.location_id else None):
+                if obj is not None:
+                    authorize_object(session, scope, obj)
             view = freeze_service.release_freeze(
                 session, hold_id=payload["hold_id"], qty=payload.get("qty"))
             audit_business(session, action="freeze.released", entity="stock_hold",
                            entity_id=str(payload["hold_id"]), actor=_actor(),
                            metadata={"remaining": view["remaining"]})
             return {"action": action, "result": view, "rows": []}
+        from factoryflow.domain.models import InventoryIdentity as _Identity
+        from factoryflow.domain.models import Location as _Location
+
+        identity_row = session.get(_Identity, payload["identity_id"])
+        location_row = session.get(_Location, payload["location_id"])
+        if identity_row is None or location_row is None:
+            raise ValidationError("unknown stock identity or location")
+        authorize_object(session, scope, identity_row)
+        authorize_object(session, scope, location_row)
         view = freeze_service.create_freeze(
             session, identity_id=payload["identity_id"],
             location_id=payload["location_id"], qty=payload["qty"],
@@ -3526,9 +3551,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return {"action": action, "result": view, "rows": []}
 
     def quality_admin(payload: dict) -> dict:
-        """Quality conversions with approval for the risky ones."""
+        """Quality conversions; the risky ones require a real, single-use approval."""
+        from factoryflow.domain.models import InventoryIdentity
+        from factoryflow.errors import ConflictError
         from factoryflow.services import quality_service
-
         action = payload["action"]
         if action == "history":
             return {"action": action, "rows": quality_service.history(
@@ -3540,26 +3566,57 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                     "rows": [{"transition": f"{a}->{b}"} for a, targets in
                              quality_service.TRANSITIONS.items() for b in targets],
                     "result": {}}
-        from factoryflow.domain.models import InventoryIdentity
-
         identity = session.get(InventoryIdentity, payload["identity_id"])
         if identity is None:
             raise ValidationError(f"unknown identity {payload['identity_id']}")
-        verifier = None
-        if payload.get("approval_token"):
-            from factoryflow.approvals import DatabaseApprovalVerifier
+        from factoryflow.domain.models import Location as _QLocation
+        from factoryflow.security.authorization import authorize_object as _authz
 
+        _loc = session.get(_QLocation, payload["location_id"])
+        if _loc is None:
+            raise ValidationError(f"unknown location {payload['location_id']}")
+        _authz(session, _require_scope(), identity)
+        _authz(session, _require_scope(), _loc)
+        target_status = payload["to_status"]
+        grant = None
+        if quality_service.needs_approval(identity.quality_status, target_status):
+            # Verified as this caller and consumed *inside* the same transaction as the
+            # conversion: an approval can never be burnt by a failed execution, and a
+            # replay cannot consume it twice.
+            from factoryflow.approvals import DatabaseApprovalVerifier
+            from factoryflow.approvals.subject import authoritative_scope
+
+            token = payload.get("approval_token")
+            if not token:
+                raise ConflictError(
+                    f"{identity.quality_status} -> {target_status} requires an approval"
+                )
             verifier = DatabaseApprovalVerifier(session)
+            grant = verifier.verify(token, executor=_actor())
+            approved = authoritative_scope(
+                session, capability_id="CAP-IE-003",
+                payload={"identity_id": identity.id,
+                         "location_id": payload["location_id"],
+                         "qty": str(payload["qty"]), "to_status": target_status})
+            for field, value in approved.items():
+                if value is None:
+                    continue
+                if grant.scope.get(field) != value:
+                    raise ConflictError(
+                        f"approval does not cover {field}: granted "
+                        f"{grant.scope.get(field)!r}, actual {value!r}")
+            verifier.consume(grant, executor=_actor())
         result = quality_service.convert(
             session, identity=identity, location_id=payload["location_id"],
-            qty=payload["qty"], to_status=payload["to_status"],
+            qty=payload["qty"], to_status=target_status,
             command_ref=payload.get("command_ref") or f"quality:{identity.id}",
-            actor=_actor(), approval=payload.get("approval_token"),
-            approval_verifier=verifier, reason=payload.get("reason"))
+            actor=_actor(), approval=None if grant is None else grant.grant_id,
+            reason=payload.get("reason"))
         audit_business(session, action="quality.converted", entity="inventory_identity",
                        entity_id=str(identity.id), actor=_actor(),
                        metadata={"from": result["from_status"], "to": result["to_status"],
-                                 "qty": result["qty"]})
+                                 "qty": result["qty"],
+                                 "approval_id": result["approval_used"]})
         return {"action": action, "result": result, "rows": []}
 
     def serial_admin(payload: dict) -> dict:
