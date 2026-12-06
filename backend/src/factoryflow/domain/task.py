@@ -26,6 +26,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -110,6 +111,9 @@ class WarehouseTask(Base):
     assigned_to: Mapped[str | None] = mapped_column(String(64))
     device: Mapped[str | None] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(String(500))
+    #: Structured instruction for the task (e.g. repack target code/type/spec). The note
+    #: stays human text: execution must never parse it (P0005.2 final review).
+    params: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

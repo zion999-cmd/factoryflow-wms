@@ -3053,6 +3053,9 @@
             "reopen",
             "unpack",
             "repack",
+            "create_repack_task",
+            "confirm_repack_task",
+            "cancel_repack_task",
             "link_shipment",
             "cancel",
             "describe"
@@ -3092,6 +3095,9 @@
         "command_ref": {
           "type": "string",
           "maxLength": 64
+        },
+        "task_id": {
+          "type": "integer"
         }
       }
     },
@@ -3141,7 +3147,10 @@
       "packing_unit.unpacked",
       "packing_unit.repacked",
       "packing_unit.linked",
-      "packing_unit.cancelled"
+      "packing_unit.cancelled",
+      "packing_unit.repack_task_created",
+      "packing_unit.repack_task_confirmed",
+      "packing_unit.repack_task_cancelled"
     ],
     "documentation_ref": "help/capabilities/cap-out-012-packing-unit.md",
     "contract_version": "1.0.0",

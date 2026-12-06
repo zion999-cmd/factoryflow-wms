@@ -1204,6 +1204,14 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
     shipment = session.get(Shipment, shipment_id)
     if shipment is None:
         raise ValidationError(f"unknown shipment {shipment_id}")
+    # Packaging facts are enforced here too, not only at link time: a sealed box that was
+    # never linked, a partial quantity, or mismatched content refuses before any posting.
+    from factoryflow.services import packing_unit_service
+
+    if shipment.state != "shipped":
+        packing_unit_service.assert_shipment_packaging_consistent(
+            session, shipment=shipment
+        )
     if shipment.state == "shipped":
         return {
             "shipment_id": shipment.id,

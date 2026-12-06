@@ -318,6 +318,63 @@ def _goods_key(identity) -> tuple:
             identity.serial_id, identity.quality_status)
 
 
+def assert_shipment_packaging_consistent(session: Session, *, shipment: Shipment) -> None:
+    """Ship-time enforcement: sealed goods may only leave as the packaging says.
+
+    `link_shipment` is a declaration; this is the check at the moment of shipping, so a
+    sealed box that was never linked, a partial quantity of it, or content that no longer
+    matches the linked packaging all refuse *before* any stock moves.
+    """
+    from factoryflow.domain.outbound import ShipmentLine, StagingBinding
+
+    rows = session.execute(
+        select(ShipmentLine, StagingBinding)
+        .join(StagingBinding, StagingBinding.id == ShipmentLine.binding_id)
+        .where(ShipmentLine.shipment_id == shipment.id)
+    ).all()
+    hus: dict[int, HandlingUnit] = {}
+    for _line, binding in rows:
+        if binding.hu_id is None:
+            continue
+        hu = session.get(HandlingUnit, binding.hu_id)
+        if hu is not None:
+            hus[hu.id] = hu
+    linked: dict[int, PackingUnit] = {}
+    for unit in session.scalars(
+        select(PackingUnit).where(PackingUnit.state == "sealed")
+    ).all():
+        if unit.hu_id is not None and unit.hu_id in hus:
+            linked[unit.hu_id] = unit
+
+    for hu_id, hu in hus.items():
+        unit = linked.get(hu_id)
+        state = live_unit_state(session, hu)
+        if state == "sealed" and unit is None:
+            raise ConflictError(
+                f"HU {hu.code} is sealed in a packing unit that is not linked to "
+                f"shipment {shipment.shipment_no}; link it or reopen it"
+            )
+        if unit is not None:
+            if unit.shipment_id is None:
+                raise ConflictError(
+                    f"HU {hu.code} is sealed in packing unit {unit.code} that is not "
+                    f"linked to shipment {shipment.shipment_no}; link it or reopen it"
+                )
+            if unit.shipment_id != shipment.id:
+                raise ConflictError(
+                    f"packing unit {unit.code} is linked to another shipment; "
+                    f"it cannot ship with {shipment.shipment_no}"
+                )
+            # Whole-box shipping, checked per identity and quantity at the real entry.
+            _assert_unit_ships_with(session, unit=unit, shipment=shipment)
+    # A linked unit whose goods are not in this shipment's staged lines is equally wrong.
+    for unit in session.scalars(
+        select(PackingUnit).where(PackingUnit.shipment_id == shipment.id,
+                                 PackingUnit.state == "sealed")
+    ).all():
+        _assert_unit_ships_with(session, unit=unit, shipment=shipment)
+
+
 def mark_shipped(session: Session, *, shipment: Shipment, actor: str = "system") -> list[str]:
     """Called when a shipment actually ships: units become `shipped`, carriers are freed.
 
@@ -407,8 +464,13 @@ def create_repack_task(
     task = WarehouseTask(
         task_no=_task_no(session, "RPK"), kind="repack", state="created",
         warehouse_id=hu.warehouse_id, source_type="packing_unit",
-        source_id=str(unit.id), note=_repack_note(unit.code, new_code, hu_type,
-                                                 packaging_spec_id, reason),
+        source_id=str(unit.id), note=reason,
+        # Structured instruction: execution reads this, never the note.
+        params={"unit_code": unit.code, "target_code": new_code,
+                "hu_type": hu_type, "packaging_spec_id": packaging_spec_id,
+                "planned": [{"identity_id": int(item["identity_id"]),
+                             "qty": str(item["qty"]), "uom": item["uom"]}
+                            for item in contents]},
     )
     session.add(task)
     session.flush()
@@ -423,17 +485,6 @@ def create_repack_task(
         ))
     session.flush()
     return task
-
-
-def _repack_note(unit_code: str, new_code: str, hu_type: str | None,
-                 packaging_spec_id: int | None, reason: str | None) -> str:
-    text = f"repack {unit_code} -> {new_code}"
-    if hu_type:
-        text += f" ({hu_type})"
-    text += f"|spec={packaging_spec_id}"
-    if reason:
-        text += f"|{reason}"
-    return text[:500]
 
 
 def confirm_repack_task(
@@ -454,7 +505,8 @@ def confirm_repack_task(
     unit = session.get(PackingUnit, task.source_id)
     if unit is None:
         raise ValidationError(f"task {task.task_no} references a missing packing unit")
-    target = _repack_target(session, unit=unit, note=task.note or "")
+    target = _repack_target(task)
+    _assert_plan_still_matches(session, unit=unit, task=task)
     task_service.start_task(session, task_id=task.id, actor=actor)
     # The operator statement (confirmed) and the posting (posted) are separate facts and
     # both are recorded here: the repack is executed by this call, not invented later.
@@ -509,25 +561,39 @@ def _task_no(session: Session, prefix: str) -> str:
         count += 1
 
 
-def _repack_target(session: Session, *, unit: PackingUnit, note: str) -> dict[str, Any]:
-    """Read back what the booking recorded (new code / type / spec) from the task note."""
-    marker = f"repack {unit.code} -> "
-    if marker not in note:
-        raise ValidationError(f"task for {unit.code} does not name a target container")
-    rest = note.split(marker, 1)[1]
-    head = rest.split("|spec=")[0]
-    spec_part = rest.split("|spec=")[1] if "|spec=" in rest else ""
-    hu_type = None
-    if head.endswith(")"):
-        new_code, _, hu_type = head.partition(" (")
-        hu_type = hu_type.rstrip(")")
-    else:
-        new_code = head
-    try:
-        spec_id = int(spec_part) if spec_part not in ("", "None") else None
-    except ValueError:
-        spec_id = None
-    return {"new_code": new_code.strip(), "hu_type": hu_type, "packaging_spec_id": spec_id}
+def _repack_target(task: WarehouseTask) -> dict[str, Any]:
+    """The booked instruction, read from structured params (never from the note)."""
+    params = task.params or {}
+    new_code = params.get("target_code")
+    if not new_code:
+        raise ValidationError(
+            f"task {task.task_no} has no structured repack target; rebook it"
+        )
+    return {"new_code": str(new_code), "hu_type": params.get("hu_type"),
+            "packaging_spec_id": params.get("packaging_spec_id")}
+
+
+def _assert_plan_still_matches(session: Session, *, unit: PackingUnit,
+                               task: WarehouseTask) -> None:
+    """Execution refuses when the real content is no longer what was planned.
+
+    The plan is part of the task, so a container that changed after booking (extra load, a
+    pick, a partial unload) must be re-planned instead of being silently repacked.
+    """
+    hu = _hu(session, unit)
+    planned = {(int(item["identity_id"]), str(item["qty"]))
+               for item in (task.params or {}).get("planned", [])}
+    if not planned:
+        raise ValidationError(
+            f"task {task.task_no} has no planned content; rebook it"
+        )
+    current = {(int(item["identity_id"]), str(item["qty"]))
+               for item in hu_service.contents(session, hu, include_nested=True)}
+    if current != planned:
+        raise ConflictError(
+            f"content of {hu.code} changed since the repack was booked; "
+            "cancel the task and book it again"
+        )
 
 
 # ---------------------------------------------------------------- traceability

@@ -24,7 +24,10 @@
 | `repack` | 换装：新建 HU + 新单元，经既有 HU 合并移动内容，`repack_of_id` 与 `hu_relation` 双向记录 |
 | `link_shipment` | 封箱后关联 draft 发运单（同仓库） |
 | `cancel` | 发运前取消；库存不动，HU 保持原状 |
-| `describe` | 箱级追溯：单元 → HU → 内容 → 关系链 → 发运单 |
+| `create_repack_task` | 把换装登记为仓库任务（`kind=repack`）：**不动库存**，计划内容写入结构化 `params` |
+| `confirm_repack_task` | 执行换装：核对**已记录的计划身份与数量**，内容已变化则拒绝（可取消后重排），守恒转换经既有 HU 合并 |
+| `cancel_repack_task` | 取消任务：库存、包装单元状态均不变 |
+| `describe` | 箱级追溯：单元 → HU → 内容 → 关系链 → 发运单 → `shipped_contents`（实际发运物料/批次/序列号/数量） |
 
 ## 规则
 

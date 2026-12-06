@@ -370,18 +370,24 @@ def _assert_hus_changeable(session, lines) -> None:
     from factoryflow.services import packing_unit_service
 
     for line in lines:
-        if line.hu_id is None:
+        hu_id = line.hu_id
+        if hu_id is None and getattr(line, "identity_id", None) is not None:
+            # The load may be named only by identity; the guard must still see the HU the
+            # stock actually sits in, otherwise sealing would be bypassable.
+            identity = session.get(InventoryIdentity, line.identity_id)
+            hu_id = identity.hu_id if identity is not None else None
+        if hu_id is None:
             continue
-        state = packing_unit_service.live_unit_state(session, line.hu_id)
+        state = packing_unit_service.live_unit_state(session, hu_id)
         if state != "sealed":
             continue
         if line.qty_change > 0:
             raise ConflictError(
-                f"HU {line.hu_id} is sealed in a packing unit; stock cannot be added to it"
+                f"HU {hu_id} is sealed in a packing unit; stock cannot be added to it"
             )
         if getattr(line, "movement_type", None) != "shipment":
             raise ConflictError(
-                f"HU {line.hu_id} is sealed in a packing unit; only a shipment may empty it"
+                f"HU {hu_id} is sealed in a packing unit; only a shipment may empty it"
             )
 
 

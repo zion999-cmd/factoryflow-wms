@@ -429,6 +429,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["open", "seal", "reopen", "unpack", "repack",
+                                        "create_repack_task", "confirm_repack_task",
+                                        "cancel_repack_task",
                                         "link_shipment", "cancel", "describe"]},
                     "code": {"type": "string", "maxLength": 64},
                     "hu_id": {"type": "integer"},
@@ -440,6 +442,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "packages": {"type": "string"},
                     "reason": {"type": "string", "maxLength": 500},
                     "command_ref": {"type": "string", "maxLength": 64},
+                    "task_id": {"type": "integer"},
                 },
             },
             output_schema={
@@ -461,7 +464,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             audit_events=("packing_unit.opened", "packing_unit.sealed",
                           "packing_unit.reopened", "packing_unit.unpacked",
                           "packing_unit.repacked", "packing_unit.linked",
-                          "packing_unit.cancelled"),
+                          "packing_unit.cancelled",
+                          "packing_unit.repack_task_created",
+                          "packing_unit.repack_task_confirmed",
+                          "packing_unit.repack_task_cancelled"),
             documentation_ref="help/capabilities/cap-out-012-packing-unit.md",
         )
     )
@@ -2762,6 +2768,16 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
             authorize_object(session, scope, unit)
             return unit
 
+        def _unit_by_id(unit_id: int) -> PackingUnit:
+            from factoryflow.security.authorization import authorize_object
+
+            unit = session.get(PackingUnit, unit_id)
+            if unit is None:
+                raise ValidationError(f"unknown packing unit {unit_id}")
+            _authorize_hu(_hu(unit))
+            authorize_object(session, scope, unit)
+            return unit
+
         def _hu(unit: PackingUnit) -> HandlingUnit:
             hu = session.get(HandlingUnit, unit.hu_id) if unit.hu_id else None
             if hu is None:
@@ -2826,6 +2842,48 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
                                                   "into": result["replacement"]["hu_code"]})
             return {"action": action, "moved": result["moved"],
                     "replacement": result["replacement"],
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action == "create_repack_task":
+            unit = _unit(payload["code"])
+            task = packing_unit_service.create_repack_task(
+                session, unit=unit, new_code=payload["new_code"], actor=_actor(),
+                hu_type=payload.get("hu_type"),
+                packaging_spec_id=payload.get("packaging_spec_id"),
+                reason=payload.get("reason"))
+            _audit_unit("packing_unit.repack_task_created", unit,
+                        {"task_no": task.task_no,
+                         "target_code": (task.params or {}).get("target_code")})
+            return {"action": action,
+                    "task": {"task_id": task.id, "task_no": task.task_no,
+                             "kind": task.kind, "state": task.state,
+                             "params": task.params},
+                    "unit": packing_unit_service.describe(session, unit)}
+        if action in ("confirm_repack_task", "cancel_repack_task"):
+            from factoryflow.domain.task import WarehouseTask
+
+            task = session.get(WarehouseTask, payload["task_id"])
+            if task is None or task.kind != "repack" or task.source_id is None:
+                raise ValidationError("unknown repack task")
+            unit = _unit_by_id(int(task.source_id))
+            if action == "confirm_repack_task":
+                result = packing_unit_service.confirm_repack_task(
+                    session, task_id=task.id, actor=_actor())
+                _audit_unit("packing_unit.repack_task_confirmed", unit,
+                            {"task_no": task.task_no, "moved": result["moved"]})
+                return {"action": action,
+                        "task": {"task_id": task.id, "task_no": task.task_no,
+                                 "state": result["state"]},
+                        "moved": result["moved"],
+                        "replacement": result["replacement"],
+                        "unit": packing_unit_service.describe(session, unit)}
+            packing_unit_service.cancel_repack_task(
+                session, task_id=task.id, reason=payload.get("reason"),
+                actor=_actor())
+            _audit_unit("packing_unit.repack_task_cancelled", unit,
+                        {"task_no": task.task_no, "reason": payload.get("reason")})
+            return {"action": action,
+                    "task": {"task_id": task.id, "task_no": task.task_no,
+                             "state": task.state},
                     "unit": packing_unit_service.describe(session, unit)}
         if action == "link_shipment":
             unit = _unit(payload["code"])
