@@ -23,20 +23,25 @@
 并发写、OpenAPI 完整 schema 快照。**最终定点收口完成**：管理员不再绕过数据范围、重启重放断言严格化（CAP-RET-004 + 200 +
 `replayed` + 结果一致）、claim 竞争用 monkeypatch 确定性进入 `already=True`、OpenAPI 快照双向集合比较。
 **状态：REVIEWED / PASS / CLOSED**（合并提交 `d6b2880`；迁移 head `0022`）。
-- **P0005.2 主数据、HU、载具及包装：AUTHORIZED / DOING**（分支 `p0005.2`，检查点 5）。已完成：迁移 `0023`
-  （HUType 主数据 + `handling_unit.hu_type_code` + `carrier.model/carrier_status`，旧值显式映射，
-  `UNVERIFIED` 最严策略）、混装策略校验（单身份/单物料/混装，**跨货主一律拒绝**）、类型与嵌套主数据维护、
-  `load`/`repack` 入口接线、Carrier 生命周期（绑定/解绑/退役/复用/重复占用拒绝）。
-  **检查点 2 完成**：`CAP-HU-008`/`CAP-HU-009` 契约 + HTTP 证据（准入 47/47）、嵌套规则单一来源、
-  混装覆盖 load/repack/split/merge/nest、跨货主嵌套拒绝、上述操作审计。
-  **检查点 3 完成**：主数据生命周期（迁移 `0024`）、包装规格与精确换算（`CAP-MD-009`）、
-  UoM 换算维护（`CAP-MD-010`）、批次/序列号（`CAP-MD-011`），准入 **50**；库存过账仍用基本单位。
-  **检查点 4–5 完成**：`CAP-OUT-012` 包装单元生命周期（装箱/封箱/重开/拆箱/换装/发运关联/取消/追溯）、
-  迁移 `0025`/`0026`、载具发运释放、非标载具闭环、并发与失败回滚专项、`hu_service.sync_position()` 修复
-  HU 位置漂移；主数据收口 `CAP-MD-012`/`CAP-MD-013`。准入 **53**；全量 `make ci` backend **1257 passed**。
-  **阶段状态：REVIEWED / REWORK 最终收口完成，待复审**（分支 `p0005.2`；封箱约束补漏、
-  身份维度、整箱发运、换装任务、箱级追溯、载具回收再绑定已完成；迁移 head `0029`；
-  契约仍 53（75 项分母不变）；全量 `make ci` backend **1288 passed**；迁移 head `0030`；未合并 main）。
+- **P0005.2 主数据、HU、载具及包装：REVIEWED / PASS / CLOSED**（已 `ff-only` 合并 main；
+  迁移 head `0030`；契约 53）。交付内容：
+  1. **检查点 1–2**：迁移 `0023`（HUType 主数据 + `handling_unit.hu_type_code` + `carrier.model/carrier_status`，
+     旧值显式映射，`UNVERIFIED` 最严策略）、混装策略（单身份/单物料/混装，跨货主一律拒绝）、
+     `CAP-HU-008`/`CAP-HU-009` 契约与 HTTP 证据、嵌套规则单一来源。
+  2. **检查点 3**：迁移 `0024` 主数据生命周期、包装规格与精确换算（`CAP-MD-009`）、UoM 换算（`CAP-MD-010`）、
+     批次/序列号（`CAP-MD-011`）；库存过账始终使用基本单位。
+  3. **检查点 4–5**：迁移 `0025` 包装单元生命周期（装箱/封箱/重开/拆箱/换装/发运关联/取消/追溯）、
+     迁移 `0026` 仓库/库位类型生命周期、`CAP-MD-012`/`CAP-MD-013` 主数据维护、
+     载具发运释放、非标载具（IBC/桶）端到端、并发与失败回滚专项。
+  4. **独立验收整改（三轮）**：HU 类型业务接入与 `can_hold` 语义、混装按身份语义比较、载具范围与
+     生命周期统一、发运与包装一致性、封箱约束补漏、停用类型装载限制、整箱发运强制校验、
+     换装任务（`WarehouseTask` kind=`repack`，迁移 `0029`/`0030`）、箱级追溯返回实际发运事实、
+     载具 `departed`/`recover` 分离。
+  **验证**：批准 SHA `4cd8374` 的全量 `make ci` = backend **1288 passed**、contract **83 passed**、
+  lint、docs-check C1–C26、capabilities、OpenAPI 快照一致。
+  **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
+  最终 Handoff：`docs/handoffs/P0005.2-final.md`。
+  **P0005.3 未启动**，等待正式任务书。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源

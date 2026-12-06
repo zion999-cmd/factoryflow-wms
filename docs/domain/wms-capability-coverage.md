@@ -121,7 +121,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **49** | **17** | 9 | 100% | **65.3%** |
+| `STANDARD` | 75 | **53** | **14** | 8 | 100% | **70.7%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -220,11 +220,11 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-ENG-011 | BASELINE | 工程 | 守恒移库 `posting.move()` + 确定性锁序 | S-04a | 守恒 | IMPLEMENTED | PASS | `test_multi_line_move_conserves` |
 | CAP-ENG-012 | BASELINE | 工程 | 测试库安全守卫（前缀+标识符校验） | S-13 | 无 | IMPLEMENTED | PASS | `test_testing_guard.py` 16 项 |
 
-## 2. STANDARD — 主数据（7 项，0 实现）
+## 2. STANDARD — 主数据（7 项，5 实现）
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | **PARTIAL** | **PARTIAL** |
 | CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | **IMPLEMENTED** | **PASS** |
@@ -239,20 +239,20 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | **PARTIAL** | **PARTIAL** |
 | CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | **PARTIAL** | **PARTIAL** |
 | CAP-RES-003 | STANDARD | 资源 | 站点/工作站与库位解耦 | S-11 | 无 | DESIGNED | NOT_TESTED |
-| CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
 | CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
 | CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | **PARTIAL** | **PARTIAL** |
 
-## 4. STANDARD — HU 管理（6 项）
+## 4. STANDARD — HU 管理（6 项，5 实现）
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
 | CAP-HU-001 | STANDARD | HU | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | S-01 | 数量不变，归属改变 | **IMPLEMENTED** | **PASS** |
-| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | **PARTIAL** | PARTIAL — P0004.3-D 复核下调：HU 仅有自由文本 `hu_type`，**无混装策略校验**；多身份同托的记账已实现并验证，装载时的混装拒绝未实现 |
+| CAP-HU-002 | STANDARD | HU | 混装（受 HUType.mixing_policy） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-003 | STANDARD | HU | 容器嵌套（箱⊂托，深度受限） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-004 | STANDARD | HU | 拆分/合并/**换装** + 双向追溯 | S-14 | 守恒转换过账 | **IMPLEMENTED** | **PASS** |
-| CAP-HU-005 | STANDARD | HU | 非标准载具（IBC/桶） | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-HU-005 | STANDARD | HU | 非标准载具（IBC/桶） | S-11 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-HU-006 | STANDARD | HU | HU 位置与内容位置一致性对账 | S-16 | 冻结 | **IMPLEMENTED** | **PASS** |
 
 ## 5. STANDARD — 库存语义（13 项）
@@ -410,6 +410,17 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
   `require_admission()`）；准入集合不可由请求载荷、客户端参数或构造参数扩展。
 - 其中 17 项落在本文件 STANDARD 能力行内，28 项为操作级/单据级契约（C23 已禁止用它们抬高 75 的分母）。
   逐项清单见 `docs/product/standard-wms-capability-gap.md` §二。
-- RP-01 未新增业务能力，也未改变任何 STANDARD 行的状态：仍为 49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED。
+- RP-01 未新增业务能力，也未改变任何 STANDARD 行的状态（当时 49/17/9）；P0005.2 结案后重估为 53/14/8（见 §六）。
 - 生产身份认证与生产审批平台**未交付**（缺口登记于差距矩阵 §2.5 与路线图 §零），
   不得以"45/45 准入"推断产品可发行。
+
+## 六、P0005.2 结案记录（REVIEWED / PASS / CLOSED）
+
+- 契约：45 → **53**（新增 `CAP-HU-008`、`CAP-HU-009`、`CAP-MD-009`、`CAP-MD-010`、`CAP-MD-011`、
+  `CAP-MD-012`、`CAP-MD-013`、`CAP-OUT-012`）；全部经 `require_admission` 准入并有 HTTP 证据。
+- 75 项标准业务能力分母不变，按实际交付重估为 **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED（70.7%）**，
+  逐项依据见 `docs/product/standard-wms-capability-gap.md` §2.2。
+- 新增可实现路径：HU 类型主数据与混装策略、载具生命周期（含 `departed`/`recover`）、包装规格与精确换算、
+  批号/序列号主数据、仓储层级与物料主数据、包装单元（装箱/封箱/重开/拆箱/换装/发运关联/追溯）、
+  换装任务（`WarehouseTask` kind=`repack`）。
+- 迁移链：`0001` → **`0030`**。

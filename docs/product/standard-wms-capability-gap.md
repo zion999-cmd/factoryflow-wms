@@ -2,7 +2,7 @@
 
 > 权威状态源：`docs/domain/wms-capability-coverage.md`。本文件不另立统计，只补证据、主域与依赖。
 > 基线 `09e8dd7`（业务状态），可信授权基线更新于 RP-01 结案（`dfceeae`，RP-01 CLOSED / REVIEWED / PASS）。
-> `STANDARD` 75 = **49 IMPLEMENTED / 17 PARTIAL / 9 DESIGNED**（分母未调整，RP-01 未新增业务能力）。
+> `STANDARD` 75 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED**（分母未调整；P0005.2 结案后按实际交付重估）。
 > 证据等级：**E1** 源码+测试+业务场景；**E2** 源码+针对性测试；**E3** 原语/现状存在，仅领域级测试；**E4** 仅设计依据。
 > 引用约定：只引用矩阵中**已登记**的正式 CAP；契约（如 `CAP-INV-016` 受控 apply）与领域对象按名称引用，不冒充能力项。
 
@@ -20,10 +20,10 @@
 | CAP-CNT-006 | IMPLEMENTED | 同一库位并发盘点互斥（DB 约束） | `services/count_service.py` | `tests/test_counting.py` | — | F11 | — | — | E1 |
 | CAP-CNT-007 | IMPLEMENTED | 冻结释放与过账同事务 | `services/count_service.py` | `tests/test_counting.py` | — | F11 | — | — | E1 |
 | CAP-HU-001 | IMPLEMENTED | 建 HU / 装载 / 封箱 / 上架（内容由流水推导，ADJ-3） | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
-| CAP-HU-002 | PARTIAL | 混装（受 HUType.mixing_policy） | `domain/hu.py`（hu_type 自由文本） | `tests/test_acceptance_d.py::test_s03_current_behaviour_multi_identity_pallet` | 无 `HUType`/`mixing_policy`：多身份同托记账已实现，装载混装拒绝未实现 | F03 | F05, F06 | CAP-HU-001（HU 实体）；依赖待建的 `HUType` 主数据（候选 C-01） | E3 |
+| CAP-HU-002 | IMPLEMENTED | 混装（受 HUType.mixing_policy） | `domain/hu.py`（hu_type 自由文本） | `tests/test_acceptance_d.py::test_s03_current_behaviour_multi_identity_pallet`；`tests/test_p00052_hu_types_carriers.py`、`tests/test_p00052_final.py`、`tests/test_p00052_rework.py`| —（混装受 HUType 三条策略约束；不提供跨货主混装） | F03 | F05, F06 | CAP-HU-001（HU 实体）；依赖待建的 `HUType` 主数据（候选 C-01） | E3 |
 | CAP-HU-003 | IMPLEMENTED | 容器嵌套（箱⊂托，深度受限） | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
 | CAP-HU-004 | IMPLEMENTED | 拆分/合并/换装 + 双向追溯 | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
-| CAP-HU-005 | DESIGNED | 非标准载具（IBC/桶） | 设计依据：`docs/domain/wms-domain-model.md` §4.1 | — | 无 IBC/桶类载具类型（依赖 HUType） | F03 | — | 候选 C-01（HUType）；CAP-RES-002（库位约束） | E4 |
+| CAP-HU-005 | IMPLEMENTED | 非标准载具（IBC/桶） | 设计依据：`docs/domain/wms-domain-model.md` §4.1 | —；`tests/test_p00052_container_flows.py`（IBC/托盘全流程）、`tests/test_p00052_rework.py`（载具回收再绑定）| 载具容量/承重等物理阈值仅登记不强制（归 CAP-RES-002/007） | F03 | — | 候选 C-01（HUType）；CAP-RES-002（库位约束） | E4 |
 | CAP-HU-006 | IMPLEMENTED | HU 位置与内容位置一致性对账 | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
 | CAP-IE-001 | DESIGNED | 补货（水位策略） | 设计依据：`docs/domain/wms-business-capabilities.md` §补货；无实现 | — | 无补货策略与补货任务生成（设计态） | F10 | F07, F08, F13 | CAP-INV-001（余额）；`inventory_service.available()`（可用量原语，非能力项）；CAP-MV-001（补货移库）；CAP-TASK-001（任务） | E4 |
 | CAP-IE-002 | DESIGNED | 冻结/解冻 | 原语：`domain/reservation.py` (StockHold)；策略层无实现 | `tests/test_counting.py::test_cf1_failed_posting_restores_the_freeze` | 策略编排未实现（原语有） | F07 | F11 | CAP-INV-006（StockHold 原语）；CAP-AUD-003（留痕） | E3 |
@@ -45,7 +45,7 @@
 | CAP-INV-011 | DESIGNED | TaskTransit 在途记录 + `quantity_source` 区分 + 保护量（ADJ-4） | `domain/transfer.py` (TaskTransit)；`inventory_service.protected_free_of` | `tests/test_transfer_transit.py::test_s16_*` | TaskTransit 已实现；缺全量在途对账报表 | F08 | F07, F13 | CAP-TASK-001（任务）；CAP-INV-001（余额） | E1 |
 | CAP-INV-012 | DESIGNED | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py::report_position_mismatch` | `tests/test_transfer_transit.py::test_s16_timeout_never_concludes_arrival_or_loss` | 有 mismatch 报告；缺独立记录表与 HU 冻结联动 | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
 | CAP-INV-013 | IMPLEMENTED | 质量状态按身份隔离（待检不参与可用） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
-| CAP-MD-001 | PARTIAL | 仓库/库区/库位/物料维护 | `domain/masterdata.py` | `tests/test_domain_foundation.py` | 服务级 CRUD 有；缺批量维护/导入校验产品化入口 | F01 | — | 待核验 | E3 |
+| CAP-MD-001 | IMPLEMENTED | 仓库/库区/库位/物料维护 | `domain/masterdata.py` | `tests/test_domain_foundation.py`；`tests/test_p00052_masterdata_packaging.py::test_warehouse_structure_and_product_over_http`| —（站点/仓库/库区/库位/库位类型/物料均可 create/list/disable；停用不删除） | F01 | — | 待核验 | E3 |
 | CAP-MD-002 | PARTIAL | 库区/巷道/货架层级 | `domain/masterdata.py` (Zone/LocationType/Location) | `tests/test_domain_hardening.py` | 缺巷道与货架层级实体、库位编码规则 | F02 | F04 | CAP-MD-001（库位）；巷道/货架实体待建 | E2 |
 | CAP-MD-003 | IMPLEMENTED | 货主（Owner） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MD-004 | IMPLEMENTED | UOM 与换算（可逆） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
@@ -71,7 +71,7 @@
 | CAP-RES-001 | PARTIAL | 库位类型（含发运暂存位） | `domain/masterdata.py` (LocationType/Location.kind) | `tests/test_domain_hardening.py`（可分配性） | 缺库位类型容量模板与分配策略联动 | F02 | F06, F09 | CAP-MD-001（库位） | E2 |
 | CAP-RES-002 | PARTIAL | 容量校验（过账前） | `services/task_service.py` (_capacity_allows) | `tests/test_putaway_tasks.py::test_capacity_overflow_is_refused` | 容量按总量校验；缺体积/重量与混放组合 | F04 | F06 | CAP-RES-001（库位类型）；CAP-PA-003（过账前校验） | E2 |
 | CAP-RES-003 | DESIGNED | 站点/工作站与库位解耦 | 设计依据：`docs/domain/wms-domain-model.md` §1 / `architecture/boundaries.md` | —（无实现） | 无 Station 模型（设计态） | F02 | — | 待核验（无 Station 模型） | E4 |
-| CAP-RES-004 | PARTIAL | Carrier（物理器具）与 HU 分离 | `domain/hu.py` (Carrier, `hu.carrier_id`) | `tests/test_domain_foundation.py`（实体存在） | 无承运商主数据与责任归属视图 | F03 | F07 | CAP-HU-001（HU 持有 carrier_id）；Carrier 主数据待建 | E3 |
+| CAP-RES-004 | IMPLEMENTED | Carrier（物理器具）与 HU 分离 | `domain/hu.py` (Carrier, `hu.carrier_id`) | `tests/test_domain_foundation.py`（实体存在）；`tests/test_p00052_http_equipment.py`、`tests/test_p00052_task_and_ship_gate.py`| 载具状态 `departed` 需显式 `recover` 才能复用（发运 ≠ 回收） | F03 | F07 | CAP-HU-001（HU 持有 carrier_id）；Carrier 主数据待建 | E3 |
 | CAP-RES-005 | PARTIAL | StorageStack / StackPosition（物理堆叠） | `domain/masterdata.py` (StorageStack/StackPosition) | —（无行为测试） | 模型在、无层数/承重校验与堆叠占用服务 | F04 | F08, F13 | CAP-RES-001（库位类型）；CAP-RES-003（站点/工作站） | E4 |
 | CAP-RES-006 | PARTIAL | Accessibility（可达性 + 重排要求） | `services/task_service.py`（`StorageStack.active` 判断） | `tests/test_putaway_tasks.py::test_unreachable_stack_is_refused` | 仅停用判断；缺可达性算法与重排 | F04 | F08, F13 | CAP-RES-005（StorageStack）；重排任务候选（CAP-IE-004） | E3 |
 | CAP-RES-007 | PARTIAL | 承重/层数校验 | `domain/masterdata.py`（max_layers / max_total_weight） | —（无校验测试） | 字段在、缺过账前层数/承重校验 | F04 | — | CAP-RES-005（StorageStack 字段）；CAP-RES-002（容量校验点） | E4 |
@@ -94,7 +94,7 @@
 | DESIGNED | 9 |
 | **STANDARD 合计** | **75** |
 
-实现覆盖率 49/75 = **65.3%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
+实现覆盖率 53/75 = **70.7%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
 矩阵中 `CAP-HU-002` 曾把原因写在状态列（`PARTIAL（P0004.3-D…`），已修正为纯枚举值。
 
 ## 三、新增能力候选登记（A3，不进入 75 分母）
@@ -139,7 +139,8 @@
 ## 二、RP-01 结案后的准入基线（不改变 75 分母）
 
 RP-01 交付的是**可信执行基础**（身份上下文、数据范围、行级授权、高风险审批绑定、准入闸门），
-不是新的业务能力。因此上表 75 行的业务状态**全部保持不变**：`49 / 17 / 9`。
+不是新的业务能力。因此 RP-01 结案时上表 75 行的业务状态保持不变（`49 / 17 / 9`）；
+P0005.2 结案后按**实际交付**重估为 `53 / 14 / 8`（见 §2.2）。
 变化发生在"安全维度"而非"功能维度"，必须分开记录。
 
 ### 2.1 45 项契约准入 ≠ 75 项标准能力
@@ -187,3 +188,21 @@ RP-01 建立的是**进程内可信边界**（面向可信应用代码的防误�
 3. **审批覆盖面**：仍有写能力无 `approval_scope_fields`（RP-07 清单），AI 写路径因此不可开启。
 
 上述三项属于产品必需功能，不是"增强"，在 Core 完成定义中按阻断项登记（见路线图 §零）。
+
+## 2.2 P0005.2 结案后的重估（分母不变，按实际交付）
+
+| 能力 | 结案前 | 结案后 | 依据（可比对的业务事实） |
+|---|---|---|---|
+| `CAP-HU-002` 混装策略 | PARTIAL | **IMPLEMENTED** | HUType 三条策略落为主数据；`load`/`unload`/`split`/`merge`/`repack`/`nest`/`unnest` 与过账核心统一校验；嵌套子树与祖先策略均生效；跨货主一律拒绝；空 `can_hold` 表示禁止嵌套 |
+| `CAP-HU-005` 非标准载具（IBC/桶） | DESIGNED | **IMPLEMENTED** | 自定义 HU 类型 + 载具建模/绑定/回收；IBC 与托盘端到端（收货→装载→绑定→移库→拣货→装箱→发运→载具 `departed`→`recover`） |
+| `CAP-MD-001` 仓库/库区/库位/物料维护 | PARTIAL | **IMPLEMENTED** | 仓储层级与物料维护契约：站点、仓库、库区、库位、库位类型、物料均可创建/查询/停用；停用不删除 |
+| `CAP-RES-004` Carrier 与 HU 分离 | PARTIAL | **IMPLEMENTED** | 载具独立生命周期（available/occupied/departed/retired）、类型约束、数据范围校验、发运即离开仓、`recover` 后复用 |
+
+未升级项与原因（据实）：
+
+- `CAP-MD-002` 库区/巷道/货架层级：已交付库区与库位类型，**巷道/货架层次模型未建立** → 仍 PARTIAL。
+- `CAP-MD-006` 序列号管控：已交付序列号主数据、身份维度（含 trace 返回 serial_no），但**单件唯一性/序列号级拣选校验未强制** → 仍 PARTIAL。
+- `CAP-RES-005/006/007`（堆叠/可达性/承重）：属 P0005.3 范围，未触碰。
+
+统计：75 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED**（49+4、17−3、9−1），覆盖率 **70.7%**。
+契约数 53 与本题的 53 IMPLEMENTED 数值相同属于巧合，二者口径不同（C23/D0011）。
