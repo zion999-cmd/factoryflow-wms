@@ -2,7 +2,7 @@
 
 > 权威状态源：`docs/domain/wms-capability-coverage.md`。本文件不另立统计，只补证据、主域与依赖。
 > 基线 `09e8dd7`（业务状态），可信授权基线更新于 RP-01 结案（`dfceeae`，RP-01 CLOSED / REVIEWED / PASS）。
-> `STANDARD` 75 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED**（分母未调整；P0005.2 结案后按实际交付重估）。
+> `STANDARD` 75 = **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED**（分母未调整；P0005.3 按实际交付重估）。
 > 证据等级：**E1** 源码+测试+业务场景；**E2** 源码+针对性测试；**E3** 原语/现状存在，仅领域级测试；**E4** 仅设计依据。
 > 引用约定：只引用矩阵中**已登记**的正式 CAP；契约（如 `CAP-INV-016` 受控 apply）与领域对象按名称引用，不冒充能力项。
 
@@ -28,7 +28,7 @@
 | CAP-IE-001 | DESIGNED | 补货（水位策略） | 设计依据：`docs/domain/wms-business-capabilities.md` §补货；无实现 | — | 无补货策略与补货任务生成（设计态） | F10 | F07, F08, F13 | CAP-INV-001（余额）；`inventory_service.available()`（可用量原语，非能力项）；CAP-MV-001（补货移库）；CAP-TASK-001（任务） | E4 |
 | CAP-IE-002 | DESIGNED | 冻结/解冻 | 原语：`domain/reservation.py` (StockHold)；策略层无实现 | `tests/test_counting.py::test_cf1_failed_posting_restores_the_freeze` | 策略编排未实现（原语有） | F07 | F11 | CAP-INV-006（StockHold 原语）；CAP-AUD-003（留痕） | E3 |
 | CAP-IE-003 | DESIGNED | 质量状态转换 | 原语：`services/return_service.py::release_quarantine` | `tests/test_returns.py::test_s12_customer_return_lands_in_quarantine` | 可配置状态迁移矩阵与审批联动未实现（守恒转换原语有） | F07 | F05, F12 | CAP-INV-003（身份属性）；CAP-AUD-003（留痕） | E3 |
-| CAP-IE-004 | DESIGNED | 重排任务（堆叠取货前置） | 设计依据：`docs/domain/wms-domain-model.md` §4.3 | — | 无重排任务（设计态） | F08 | F04 | CAP-RES-005/CAP-RES-006；CAP-MV-001（守恒移库） | E4 |
+| CAP-IE-004 | IMPLEMENTED | 重排任务（堆叠取货前置） | 设计依据：`docs/domain/wms-domain-model.md` §4.3 | —；`tests/test_p00053_stacking.py`（plan/create/confirm/cancel + 确认前不可达）| 重排仅覆盖堆叠阻挡；全仓效率优化重排属 P0005.4 | F08 | F04 | CAP-RES-005/CAP-RES-006；CAP-MV-001（守恒移库） | E4 |
 | CAP-IE-005 | DESIGNED | 在途位移与回源 | `services/transfer_service.py`（IN_TRANSIT / cancel 回源） | `tests/test_cross_lifecycle.py::test_af5_cross_warehouse_full_pallet_completes` | 跨仓出向/回源已实现；到达另一仓库接收未实现（A-F7） | F08 | F09 | CAP-MV-001/CAP-MV-002；CAP-INV-011（TaskTransit）；跨仓接收（A-F7，待建） | E3 |
 | CAP-IN-001 | IMPLEMENTED | 入库通知 → 收货 → 待上架 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-002 | IMPLEMENTED | 部分收货 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
@@ -46,7 +46,7 @@
 | CAP-INV-012 | DESIGNED | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py::report_position_mismatch` | `tests/test_transfer_transit.py::test_s16_timeout_never_concludes_arrival_or_loss` | 有 mismatch 报告；缺独立记录表与 HU 冻结联动 | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
 | CAP-INV-013 | IMPLEMENTED | 质量状态按身份隔离（待检不参与可用） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-MD-001 | IMPLEMENTED | 仓库/库区/库位/物料维护 | `domain/masterdata.py` | `tests/test_domain_foundation.py`；`tests/test_p00052_masterdata_packaging.py::test_warehouse_structure_and_product_over_http`| —（站点/仓库/库区/库位/库位类型/物料均可 create/list/disable；停用不删除） | F01 | — | 待核验 | E3 |
-| CAP-MD-002 | PARTIAL | 库区/巷道/货架层级 | `domain/masterdata.py` (Zone/LocationType/Location) | `tests/test_domain_hardening.py` | 缺巷道与货架层级实体、库位编码规则 | F02 | F04 | CAP-MD-001（库位）；巷道/货架实体待建 | E2 |
+| CAP-MD-002 | IMPLEMENTED | 库区/巷道/货架层级 | `domain/masterdata.py` (Zone/LocationType/Location) | `tests/test_domain_hardening.py`；`tests/test_p00053_resources.py::test_standard_shelf_hierarchy_and_capacity_limits`| —（site→warehouse→zone→aisle→rack→level→location 已建模；平面仓可跳过） | F02 | F04 | CAP-MD-001（库位）；巷道/货架实体待建 | E2 |
 | CAP-MD-003 | IMPLEMENTED | 货主（Owner） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MD-004 | IMPLEMENTED | UOM 与换算（可逆） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MD-005 | IMPLEMENTED | 批次 Lot（有效期/质量属性） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
@@ -68,13 +68,13 @@
 | CAP-PA-001 | IMPLEMENTED | 上架任务 + 建议 + 确认 + 过账 | `services/task_service.py` | `tests/test_putaway_tasks.py` | — | F06 | — | — | E1 |
 | CAP-PA-002 | IMPLEMENTED | 建议与实际分离 | `services/task_service.py` | `tests/test_putaway_tasks.py` | — | F06 | — | — | E1 |
 | CAP-PA-003 | IMPLEMENTED | 容量/混放/堆叠可达性校验 | `services/task_service.py` | `tests/test_putaway_tasks.py` | — | F06 | — | — | E1 |
-| CAP-RES-001 | PARTIAL | 库位类型（含发运暂存位） | `domain/masterdata.py` (LocationType/Location.kind) | `tests/test_domain_hardening.py`（可分配性） | 缺库位类型容量模板与分配策略联动 | F02 | F06, F09 | CAP-MD-001（库位） | E2 |
-| CAP-RES-002 | PARTIAL | 容量校验（过账前） | `services/task_service.py` (_capacity_allows) | `tests/test_putaway_tasks.py::test_capacity_overflow_is_refused` | 容量按总量校验；缺体积/重量与混放组合 | F04 | F06 | CAP-RES-001（库位类型）；CAP-PA-003（过账前校验） | E2 |
-| CAP-RES-003 | DESIGNED | 站点/工作站与库位解耦 | 设计依据：`docs/domain/wms-domain-model.md` §1 / `architecture/boundaries.md` | —（无实现） | 无 Station 模型（设计态） | F02 | — | 待核验（无 Station 模型） | E4 |
+| CAP-RES-001 | IMPLEMENTED | 库位类型（含发运暂存位） | `domain/masterdata.py` (LocationType/Location.kind) | `tests/test_domain_hardening.py`（可分配性）；`tests/test_p00053_resources.py`| —（库位类型 + kind 词汇 + 存储模式 fixed/random/mixed） | F02 | F06, F09 | CAP-MD-001（库位） | E2 |
+| CAP-RES-002 | IMPLEMENTED | 容量校验（过账前） | `services/task_service.py` (_capacity_allows) | `tests/test_putaway_tasks.py::test_capacity_overflow_is_refused`；`tests/test_p00053_resources.py`（容量/单位不一致/重量未知）| 容量按单位比对；跨单位拒绝；无 HU 时按物料单位重量/体积计算 | F04 | F06 | CAP-RES-001（库位类型）；CAP-PA-003（过账前校验） | E2 |
+| CAP-RES-003 | IMPLEMENTED | 站点/工作站与库位解耦 | 设计依据：`docs/domain/wms-domain-model.md` §1 / `architecture/boundaries.md` | —（无实现）；`tests/test_p00053_resources.py::test_resource_operations_over_http`| 工作站与库位解耦；未建设作业终端界面 | F02 | — | 待核验（无 Station 模型） | E4 |
 | CAP-RES-004 | IMPLEMENTED | Carrier（物理器具）与 HU 分离 | `domain/hu.py` (Carrier, `hu.carrier_id`) | `tests/test_domain_foundation.py`（实体存在）；`tests/test_p00052_http_equipment.py`、`tests/test_p00052_task_and_ship_gate.py`| 载具状态 `departed` 需显式 `recover` 才能复用（发运 ≠ 回收） | F03 | F07 | CAP-HU-001（HU 持有 carrier_id）；Carrier 主数据待建 | E3 |
-| CAP-RES-005 | PARTIAL | StorageStack / StackPosition（物理堆叠） | `domain/masterdata.py` (StorageStack/StackPosition) | —（无行为测试） | 模型在、无层数/承重校验与堆叠占用服务 | F04 | F08, F13 | CAP-RES-001（库位类型）；CAP-RES-003（站点/工作站） | E4 |
-| CAP-RES-006 | PARTIAL | Accessibility（可达性 + 重排要求） | `services/task_service.py`（`StorageStack.active` 判断） | `tests/test_putaway_tasks.py::test_unreachable_stack_is_refused` | 仅停用判断；缺可达性算法与重排 | F04 | F08, F13 | CAP-RES-005（StorageStack）；重排任务候选（CAP-IE-004） | E3 |
-| CAP-RES-007 | PARTIAL | 承重/层数校验 | `domain/masterdata.py`（max_layers / max_total_weight） | —（无校验测试） | 字段在、缺过账前层数/承重校验 | F04 | — | CAP-RES-005（StorageStack 字段）；CAP-RES-002（容量校验点） | E4 |
+| CAP-RES-005 | IMPLEMENTED | StorageStack / StackPosition（物理堆叠） | `domain/masterdata.py` (StorageStack/StackPosition) | —（无行为测试）；`tests/test_p00053_stacking.py`| —（层位占用/一 HU 一位置/不悬空/释放随移动同步） | F04 | F08, F13 | CAP-RES-001（库位类型）；CAP-RES-003（站点/工作站） | E4 |
+| CAP-RES-006 | IMPLEMENTED | Accessibility（可达性 + 重排要求） | `services/task_service.py`（`StorageStack.active` 判断） | `tests/test_putaway_tasks.py::test_unreachable_stack_is_refused`；`tests/test_p00053_stacking.py`（可达性/阻挡/重排）| 仅实现堆叠前/上层阻挡；设备型存储返回 SHUTTLE_REQUIRED 不虚构完成 | F04 | F08, F13 | CAP-RES-005（StorageStack）；重排任务候选（CAP-IE-004） | E3 |
+| CAP-RES-007 | IMPLEMENTED | 承重/层数校验 | `domain/masterdata.py`（max_layers / max_total_weight） | —（无校验测试）；`tests/test_p00053_stacking.py`| —（单层承重、整堆承重、最大层数；未知重量拒绝） | F04 | — | CAP-RES-005（StorageStack 字段）；CAP-RES-002（容量校验点） | E4 |
 | CAP-RET-001 | IMPLEMENTED | 客户退货入待检 | `services/return_service.py` | `tests/test_returns.py` | — | F12 | — | — | E1 |
 | CAP-RET-002 | IMPLEMENTED | 供应商退货/拒收 | `services/return_service.py` | `tests/test_returns.py` | — | F12 | — | ApprovalGrant 核验（`capabilities/approval.py`）+ CAP-AUD-003（状态转换留痕） | E1 |
 | CAP-RET-003 | IMPLEMENTED | 报废（审批 + 原因码） | `services/return_service.py` | `tests/test_returns.py` | — | F12 | — | — | E1 |
@@ -94,7 +94,7 @@
 | DESIGNED | 9 |
 | **STANDARD 合计** | **75** |
 
-实现覆盖率 53/75 = **70.7%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
+实现覆盖率 61/75 = **81.3%**。状态列逐项与 `wms-capability-coverage.md` 比对一致；
 矩阵中 `CAP-HU-002` 曾把原因写在状态列（`PARTIAL（P0004.3-D…`），已修正为纯枚举值。
 
 ## 三、新增能力候选登记（A3，不进入 75 分母）
@@ -206,3 +206,19 @@ RP-01 建立的是**进程内可信边界**（面向可信应用代码的防误�
 
 统计：75 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED**（49+4、17−3、9−1），覆盖率 **70.7%**。
 契约数 53 与本题的 53 IMPLEMENTED 数值相同属于巧合，二者口径不同（C23/D0011）。
+
+## 2.3 P0005.3 结案前的重估（分母不变）
+
+| 能力 | P0005.2 后 | P0005.3 后 | 依据 |
+|---|---|---|---|
+| `CAP-MD-002` 库区/巷道/货架层级 | PARTIAL | **IMPLEMENTED** | 新增 `aisle`/`rack` 与 `location.level_no`，site→warehouse→zone→aisle→rack→level→location 可配置；平面仓可跳过 |
+| `CAP-RES-001` 库位类型（含发运暂存位） | PARTIAL | **IMPLEMENTED** | 库位类型 + `kind` 词汇 + 存储模式（fixed/random/mixed）共同决定用途 |
+| `CAP-RES-002` 容量校验（过账前） | PARTIAL | **IMPLEMENTED** | 数量容量按单位比对（跨单位拒绝）、重量/体积/尺寸在上架确认与整托移动前校验 |
+| `CAP-RES-003` 站点/工作站与库位解耦 | DESIGNED | **IMPLEMENTED** | `workstation`（收货/上架/拣选/包装/暂存/发运）+ 库位映射表 |
+| `CAP-RES-005` StorageStack / StackPosition | PARTIAL | **IMPLEMENTED** | 层位占用、一 HU 一位置、不悬空、移动时自动释放/落位 |
+| `CAP-RES-006` Accessibility（可达性 + 重排） | PARTIAL | **IMPLEMENTED** | DIRECT / BLOCKED_BY_ABOVE / BLOCKED_BY_FRONT / SHUTTLE_REQUIRED + 前置重排任务 |
+| `CAP-RES-007` 承重/层数校验 | PARTIAL | **IMPLEMENTED** | 单层承重、整堆承重、最大层数；未知重量一律拒绝 |
+| `CAP-IE-004` 重排任务（堆叠取货前置） | DESIGNED | **IMPLEMENTED** | `WarehouseTask(kind=removal)`：创建不动库存、确认经守恒移动、可取消、确认前不可达 |
+
+统计：75 = **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED**（53+8、14−7、8−1），覆盖率 **81.3%**。
+剩余 PARTIAL/DESIGNED 集中在库存语义细节、拣选策略、补货与波次（P0005.4/P0005.5 范围）。

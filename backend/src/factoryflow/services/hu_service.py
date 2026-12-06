@@ -17,6 +17,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from factoryflow.errors import EquipmentError
 from factoryflow.domain.hu import (
     CAN_HOLD,
     HU_RELATION_KINDS,
@@ -647,6 +648,21 @@ def move(
     to_location = session.get(Location, to_location_id)
     if to_location is None:
         raise ValidationError(f"unknown location {to_location_id}")
+    from factoryflow.services import resource_service, stack_service
+
+    # A whole-pallet move must still fit physically, and a stacked target needs a free
+    # position - otherwise the HU would stand on top of nothing.
+    verdict = resource_service.evaluate(session, location=to_location, hu=hu)
+    if not verdict["allowed"]:
+        raise EquipmentError(
+            f"location {to_location.code} refuses the load: {', '.join(verdict['reasons'])}"
+        )
+    target_stack = resource_service.stack_of(session, location_id=to_location.id)
+    if target_stack is not None and _stack_position_of(session, hu.id) is None:
+        if not stack_service._has_free_position(session, target_stack):
+            raise EquipmentError(
+                f"stack {target_stack.code} at {to_location.code} has no free position"
+            )
     if to_location.warehouse_id != hu.warehouse_id:
         raise ValidationError("use a transfer for another warehouse")
     if hu.location_id == to_location_id:
@@ -684,8 +700,10 @@ def move(
             items.append((member, row[0].identity_id, row[0].location_id, row[0].on_hand, row[0].uom))
 
     if not items:
+        stack_service.release(session, hu=hu)
         for member in family:
             member.location_id = to_location_id
+        stack_service.place_in_first_free(session, hu=hu, location_id=to_location_id)
         relocate_reserved_with_stock(
             session, allocations=pinned_allocations or [], to_location_id=to_location_id
         )
@@ -716,8 +734,12 @@ def move(
         lines=lines,
         conserving=True,
     )
+    # Physical occupancy follows the move: the old position is released and the HU lands in
+    # the target stack's first free position, so stack state cannot drift from HU position.
+    stack_service.release(session, hu=hu)
     for member in family:
         member.location_id = to_location_id
+    stack_service.place_in_first_free(session, hu=hu, location_id=to_location_id)
     # Reserved stock follows the HU in the same transaction. Use the allocations
     # captured by the guard *before* the posting: after it they still point at
     # the old balance key, so a fresh lookup would find nothing to move.
@@ -733,6 +755,13 @@ def move(
 
 
 # ------------------------------------------------- split / merge / repack
+def _stack_position_of(session: Session, hu_id: int):
+    from factoryflow.domain.masterdata import StackPosition
+
+    return session.scalar(select(StackPosition).where(
+        StackPosition.occupied_by_hu_id == hu_id))
+
+
 def _identity_transition(
     session: Session,
     *,

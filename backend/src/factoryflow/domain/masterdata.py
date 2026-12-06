@@ -13,6 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -227,6 +228,8 @@ class StorageStack(Base):
     code: Mapped[str] = mapped_column(String(32))
     max_layers: Mapped[int] = mapped_column(Integer, default=2)
     max_total_weight: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    #: Which HU types may stand in this stack; empty/NULL = no extra restriction.
+    allowed_hu_types: Mapped[list | None] = mapped_column(JSON)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -247,3 +250,89 @@ class StackPosition(Base):
     )
     #: DIRECT / BLOCKED_BY_ABOVE / BLOCKED_BY_FRONT / SHUTTLE_REQUIRED
     accessibility: Mapped[str] = mapped_column(String(24), default="DIRECT")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Aisle(Base):
+    """An aisle inside a zone: the physical corridor racks stand in (P0005.3 §3.1)."""
+
+    __tablename__ = "aisle"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "code", name="uq_aisle_warehouse_code"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(120), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Rack(Base):
+    """A rack inside an aisle; levels are counted from the floor (P0005.3 §3.1)."""
+
+    __tablename__ = "rack"
+    __table_args__ = (
+        UniqueConstraint("aisle_id", "code", name="uq_rack_aisle_code"),
+        CheckConstraint("levels IS NULL OR levels >= 1", name="ck_rack_levels"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    aisle_id: Mapped[int] = mapped_column(ForeignKey("aisle.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(120), default="")
+    levels: Mapped[int | None] = mapped_column(Integer)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class LocationRestriction(Base):
+    """What a location refuses even when the numbers fit (product / category / HU type)."""
+
+    __tablename__ = "location_restriction"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('product','product_category','hu_type','owner')",
+            name="ck_location_restriction_kind",
+        ),
+        UniqueConstraint("location_id", "kind", "ref_code",
+                         name="uq_location_restriction"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    ref_code: Mapped[str | None] = mapped_column(String(64))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Workstation(Base):
+    """A place where work happens, decoupled from where stock is stored (CAP-RES-003)."""
+
+    __tablename__ = "workstation"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('receiving','putaway','picking','packing','staging','shipping')",
+            name="ck_workstation_kind",
+        ),
+        UniqueConstraint("warehouse_id", "code", name="uq_workstation_warehouse_code"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(120), default="")
+    kind: Mapped[str] = mapped_column(String(24))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class WorkstationLocation(Base):
+    """Optional mapping: which physical locations a workstation works on."""
+
+    __tablename__ = "workstation_location"
+
+    workstation_id: Mapped[int] = mapped_column(
+        ForeignKey("workstation.id"), primary_key=True, index=True
+    )
+    location_id: Mapped[int] = mapped_column(
+        ForeignKey("location.id"), primary_key=True, index=True
+    )

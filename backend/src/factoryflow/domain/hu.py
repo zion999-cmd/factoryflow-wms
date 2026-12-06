@@ -68,6 +68,12 @@ class HandlingUnit(Base):
     parent_hu_id: Mapped[int | None] = mapped_column(ForeignKey("handling_unit.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="empty", index=True)
     weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    # --- P0005.3 physical facts --------------------------------------------
+    tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     carrier_id: Mapped[int | None] = mapped_column(ForeignKey("carrier.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -118,6 +124,11 @@ class HuType(Base):
     mixing_policy: Mapped[str] = mapped_column(String(24), default="SINGLE_IDENTITY")
     max_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
     capacity_l: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    #: The container itself: tare weight and outer dimensions (P0005.3 §3.2).
+    tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
+    length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     can_hold: Mapped[list | None] = mapped_column(JSON)
     allowed_carrier_types: Mapped[list | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(16), default="active")

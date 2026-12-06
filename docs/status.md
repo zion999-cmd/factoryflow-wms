@@ -42,9 +42,15 @@
   **业务完成度**：75 项标准业务能力 = **53 IMPLEMENTED / 14 PARTIAL / 8 DESIGNED = 70.7%**（分母未变）。
   最终 Handoff：`docs/handoffs/P0005.2-final.md`。
   **P0005.3 未启动**，等待正式任务书。
+- **P0005.3 仓储资源及物理存储：AUTHORIZED / DOING**（分支 `p0005.3`，BASE `d2b1a48`）。
+  已完成：迁移 `0031`（巷道/货架/层位/工作站/限制/尺寸重量容积/存储模式）、`0032`（`removal` 任务）、
+  `resource_service`（物理判定与合法候选）、`stack_service`（堆叠占用/可达性/重排任务）、
+  契约 `CAP-RES-008`~`CAP-RES-011`（契约 53 → 57）、上架确认/推荐/整托移库接入物理校验。
+  专项测试 `test_p00053_resources.py`(7) + `test_p00053_stacking.py`(7)。
+  75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED = 81.3%**。迁移 head `0032`。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
-- **标准业务能力完成度：Core 49/75 = 65.3%**（17 PARTIAL、9 DESIGNED）；权威来源
+- **标准业务能力完成度：Core 61/75 = 81.3%**（8 PARTIAL、6 DESIGNED）；权威来源
   `docs/domain/wms-capability-coverage.md` §0.4。
 - **未建设**：标准 REST API 面（当前仅 `/v1/health`、`/v1/stock/balances`）、生产身份认证、
   生产审批平台、Web / PDA / AI Copilot 运行时、真机 RCS/MES 联调、发行形态。

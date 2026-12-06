@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 53 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 57 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -46,6 +46,10 @@
 | `CAP-OUT-012` | CAP-OUT-006 | Packing unit lifecycle | write | outbound.write | 否 | 需仓库/货主作用域（经 HU 授权） | HUMAN_ONLY | **NOT_READY** | P0005.2 新增：改变发运容器与库存位置，无『不落库』提案路径；B3 影响面 | `tests/test_p00052_packing_units.py` |
 | `CAP-MD-012` | CAP-MD-003 | Warehouse structure maintenance | write | masterdata.write | 否 | 需仓库作用域（库区/库位） | HUMAN_ONLY | **NOT_READY** | P0005.2 新增：主数据写入，无提案路径 | `tests/test_p00052_masterdata_packaging.py` |
 | `CAP-MD-013` | CAP-MD-001 | Product master data | write | masterdata.write | 否 | 无需库存作用域（主数据） | HUMAN_ONLY | **NOT_READY** | P0005.2 新增：主数据写入，无提案路径 | `tests/test_p00052_masterdata_packaging.py` |
+| `CAP-RES-008` | CAP-RES-001 | Warehouse resource hierarchy and physical attributes | write | masterdata.write | 否 | 需仓库作用域（库位/巷道/货架） | HUMAN_ONLY | **NOT_READY** | P0005.3 新增：资源主数据写入，无提案路径 | `tests/test_p00053_resources.py` |
+| `CAP-RES-009` | CAP-RES-002 | Location availability and legal candidates | read | stock.read | 否 | 需仓库作用域 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读且不改库存；B1 身份与范围可绑定，缺 Copilot 运行时不构成只读准入阻塞，但当前未准入 | `tests/test_p00053_resources.py` |
+| `CAP-RES-010` | CAP-RES-007 | Physical stacking configuration and occupancy | write | hu.write | 否 | 需仓库/货主作用域（经 HU） | HUMAN_ONLY | **NOT_READY** | P0005.3 新增：改变物理堆叠事实，无提案路径 | `tests/test_p00053_stacking.py` |
+| `CAP-RES-011` | CAP-RES-006 | Accessibility and removal tasks | write | task.write | 否 | 需仓库/货主作用域（经 HU） | HUMAN_ONLY | **NOT_READY** | P0005.3 新增：创建并执行搬运任务，无提案路径 | `tests/test_p00053_stacking.py` |
 | `CAP-IN-005` | CAP-IN-001 | Query inbound documents | read | inbound.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |
 | `CAP-IN-006` | CAP-IN-001 | Create inbound order (demand) | write | inbound.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-IN-007` | CAP-IN-001 | Register arrival | write | inbound.receive | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
@@ -88,18 +92,18 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 10 |
+| `READ_ONLY_ELIGIBLE` | 11 |
 | `APPROVAL_REQUIRED` | 16 |
-| `HUMAN_ONLY` | 27 |
+| `HUMAN_ONLY` | 30 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
-| **合计** | **53** |
+| **合计** | **57** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 53 |
+| NOT_READY | 57 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；

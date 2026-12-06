@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：53 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
+**当前可执行契约：57 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -53,6 +53,10 @@
 | 包装单元与换装（P0005.2） | `CAP-OUT-012` | CAP-OUT-006（包装/装箱） |
 | 仓储层级主数据（P0005.2） | `CAP-MD-012` | CAP-MD-002 / CAP-MD-003（仓储结构） |
 | 物料主数据（P0005.2） | `CAP-MD-013` | CAP-MD-001（物料维护） |
+| 资源层级与物理属性（P0005.3） | `CAP-RES-008` | CAP-RES-001 / CAP-RES-003（层级与工作站） |
+| 库位可用性与合法候选（P0005.3） | `CAP-RES-009` | CAP-RES-002（容量校验） |
+| 物理堆叠配置与占用（P0005.3） | `CAP-RES-010` | CAP-RES-005 / CAP-RES-007（堆叠与承重） |
+| 可达性与前置重排（P0005.3） | `CAP-RES-011` | CAP-RES-006 / CAP-IE-004（可达性、重排） |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |
@@ -121,7 +125,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **53** | **14** | 8 | 100% | **70.7%** |
+| `STANDARD` | 75 | **61** | **8** | 6 | 100% | **81.3%** |
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -225,7 +229,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
 | CAP-MD-001 | STANDARD | 主数据 | 仓库/库区/库位/物料维护 | S-01 | 无 | **IMPLEMENTED** | **PASS** |
-| CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-002 | STANDARD | 主数据 | 库区/巷道/货架层级 | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-005 | STANDARD | 主数据 | 批次 Lot（有效期/质量属性） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
@@ -236,13 +240,13 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | **PARTIAL** | **PARTIAL** |
-| CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | **PARTIAL** | **PARTIAL** |
-| CAP-RES-003 | STANDARD | 资源 | 站点/工作站与库位解耦 | S-11 | 无 | DESIGNED | NOT_TESTED |
+| CAP-RES-001 | STANDARD | 资源 | 库位类型（含发运暂存位） | S-01, S-05 | 过账前校验 | **IMPLEMENTED** | **PASS** |
+| CAP-RES-002 | STANDARD | 资源 | 容量校验（过账前） | S-01 | 过账前校验 | **IMPLEMENTED** | **PASS** |
+| CAP-RES-003 | STANDARD | 资源 | 站点/工作站与库位解耦 | S-11 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-RES-004 | STANDARD | 资源 | Carrier（物理器具）与 HU 分离 | S-11 | 无 | **IMPLEMENTED** | **PASS** |
-| CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
-| CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | **PARTIAL** | **PARTIAL** |
-| CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | **PARTIAL** | **PARTIAL** |
+| CAP-RES-005 | STANDARD | 资源 | **StorageStack / StackPosition**（物理堆叠） | S-11 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-RES-006 | STANDARD | 资源 | **Accessibility**（可达性 + 重排要求） | S-11 | 无 | **IMPLEMENTED** | **PASS** |
+| CAP-RES-007 | STANDARD | 资源 | 承重/层数校验 | S-11 | 过账前校验 | **IMPLEMENTED** | **PASS** |
 
 ## 4. STANDARD — HU 管理（6 项，5 实现）
 
@@ -301,7 +305,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
 | CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | DESIGNED | NOT_TESTED |
 | CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | DESIGNED | NOT_TESTED |
-| CAP-IE-004 | STANDARD | 库内 | **重排任务**（堆叠取货前置） | S-11 | 移库过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-004 | STANDARD | 库内 | **重排任务**（堆叠取货前置） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS** |
 | CAP-IE-005 | STANDARD | 库内 | 在途位移与回源 | S-16 | 确认才过账 | DESIGNED | NOT_TESTED |
 
 ## 9. STANDARD — 出库（11 项，R01 固定模型）
@@ -424,3 +428,12 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
   批号/序列号主数据、仓储层级与物料主数据、包装单元（装箱/封箱/重开/拆箱/换装/发运关联/追溯）、
   换装任务（`WarehouseTask` kind=`repack`）。
 - 迁移链：`0001` → **`0030`**。
+## 七、P0005.3 结案前记录（仓储资源及物理存储）
+
+- 契约：53 → **57**（新增 `CAP-RES-008` 资源层级与物理属性、`CAP-RES-009` 可用性与合法候选、
+  `CAP-RES-010` 物理堆叠、`CAP-RES-011` 可达性与前置重排）。
+- 迁移：`0030` → **`0032`**（`0031` 资源层级/物理属性、`0032` `removal` 任务类型）。
+- 75 项分母不变，重估 **61 IMPLEMENTED / 8 PARTIAL / 6 DESIGNED（81.3%）**，
+  逐项依据见 `docs/product/standard-wms-capability-gap.md` §2.3。
+- 只读查询面（供 P0005.4/未来 Copilot）：`CAP-RES-009`（可用性/判定/候选）与 `CAP-RES-011`
+  的 `reachability`/`plan`；推荐与规划不改变库存事实。

@@ -44,6 +44,7 @@ from factoryflow.domain.models import (
     Warehouse,
 )
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.errors import EquipmentError
 from factoryflow.domain.task import (
     TASK_CANCELLABLE,
     TASK_OPEN,
@@ -201,7 +202,15 @@ def suggest_placement(
     "put it away where picking will find it" instinct Q7 uses, minus its
     site-specific rules.
     """
+    from factoryflow.services import resource_service
+
     excluded = set(exclude_location_ids)
+    physical_ok = {
+        item["location_id"] for item in resource_service.legal_candidates(
+            session, warehouse_id=warehouse_id,
+            product_id=identity.product_id, owner_id=identity.owner_id,
+        )
+    }
     stmt = (
         select(Location)
         .where(
@@ -214,7 +223,7 @@ def suggest_placement(
     best: SuggestedPlacement | None = None
     best_occupied: Decimal | None = None
     for location in session.scalars(stmt).all():
-        if location.id in excluded:
+        if location.id in excluded or location.id not in physical_ok:
             continue
         if not masterdata_service.location_is_allocatable(session, location):
             continue
@@ -651,6 +660,29 @@ def confirm_task_line(
         "matched_suggestion": line.suggested_location_id == target.id,
         "posted": False,
     }
+
+
+def _validate_physical(session: Session, *, location, hu_id, identity, qty, uom) -> None:
+    """Physical limits are enforced where the work is confirmed, not only in the suggester."""
+    from factoryflow.services import resource_service, stack_service
+
+    hu = session.get(HandlingUnit, hu_id) if hu_id is not None else None
+    resource_service.assert_location_accepts(
+        session, location=location, hu=hu,
+        product_id=identity.product_id if identity is not None else None,
+        qty=qty, uom=uom,
+        owner_id=identity.owner_id if identity is not None else None,
+    )
+    stack = resource_service.stack_of(session, location_id=location.id)
+    if stack is not None:
+        if hu_id is not None and session.scalar(select(StackPosition).where(
+                StackPosition.stack_id == stack.id,
+                StackPosition.occupied_by_hu_id == hu_id)) is not None:
+            return
+        if not stack_service._has_free_position(session, stack):
+            raise EquipmentError(
+                f"stack {stack.code} at {location.code} has no free position"
+            )
 
 
 def _validate_placement(

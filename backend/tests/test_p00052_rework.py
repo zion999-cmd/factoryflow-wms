@@ -436,7 +436,7 @@ def test_shipment_releases_the_carrier_as_departed_not_available(db, scene):
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["result"]["carrier"]["carrier_status"] == "available"
     # Recovered means reusable: it carries a fresh HU, and its history is intact.
-    return it_again(db, client, headers, carrier.code, fresh)
+    it_again(db, client, headers, carrier.code, fresh)
 
 
 def it_again(db, client, headers, carrier_code, hu):
@@ -447,7 +447,6 @@ def it_again(db, client, headers, carrier_code, hu):
     db.expire_all()
     carrier = db.scalar(select(Carrier).where(Carrier.code == carrier_code))
     assert carrier.current_hu_id == hu.id
-    return carrier
 
 
 def test_sealed_box_cannot_be_picked_and_a_partial_shipment_cannot_claim_it(db, scene):

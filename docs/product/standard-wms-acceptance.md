@@ -60,7 +60,7 @@
 
 | # | 维度 | 当前值 | 依据 | 距"可发行" |
 |---|------|--------|------|-----------|
-| 1 | Business Capability Coverage | `STANDARD` **53/75**（70.7%），14 PARTIAL、8 DESIGNED | 能力矩阵 | 需补 22 项中的 Core 缺口 |
+| 1 | Business Capability Coverage | `STANDARD` **61/75**（81.3%），8 PARTIAL、6 DESIGNED | 能力矩阵 | 需补 14 项中的 Core 缺口 |
 | 2 | Business Scenario Acceptance | 目录 **15/19**、严格业务 **15/18**（S-13 独立）；产品场景 **6 PASS / 5 PARTIAL / 4 GAP**（仅后端层） | 场景文档 + 测试 | 需 PS-04/05/06 与产品级条件 |
 | 3 | Interaction Surface Readiness | **0**（无 Web/PDA 实现） | P0005-C 设计 | 需 C-07 + G-6 |
 | 4 | Security & Approval Readiness | **0**（无生产审批平台；无行级作用域） | P0005-B/C、G-5/G-6 | 硬阻断 |

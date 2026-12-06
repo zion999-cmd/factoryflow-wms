@@ -17,6 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Integer,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -75,6 +76,16 @@ class Location(Base):
     pick_sequence: Mapped[int] = mapped_column(Numeric(20, 0), default=0)
     #: Single-cell override for candidates; NULL = inherit from zone/type.
     allocatable_override: Mapped[bool | None] = mapped_column(Boolean)
+    # --- P0005.3 physical storage -----------------------------------------
+    aisle_id: Mapped[int | None] = mapped_column(ForeignKey("aisle.id"), index=True)
+    rack_id: Mapped[int | None] = mapped_column(ForeignKey("rack.id"), index=True)
+    level_no: Mapped[int | None] = mapped_column(Integer)
+    length_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    max_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    #: fixed / random / mixed - who may choose this location (P0005.3 §3.3).
+    storage_mode: Mapped[str] = mapped_column(String(16), default="mixed")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     warehouse: Mapped[Warehouse] = relationship()
@@ -89,6 +100,9 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(255))
     uom: Mapped[str] = mapped_column(String(16), default="EA")
     batch_tracked: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: Physical facts per base unit; NULL means "unknown", never zero (P0005.3 §3.2).
+    unit_net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    unit_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     # --- P0004.1 additions -------------------------------------------------
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
     decimals_allowed: Mapped[bool] = mapped_column(Boolean, default=False)

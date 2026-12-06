@@ -493,7 +493,7 @@ def test_the_six_are_formally_admitted_after_independent_review():
     """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
         assert capability_id in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 53
+    assert len(ADMITTED_CAPABILITIES) == 57
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -590,7 +590,7 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert len(security.ADMITTED_CAPABILITIES) == 53, "13 + 6 + 3 + 4 + 19 (W4-5 batches)"
+    assert len(security.ADMITTED_CAPABILITIES) == 57, "13 + 6 + 3 + 4 + 19 (W4-5 batches)"
     for capability_id in SIX:
         assert capability_id in security.ADMITTED_CAPABILITIES
 
@@ -1099,4 +1099,4 @@ def test_admit_the_remaining_remain_unadmitted(db, world):
     assert len(unadmitted) == 0, f"unexpected: {unadmitted}"
     with pytest.raises(CapabilityNotAdmitted):
         require_admission("CAP-TST-999")
-    assert len(ADMITTED_CAPABILITIES) == 53
+    assert len(ADMITTED_CAPABILITIES) == 57

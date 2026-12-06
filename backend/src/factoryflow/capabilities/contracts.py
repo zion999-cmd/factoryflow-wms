@@ -575,6 +575,214 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     registry.register(
         CapabilityContract(
+            capability_id="CAP-RES-008",
+            name="Warehouse resource hierarchy and physical attributes",
+            description=(
+                "Maintain aisles, racks, location levels, workstation mapping and the "
+                "physical limits of a location (mode, dimensions, capacity, weight, "
+                "restrictions). Missing measurements stay unknown, never zero."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create_aisle", "create_rack",
+                                        "place_location", "set_physical",
+                                        "add_restriction", "create_workstation",
+                                        "set_active", "list"]},
+                    "warehouse_id": {"type": "integer"},
+                    "aisle_id": {"type": "integer"},
+                    "rack_id": {"type": "integer"},
+                    "location_id": {"type": "integer"},
+                    "level_no": {"type": "integer"},
+                    "levels": {"type": "integer"},
+                    "code": {"type": "string", "maxLength": 64},
+                    "name": {"type": "string", "maxLength": 120},
+                    "kind": {"type": "string", "maxLength": 24},
+                    "entity": {"type": "string",
+                               "enum": ["aisle", "rack", "workstation"]},
+                    "active": {"type": "boolean"},
+                    "storage_mode": {"type": "string",
+                                     "enum": ["fixed", "random", "mixed"]},
+                    "capacity": {"type": "string"},
+                    "capacity_uom": {"type": "string", "maxLength": 16},
+                    "max_weight": {"type": "string"},
+                    "max_volume_l": {"type": "string"},
+                    "length_cm": {"type": "string"},
+                    "width_cm": {"type": "string"},
+                    "height_cm": {"type": "string"},
+                    "restriction_kind": {"type": "string",
+                                         "enum": ["product", "product_category",
+                                                  "hu_type", "owner"]},
+                    "ref_code": {"type": "string", "maxLength": 64},
+                    "location_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "id": {"type": "integer"},
+                               "code": {"type": "string"},
+                               "location": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the parent resource exists in the caller's warehouse scope",),
+            permissions=("masterdata.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by code within parent",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("resource.created", "resource.configured",
+                          "resource.disabled", "resource.restriction_added"),
+            documentation_ref="help/capabilities/cap-res-008-resources.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RES-009",
+            name="Location availability and legal storage candidates",
+            description=(
+                "Read-only: what a location holds, whether a load fits there (with the "
+                "reasons it does not), and which locations are legal candidates. "
+                "Recommendations never change stock."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["availability", "evaluate", "candidates"]},
+                    "location_id": {"type": "integer"},
+                    "warehouse_id": {"type": "integer"},
+                    "hu_code": {"type": "string", "maxLength": 64},
+                    "product_id": {"type": "integer"},
+                    "qty": {"type": "string"},
+                    "uom": {"type": "string", "maxLength": 16},
+                    "owner_id": {"type": "integer"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "location": {"type": "object"},
+                               "verdict": {"type": "object"},
+                               "candidates": {"type": "array"},
+                               "hu": {"type": "object"}},
+            },
+            preconditions=("the location exists inside the caller's warehouse scope",),
+            permissions=("stock.read",),
+            effects=(),
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR",),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-res-009-availability.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RES-010",
+            name="Physical stacking configuration and occupancy",
+            description=(
+                "Configure stacks and positions, record which HU stands where, and release "
+                "the position when it leaves. Stacking is physical; it is not HU nesting."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["create_stack", "set_position", "place",
+                                        "release", "positions"]},
+                    "location_id": {"type": "integer"},
+                    "stack_id": {"type": "integer"},
+                    "code": {"type": "string", "maxLength": 64},
+                    "max_layers": {"type": "integer"},
+                    "max_total_weight": {"type": "string"},
+                    "allowed_hu_types": {"type": "array",
+                                         "items": {"type": "string"}},
+                    "layer_no": {"type": "integer"},
+                    "position_no": {"type": "integer"},
+                    "weight_limit": {"type": "string"},
+                    "hu_code": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "stack": {"type": "object"},
+                               "position": {"type": "object"},
+                               "positions": {"type": "array"}},
+            },
+            preconditions=("the stack belongs to the location in the caller's scope",),
+            permissions=("hu.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by (stack, layer, position)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("stack.created", "stack.placed", "stack.released"),
+            documentation_ref="help/capabilities/cap-res-010-stacking.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RES-011",
+            name="Accessibility and removal tasks",
+            description=(
+                "Can this HU be taken out now? Returns the state, the blocking HUs, a plan "
+                "with temporary locations, and books/executes/cancels the removal task "
+                "that unblocks it."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["reachability", "plan", "create_removal_task",
+                                        "confirm_removal_task", "cancel_removal_task"]},
+                    "hu_code": {"type": "string", "maxLength": 64},
+                    "to_location_id": {"type": "integer"},
+                    "task_id": {"type": "integer"},
+                    "reason": {"type": "string", "maxLength": 500},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "reachability": {"type": "object"},
+                               "plan": {"type": "object"},
+                               "task": {"type": "object"}},
+            },
+            preconditions=("the HU is inside the caller's scope",),
+            permissions=("task.write",),
+            effects=("write:task",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by task number / current position",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
+            audit_events=("removal.task_created", "removal.task_confirmed",
+                          "removal.task_cancelled"),
+            documentation_ref="help/capabilities/cap-res-011-accessibility.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
             capability_id="CAP-MD-008",
             name="Create inventory zone",
             description=(
@@ -2624,6 +2832,241 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         audit_business(session, action=action, entity="packing_unit",
                        entity_id=unit.code, actor=_actor(), metadata=metadata)
 
+    def resource_admin(payload: dict) -> dict:
+        """Aisles, racks, levels, workstations and a location's physical limits."""
+        from factoryflow.domain.models import Location
+        from factoryflow.services import resource_service, stack_service
+
+        action = payload["action"]
+        if action == "list":
+            rows = session.scalars(select(Location).where(
+                Location.warehouse_id == payload["warehouse_id"]
+            ).order_by(Location.code)).all()
+            return {"action": action, "rows": [
+                {"id": row.id, "code": row.code, "storage_mode": row.storage_mode,
+                 "aisle_id": row.aisle_id, "rack_id": row.rack_id,
+                 "level_no": row.level_no, "active": row.active} for row in rows]}
+        if action == "create_aisle":
+            row = resource_service.create_aisle(
+                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                name=payload.get("name", ""))
+            _audit_resource("resource.created", "aisle", row.code, {"warehouse_id": row.warehouse_id})
+            return {"action": action, "id": row.id, "code": row.code}
+        if action == "create_rack":
+            row = resource_service.create_rack(
+                session, aisle_id=payload["aisle_id"], code=payload["code"],
+                name=payload.get("name", ""), levels=payload.get("levels"))
+            _audit_resource("resource.created", "rack", row.code, {"aisle_id": row.aisle_id})
+            return {"action": action, "id": row.id, "code": row.code}
+        if action == "create_workstation":
+            row = resource_service.create_workstation(
+                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                kind=payload["kind"], name=payload.get("name", ""),
+                location_ids=payload.get("location_ids") or ())
+            _audit_resource("resource.created", "workstation", row.code,
+                            {"kind": row.kind})
+            return {"action": action, "id": row.id, "code": row.code}
+        if action == "place_location":
+            row = resource_service.place_location(
+                session, location_id=payload["location_id"],
+                aisle_id=payload.get("aisle_id"), rack_id=payload.get("rack_id"),
+                level_no=payload.get("level_no"))
+            _audit_resource("resource.configured", "location", row.code,
+                            {"aisle_id": row.aisle_id, "rack_id": row.rack_id,
+                             "level_no": row.level_no})
+            return {"action": action, "location": _location_view(session, row)}
+        if action == "set_physical":
+            row = resource_service.set_location_physical(
+                session, location_id=payload["location_id"],
+                storage_mode=payload.get("storage_mode"),
+                capacity=payload.get("capacity"), capacity_uom=payload.get("capacity_uom"),
+                max_weight=payload.get("max_weight"),
+                max_volume_l=payload.get("max_volume_l"),
+                length_cm=payload.get("length_cm"), width_cm=payload.get("width_cm"),
+                height_cm=payload.get("height_cm"))
+            _audit_resource("resource.configured", "location", row.code,
+                            {"storage_mode": row.storage_mode})
+            return {"action": action, "location": _location_view(session, row)}
+        if action == "add_restriction":
+            row = resource_service.add_restriction(
+                session, location_id=payload["location_id"],
+                kind=payload["restriction_kind"], ref_code=payload.get("ref_code"))
+            _audit_resource("resource.restriction_added", "location_restriction",
+                            f"{row.location_id}:{row.kind}:{row.ref_code}", {})
+            return {"action": action, "id": row.id}
+        row = resource_service.set_active(
+            session, entity=payload["entity"], code=payload["code"],
+            active=bool(payload.get("active", False)),
+            warehouse_id=payload.get("warehouse_id"))
+        _audit_resource("resource.disabled" if not row.active else "resource.enabled",
+                        payload["entity"], row.code, {})
+        return {"action": action, "id": row.id, "code": row.code,
+                "active": row.active}
+
+    def _location_view(session, row) -> dict:
+        from factoryflow.services import resource_service as _res
+
+        occupancy = _res.location_occupancy(session, row)
+        return {"id": row.id, "code": row.code, "storage_mode": row.storage_mode,
+                "aisle_id": row.aisle_id, "rack_id": row.rack_id,
+                "level_no": row.level_no,
+                "capacity": None if row.capacity is None else str(row.capacity),
+                "capacity_uom": row.capacity_uom,
+                "max_weight": None if row.max_weight is None else str(row.max_weight),
+                "length_cm": None if row.length_cm is None else str(row.length_cm),
+                "width_cm": None if row.width_cm is None else str(row.width_cm),
+                "height_cm": None if row.height_cm is None else str(row.height_cm),
+                "occupied": occupancy["quantity_by_uom"],
+                "occupied_weight_kg": occupancy["occupied_weight_kg"]}
+
+    def _audit_resource(action: str, entity: str, entity_id, metadata: dict) -> None:
+        audit_business(session, action=action, entity=entity, entity_id=str(entity_id),
+                       actor=_actor(), metadata=metadata)
+
+    def location_query(payload: dict) -> dict:
+        """Read-only availability, physical verdict and legal candidates."""
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.domain.models import Location
+        from factoryflow.services import resource_service
+
+        action = payload["action"]
+        hu = None
+        if payload.get("hu_code"):
+            hu = session.scalar(select(HandlingUnit).where(
+                HandlingUnit.code == payload["hu_code"]))
+            if hu is None:
+                raise ValidationError(f"unknown HU {payload['hu_code']!r}")
+            _authorize_hu(hu)
+        if action == "availability":
+            location = _resource_location(payload)
+            occupancy = resource_service.location_occupancy(session, location)
+            body = _location_view(session, location)
+            body.update(occupancy)
+            if hu is not None:
+                body["hu"] = resource_service.hu_physical(session, hu)
+            return {"action": action, "location": body}
+        if action == "evaluate":
+            location = _resource_location(payload)
+            verdict = resource_service.evaluate(
+                session, location=location, hu=hu,
+                product_id=payload.get("product_id"), qty=payload.get("qty"),
+                uom=payload.get("uom"), owner_id=payload.get("owner_id"))
+            return {"action": action, "verdict": verdict,
+                    "hu": None if hu is None else resource_service.hu_physical(session, hu)}
+        candidates = resource_service.legal_candidates(
+            session, warehouse_id=payload["warehouse_id"], hu=hu,
+            product_id=payload.get("product_id"), qty=payload.get("qty"),
+            uom=payload.get("uom"), owner_id=payload.get("owner_id"))
+        return {"action": action, "candidates": candidates}
+
+    def _resource_location(payload: dict) -> object:
+        from factoryflow.domain.models import Location
+
+        location = session.get(Location, payload["location_id"])
+        if location is None:
+            raise ValidationError(f"unknown location {payload['location_id']}")
+        scope = _require_scope()
+        if not scope.is_global and location.warehouse_id not in scope.warehouse_ids:
+            from factoryflow.security import ScopeViolation
+
+            raise ScopeViolation("location is not available")
+        return location
+
+    def stack_admin(payload: dict) -> dict:
+        """Stack configuration and physical occupancy."""
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.services import resource_service, stack_service
+
+        action = payload["action"]
+        if action == "create_stack":
+            row = stack_service.create_stack(
+                session, location_id=payload["location_id"], code=payload["code"],
+                max_layers=payload.get("max_layers", 2),
+                max_total_weight=payload.get("max_total_weight"),
+                allowed_hu_types=payload.get("allowed_hu_types"))
+            _audit_resource("stack.created", "storage_stack", row.code,
+                            {"location_id": row.location_id,
+                             "max_layers": row.max_layers})
+            return {"action": action, "stack": {"id": row.id, "code": row.code,
+                                                "max_layers": row.max_layers},
+                    "positions": stack_service.positions(session, stack_id=row.id)}
+        if action == "set_position":
+            row = stack_service.set_position(
+                session, stack_id=payload["stack_id"], layer_no=payload["layer_no"],
+                position_no=payload.get("position_no", 1),
+                weight_limit=payload.get("weight_limit"))
+            return {"action": action, "position": {
+                "id": row.id, "layer_no": row.layer_no, "position_no": row.position_no,
+                "weight_limit": None if row.weight_limit is None else str(row.weight_limit)}}
+        if action == "positions":
+            return {"action": action,
+                    "positions": stack_service.positions(session, stack_id=payload["stack_id"])}
+        hu = session.scalar(select(HandlingUnit).where(
+            HandlingUnit.code == payload["hu_code"]))
+        if hu is None:
+            raise ValidationError(f"unknown HU {payload['hu_code']!r}")
+        _authorize_hu(hu)
+        if action == "place":
+            row = stack_service.place(
+                session, hu=hu, location_id=payload["location_id"],
+                layer_no=payload["layer_no"], position_no=payload.get("position_no", 1))
+            _audit_resource("stack.placed", "handling_unit", hu.code,
+                            {"layer_no": row.layer_no, "position_no": row.position_no})
+            return {"action": action, "position": {
+                "id": row.id, "layer_no": row.layer_no, "position_no": row.position_no},
+                "reachability": stack_service.reachability(session, hu)}
+        stack_service.release(session, hu=hu)
+        _audit_resource("stack.released", "handling_unit", hu.code, {})
+        return {"action": action, "reachability": stack_service.reachability(session, hu)}
+
+    def accessibility_admin(payload: dict) -> dict:
+        """Reachability, removal plan and the removal task lifecycle."""
+        from factoryflow.domain.hu import HandlingUnit
+        from factoryflow.services import stack_service
+
+        action = payload["action"]
+        if action in ("reachability", "plan"):
+            hu = session.scalar(select(HandlingUnit).where(
+                HandlingUnit.code == payload["hu_code"]))
+            if hu is None:
+                raise ValidationError(f"unknown HU {payload['hu_code']!r}")
+            _authorize_hu(hu)
+            if action == "reachability":
+                return {"action": action,
+                        "reachability": stack_service.reachability(session, hu)}
+            return {"action": action,
+                    "plan": stack_service.plan_removal(session, hu=hu, actor=_actor())}
+        if action == "create_removal_task":
+            hu = session.scalar(select(HandlingUnit).where(
+                HandlingUnit.code == payload["hu_code"]))
+            if hu is None:
+                raise ValidationError(f"unknown HU {payload['hu_code']!r}")
+            _authorize_hu(hu)
+            task = stack_service.create_removal_task(
+                session, hu=hu, to_location_id=payload["to_location_id"],
+                actor=_actor(), reason=payload.get("reason"))
+            _audit_resource("removal.task_created", "warehouse_task", task.task_no,
+                            {"hu": hu.code})
+            return {"action": action,
+                    "task": {"task_id": task.id, "task_no": task.task_no,
+                             "state": task.state, "params": task.params}}
+        if action == "confirm_removal_task":
+            result = stack_service.confirm_removal_task(
+                session, task_id=payload["task_id"], actor=_actor())
+            _audit_resource("removal.task_confirmed", "warehouse_task",
+                            result["task_no"], {"hu": result["hu_code"]})
+            return {"action": action, "task": {
+                "task_id": result["task_id"], "task_no": result["task_no"],
+                "state": result["state"]}, "reachability": result["reachability"]}
+        task = stack_service.cancel_removal_task(
+            session, task_id=payload["task_id"], reason=payload.get("reason"),
+            actor=_actor())
+        _audit_resource("removal.task_cancelled", "warehouse_task", task.task_no,
+                        {"reason": payload.get("reason")})
+        return {"action": action,
+                "task": {"task_id": task.id, "task_no": task.task_no,
+                         "state": task.state}}
+
     def warehouse_structure_admin(payload: dict) -> dict:
         """Site / warehouse / zone / location maintenance (P0005.2 §3.1)."""
         from factoryflow.domain.masterdata import LocationType, Site, Zone
@@ -4470,6 +4913,10 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         "CAP-HU-007": query_hu_contents,
         "CAP-HU-008": hu_type_admin,
         "CAP-OUT-012": packing_unit_lifecycle,
+        "CAP-RES-008": resource_admin,
+        "CAP-RES-009": location_query,
+        "CAP-RES-010": stack_admin,
+        "CAP-RES-011": accessibility_admin,
         "CAP-MD-012": warehouse_structure_admin,
         "CAP-MD-013": product_admin,
         "CAP-MD-009": packaging_admin,

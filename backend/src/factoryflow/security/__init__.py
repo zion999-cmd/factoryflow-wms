@@ -478,6 +478,11 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         # P0005.2 fourth module: warehouse structure and product master data
         "CAP-MD-012",
         "CAP-MD-013",
+        # P0005.3 warehouse resources and physical storage
+        "CAP-RES-008",
+        "CAP-RES-009",
+        "CAP-RES-010",
+        "CAP-RES-011",
     }
 )
 

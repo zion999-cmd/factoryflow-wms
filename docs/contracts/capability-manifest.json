@@ -3339,6 +3339,448 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RES-008",
+    "name": "Warehouse resource hierarchy and physical attributes",
+    "description": "Maintain aisles, racks, location levels, workstation mapping and the physical limits of a location (mode, dimensions, capacity, weight, restrictions). Missing measurements stay unknown, never zero.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_aisle",
+            "create_rack",
+            "place_location",
+            "set_physical",
+            "add_restriction",
+            "create_workstation",
+            "set_active",
+            "list"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "aisle_id": {
+          "type": "integer"
+        },
+        "rack_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "level_no": {
+          "type": "integer"
+        },
+        "levels": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "entity": {
+          "type": "string",
+          "enum": [
+            "aisle",
+            "rack",
+            "workstation"
+          ]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "storage_mode": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "random",
+            "mixed"
+          ]
+        },
+        "capacity": {
+          "type": "string"
+        },
+        "capacity_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "max_weight": {
+          "type": "string"
+        },
+        "max_volume_l": {
+          "type": "string"
+        },
+        "length_cm": {
+          "type": "string"
+        },
+        "width_cm": {
+          "type": "string"
+        },
+        "height_cm": {
+          "type": "string"
+        },
+        "restriction_kind": {
+          "type": "string",
+          "enum": [
+            "product",
+            "product_category",
+            "hu_type",
+            "owner"
+          ]
+        },
+        "ref_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "location_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "location": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the parent resource exists in the caller's warehouse scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by code within parent",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "resource.created",
+      "resource.configured",
+      "resource.disabled",
+      "resource.restriction_added"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-008-resources.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-009",
+    "name": "Location availability and legal storage candidates",
+    "description": "Read-only: what a location holds, whether a load fits there (with the reasons it does not), and which locations are legal candidates. Recommendations never change stock.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "availability",
+            "evaluate",
+            "candidates"
+          ]
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "hu_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "qty": {
+          "type": "string"
+        },
+        "uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "owner_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "location": {
+          "type": "object"
+        },
+        "verdict": {
+          "type": "object"
+        },
+        "candidates": {
+          "type": "array"
+        },
+        "hu": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the location exists inside the caller's warehouse scope"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-res-009-availability.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-010",
+    "name": "Physical stacking configuration and occupancy",
+    "description": "Configure stacks and positions, record which HU stands where, and release the position when it leaves. Stacking is physical; it is not HU nesting.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create_stack",
+            "set_position",
+            "place",
+            "release",
+            "positions"
+          ]
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "stack_id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "max_layers": {
+          "type": "integer"
+        },
+        "max_total_weight": {
+          "type": "string"
+        },
+        "allowed_hu_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "layer_no": {
+          "type": "integer"
+        },
+        "position_no": {
+          "type": "integer"
+        },
+        "weight_limit": {
+          "type": "string"
+        },
+        "hu_code": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "stack": {
+          "type": "object"
+        },
+        "position": {
+          "type": "object"
+        },
+        "positions": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the stack belongs to the location in the caller's scope"
+    ],
+    "permissions": [
+      "hu.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by (stack, layer, position)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "stack.created",
+      "stack.placed",
+      "stack.released"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-010-stacking.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RES-011",
+    "name": "Accessibility and removal tasks",
+    "description": "Can this HU be taken out now? Returns the state, the blocking HUs, a plan with temporary locations, and books/executes/cancels the removal task that unblocks it.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "reachability",
+            "plan",
+            "create_removal_task",
+            "confirm_removal_task",
+            "cancel_removal_task"
+          ]
+        },
+        "hu_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "to_location_id": {
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "reachability": {
+          "type": "object"
+        },
+        "plan": {
+          "type": "object"
+        },
+        "task": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the HU is inside the caller's scope"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by task number / current position",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "EQUIPMENT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "removal.task_created",
+      "removal.task_confirmed",
+      "removal.task_cancelled"
+    ],
+    "documentation_ref": "help/capabilities/cap-res-011-accessibility.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-RET-001",
     "name": "Create customer return (against a shipment)",
     "description": "Register a return that references the shipment line it reverses, refusing anything beyond what was actually shipped. Creates the document only; nothing is stocked yet.",
