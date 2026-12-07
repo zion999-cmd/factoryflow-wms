@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from factoryflow.domain.models import InventoryIdentity, StockBalance
 from factoryflow.domain.masterdata import QualityTransition
@@ -692,7 +692,11 @@ def test_range_freeze_is_atomic_when_the_quantity_does_not_fit(db, scene):
         "location_id": location_id, "reason_code": reason,
         "responsible": "clerk"})
     assert ok.status_code == 200, ok.text
+    # Baseline *after* the legitimate freeze: the refused call must add nothing on top.
+    db.expire_all()
+    held_before = D(db.scalar(select(func.sum(StockBalance.held))) or 0)
 
+    held_before = D(db.scalar(select(func.sum(StockBalance.held))) or 0)
     too_much = call(client, headers, "CAP-IE-002", {
         "action": "freeze", "freeze_scope": "location",
         "location_id": location_id, "qty": "99", "reason_code": reason,
@@ -703,6 +707,8 @@ def test_range_freeze_is_atomic_when_the_quantity_does_not_fit(db, scene):
         StockHold.reason_code == reason,
         StockHold.state != "released")).all()
     assert len(holds_after) == 1, "a refused range freeze must not create partial holds"
+    held_after = D(db.scalar(select(func.sum(StockBalance.held))) or 0)
+    assert held_after == held_before, "a refused range freeze must not leave partial holds behind"
 
 
 def _open_order(db, client, headers, scene, qty) -> int:
