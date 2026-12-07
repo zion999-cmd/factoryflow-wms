@@ -37,7 +37,8 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：68 个**（复审后无新增契约；`CAP-HU-009` 增加 `recover` 动作与范围校验）（`make capabilities` 输出，另见
+**当前可执行契约：70 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
+`CAP-MD-006`、`CAP-INV-001`、`CAP-INV-012`、`CAP-AUD-003`、`CAP-AUD-004`）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
@@ -68,6 +69,10 @@
 | 序列号管控（P0005.5） | `CAP-MD-006` | CAP-MD-006 |
 | 业务来源追溯（P0005.5） | `CAP-INV-001` | CAP-INV-001 |
 | 位置不符对账（P0005.5） | `CAP-INV-012` | CAP-INV-012 |
+| 序列号管控（P0005.5） | `CAP-MD-006` | CAP-MD-006 |
+| 库存流水业务追溯（P0005.5） | `CAP-INV-001` | CAP-INV-001 |
+| 业务状态与执行历史（P0005.5） | `CAP-AUD-003` | CAP-AUD-003 |
+| 原始与补偿命令追溯（P0005.5） | `CAP-AUD-004` | CAP-AUD-004 |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |
@@ -136,7 +141,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **62** | **8** | 5 | 100% | **82.7%** |（P0005.4 结案确认）
+| `STANDARD` | 75 | **66** | **5** | 4 | 100% | **88.0%** |（P0005.5 检查点 B）
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -244,7 +249,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-MD-003 | STANDARD | 主数据 | 货主（Owner） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-004 | STANDARD | 主数据 | UOM 与换算（可逆） | — | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-005 | STANDARD | 主数据 | 批次 Lot（有效期/质量属性） | S-03 | 无 | **IMPLEMENTED** | **PASS** |
-| CAP-MD-006 | STANDARD | 主数据 | 序列号管控（唯一、单件） | — | 无 | **PARTIAL** | **PARTIAL** |
+| CAP-MD-006 | STANDARD | 主数据 | 序列号管控（唯一、单件） | — | 无 | **IMPLEMENTED** | **PASS** |
 | CAP-MD-007 | STANDARD | 主数据 | 包装规格（1 单元 = N 基本单位） | S-01 | 无 | **IMPLEMENTED** | **PASS** |
 
 ## 3. STANDARD — 仓储资源与堆叠（7 项）
@@ -274,7 +279,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
-| CAP-INV-001 | STANDARD | 库存 | 现存与流水（**业务单据来源**） | S-01 | 过账写入 | PARTIAL | PARTIAL |
+| CAP-INV-001 | STANDARD | 库存 | 现存与流水（**业务单据来源**） | S-01 | 过账写入 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-003 | STANDARD | 库存 | **InventoryIdentity**（7 属性身份键） | S-03 | 键定义 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-004 | STANDARD | 库存 | 补偿过账（不删流水） | S-09 | 负向过账 | IMPLEMENTED | PASSED（质量状态守恒转换） |
 | CAP-INV-006 | STANDARD | 库存 | 冻结 StockHold（独立事实） | S-07 | held+ | **IMPLEMENTED** | **PASS** |
@@ -283,7 +288,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + `quantity_source` 区分 + 保护量（ADJ-4） | S-16 | 派生 protected_free | DESIGNED | NOT_TESTED |
-| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | DESIGNED | NOT_TESTED |
+| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | PARTIAL | 契约与差异持久化已交付；在途双计验收归入检查点 C |
 | CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | **IMPLEMENTED** | **PASS** |
 
 > **去重说明**：`rebuild_balances()`（余额重建）与"并发扣减不超卖"的**原语**已在
@@ -371,8 +376,8 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 
 | CAP ID | Scope | 域 | 能力 | 场景 | 实现 | 验收 |
 |--------|-------|----|------|------|------|------|
-| CAP-AUD-003 | STANDARD | 审计 | 业务状态转换留痕（含接管链） | S-04, S-10 | PARTIAL | 逆向审计已覆盖；全局审计检索面未做 |
-| CAP-AUD-004 | STANDARD | 审计 | 补偿过账引用原 `command_ref` | S-09 | PARTIAL | 补偿与原始命令可关联；跨包统一追溯视图未做 |
+| CAP-AUD-003 | STANDARD | 审计 | 业务状态转换留痕（含接管链） | S-04, S-10 | **IMPLEMENTED** | **PASS**（`task_history`/`identity_history`/`document_history`，按对象作用域判定） |
+| CAP-AUD-004 | STANDARD | 审计 | 补偿过账引用原 `command_ref` | S-09 | **IMPLEMENTED** | **PASS**（`posting_command.compensates_command_id` 双向追溯 + 审批关联） |
 
 > **去重说明**：审计的"追加只读"与"与过账同事务"机制属 BASELINE
 > （已登记为 `CAP-ENG-004` / `CAP-ENG-005`），**不在本域重复计数**。
@@ -457,3 +462,15 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 - 新增智能策略产品能力（空间/ABC/评分/波次/优化）不属于 75 项口径，单独记录于
   `docs/product/standard-wms-acceptance.md` §P0005.4，**未计入上表任何一行**。
 - 迁移链：`0001` → **`0038`**。
+
+## 九、P0005.5 检查点 B 记录（序列号、追溯与审计历史）
+
+- 契约：63 → **70**（`CAP-IE-002` 冻结/解冻、`CAP-IE-003` 质量转换、`CAP-MD-006` 序列号管控、
+  `CAP-INV-001` 业务追溯、`CAP-INV-012` 位置对账、`CAP-AUD-003` 状态与执行历史、
+  `CAP-AUD-004` 原始/补偿命令追溯），全部经 `require_admission` 准入。
+- 标准能力升级 **4 项**：`CAP-MD-006`、`CAP-INV-001`、`CAP-AUD-003`、`CAP-AUD-004` 由 PARTIAL → IMPLEMENTED；
+  `CAP-INV-012` 由 DESIGNED → PARTIAL（契约与差异持久化已交付，在途双计验收归入检查点 C）。
+- 结果：**66 IMPLEMENTED / 5 PARTIAL / 4 DESIGNED = 88.0%**（75 分母不变，未宣布 75/75）。
+- 迁移链：`0001` → **`0041`**（`0039` 质量/位置/序列号、`0040` 收货待检策略、`0041` 命令的
+  补偿关联与审批关联）。
+- 证据：`tests/test_p00055_serial_trace.py`（13 项，含两个独立事务并发收货同一序列号）。

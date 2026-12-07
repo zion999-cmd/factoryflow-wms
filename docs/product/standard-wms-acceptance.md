@@ -60,7 +60,7 @@
 
 | # | 维度 | 当前值 | 依据 | 距"可发行" |
 |---|------|--------|------|-----------|
-| 1 | Business Capability Coverage | `STANDARD` **62/75**（82.7%），8 PARTIAL、5 DESIGNED | 能力矩阵 | 需补 14 项中的 Core 缺口 |
+| 1 | Business Capability Coverage | `STANDARD` **66/75**（88.0%），5 PARTIAL、4 DESIGNED | 能力矩阵 | 需补 14 项中的 Core 缺口 |
 | 2 | Business Scenario Acceptance | 目录 **15/19**、严格业务 **15/18**（S-13 独立）；产品场景 **6 PASS / 5 PARTIAL / 4 GAP**（仅后端层） | 场景文档 + 测试 | 需 PS-04/05/06 与产品级条件 |
 | 3 | Interaction Surface Readiness | **0**（无 Web/PDA 实现） | P0005-C 设计 | 需 C-07 + G-6 |
 | 4 | Security & Approval Readiness | **0**（无生产审批平台；无行级作用域） | P0005-B/C、G-5/G-6 | 硬阻断 |
@@ -126,5 +126,5 @@
 
 - 批准 SHA `c8f6dacef2d5ed7f15f407d25e23628401744baf`，全量 CI：backend **1404 passed / 0 skipped**、
   contract 83、lint、docs-check C1–C26、capabilities；迁移 head `0038`；契约 63 / 63。
-- 标准业务能力 **62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED = 82.7%**（75 分母不变）。
+- 标准业务能力 **66 IMPLEMENTED / 5 PARTIAL / 4 DESIGNED = 88.0%**（75 分母不变）。
 - 上述智能策略产品能力（空间、ABC、评分、补货、波次、优化）**单独记录验收状态，不计入 75 项分母**。

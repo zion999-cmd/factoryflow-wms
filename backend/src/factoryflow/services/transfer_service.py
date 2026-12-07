@@ -764,6 +764,7 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
             identity_id=identity.id,
             hu_id=line.hu_id,
             note=f"transfer {task.task_no}",
+            task_ref=task.task_no,
         )
         leaving = _posting_source(session, task, transit)
         posting = [
@@ -1663,6 +1664,23 @@ def compensation_scope(
     }
 
 
+def _original_command_ref(session: Session, task, *, line, identity_id: int) -> str | None:
+    """The command that posted this line's movement, if the ledger still names it."""
+    from factoryflow.domain.models import PostingCommand as _Command
+    from factoryflow.domain.models import StockLedger as _Ledger
+
+    row = session.execute(
+        select(_Ledger.command_id).where(
+            _Ledger.identity_id == identity_id,
+            _Ledger.task_ref == task.task_no,
+            _Ledger.movement_type.not_in(("transfer_compensate",)),
+        ).order_by(_Ledger.id).limit(1)
+    ).scalar()
+    if row is None:
+        return None
+    return session.scalar(select(_Command.command_ref).where(_Command.id == row))
+
+
 def compensate_transfer_task(
     session: Session,
     task_id: int,
@@ -1783,6 +1801,11 @@ def compensate_transfer_task(
             payload_hash=compute_payload_hash(posting),
             lines=posting,
             conserving=True,
+            # A real link to the command being reversed, not a string in a note: the trace
+            # walks original → compensation and compensation → original (CAP-AUD-004).
+            compensates_ref=_original_command_ref(
+                session, task, line=line, identity_id=entry.identity.id),
+            approval_ref=None if grant is None else grant.grant_id,
         )
         # Reserved stock moved with the goods when the task posted; the reverse move
         # must bring the reservation back with them, otherwise the source balance

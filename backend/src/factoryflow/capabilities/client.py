@@ -84,6 +84,8 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-MD-006": ("write:masterdata",),
     "CAP-INV-001": (),
     "CAP-INV-012": ("write:reconcile",),
+    "CAP-AUD-003": (),
+    "CAP-AUD-004": (),
 
     "CAP-MD-012": ("write:masterdata",),
     "CAP-MD-013": ("write:masterdata",),

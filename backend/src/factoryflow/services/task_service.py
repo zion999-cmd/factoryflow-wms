@@ -1090,6 +1090,9 @@ def post_task(
             actor=actor,
             identity_id=identity.id,
             note=f"putaway {task.task_no}",
+            # The ledger names the task that caused it, so the trace does not have to guess
+            # a document from a command naming convention (P0005.5 B).
+            task_ref=task.task_no,
         )
         lines = [
             PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),

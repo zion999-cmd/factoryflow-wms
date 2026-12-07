@@ -366,32 +366,99 @@ def _is_retryable(exc: OperationalError) -> bool:
 
 
 def _assert_serial_rules(session, lines) -> None:
-    """Serialised stock: whole pieces only, one live identity per serial (P0005.5 §3.6)."""
+    """Serialised stock: one live piece per serial, decided by the posting transaction.
+
+    The rules sit here - not in one receiving handler - because *every* stock change goes
+    through this function. A serial is either a whole piece or it is nothing:
+
+    * a serialised product may only be added as one piece carrying its serial name;
+    * a serial may be live at most once per owner and product (a drained, shipped row is
+      history, not a duplicate, so a legitimate return can reuse the serial);
+    * the serial row is locked before the check, so two concurrent receipts of the same
+      serial cannot both succeed - the second one sees the first one's committed stock.
+
+    The check runs only when the command is new: a replay of the same `command_ref` returns
+    the original result instead of re-validating facts its own first execution created.
+    """
+    from factoryflow.domain.masterdata import Serial
     from factoryflow.services import serial_service
 
+    if not lines:
+        return
+
+    # Net change per identity inside *this* command: moving one piece from A to B leaves
+    # its own identity's live quantity unchanged, so that is not a duplicate.
+    net: dict[int, Decimal] = {}
+    for line in lines:
+        if getattr(line, "identity_id", None) is not None:
+            net[line.identity_id] = net.get(line.identity_id, Decimal(0)) + line.qty_change
+
+    # Identities this command empties are not duplicates of the piece being booked: a
+    # quality conversion moves one piece from QUARANTINE to AVAILABLE.
+    draining = {identity_id for identity_id, delta in net.items() if delta < 0}
+
+    work: list[tuple[int, Any, Any]] = []   # (serial_id, product, line)
+    seen: dict[tuple[int, int, int], int] = {}
     for line in lines:
         product = session.get(Product, line.product_id)
         if product is None or not product.serial_controlled:
             continue
+        policy = product.serial_policy or "single_piece"
         serial_id = None
-        if line.serial_no:
-            from factoryflow.domain.masterdata import Serial
+        if not line.serial_no and getattr(line, "identity_id", None):
+            # A conserving move of one piece names its identity, not its serial: the
+            # identity already carries the serial, so requiring the caller to repeat it
+            # would only push the same lookup into every business path.
+            from factoryflow.domain.masterdata import Serial as _Serial
 
-            serial = session.scalar(select(Serial).where(
-                Serial.product_id == line.product_id,
-                Serial.serial_no == line.serial_no))
-            if serial is None:
-                serial = Serial(product_id=line.product_id, serial_no=line.serial_no)
-                session.add(serial)
-                session.flush()
-            serial_id = serial.id
+            found = session.execute(
+                select(_Serial.serial_no)
+                .join(InventoryIdentity, InventoryIdentity.serial_id == _Serial.id)
+                .where(InventoryIdentity.id == line.identity_id)).scalar()
+            if found:
+                line.serial_no = found
+        if line.serial_no:
+            session.execute(
+                pg_insert(Serial)
+                .values(product_id=line.product_id, serial_no=line.serial_no)
+                .on_conflict_do_nothing(index_elements=["product_id", "serial_no"])
+            )
+            serial_id = session.execute(
+                select(Serial.id).where(
+                    Serial.product_id == line.product_id,
+                    Serial.serial_no == line.serial_no)
+            ).scalar_one()
         if line.qty_change > 0:
             serial_service.assert_serial_quantity(
                 session, product=product, serial_no=line.serial_no,
-                qty=line.qty_change)
-            serial_service.assert_serial_unique(
-                session, owner_id=line.owner_id, product_id=line.product_id,
-                serial_id=serial_id)
+                qty=line.qty_change, policy=policy)
+            key = (line.owner_id or 0, line.product_id, serial_id or 0)
+            if key in seen:
+                raise ConflictError(
+                    f"serial {line.serial_no!r} appears twice in one command; "
+                    "one piece cannot be added twice"
+                )
+            seen[key] = id(line)
+        if serial_id is not None:
+            work.append((serial_id, product, line))
+
+    # Deterministic lock order over the serial rows named by this command.
+    locked: set[int] = set()
+    for serial_id, product, line in sorted(work, key=lambda item: item[0]):
+        if serial_id not in locked:
+            session.execute(
+                select(Serial).where(Serial.id == serial_id).with_for_update())
+            locked.add(serial_id)
+        if line.qty_change <= 0:
+            continue
+        if ((product.serial_policy or "single_piece") == "single_piece"
+                and net.get(line.identity_id or 0, line.qty_change) > 0):
+            serial_service.assert_serial_not_already_live(
+                session, identity_id=line.identity_id, serial_no=line.serial_no)
+        serial_service.assert_serial_unique(
+            session, owner_id=line.owner_id, product_id=line.product_id,
+            serial_id=serial_id, exclude_identity_id=line.identity_id,
+            also_exclude=draining)
 
 
 def _sync_hu_positions(session, lines) -> None:
@@ -450,6 +517,8 @@ def post(
     payload_hash: str,
     lines: list[PostingLine],
     conserving: bool = False,
+    compensates_ref: str | None = None,
+    approval_ref: str | None = None,
 ) -> PostingResult:
     """Apply a business posting idempotently.
 
@@ -465,13 +534,18 @@ def post(
     if not command_ref or not payload_hash:
         raise ValueError("command_ref and payload_hash are required")
 
-    _assert_serial_rules(session, lines)
-
     ordered = _prepare_lines(session, lines, conserving)
 
+    compensates_id = None
+    if compensates_ref is not None:
+        compensates_id = session.scalar(select(PostingCommand.id).where(
+            PostingCommand.command_ref == compensates_ref))
+        if compensates_id is None:
+            raise ValueError(f"compensated command {compensates_ref!r} does not exist")
     insert_result = session.execute(
         pg_insert(PostingCommand)
-        .values(command_ref=command_ref, payload_hash=payload_hash)
+        .values(command_ref=command_ref, payload_hash=payload_hash,
+                compensates_command_id=compensates_id, approval_ref=approval_ref)
         .on_conflict_do_nothing(index_elements=["command_ref"])
         .returning(PostingCommand.id)
     )
@@ -496,6 +570,9 @@ def post(
 
     command = session.get(PostingCommand, command_id)
     try:
+        # Only a *new* command validates serial facts: a replay must return the original
+        # result, not re-judge the stock its own first execution created.
+        _assert_serial_rules(session, ordered)
         rows = _apply_lines(session, command, ordered)
         session.flush()
     except OperationalError as exc:

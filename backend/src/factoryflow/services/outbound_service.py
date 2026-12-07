@@ -690,6 +690,31 @@ def _assert_pick_reachable(session: Session, line) -> None:
         )
 
 
+def _assert_serial_scan(session, *, line, evidence, qty: Decimal) -> None:
+    """A serialised pick must scan the serial of the piece that is being taken.
+
+    The identity of the task line names one piece, so the scan is not decoration: picking
+    "the same SKU" is not the same as picking *that* unit. A missing scan or a scan of a
+    different serial is refused before any stock moves (P0005.5 §3.6).
+    """
+    from factoryflow.domain.masterdata import Serial
+
+    identity = session.get(InventoryIdentity, line.identity_id)
+    if identity is None or identity.serial_id is None:
+        return
+    product = session.get(Product, identity.product_id)
+    if product is None or not product.serial_controlled:
+        return
+    expected = session.scalar(select(Serial.serial_no).where(Serial.id == identity.serial_id))
+    scanned = [str(value).strip() for kind, value in evidence if kind == "scan"]
+    if not scanned:
+        raise OutboundError(
+            f"a serialised pick needs a scan of {expected!r}; none was recorded")
+    if expected not in scanned:
+        raise OutboundError(
+            f"scanned {scanned} but the allocated piece is {expected!r}")
+
+
 def confirm_pick_line(
     session: Session,
     *,
@@ -749,6 +774,7 @@ def confirm_pick_line(
             "over-picking needs a new allocation"
         )
 
+    _assert_serial_scan(session, line=line, evidence=evidence, qty=picked)
     line.confirmed_qty = picked
     line.confirmed_at = _now()
     line.state = "confirmed"
@@ -845,6 +871,7 @@ def post_pick_task(
             identity_id=identity.id,
             hu_id=line.hu_id,
             note=f"pick {task.task_no}",
+            task_ref=task.task_no,
         )
         posting = [
             PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),

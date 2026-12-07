@@ -821,13 +821,21 @@ def _identity_transition(
             note=reason,
         ),
     ]
-    # Keep the lot when the identity carries one (posting resolves it by code).
+    # Keep the lot and the serial when the identity carries them (posting resolves them by
+    # code). A serialised piece must stay the same piece across a container transition -
+    # dropping the serial would create a second "unknown" piece of the same product.
     if from_identity.lot_id is not None:
         from factoryflow.domain.masterdata import Lot
 
         lot = session.get(Lot, from_identity.lot_id)
         if lot is not None:
             lines[1].batch = lot.code
+    if from_identity.serial_id is not None:
+        from factoryflow.domain.masterdata import Serial
+
+        serial = session.get(Serial, from_identity.serial_id)
+        if serial is not None:
+            lines[1].serial_no = serial.serial_no
     result = post(
         session,
         command_ref=command_ref,

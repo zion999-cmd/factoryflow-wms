@@ -1,12 +1,21 @@
-"""Unified business trace: stock fact → document → task → evidence → approval (P0005.5 §3.7).
+"""Unified business trace of stock facts (P0005.5 §3.7).
 
-There is no second ledger here: the query walks the facts the system already keeps
-(`StockLedger` → `PostingCommand` → business document/task → `TaskExecution`/`TaskEvidence` →
-audit rows). Where a link genuinely does not exist, the field is returned as `None` with a
-note - the trace never invents a business source.
+There is no second ledger here. The trace walks the facts the system already keeps:
 
-Scope is enforced on the *owner* of every identity involved, so a caller cannot read another
-owner's history through a shared location, HU or task.
+    business document → WarehouseTask → TaskLine → TaskExecution/TaskEvidence
+                      → PostingCommand → StockLedger → StockBalance
+
+Two rules make this trustworthy rather than decorative:
+
+* **a link must be a stored fact.** A command is tied to a task through
+  `stock_ledger.task_ref`, a command to its approval through
+  `posting_command.approval_ref`, a compensation to what it reverses through
+  `posting_command.compensates_command_id`. Where no such fact exists the field is returned as
+  `None` and the block carries `"link": "unknown"` - the trace never guesses a document from the
+  shape of a command reference.
+* **scope is checked on facts, not on the ids the caller passed.** Every ledger row, task,
+  document and approval must belong to the requested warehouse *and* owner, so a caller cannot
+  read another owner's history by naming a location, HU, serial or task id.
 """
 
 from __future__ import annotations
@@ -14,7 +23,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ValidationError
@@ -29,167 +38,299 @@ from factoryflow.domain.models import (
 from factoryflow.domain.task import TaskEvidence, TaskExecution, TaskLine, WarehouseTask
 
 DEFAULT_LIMIT = 200
+MAX_LIMIT = 500
+
+
+def _limit(limit: int | None) -> int:
+    value = DEFAULT_LIMIT if limit is None else int(limit)
+    if value < 1:
+        raise ValidationError("limit must be positive")
+    return min(value, MAX_LIMIT)
+
+
+def _warehouse_of(session: Session, location_id: int | None) -> int | None:
+    if location_id is None:
+        return None
+    location = session.get(Location, location_id)
+    return None if location is None else location.warehouse_id
+
+
+def _command(session: Session, command_id: int | None) -> PostingCommand | None:
+    return None if command_id is None else session.get(PostingCommand, command_id)
+
+
+def _task_for_ref(session: Session, *, warehouse_id: int, task_ref: str | None):
+    if not task_ref:
+        return None
+    return session.scalar(select(WarehouseTask).where(
+        WarehouseTask.warehouse_id == warehouse_id,
+        WarehouseTask.task_no == task_ref,
+    ))
+
+
+def _document_for_task(session: Session, task: WarehouseTask | None) -> dict[str, Any] | None:
+    """The business document a task came from, when its source is a stored fact."""
+    if task is None or task.source_type is None or task.source_id is None:
+        return None
+    return {"type": task.source_type, "id": task.source_id}
+
+
+def _approval_view(session: Session, command: PostingCommand | None) -> dict[str, Any] | None:
+    if command is None or not command.approval_ref:
+        return None
+    from factoryflow.approvals import ApprovalRequest
+
+    row = session.scalar(select(ApprovalRequest).where(
+        ApprovalRequest.approval_id == command.approval_ref))
+    if row is None:
+        return None
+    return {"approval_id": row.approval_id, "capability_id": row.capability_id,
+            "status": row.status, "requested_by": row.requested_by,
+            "decided_by": row.decided_by,
+            "consumed_at": None if row.consumed_at is None else row.consumed_at.isoformat()}
+
+
+def _balance_snapshot(session: Session, ledger_row: StockLedger) -> dict[str, Any] | None:
+    if ledger_row.identity_id is None:
+        return None
+    row = session.scalar(select(StockBalance).where(
+        StockBalance.location_id == ledger_row.location_id,
+        StockBalance.identity_id == ledger_row.identity_id,
+    ))
+    if row is None:
+        return None
+    return {"on_hand": str(row.on_hand), "reserved": str(row.reserved),
+            "held": str(row.held)}
 
 
 def ledger(session: Session, *, warehouse_id: int, owner_id: int,
            product_id: int | None = None, lot_id: int | None = None,
-           serial_id: int | None = None, hu_id: int | None = None,
-           location_id: int | None = None, since: datetime | None = None,
-           until: datetime | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
-    """Stock movements filtered by warehouse and owner, with before/after facts."""
-    stmt = (select(StockLedger, InventoryIdentity)
-            .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
-            .where(StockLedger.owner_id == owner_id,
-                   InventoryIdentity.owner_id == owner_id))
+           serial_id: int | None = None, serial_no: str | None = None,
+           hu_id: int | None = None, location_id: int | None = None,
+           since: datetime | None = None, until: datetime | None = None,
+           limit: int | None = None, offset: int = 0,
+           include_documents: bool = True) -> dict[str, Any]:
+    """Stock movements filtered by warehouse and owner, with their business source."""
+    size = _limit(limit)
+    if offset < 0:
+        raise ValidationError("offset must not be negative")
+
+    if serial_no is not None and serial_id is None:
+        from factoryflow.domain.masterdata import Serial
+
+        serial_id = session.scalar(select(Serial.id).where(
+            Serial.serial_no == serial_no))
+
+    stmt = (select(StockLedger)
+            .where(StockLedger.warehouse_id == warehouse_id,
+                   StockLedger.owner_id == owner_id))
     if product_id is not None:
-        stmt = stmt.where(InventoryIdentity.product_id == product_id)
-    if lot_id is not None:
-        stmt = stmt.where(InventoryIdentity.lot_id == lot_id)
-    if serial_id is not None:
-        stmt = stmt.where(InventoryIdentity.serial_id == serial_id)
-    if hu_id is not None:
-        stmt = stmt.where(StockLedger.hu_id == hu_id)
+        stmt = stmt.where(StockLedger.product_id == product_id)
     if location_id is not None:
         stmt = stmt.where(StockLedger.location_id == location_id)
+    if hu_id is not None:
+        stmt = stmt.where(StockLedger.hu_id == hu_id)
+    if lot_id is not None or serial_id is not None:
+        identity_stmt = select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == owner_id)
+        if lot_id is not None:
+            identity_stmt = identity_stmt.where(InventoryIdentity.lot_id == lot_id)
+        if serial_id is not None:
+            identity_stmt = identity_stmt.where(InventoryIdentity.serial_id == serial_id)
+        stmt = stmt.where(StockLedger.identity_id.in_(identity_stmt))
     if since is not None:
         stmt = stmt.where(StockLedger.at >= since)
     if until is not None:
         stmt = stmt.where(StockLedger.at <= until)
-    rows = session.execute(stmt.order_by(StockLedger.id.desc()).limit(limit)).all()
-    out = []
-    for ledger_row, identity in rows:
-        location = session.get(Location, ledger_row.location_id)
+
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = session.scalars(
+        stmt.order_by(StockLedger.id.desc()).limit(size).offset(offset)).all()
+
+    out: list[dict[str, Any]] = []
+    task_cache: dict[str, WarehouseTask | None] = {}
+    for row in rows:
+        location = session.get(Location, row.location_id)
         if location is None or location.warehouse_id != warehouse_id:
-            continue
-        product = session.get(Product, identity.product_id)
-        balance = session.scalar(select(StockBalance).where(
-            StockBalance.location_id == ledger_row.location_id,
-            StockBalance.identity_id == identity.id))
-        command = (session.get(PostingCommand, ledger_row.command_id)
-                   if ledger_row.command_id else None)
-        out.append({
-            "ledger_id": ledger_row.id, "at": ledger_row.at.isoformat()
-            if ledger_row.at else None,
-            "movement_type": ledger_row.movement_type,
-            "qty_change": str(ledger_row.qty_change), "uom": ledger_row.uom,
-            "location_id": ledger_row.location_id,
-            "location_code": location.code, "hu_id": ledger_row.hu_id,
-            "identity_id": identity.id, "product_id": identity.product_id,
+            # The ledger row itself says which warehouse it belongs to; a location that
+            # disagrees means the data is inconsistent, so it is not shown as fact.
+            raise ValidationError(
+                f"ledger row {row.id} is outside warehouse {warehouse_id}")
+        identity = (session.get(InventoryIdentity, row.identity_id)
+                    if row.identity_id else None)
+        product = session.get(Product, row.product_id)
+        command = _command(session, row.command_id)
+        if row.task_ref not in task_cache:
+            task_cache[row.task_ref] = _task_for_ref(
+                session, warehouse_id=warehouse_id, task_ref=row.task_ref)
+        task = task_cache[row.task_ref]
+        entry = {
+            "ledger_id": row.id,
+            "at": None if row.at is None else row.at.isoformat(),
+            "movement_type": row.movement_type,
+            "qty_change": str(row.qty_change),
+            "uom": row.uom,
+            "warehouse_id": row.warehouse_id,
+            "location_id": row.location_id,
+            "location_code": location.code,
+            "product_id": row.product_id,
             "sku": None if product is None else product.sku,
-            "lot_id": identity.lot_id, "serial_id": identity.serial_id,
-            "quality_status": identity.quality_status,
-            "on_hand_after": None if balance is None else str(balance.on_hand),
-            "reserved_after": None if balance is None else str(balance.reserved),
-            "held_after": None if balance is None else str(balance.held),
-            "command_ref": None if command is None else command.command_ref,
-            "note": ledger_row.note,
-        })
-    return out
+            "identity_id": row.identity_id,
+            "lot_id": None if identity is None else identity.lot_id,
+            "serial_id": None if identity is None else identity.serial_id,
+            "hu_id": row.hu_id,
+            "owner_id": row.owner_id,
+            "quality_status": None if identity is None else identity.quality_status,
+            "actor": row.actor,
+            "note": row.note,
+            "balance_after": _balance_snapshot(session, row),
+            "command": None if command is None else {
+                "command_id": command.id, "command_ref": command.command_ref,
+                "compensates_command_id": command.compensates_command_id,
+                "approval_ref": command.approval_ref,
+            },
+            "task": None if task is None else {
+                "task_id": task.id, "task_no": task.task_no, "kind": task.kind,
+                "state": task.state,
+            },
+        }
+        if include_documents:
+            entry["document"] = _document_for_task(session, task)
+            entry["link"] = "task" if task is not None else "unknown"
+        out.append(entry)
+    return {"rows": out, "total": int(total), "limit": size, "offset": offset,
+            "has_more": offset + len(out) < int(total)}
 
 
-def trace_command(session: Session, *, warehouse_id: int, owner_id: int,
-                  command_ref: str) -> dict[str, Any]:
-    """Everything behind one command: ledger pair, task, evidence, compensations."""
-    command = session.scalar(select(PostingCommand).where(
+def command(session: Session, *, warehouse_id: int, owner_id: int,
+            command_ref: str) -> dict[str, Any]:
+    """Everything behind one command: ledger rows, task, evidence, approval, compensations."""
+    row = session.scalar(select(PostingCommand).where(
         PostingCommand.command_ref == command_ref))
-    if command is None:
+    if row is None:
         raise ValidationError(f"unknown command {command_ref}")
-    rows = session.execute(
-        select(StockLedger, InventoryIdentity)
-        .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
-        .where(StockLedger.command_id == command.id,
-               InventoryIdentity.owner_id == owner_id)).all()
-    if not rows:
-        # Either the command belongs elsewhere or it has no ledger rows: both refuse.
+    ledger_rows = session.scalars(select(StockLedger).where(
+        StockLedger.command_id == row.id,
+        StockLedger.owner_id == owner_id).order_by(StockLedger.id)).all()
+    if not ledger_rows:
+        # Either another owner's command or one with no stock effect: both are invisible.
         raise ValidationError(f"command {command_ref} is not visible in this scope")
-    for ledger_row, _identity in rows:
-        location = session.get(Location, ledger_row.location_id)
-        if location is None or location.warehouse_id != warehouse_id:
+    for ledger_row in ledger_rows:
+        if ledger_row.warehouse_id != warehouse_id:
             raise ValidationError(f"command {command_ref} is outside this warehouse")
-    entries = []
-    task_info = None
-    for ledger_row, identity in rows:
-        entries.append({"ledger_id": ledger_row.id,
-                        "movement_type": ledger_row.movement_type,
-                        "qty_change": str(ledger_row.qty_change),
-                        "location_id": ledger_row.location_id,
-                        "identity_id": identity.id})
-        if ledger_row.command_id is None:
-            continue
-    # A task points at the command through its line's allocation/posting ref; search both.
-    task = session.scalar(select(WarehouseTask).where(
-        WarehouseTask.warehouse_id == warehouse_id,
-        WarehouseTask.task_no == command_ref.split(":")[-1]))
-    if task is None:
-        task = session.scalar(select(WarehouseTask).where(
-            WarehouseTask.warehouse_id == warehouse_id,
-            WarehouseTask.source_id == command_ref))
-    if task is not None:
-        lines = session.scalars(select(TaskLine).where(TaskLine.task_id == task.id)).all()
-        executions = session.scalars(select(TaskExecution).join(
-            TaskLine, TaskLine.id == TaskExecution.task_line_id).where(
-            TaskLine.task_id == task.id)).all()
-        evidence = session.scalars(select(TaskEvidence).join(
-            TaskLine, TaskLine.id == TaskEvidence.task_line_id).where(
-            TaskLine.task_id == task.id)).all()
-        task_info = {"task_id": task.id, "task_no": task.task_no, "kind": task.kind,
-                     "state": task.state, "assigned_to": task.assigned_to,
-                     "lines": [{"line_no": line.line_no, "state": line.state,
-                                "qty": str(line.qty),
-                                "confirmed_qty": str(line.confirmed_qty),
-                                "posted_qty": str(line.posted_qty)} for line in lines],
-                     "executions": [{"kind": row.kind, "actor": row.actor,
-                                     "device": row.device,
-                                     "at": row.occurred_at.isoformat()
-                                     if row.occurred_at else None} for row in executions],
-                     "evidence": [{"kind": row.kind, "value": row.value,
-                                   "actor": row.actor} for row in evidence]}
-    compensations = session.execute(
-        select(StockLedger.command_id, StockLedger.id, StockLedger.qty_change)
-        .where(StockLedger.note.contains(command_ref)).limit(50)).all()
-    return {"command_ref": command_ref, "command_id": command.id,
-            "replayed_payload_hash": command.payload_hash,
-            "ledger": entries, "task": task_info,
-            "compensation_refs": [{"ledger_id": row[1], "qty_change": str(row[2])}
-                                  for row in compensations]}
+
+    task_refs = {ledger_row.task_ref for ledger_row in ledger_rows if ledger_row.task_ref}
+    tasks = [task for task in (_task_for_ref(session, warehouse_id=warehouse_id,
+                                             task_ref=ref) for ref in task_refs)
+             if task is not None]
+    only_task = tasks[0] if len(tasks) == 1 else None
+
+    return {
+        "command_id": row.id,
+        "command_ref": row.command_ref,
+        "payload_hash": row.payload_hash,
+        "created_at": None if row.created_at is None else row.created_at.isoformat(),
+        "approval": _approval_view(session, row),
+        "compensates": _compensates_view(session, row.compensates_command_id),
+        "compensated_by": [{"command_ref": other.command_ref, "command_id": other.id}
+                           for other in session.scalars(select(PostingCommand).where(
+                               PostingCommand.compensates_command_id == row.id)
+                               .order_by(PostingCommand.id)).all()],
+        "ledger": [{"ledger_id": ledger_row.id,
+                    "movement_type": ledger_row.movement_type,
+                    "qty_change": str(ledger_row.qty_change),
+                    "location_id": ledger_row.location_id,
+                    "identity_id": ledger_row.identity_id,
+                    "at": None if ledger_row.at is None else ledger_row.at.isoformat()}
+                   for ledger_row in ledger_rows],
+        "task": None if only_task is None else {
+            "task_id": only_task.id, "task_no": only_task.task_no,
+            "kind": only_task.kind, "state": only_task.state,
+            "document": _document_for_task(session, only_task),
+        },
+        "document": _document_for_task(session, only_task),
+    }
 
 
-def document_chain(session: Session, *, warehouse_id: int, owner_id: int,
-                   task_id: int) -> dict[str, Any]:
-    """Task → lines → executions/evidence → ledger rows, within one owner's scope."""
+def _compensates_view(session: Session, command_id: int | None) -> dict[str, Any] | None:
+    if command_id is None:
+        return None
+    other = session.get(PostingCommand, command_id)
+    if other is None:
+        return None
+    return {"command_id": other.id, "command_ref": other.command_ref}
+
+
+def task_chain(session: Session, *, warehouse_id: int, owner_id: int,
+               task_id: int, limit: int | None = None) -> dict[str, Any]:
+    """Task → lines → executions/evidence → commands → ledger rows, within one scope."""
     task = session.get(WarehouseTask, task_id)
     if task is None:
         raise ValidationError(f"unknown task {task_id}")
     if task.warehouse_id != warehouse_id:
         raise ValidationError(f"task {task_id} is outside this warehouse")
-    lines = session.scalars(select(TaskLine).where(TaskLine.task_id == task.id)).all()
+    lines = session.scalars(select(TaskLine).where(
+        TaskLine.task_id == task.id).order_by(TaskLine.line_no)).all()
     for line in lines:
         identity = session.get(InventoryIdentity, line.identity_id)
         if identity is None or identity.owner_id != owner_id:
             raise ValidationError(f"task {task_id} is outside this owner's scope")
-    executions = session.scalars(select(TaskExecution).join(
-        TaskLine, TaskLine.id == TaskExecution.task_line_id).where(
-        TaskLine.task_id == task.id)).all()
-    evidence = session.scalars(select(TaskEvidence).join(
-        TaskLine, TaskLine.id == TaskEvidence.task_line_id).where(
-        TaskLine.task_id == task.id)).all()
-    ledger_rows = session.execute(
-        select(StockLedger, InventoryIdentity)
-        .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
-        .where(InventoryIdentity.owner_id == owner_id,
-               StockLedger.command_id.is_not(None),
-               StockLedger.note.contains(task.task_no)).limit(DEFAULT_LIMIT)).all()
-    return {"task": {"task_id": task.id, "task_no": task.task_no, "kind": task.kind,
-                     "state": task.state, "source_type": task.source_type,
-                     "source_id": task.source_id},
-            "lines": [{"line_no": line.line_no, "identity_id": line.identity_id,
-                       "state": line.state, "qty": str(line.qty),
-                       "confirmed_qty": str(line.confirmed_qty),
-                       "posted_qty": str(line.posted_qty)} for line in lines],
-            "executions": [{"kind": row.kind, "actor": row.actor, "device": row.device}
-                           for row in executions],
-            "evidence": [{"kind": row.kind, "value": row.value} for row in evidence],
-            "ledger": [{"ledger_id": row[0].id,
-                        "movement_type": row[0].movement_type,
-                        "qty_change": str(row[0].qty_change),
-                        "location_id": row[0].location_id} for row in ledger_rows]}
+
+    executions = session.scalars(select(TaskExecution).where(
+        TaskExecution.task_line_id.in_([line.id for line in lines])).order_by(
+            TaskExecution.id)).all() if lines else []
+    evidence = session.scalars(select(TaskEvidence).where(
+        TaskEvidence.execution_id.in_([row.id for row in executions])).order_by(
+            TaskEvidence.id)).all() if executions else []
+
+    size = _limit(limit)
+    ledger_rows = session.scalars(
+        select(StockLedger)
+        .where(StockLedger.task_ref == task.task_no,
+               StockLedger.warehouse_id == warehouse_id,
+               StockLedger.owner_id == owner_id)
+        .order_by(StockLedger.id).limit(size)).all()
+    commands: dict[str, dict[str, Any]] = {}
+    for ledger_row in ledger_rows:
+        command = _command(session, ledger_row.command_id)
+        if command is not None:
+            commands[command.command_ref] = {
+                "command_id": command.id, "command_ref": command.command_ref,
+                "approval_ref": command.approval_ref,
+                "compensates_command_id": command.compensates_command_id,
+            }
+    return {
+        "task": {"task_id": task.id, "task_no": task.task_no, "kind": task.kind,
+                 "state": task.state, "source_type": task.source_type,
+                 "source_id": task.source_id,
+                 "created_at": None if task.created_at is None else task.created_at.isoformat(),
+                 "assigned_to": task.assigned_to, "device": task.device,
+                 "confirmed_at": None if task.confirmed_at is None
+                 else task.confirmed_at.isoformat(),
+                 "posted_at": None if task.posted_at is None
+                 else task.posted_at.isoformat()},
+        "document": _document_for_task(session, task),
+        "lines": [{"line_no": line.line_no, "identity_id": line.identity_id,
+                   "hu_id": line.hu_id, "state": line.state, "qty": str(line.qty),
+                   "confirmed_qty": str(line.confirmed_qty),
+                   "posted_qty": str(line.posted_qty),
+                   "from_location_id": line.from_location_id,
+                   "to_location_id": line.actual_to_location_id
+                   or line.suggested_location_id} for line in lines],
+        "executions": [{"execution_id": row.id, "task_line_id": row.task_line_id,
+                        "kind": row.kind, "actor": row.actor, "device": row.device,
+                        "qty": None if row.qty is None else str(row.qty),
+                        "from_location_id": row.from_location_id,
+                        "to_location_id": row.to_location_id,
+                        "at": None if row.at is None else row.at.isoformat()}
+                       for row in executions],
+        "evidence": [{"evidence_id": row.id, "execution_id": row.execution_id,
+                      "kind": row.kind, "value": row.value} for row in evidence],
+        "commands": list(commands.values()),
+        "ledger": [{"ledger_id": row.id, "movement_type": row.movement_type,
+                    "qty_change": str(row.qty_change), "location_id": row.location_id,
+                    "identity_id": row.identity_id, "hu_id": row.hu_id,
+                    "at": None if row.at is None else row.at.isoformat()}
+                   for row in ledger_rows],
+        "link": "task_ref" if ledger_rows else "unknown",
+    }

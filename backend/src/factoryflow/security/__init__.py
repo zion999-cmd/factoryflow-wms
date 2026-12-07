@@ -497,6 +497,9 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-MD-006",
         "CAP-INV-001",
         "CAP-INV-012",
+        # P0005.5 checkpoint B: business history and command/compensation trace
+        "CAP-AUD-003",
+        "CAP-AUD-004",
     }
 )
 

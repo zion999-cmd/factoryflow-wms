@@ -100,6 +100,159 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-AUD-003",
+    "name": "Business status and execution history",
+    "description": "The life of a business object: task state transitions with their timestamps, line executions and evidence, takeover steps, and the append-only audit trail. Reads stored facts only; a missing link is reported as unknown.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id",
+        "owner_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "task_history",
+            "identity_history",
+            "document_history"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "identity_id": {
+          "type": "integer"
+        },
+        "document_type": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "document_id": {
+          "type": [
+            "integer",
+            "string"
+          ],
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the object is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-aud-003-history.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-AUD-004",
+    "name": "Original and compensating command trace",
+    "description": "Which command produced a movement, which command reversed it, and vice versa. The link is the stored compensates_command_id, so it survives renames and translated notes; commands without a recorded counterpart say so plainly.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id",
+        "owner_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "command_pair",
+            "task_compensations"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "task_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the command or task is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-aud-004-compensation.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-CNT-001",
     "name": "Open count plan (freezes the area)",
     "description": "Open a counting plan for a set of locations and freeze what it covers with stock holds. One active plan per location is enforced by a database index; a second claim is refused.",
@@ -1569,6 +1722,15 @@
           "type": "string",
           "maxLength": 500
         },
+        "serials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
         "hu_allocations": {
           "type": "array",
           "minItems": 1,
@@ -1930,8 +2092,24 @@
         "task_id": {
           "type": "integer"
         },
+        "serial_no": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "since": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "until": {
+          "type": "string",
+          "maxLength": 40
+        },
         "limit": {
           "type": "integer"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -2370,6 +2548,7 @@
           "type": "string",
           "enum": [
             "set_policy",
+            "list",
             "trace"
           ]
         },
@@ -2416,7 +2595,8 @@
       "the scope is inside the caller's data scope"
     ],
     "permissions": [
-      "masterdata.write"
+      "masterdata.write",
+      "stock.read"
     ],
     "effects": [
       "write:masterdata"

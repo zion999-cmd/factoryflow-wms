@@ -62,17 +62,19 @@
      优化幂等与计划内目标容量扣减。
   **验证**：批准 SHA 的全量 CI = backend **1404 passed / 0 skipped**、contract **83 passed**、
   lint、docs-check C1–C26、capabilities；迁移 head **`0038`**；契约 **63 / 63**。
-  **标准业务能力：62 IMPLEMENTED / 8 PARTIAL / 5 DESIGNED = 82.7%（75 分母未变）**。
+  **标准业务能力：66 IMPLEMENTED / 5 PARTIAL / 4 DESIGNED = 88.0%（75 分母未变）**。
   新增智能策略产品能力单独记录（`docs/product/standard-wms-acceptance.md` §P0005.4），
   最终 Handoff `docs/handoffs/P0005.4.md`；**P0005.5 未启动**。
 
 - **P0005.5 多仓、异常恢复及剩余标准业务闭环：AUTHORIZED / DOING（检查点 A READY FOR REVIEW）**。
   检查点 A 完成 `CAP-IE-002`（冻结/解冻、HU/库位范围冻结）、`CAP-IE-003`（质量转换 + 规则收窄 + 真实审批闭环）、
-  `CAP-IN-004`（首次收货即待检、部分放行）；契约 68 / 68；迁移 head `0040`；
-  专项 **23 项** + 八套相关回归通过；范围冻结按余额行（identity/location/uom）逐行授权与冻结。**P0005.5 整体未完成，75/75 未成立**。
+  `CAP-IN-004`（首次收货即待检、部分放行）；契约 68；迁移 head `0040`；专项 **23 项**。
+  检查点 B 完成 `CAP-MD-006`（逐件序列号 + 权威事务串行化唯一性）、`CAP-INV-001`（统一业务追溯）、
+  `CAP-AUD-003`（状态/执行历史）、`CAP-AUD-004`（原始/补偿命令双向追溯）；契约 **70**；
+  迁移 head `0041`；专项 **13 项**（含两个独立事务并发收货同一序列号）+ 七套相关回归通过。**P0005.5 整体未完成，75/75 未成立**。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
-- **标准业务能力完成度：Core 62/75 = 82.7%**（8 PARTIAL、5 DESIGNED）；权威来源
+- **标准业务能力完成度：Core 66/75 = 88.0%**（5 PARTIAL、4 DESIGNED）；权威来源
   `docs/domain/wms-capability-coverage.md` §0.4（P0005.4 结案确认）。
 - **未建设**：Web / PDA 操作界面、Warehouse Designer 交互工具、AI Copilot 运行时、
   RCS/MES 真机联调与调度、SAP 等外部系统正式集成、多仓转运异常与 LOST 账务、发行形态。

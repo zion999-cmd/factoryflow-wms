@@ -139,6 +139,12 @@ class PostingCommand(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     command_ref: Mapped[str] = mapped_column(String(64), unique=True)
     payload_hash: Mapped[str] = mapped_column(String(64))
+    #: The command this one reverses, when it is a compensation (P0005.5 B, CAP-AUD-004).
+    compensates_command_id: Mapped[int | None] = mapped_column(
+        ForeignKey("posting_command.id"), index=True
+    )
+    #: The approval this command executed, when it needed one (CAP-INV-001 审批关联).
+    approval_ref: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

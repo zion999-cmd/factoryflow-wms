@@ -10,8 +10,8 @@
 
 | 能力 | 状态 | 业务含义 | 源码 / 设计依据 | 测试或证据 | 缺口 | Primary F | Related F | Dependencies | 等级 |
 |---|---|---|---|---|---|---|---|---|---|
-| CAP-AUD-003 | PARTIAL | 业务状态转换留痕（含接管链） | `audit/service.py`；`services/transfer_service.py`（manual_override） | `tests/test_recovery.py::test_b1_takeover_then_duplicate_confirm_posts_once` | 缺跨包统一追溯视图 | F17 | F13 | CAP-TASK-004（接管链）；各业务单据能力 | E2 |
-| CAP-AUD-004 | PARTIAL | 补偿过账引用原 `command_ref` | `services/transfer_service.py`（move.compensate） | `tests/test_recovery.py::test_b3_posted_move_is_reversed_by_a_new_conserving_movement` | 缺原命令↔补偿命令成对查询接口 | F17 | F08, F12 | CAP-MV-002（补偿）；CAP-INV-008（预占重建；受控 apply 由契约 `CAP-INV-016` 承载，非能力项） | E2 |
+| CAP-AUD-003 | IMPLEMENTED | 业务状态转换留痕（含接管链） | `services/audit_trace_service.py`（`task_history`/`identity_history`/`document_history`）+ `audit/service.py` | `tests/test_p00055_serial_trace.py` | — | F17 | F13 | CAP-TASK-004（接管链）；各业务单据能力 | E2 |
+| CAP-AUD-004 | IMPLEMENTED | 补偿过账引用原 `command_ref` | `posting_command.compensates_command_id` + `services/audit_trace_service.py` | `tests/test_p00055_serial_trace.py` | — | F17 | F08, F12 | CAP-MV-002（补偿）；CAP-INV-008（预占重建；受控 apply 由契约 `CAP-INV-016` 承载，非能力项） | E2 |
 | CAP-CNT-001 | IMPLEMENTED | 盘点计划 + 显式冻结策略 | `services/count_service.py` | `tests/test_counting.py` | — | F11 | — | — | E1 |
 | CAP-CNT-002 | IMPLEMENTED | 实盘录入不过账 | `services/count_service.py` | `tests/test_counting.py` | — | F11 | — | — | E1 |
 | CAP-CNT-003 | IMPLEMENTED | 差异复核 + 审批 | `services/count_service.py` | `tests/test_counting.py` | — | F11 | — | — | E1 |
@@ -34,7 +34,7 @@
 | CAP-IN-002 | IMPLEMENTED | 部分收货 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-003 | IMPLEMENTED | 差异记录与裁决 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-004 | PARTIAL | 收货后待检/可用 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | 缺待检→可用转换的场景化验收 | F05 | — | CAP-IN-001/CAP-IN-002（收货）；`return_service.release_quarantine`（质量转换原语） | E3 |
-| CAP-INV-001 | PARTIAL | 现存与流水（业务单据来源） | `domain/models.py` (StockLedger/StockBalance) | `tests/test_posting.py`、`tests/test_consistency.py::test_c2_1_*` | 缺流水单据来源的产品化展示/追溯查询 | F07 | — | 待核验 | E1 |
+| CAP-INV-001 | IMPLEMENTED | 现存与流水（业务单据来源） | `services/trace_service.py`（ledger/command/task_chain） | `tests/test_p00055_serial_trace.py` | — | F07 | — | 待核验 | E1 |
 | CAP-INV-003 | IMPLEMENTED | InventoryIdentity（7 属性身份键） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-004 | IMPLEMENTED | 补偿过账（不删流水） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-006 | IMPLEMENTED | 冻结 StockHold（独立事实） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
@@ -43,14 +43,14 @@
 | CAP-INV-009 | IMPLEMENTED | 质量状态转换（身份转换过账） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-010 | IMPLEMENTED | 身份转换通用机制（质量/HU/合并） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-011 | DESIGNED | TaskTransit 在途记录 + `quantity_source` 区分 + 保护量（ADJ-4） | `domain/transfer.py` (TaskTransit)；`inventory_service.protected_free_of` | `tests/test_transfer_transit.py::test_s16_*` | TaskTransit 已实现；缺全量在途对账报表 | F08 | F07, F13 | CAP-TASK-001（任务）；CAP-INV-001（余额） | E1 |
-| CAP-INV-012 | DESIGNED | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py::report_position_mismatch` | `tests/test_transfer_transit.py::test_s16_timeout_never_concludes_arrival_or_loss` | 有 mismatch 报告；缺独立记录表与 HU 冻结联动 | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
+| CAP-INV-012 | PARTIAL | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py`（persist/resolve/list_position_mismatches） | `tests/test_p00055_freeze_quality.py` | 差异持久化与核销已交付；在途双计与 HU 冻结联动验收归入检查点 C | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
 | CAP-INV-013 | IMPLEMENTED | 质量状态按身份隔离（待检不参与可用） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-MD-001 | IMPLEMENTED | 仓库/库区/库位/物料维护 | `domain/masterdata.py` | `tests/test_domain_foundation.py`；`tests/test_p00052_masterdata_packaging.py::test_warehouse_structure_and_product_over_http`| —（站点/仓库/库区/库位/库位类型/物料均可 create/list/disable；停用不删除） | F01 | — | 待核验 | E3 |
 | CAP-MD-002 | IMPLEMENTED | 库区/巷道/货架层级 | `domain/masterdata.py` (Zone/LocationType/Location) | `tests/test_domain_hardening.py`；`tests/test_p00053_resources.py::test_standard_shelf_hierarchy_and_capacity_limits`| —（site→warehouse→zone→aisle→rack→level→location 已建模；平面仓可跳过） | F02 | F04 | CAP-MD-001（库位）；巷道/货架实体待建 | E2 |
 | CAP-MD-003 | IMPLEMENTED | 货主（Owner） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MD-004 | IMPLEMENTED | UOM 与换算（可逆） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MD-005 | IMPLEMENTED | 批次 Lot（有效期/质量属性） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
-| CAP-MD-006 | PARTIAL | 序列号管控（唯一、单件） | `domain/masterdata.py` (Serial)；`posting.resolve_identity` | `tests/test_domain_foundation.py` | 缺逐件唯一性校验与序列号全生命周期查询 | F01 | — | CAP-INV-003（身份含 serial）；CAP-IN-002（收货扫描） | E3 |
+| CAP-MD-006 | IMPLEMENTED | 序列号管控（唯一、单件） | `services/serial_service.py` + `posting._assert_serial_rules`（串行化唯一性） | `tests/test_p00055_serial_trace.py` | — | F01 | — | CAP-INV-003（身份含 serial）；CAP-IN-002（收货扫描） | E3 |
 | CAP-MD-007 | IMPLEMENTED | 包装规格（1 单元 = N 基本单位） | `domain/masterdata.py` | `tests/test_domain_foundation.py` | — | F01 | — | — | E1 |
 | CAP-MV-001 | IMPLEMENTED | 移库守恒（同 command）+ 预占携带 | `services/transfer_service.py` | `tests/test_transfer_transit.py` | — | F08 | — | — | E1 |
 | CAP-MV-002 | IMPLEMENTED | 取消/补偿/部分完成 | `services/transfer_service.py` | `tests/test_transfer_transit.py` | — | F08 | — | — | E1 |

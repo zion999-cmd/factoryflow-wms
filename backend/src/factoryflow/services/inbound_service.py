@@ -461,6 +461,24 @@ def _check_dock(session: Session, location_id: int, warehouse_id: int) -> Locati
 BUSINESS_FIELDS = ("receipt_id", "line_no", "qty", "lot_code", "quality_status", "allocations")
 
 
+def _normalise_serials(serials: Iterable[str] | None, *, qty: Decimal) -> list[str]:
+    """Scan list of one confirmation: one distinct serial per whole piece."""
+    scanned = [str(serial).strip() for serial in (serials or ()) if str(serial).strip()]
+    if not scanned:
+        return []
+    if qty != qty.to_integral_value():
+        raise ReceiptRuleError(
+            f"{len(scanned)} serials scanned for a fractional quantity {qty}")
+    if Decimal(len(scanned)) != _dec(qty):
+        raise ReceiptRuleError(
+            f"{len(scanned)} serials scanned but {qty} arrived; "
+            "one serial identifies one piece")
+    if len(set(scanned)) != len(scanned):
+        duplicates = sorted({s for s in scanned if scanned.count(s) > 1})
+        raise ReceiptRuleError(f"serials scanned twice in one confirmation: {duplicates}")
+    return scanned
+
+
 def _request_digest(
     *,
     receipt_id: int,
@@ -469,6 +487,7 @@ def _request_digest(
     lot_code: str | None,
     quality_status: str,
     allocations: Iterable["HuAllocationInput"],
+    serials: Iterable[str] = (),
 ) -> str:
     """Canonical digest of the business request behind one command_ref.
 
@@ -485,6 +504,7 @@ def _request_digest(
         "qty": str(_dec(qty).normalize()),
         "lot_code": lot_code,
         "quality_status": (quality_status or "AVAILABLE").upper(),
+        "serials": list(serials),
         "allocations": sorted(
             [
                 {
@@ -512,6 +532,7 @@ def confirm_receipt_line(
     hu_allocations: Iterable[HuAllocationInput] | None = None,
     lot_code: str | None = None,
     quality_status: str | None = None,
+    serials: Iterable[str] | None = None,
     actor: str = "system",
     note: str | None = None,
     at: datetime | None = None,
@@ -523,6 +544,8 @@ def confirm_receipt_line(
     * **The demand remainder is the order line's, not this receipt's** (F01/F02).
       Two receipts against one demand line share one budget; it is read under a
       row lock so two terminals cannot each "see" a full remainder.
+    * **A serialised product arrives piece by piece** (P0005.5 §3.6): the scan list is part
+      of the command, one serial per piece, and each piece becomes its own identity.
     * **A replay must be the same command** (F03). ``command_ref`` is serialised
       and its payload digest compared; a different quantity/HU/lot/quality under
       the same ref is an `IdempotencyConflict`, never a silent replay.
@@ -565,6 +588,7 @@ def confirm_receipt_line(
         )
 
     raw_allocations = list(hu_allocations or [])
+    scanned = _normalise_serials(serials, qty=qty)
     digest = _request_digest(
         receipt_id=receipt.id,
         line_no=line_no,
@@ -572,6 +596,7 @@ def confirm_receipt_line(
         lot_code=lot,
         quality_status=quality_status,
         allocations=raw_allocations,
+        serials=scanned,
     )
 
     # F03: serialise this command_ref, so a concurrent retry cannot double-post
@@ -628,6 +653,7 @@ def confirm_receipt_line(
         hu_allocations=raw_allocations,
         lot_code=lot,
         quality_status=quality_status,
+        serials=scanned,
     )
 
     ledger_rows = 0
@@ -645,6 +671,7 @@ def confirm_receipt_line(
                 hu_id=alloc.hu_id,
                 owner_id=receipt.owner_id,
                 quality_status=alloc.quality_status,
+                serial_no=alloc.serial_no,
                 note=note,
                 at=at,
                 received_at=at,
@@ -844,6 +871,7 @@ class _ResolvedAllocation:
     identity_id: int
     lot_code: str | None = None
     quality_status: str = "AVAILABLE"
+    serial_no: str | None = None
 
 
 def _split_arrivals(
@@ -856,14 +884,19 @@ def _split_arrivals(
     hu_allocations: Iterable[HuAllocationInput] | None,
     lot_code: str | None,
     quality_status: str,
+    serials: Iterable[str] | None = None,
 ) -> tuple[list[_ResolvedAllocation], list[_ResolvedAllocation]]:
-    """Split an arrival into the stocked part and the excess, per HU (F04).
+    """Split an arrival into the stocked part and the excess, per HU and per piece (F04).
 
     The caller's HU split describes **what physically arrived** (`arrived`), not
     what will be stocked. The accepted budget is consumed in the caller's order;
     each allocation's remainder becomes an excess piece carrying that HU's
     identity, lot and quality, so adjudicating it later posts the real stock
     instead of a generic loose row.
+
+    A serialised product is expanded to one piece per scanned serial: the serial is part of
+    the identity, so two pieces sharing a serial would be an identity lie rather than a
+    rounding detail.
     """
     raw = list(hu_allocations or [])
     if not raw:
@@ -875,8 +908,20 @@ def _split_arrivals(
             f"HU allocations total {total} {line.uom} but {arrived} arrived"
         )
 
+    product = session.get(Product, line.product_id)
+    if product is None:
+        raise ValidationError(f"unknown product {line.product_id}")
+    serial_controlled = bool(getattr(product, "serial_controlled", False))
+    scanned = list(serials or ())
+    if serial_controlled and not scanned:
+        raise ReceiptRuleError(
+            f"{product.sku} is serial controlled; scan the serial of every piece")
+    if not serial_controlled and scanned:
+        raise ReceiptRuleError(f"{product.sku} is not serial controlled; it has no serials")
+
     seen: set[int | None] = set()
-    resolved: list[_ResolvedAllocation] = []
+    pieces: list[tuple[HuAllocationInput, str | None]] = []
+    cursor = 0
     for item in raw:
         if item.hu_id in seen:
             raise ReceiptRuleError(f"HU {item.hu_id} appears twice in one confirmation")
@@ -897,17 +942,33 @@ def _split_arrivals(
                 )
             if hu.status == "retired":
                 raise ReceiptRuleError(f"HU {hu.code} is retired")
+        item_qty = _dec(item.qty)
+        if serial_controlled:
+            if item_qty != item_qty.to_integral_value():
+                raise ReceiptRuleError(
+                    f"{product.sku} is serial controlled; {item_qty} is not a whole piece")
+            for _ in range(int(item_qty)):
+                pieces.append((HuAllocationInput(
+                    hu_id=item.hu_id, qty=Decimal(1),
+                    lot_code=item.lot_code, quality_status=item.quality_status,
+                ), scanned[cursor]))
+                cursor += 1
+        else:
+            pieces.append((item, None))
+
+    resolved: list[_ResolvedAllocation] = []
+    from factoryflow.domain.posting import resolve_identity
+
+    for item, serial_no in pieces:
         item_lot = item.lot_code if item.lot_code is not None else lot_code
         item_quality = (item.quality_status or quality_status).upper()
-        from factoryflow.domain.posting import resolve_identity
-
         identity = resolve_identity(
             session,
             product_id=line.product_id,
             owner_id=receipt.owner_id,
             uom=line.uom,
             lot_code=item_lot,
-            serial_no=None,
+            serial_no=serial_no,
             quality_status=item_quality,
             hu_id=item.hu_id,
         )
@@ -919,6 +980,7 @@ def _split_arrivals(
                 identity_id=identity.id,
                 lot_code=item_lot,
                 quality_status=item_quality,
+                serial_no=serial_no,
             )
         )
 
@@ -935,6 +997,7 @@ def _split_arrivals(
                     identity_id=alloc.identity_id,
                     lot_code=alloc.lot_code,
                     quality_status=alloc.quality_status,
+                    serial_no=alloc.serial_no,
                 )
             )
             budget -= take
@@ -947,6 +1010,7 @@ def _split_arrivals(
                     identity_id=alloc.identity_id,
                     lot_code=alloc.lot_code,
                     quality_status=alloc.quality_status,
+                    serial_no=alloc.serial_no,
                 )
             )
     return accepted, excess

@@ -1297,6 +1297,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                 "type": "string",
                                 "enum": [
                                                 "set_policy",
+                                                "list",
                                                 "trace"
                                 ]
                 },
@@ -1330,7 +1331,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                "result": {"type": "object"}},
             },
             preconditions=("the scope is inside the caller's data scope",),
-            permissions=('masterdata.write',),
+            permissions=('masterdata.write', "stock.read"),
             effects=["write:masterdata"],
             side_effect_level=SideEffect.WRITE,
             idempotency="by (product) / by serial",
@@ -1388,8 +1389,24 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "task_id": {
                                 "type": "integer"
                 },
+                "serial_no": {
+                                "type": "string",
+                                "maxLength": 64
+                },
+                "since": {
+                                "type": "string",
+                                "maxLength": 40
+                },
+                "until": {
+                                "type": "string",
+                                "maxLength": 40
+                },
                 "limit": {
                                 "type": "integer"
+                },
+                "offset": {
+                                "type": "integer",
+                                "minimum": 0
                 }
 },
             },
@@ -1744,6 +1761,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "lot_code": {"type": "string", "maxLength": 64},
                     "quality_status": {"type": "string", "maxLength": 16},
                     "note": {"type": "string", "maxLength": 500},
+                    "serials": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 64},
+                    },
                     "hu_allocations": {
                         "type": "array",
                         "minItems": 1,
@@ -3399,7 +3421,122 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-AUD-003",
+            name="Business status and execution history",
+            description=(
+                "The life of a business object: task state transitions with their timestamps, "
+                "line executions and evidence, takeover steps, and the append-only audit trail. "
+                "Reads stored facts only; a missing link is reported as unknown."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id", "owner_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["task_history", "identity_history", "document_history"],
+                    },
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "task_id": {"type": "integer"},
+                    "identity_id": {"type": "integer"},
+                    "document_type": {"type": "string", "maxLength": 32},
+                    "document_id": {"type": ["integer", "string"], "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the object is inside the caller's data scope",),
+            permissions=("stock.read",),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-aud-003-history.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-AUD-004",
+            name="Original and compensating command trace",
+            description=(
+                "Which command produced a movement, which command reversed it, and vice versa. "
+                "The link is the stored compensates_command_id, so it survives renames and "
+                "translated notes; commands without a recorded counterpart say so plainly."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id", "owner_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["command_pair", "task_compensations"],
+                    },
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "command_ref": {"type": "string", "maxLength": 64},
+                    "task_id": {"type": "integer"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the command or task is inside the caller's data scope",),
+            permissions=("stock.read",),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-aud-004-compensation.md",
+        )
+    )
     return registry
+
+
+def _scoped_owner(scope, owner_id: int | None, *, what: str) -> int | None:
+    """The owner a query is really about: explicit, or the only one in scope.
+
+    "No owner" must never mean "every owner": a scope covering several owners has to name
+    one (P0005.5 B).
+    """
+    if owner_id is not None:
+        scope.assert_owner(owner_id)
+        return owner_id
+    if scope.is_global:
+        return None
+    if len(scope.owner_ids) == 1:
+        return next(iter(scope.owner_ids))
+    raise ValidationError(
+        f"a {what} query needs an explicit owner_id when the scope covers several owners")
+
+
+def _parse_moment(value):
+    """Parse an ISO timestamp argument, refusing anything ambiguous."""
+    if value is None or value == "":
+        return None
+    from datetime import datetime as _dt
+
+    try:
+        return _dt.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValidationError(f"invalid timestamp {value!r}") from exc
 
 
 # ------------------------------------------------------------------ handlers
@@ -3719,11 +3856,81 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                                  "approval_id": result["approval_used"]})
         return {"action": action, "result": result, "rows": []}
 
+    def audit_history(payload: dict) -> dict:
+        """CAP-AUD-003: status/execution history from stored facts."""
+        from factoryflow.services import audit_trace_service
+
+        action = payload["action"]
+        if action == "task_history":
+            result = audit_trace_service.task_history(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], task_id=payload["task_id"])
+        elif action == "identity_history":
+            result = audit_trace_service.identity_history(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], identity_id=payload["identity_id"])
+        else:
+            result = audit_trace_service.document_history(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"],
+                document_type=payload["document_type"],
+                document_id=payload["document_id"])
+        return {"action": action, "result": result, "rows": result.get("audit", [])}
+
+    def compensation_trace(payload: dict) -> dict:
+        """CAP-AUD-004: original ↔ compensating commands, both directions."""
+        from factoryflow.services import audit_trace_service
+
+        action = payload["action"]
+        if action == "command_pair":
+            result = audit_trace_service.command_pair(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], command_ref=payload["command_ref"])
+        else:
+            result = audit_trace_service.task_compensations(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], task_id=payload["task_id"])
+        return {"action": action, "result": result,
+                "rows": result.get("compensations", [])}
+
     def serial_admin(payload: dict) -> dict:
         from factoryflow.services import serial_service
 
+        scope = _require_scope()
+
+        def _owner_scope(owner_id: int | None) -> int | None:
+            return _scoped_owner(scope, owner_id, what="serial")
+
+        def _authorize_owner(owner_id: int | None) -> None:
+            if owner_id is not None:
+                scope.assert_owner(owner_id)
+
+        def _moment(value):  # noqa: F811 - local, keeps the handler self-contained
+            return _parse_moment(value)
+
         action = payload["action"]
+        if action == "list":
+            from factoryflow.domain.models import Product as _Product
+
+            product = (session.get(_Product, payload["product_id"])
+                       if payload.get("product_id") is not None else None)
+            if payload.get("product_id") is not None and product is None:
+                raise ValidationError(f"unknown product {payload['product_id']}")
+            if product is not None:
+                _authorize_owner(product.owner_id)
+            rows = serial_service.list_policies(
+                session, owner_id=_owner_scope(payload.get("owner_id")),
+                product_id=None if product is None else product.id)
+            for row in rows:
+                _authorize_owner(row["owner_id"])
+            return {"action": action, "rows": rows, "result": {"count": len(rows)}}
         if action == "set_policy":
+            from factoryflow.domain.models import Product as _ProductModel
+
+            product = session.get(_ProductModel, payload["product_id"])
+            if product is None:
+                raise ValidationError(f"unknown product {payload['product_id']}")
+            _authorize_owner(product.owner_id)
             product = serial_service.set_policy(
                 session, product_id=payload["product_id"], policy=payload.get("policy"))
             audit_business(session, action="serial.policy_set", entity="product",
@@ -3732,30 +3939,45 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             return {"action": action, "result": {"product_id": product.id,
                                                 "policy": product.serial_policy},
                     "rows": []}
-        return {"action": action, "result": serial_service.trace(
+        result = serial_service.trace(
             session, warehouse_id=payload["warehouse_id"],
-            serial_no=payload["serial_no"], owner_id=payload.get("owner_id")),
-            "rows": []}
+            serial_no=payload["serial_no"],
+            owner_id=_owner_scope(payload.get("owner_id")))
+        return {"action": action, "result": result, "rows": result["movements"]}
 
     def trace_admin(payload: dict) -> dict:
         from factoryflow.services import trace_service
 
+        scope = _require_scope()
+
+        def _owner_scope(owner_id: int | None) -> int | None:
+            return _scoped_owner(scope, owner_id, what="stock history")
+
+        def _moment(value):
+            return _parse_moment(value)
+
         action = payload["action"]
         if action == "ledger":
-            return {"action": action, "rows": trace_service.ledger(
+            page = trace_service.ledger(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], product_id=payload.get("product_id"),
+                owner_id=_owner_scope(payload.get("owner_id")),
+                product_id=payload.get("product_id"),
                 lot_id=payload.get("lot_id"), serial_id=payload.get("serial_id"),
+                serial_no=payload.get("serial_no"),
                 hu_id=payload.get("hu_id"), location_id=payload.get("location_id"),
-                limit=payload.get("limit", 200)), "result": {}}
+                since=_moment(payload.get("since")), until=_moment(payload.get("until")),
+                limit=payload.get("limit"), offset=payload.get("offset", 0))
+            return {"action": action, "rows": page["rows"],
+                    "result": {k: page[k] for k in ("total", "limit", "offset", "has_more")}}
         if action == "command":
-            return {"action": action, "result": trace_service.trace_command(
+            return {"action": action, "result": trace_service.command(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], command_ref=payload["command_ref"]),
-                "rows": []}
-        return {"action": action, "result": trace_service.document_chain(
+                owner_id=_owner_scope(payload.get("owner_id")),
+                command_ref=payload["command_ref"]), "rows": []}
+        return {"action": action, "result": trace_service.task_chain(
             session, warehouse_id=payload["warehouse_id"],
-            owner_id=payload["owner_id"], task_id=payload["task_id"]), "rows": []}
+            owner_id=_owner_scope(payload.get("owner_id")),
+            task_id=payload["task_id"]), "rows": []}
 
     def mismatch_admin(payload: dict) -> dict:
         from factoryflow.services import transfer_service
@@ -5280,6 +5502,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             # No default here: omitting quality lets the master-data inspection policy
             # decide, so a receipt cannot slip into sellable stock by omission.
             quality_status=payload.get("quality_status"),
+            # One scanned serial per piece; the posting core enforces one live piece each.
+            serials=payload.get("serials"),
             note=payload.get("note"),
         )
         session.flush()
@@ -6321,6 +6545,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         "CAP-IE-003": quality_admin,
         "CAP-MD-006": serial_admin,
         "CAP-INV-001": trace_admin,
+        "CAP-AUD-003": audit_history,
+        "CAP-AUD-004": compensation_trace,
         "CAP-INV-012": mismatch_admin,
         "CAP-OUT-014": wave_admin,
         "CAP-RES-014": optimization_admin,
