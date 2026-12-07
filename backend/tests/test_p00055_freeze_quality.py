@@ -447,3 +447,124 @@ def test_freeze_blocks_allocation_pick_and_repack(db, scene):
     db.rollback()
     assert "frozen" in str(getattr(refused.value, "internal_message",
                                    refused.value)).lower()
+
+
+# ------------------------------------------------- point fixes (round 2)
+def test_freeze_query_requires_a_concrete_owner(db, scene):
+    """Two owners share the warehouse: a scope with several owners must name one."""
+    from factoryflow.domain.masterdata import Owner
+
+    other = Owner(code=uniq("OW"), name="Other")
+    db.add(other)
+    db.commit()
+    identity, location_id = _stocked(db, scene, 5)
+    freeze_service.create_freeze(db, identity_id=identity.id, location_id=location_id,
+                                 qty="2", reason_code="investigation",
+                                 responsible="clerk")
+    db.commit()
+    client = http(db)
+    wide = operator(db, scene, permissions=PERMS, extra_owners=(other.id,))
+    ambiguous = call(client, wide, "CAP-IE-002", {"action": "list",
+                                                  "warehouse_id": scene["wh"].id})
+    assert ambiguous.status_code in (400, 422), ambiguous.text
+    scoped = call(client, wide, "CAP-IE-002", {"action": "list",
+                                               "warehouse_id": scene["wh"].id,
+                                               "owner_id": scene["ox"].id})
+    assert scoped.status_code == 200, scoped.text
+    assert len(scoped.json()["result"]["rows"]) == 1
+
+
+def test_quality_history_requires_a_concrete_owner(db, scene):
+    identity, location_id = _stocked(db, scene, 4)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id, "location_id": location_id,
+        "qty": "2", "to_status": "QUARANTINE", "command_ref": uniq("q")})
+    from factoryflow.domain.masterdata import Owner
+
+    other = Owner(code=uniq("OW"), name="Other")
+    db.add(other)
+    db.commit()
+    wide = operator(db, scene, permissions=PERMS, extra_owners=(other.id,))
+    ambiguous = call(client, wide, "CAP-IE-003", {
+        "action": "history", "warehouse_id": scene["wh"].id})
+    assert ambiguous.status_code in (400, 422), ambiguous.text
+    scoped = call(client, wide, "CAP-IE-003", {
+        "action": "history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id})
+    assert scoped.status_code == 200 and scoped.json()["result"]["rows"]
+
+
+def test_generic_unfreeze_cannot_release_other_protections(db, scene):
+    """A count/quality hold has its own lifecycle; the freeze endpoint must not touch it."""
+    identity, location_id = _stocked(db, scene, 6)
+    from factoryflow.services import reservation_service
+
+    count_hold = reservation_service.create_hold(
+        db, scope="location", scope_ref=str(location_id), qty="2", uom="EA",
+        reason_code="count_freeze", responsible="counter", location_id=location_id)
+    db.commit()
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    refused = call(client, headers, "CAP-IE-002", {
+        "action": "release", "hold_id": count_hold.id})
+    assert refused.status_code in (400, 409, 422), refused.text
+    db.expire_all()
+    assert D(db.scalar(select(StockBalance.held).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location_id))) == D(2), \
+        "the count protection is untouched"
+    reservation_service.release_hold(db, hold_id=count_hold.id)
+    db.commit()
+
+
+def test_range_freeze_over_hu_and_location(db, scene):
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    from test_p00052_container_flows import _stock_in
+
+    hu = _stock_in(db, scene, hu_type="pallet", qty=8)
+    frozen = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "hu", "hu_id": hu.id,
+        "reason_code": "hu_audit", "responsible": "clerk"})
+    assert frozen.status_code == 200, frozen.text
+    holds = frozen.json()["result"]["rows"]
+    assert holds and sum(D(row["qty"]) for row in holds) == D(8)
+
+    # Releasing one of the range holds leaves the rest frozen.
+    partial = call(client, headers, "CAP-IE-002", {"action": "release",
+                                                   "hold_id": holds[0]["hold_id"]})
+    assert partial.status_code == 200, partial.text
+    listed = call(client, headers, "CAP-IE-002", {"action": "list",
+                                                  "warehouse_id": scene["wh"].id,
+                                                  "owner_id": scene["ox"].id})
+    rows = listed.json()["result"]["rows"]
+    assert len(rows) == len(holds) - 1
+
+    # A location-range freeze takes everything free there.
+    location_freeze = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": hu.location_id, "reason_code": "area_audit",
+        "responsible": "clerk"})
+    assert location_freeze.status_code == 200, location_freeze.text
+
+
+def test_quality_rules_may_narrow_but_not_widen(db, scene):
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    got = call(client, headers, "CAP-IE-003", {
+        "action": "get_rules", "warehouse_id": scene["wh"].id})
+    assert got.status_code == 200, got.text
+    assert got.json()["result"]["approval_required"], "approval requirements stay visible"
+
+    widened = call(client, headers, "CAP-IE-003", {
+        "action": "set_rule", "warehouse_id": scene["wh"].id,
+        "transitions": {"AVAILABLE": ["AVAILABLE", "AVAILABLE"]}})
+    assert widened.status_code in (400, 422), widened.text
+
+    narrowed = call(client, headers, "CAP-IE-003", {
+        "action": "set_rule", "warehouse_id": scene["wh"].id,
+        "transitions": {"AVAILABLE": ["QUARANTINE"]}})
+    assert narrowed.status_code == 200, narrowed.text
+    rules = narrowed.json()["result"]
+    assert rules["transitions"]["AVAILABLE"] == ("QUARANTINE",)
+    # Blocking sellable stock is still a high-risk move after the narrowing.
+    assert ["AVAILABLE", "BLOCKED"] in rules["approval_required"]

@@ -113,14 +113,14 @@ from factoryflow.security import ADMITTED_CAPABILITIES
 PERMISSIONS = tuple(sorted({p for c in build_registry().all() for p in c.permissions}))
 
 
-def operator(db, scene, *, permissions=PERMISSIONS, owner=None):
+def operator(db, scene, *, permissions=PERMISSIONS, owner=None, extra_owners=()):
     code = uniq("op")
     create_principal(db, code=code, kind="user", password=PASSWORD)
     role = uniq("r")
     create_role(db, code=role, permissions=set(permissions))
     grant_role(db, code=code, role_code=role)
     set_scopes(db, code=code, warehouse_ids={scene["wh"].id},
-               owner_ids={owner or scene["ox"].id})
+               owner_ids={owner or scene["ox"].id, *extra_owners})
     db.commit()
     token = login(db, code=code, password=PASSWORD)["access_token"]
     db.commit()

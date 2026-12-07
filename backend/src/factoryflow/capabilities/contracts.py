@@ -1145,6 +1145,13 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "qty": {
                                 "type": "string"
                 },
+                "freeze_scope": {
+                                "type": "string",
+                                "enum": ["identity", "hu", "location"]
+                },
+                "hu_id": {
+                                "type": "integer"
+                },
                 "reason_code": {
                                 "type": "string",
                                 "maxLength": 64
@@ -3510,13 +3517,31 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         """Freeze lifecycle over the existing hold records."""
         from factoryflow.services import freeze_service
 
+        from factoryflow.domain.models import InventoryIdentity as _Identity
+        from factoryflow.domain.models import Location as _Location
         from factoryflow.security.authorization import authorize_object
 
         scope = _require_scope()
+
+        def _owner_scope(owner_id: int | None) -> int | None:
+            """A list query needs a concrete owner: "no owner" is not "all owners"."""
+            if owner_id is not None:
+                scope.assert_owner(owner_id)
+                return owner_id
+            if scope.is_global:
+                return None
+            if len(scope.owner_ids) == 1:
+                return next(iter(scope.owner_ids))
+            raise ValidationError(
+                "a freeze query needs an explicit owner_id when the scope covers "
+                "several owners"
+            )
+
         action = payload["action"]
         if action == "list":
             return {"action": action, "rows": freeze_service.list_freezes(
                 session, warehouse_id=payload["warehouse_id"],
+                owner_id=_owner_scope(payload.get("owner_id")),
                 identity_id=payload.get("identity_id"),
                 include_released=bool(payload.get("include_released", False))), "result": {}}
         if action == "release":
@@ -3537,15 +3562,38 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                            entity_id=str(payload["hold_id"]), actor=_actor(),
                            metadata={"remaining": view["remaining"]})
             return {"action": action, "result": view, "rows": []}
-        from factoryflow.domain.models import InventoryIdentity as _Identity
-        from factoryflow.domain.models import Location as _Location
-
         identity_row = session.get(_Identity, payload["identity_id"])
         location_row = session.get(_Location, payload["location_id"])
         if identity_row is None or location_row is None:
             raise ValidationError("unknown stock identity or location")
         authorize_object(session, scope, identity_row)
         authorize_object(session, scope, location_row)
+        if payload.get("freeze_scope") in ("hu", "location"):
+            ref_id = payload.get("hu_id") or payload.get("location_id")
+            if ref_id is None:
+                raise ValidationError("a range freeze needs its hu_id or location_id")
+            if payload["freeze_scope"] == "hu":
+                from factoryflow.domain.hu import HandlingUnit as _HU
+
+                hu_row = session.get(_HU, ref_id)
+                if hu_row is None:
+                    raise ValidationError(f"unknown HU {ref_id}")
+                _authorize_hu(hu_row)
+            else:
+                loc_row = session.get(_Location, ref_id)
+                if loc_row is None:
+                    raise ValidationError(f"unknown location {ref_id}")
+                authorize_object(session, scope, loc_row)
+            holds = freeze_service.freeze_scope(
+                session, scope=payload["freeze_scope"], ref_id=ref_id,
+                qty=payload.get("qty"), reason_code=payload["reason_code"],
+                responsible=payload["responsible"])
+            for view_row in holds:
+                audit_business(session, action="freeze.created", entity="stock_hold",
+                               entity_id=str(view_row["hold_id"]), actor=_actor(),
+                               metadata={"qty": view_row["qty"],
+                                         "scope": payload["freeze_scope"]})
+            return {"action": action, "result": holds[0], "rows": holds}
         view = freeze_service.create_freeze(
             session, identity_id=payload["identity_id"],
             location_id=payload["location_id"], qty=payload["qty"],
@@ -3562,16 +3610,39 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         from factoryflow.errors import ConflictError
         from factoryflow.services import quality_service
         action = payload["action"]
+        from factoryflow.security.authorization import authorize_object
+
+        scope = _require_scope()
+
+        def _owner_scope(owner_id: int | None) -> int | None:
+            if owner_id is not None:
+                scope.assert_owner(owner_id)
+                return owner_id
+            if scope.is_global:
+                return None
+            if len(scope.owner_ids) == 1:
+                return next(iter(scope.owner_ids))
+            raise ValidationError(
+                "a quality query needs an explicit owner_id when the scope covers "
+                "several owners"
+            )
+
         if action == "history":
             return {"action": action, "rows": quality_service.history(
                 session, warehouse_id=payload["warehouse_id"],
                 product_id=payload.get("product_id"),
-                owner_id=payload.get("owner_id")), "result": {}}
+                owner_id=_owner_scope(payload.get("owner_id"))), "result": {}}
+        if action == "get_rules":
+            return {"action": action, "result": quality_service.rules_of(
+                session, warehouse_id=payload["warehouse_id"]), "rows": []}
         if action == "set_rule":
-            return {"action": action,
-                    "rows": [{"transition": f"{a}->{b}"} for a, targets in
-                             quality_service.TRANSITIONS.items() for b in targets],
-                    "result": {}}
+            rules = quality_service.set_rules(
+                session, warehouse_id=payload["warehouse_id"],
+                transitions=payload.get("transitions") or {})
+            audit_business(session, action="quality.rules_set", entity="strategy_config",
+                           entity_id=str(payload["warehouse_id"]), actor=_actor(),
+                           metadata={"configured": rules["configured"]})
+            return {"action": action, "result": rules, "rows": []}
         identity = session.get(InventoryIdentity, payload["identity_id"])
         if identity is None:
             raise ValidationError(f"unknown identity {payload['identity_id']}")
@@ -3599,6 +3670,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 )
             verifier = DatabaseApprovalVerifier(session)
             grant = verifier.verify(token, executor=_actor())
+            if grant.capability_id != "CAP-IE-003":
+                raise ConflictError(
+                    f"approval was issued for {grant.capability_id}, not CAP-IE-003"
+                )
             approved = authoritative_scope(
                 session, capability_id="CAP-IE-003",
                 payload={"identity_id": identity.id,

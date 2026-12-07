@@ -114,6 +114,8 @@ class Product(Base):
     category: Mapped[str | None] = mapped_column(String(64), index=True)
     #: `single_piece` / `quantity` — how a serial-controlled product is handled (P0005.5).
     serial_policy: Mapped[str | None] = mapped_column(String(24))
+    #: Every receipt of this product must land in inspection (P0005.5 checkpoint A).
+    inspection_required: Mapped[bool] = mapped_column(Boolean, default=False)
     unit_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     # --- P0004.1 additions -------------------------------------------------
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)

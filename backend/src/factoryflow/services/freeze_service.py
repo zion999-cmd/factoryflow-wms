@@ -24,6 +24,74 @@ from factoryflow.services import locks
 D = Decimal
 
 
+def freeze_scope(session: Session, *, scope: str, ref_id: int,
+                 qty: Decimal | str | None = None, reason_code: str,
+                 responsible: str, expires_at=None) -> list[dict[str, Any]]:
+    """Freeze a whole HU or a whole location as precise allocations.
+
+    A range freeze is expressed with the *existing* hold model - one allocation per balance -
+    instead of a new freeze ledger, so every consumer that already honours `held` keeps
+    working. Partial quantities across the range are refused: a range freeze takes what is
+    free there, or it names an explicit identity.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity as _I
+
+    quantity = None if qty is None else D(str(qty))
+    if scope == "hu":
+        hu = session.get(HandlingUnit, ref_id)
+        if hu is None:
+            raise ValidationError(f"unknown HU {ref_id}")
+        identities = session.scalars(select(_I).where(_I.hu_id == hu.id)).all()
+        if not identities:
+            raise ConflictError(f"HU {hu.code} carries no stock to freeze")
+        total_free = sum((_free_at_identity(session, identity) for identity in identities),
+                         D(0))
+        if quantity is not None and quantity != total_free:
+            raise ConflictError(
+                f"a range freeze takes all free stock of the HU ({total_free} available)")
+    elif scope == "location":
+        location = session.get(Location, ref_id)
+        if location is None:
+            raise ValidationError(f"unknown location {ref_id}")
+        rows = session.execute(
+            select(_I).join(StockBalance, StockBalance.identity_id == _I.id).where(
+            StockBalance.location_id == location.id, StockBalance.on_hand > 0)).scalars().all()
+        identities = list(dict.fromkeys(rows))
+        if not identities:
+            raise ConflictError(f"location {location.code} holds no stock to freeze")
+        total_free = sum((_free_at_identity(session, identity) for identity in identities),
+                         D(0))
+        if quantity is not None and quantity != total_free:
+            raise ConflictError(
+                f"a range freeze takes all free stock at {location.code} "
+                f"({total_free} available)")
+    else:
+        raise ValidationError(f"unknown freeze scope {scope!r}")
+
+    holds = []
+    for identity in identities:
+        free = _free_at_identity(session, identity)
+        if free <= 0:
+            continue
+        location_id = session.scalar(select(StockBalance.location_id).where(
+            StockBalance.identity_id == identity.id, StockBalance.on_hand > 0))
+        holds.append(create_freeze(session, identity_id=identity.id,
+                                   location_id=location_id, qty=free,
+                                   reason_code=reason_code, responsible=responsible,
+                                   expires_at=expires_at))
+    if not holds:
+        raise ConflictError("nothing free to freeze in that range")
+    return holds
+
+
+def _free_at_identity(session: Session, identity) -> Decimal:
+    rows = session.execute(select(StockBalance.on_hand, StockBalance.reserved,
+                                  StockBalance.held).where(
+        StockBalance.identity_id == identity.id)).all()
+    return sum((max(D(0), D(on) - D(res) - D(held)) for on, res, held in rows), D(0))
+
+
 def create_freeze(session: Session, *, identity_id: int, location_id: int,
                   qty: Decimal | str, reason_code: str, responsible: str,
                   scope_ref: str | None = None, expires_at=None,
@@ -58,11 +126,21 @@ def create_freeze(session: Session, *, identity_id: int, location_id: int,
 def release_freeze(session: Session, *, hold_id: int, qty: Decimal | str | None = None,
                    release_note: str | None = None) -> dict[str, Any]:
     """Release a freeze fully, or only part of its remaining quantity."""
-    hold = session.get(StockHold, hold_id)
+    # Lock the hold before reading its allocations: two concurrent partial releases would
+    # otherwise both see the same remaining quantity and over-release.
+    hold = session.execute(select(StockHold).where(
+        StockHold.id == hold_id).with_for_update()).scalar_one_or_none()
     if hold is None:
         raise ValidationError(f"unknown freeze {hold_id}")
     if hold.state != "open":
         raise ConflictError(f"freeze {hold_id} is {hold.state}")
+    if hold.scope != "identity" or hold.count_scope_id is not None:
+        # Count freezes, quality holds and other controlled protections have their own
+        # lifecycle; the generic unfreeze must not be able to release them.
+        raise ConflictError(
+            f"hold {hold_id} is a {hold.scope} protection, not a manual freeze; "
+            "release it through the business that created it"
+        )
     if qty is None:
         reservation_service.release_hold(session, hold_id=hold.id)
         return _view(session, hold)
@@ -100,8 +178,9 @@ def release_freeze(session: Session, *, hold_id: int, qty: Decimal | str | None 
     return _view(session, hold)
 
 
-def list_freezes(session: Session, *, warehouse_id: int, identity_id: int | None = None,
-                 location_id: int | None = None, include_released: bool = False,
+def list_freezes(session: Session, *, warehouse_id: int, owner_id: int | None = None,
+                 identity_id: int | None = None, location_id: int | None = None,
+                 include_released: bool = False,
                  limit: int = 200) -> list[dict[str, Any]]:
     stmt = select(StockHold)
     if identity_id is not None:
@@ -113,6 +192,8 @@ def list_freezes(session: Session, *, warehouse_id: int, identity_id: int | None
     for row in rows:
         view = _view(session, row)
         if view["warehouse_id"] != warehouse_id:
+            continue
+        if owner_id is not None and view["owner_id"] != owner_id:
             continue
         if not include_released and D(view["remaining"]) <= 0:
             continue

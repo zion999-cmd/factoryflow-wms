@@ -132,6 +132,29 @@ def _dec(value) -> Decimal:
     return d
 
 
+def _effective_quality(session: Session, *, receipt_id: int, line_no: int,
+                       requested: str | None) -> str:
+    """What quality state this arrival really lands in.
+
+    A product that requires inspection cannot be received as AVAILABLE by omission: the
+    master-data policy wins over a missing argument, and an explicit *stricter* value is
+    honoured. An explicit AVAILABLE for such a product is refused rather than silently
+    downgraded - the caller must not be able to bypass the policy.
+    """
+    from factoryflow.domain.inbound import ReceiptLine
+    from factoryflow.domain.models import Product
+
+    line = session.scalar(select(ReceiptLine).where(
+        ReceiptLine.receipt_id == receipt_id, ReceiptLine.line_no == line_no))
+    product = session.get(Product, line.product_id) if line is not None else None
+    wanted = (requested or "").upper() or None
+    if product is not None and product.inspection_required:
+        if wanted in (None, "AVAILABLE"):
+            return "QUARANTINE"
+        return wanted
+    return wanted or "AVAILABLE"
+
+
 def _positive(value, field_name: str) -> Decimal:
     d = _dec(value)
     if d <= 0:
@@ -480,7 +503,7 @@ def confirm_receipt_line(
     command_ref: str,
     hu_allocations: Iterable[HuAllocationInput] | None = None,
     lot_code: str | None = None,
-    quality_status: str = "AVAILABLE",
+    quality_status: str | None = None,
     actor: str = "system",
     note: str | None = None,
     at: datetime | None = None,
@@ -499,7 +522,9 @@ def confirm_receipt_line(
     if not command_ref or len(command_ref) > 64:
         raise ValidationError("command_ref is required and must be ≤ 64 characters")
     qty = _positive(qty, "qty")
-    quality_status = (quality_status or "AVAILABLE").upper()
+    quality_status = _effective_quality(
+        session, receipt_id=receipt_id, line_no=line_no, requested=quality_status
+    )
 
     receipt = _receipt(session, receipt_id)
     if receipt.state not in RECEIPT_RECEIVABLE:

@@ -43,8 +43,64 @@ APPROVAL_REQUIRED = {
 }
 
 
-def assert_transition(from_status: str, to_status: str) -> None:
-    allowed = TRANSITIONS.get(from_status)
+RULE_CODE = "quality_rules"
+
+
+def rules_of(session: Session, *, warehouse_id: int) -> dict[str, Any]:
+    """The configured transition table, or the built-in one when nothing is configured."""
+    from factoryflow.domain.masterdata import StrategyConfig
+
+    row = session.scalar(select(StrategyConfig).where(
+        StrategyConfig.code == RULE_CODE,
+        StrategyConfig.warehouse_id == warehouse_id))
+    transitions = dict(TRANSITIONS)
+    if row is not None:
+        configured = (row.params or {}).get("transitions") or {}
+        for source, targets in configured.items():
+            # A configuration may narrow the legal set, never widen it.
+            allowed = set(TRANSITIONS.get(source, ()))
+            transitions[source] = tuple(target for target in targets
+                                       if target in allowed)
+    return {"transitions": transitions,
+            "approval_required": [list(pair) for pair in APPROVAL_REQUIRED],
+            "configured": row is not None,
+            "version": None if row is None else row.version}
+
+
+def set_rules(session: Session, *, warehouse_id: int,
+              transitions: dict[str, list[str]]) -> dict[str, Any]:
+    """Persist a narrowed transition table; approval requirements stay as coded."""
+    from factoryflow.domain.masterdata import StrategyConfig
+
+    cleaned: dict[str, list[str]] = {}
+    for source, targets in (transitions or {}).items():
+        if source not in TRANSITIONS:
+            raise ValidationError(f"unknown quality status {source!r}")
+        allowed = set(TRANSITIONS[source])
+        for target in targets:
+            if target not in allowed:
+                raise ValidationError(
+                    f"transition {source} -> {target} is not legal; configuration may "
+                    "only narrow the built-in rules"
+            )
+        cleaned[source] = sorted(set(targets))
+    row = session.scalar(select(StrategyConfig).where(
+        StrategyConfig.code == RULE_CODE, StrategyConfig.warehouse_id == warehouse_id))
+    if row is None:
+        row = StrategyConfig(code=RULE_CODE, warehouse_id=warehouse_id, owner_id=None,
+                             params={"transitions": cleaned}, enabled=True)
+        session.add(row)
+    else:
+        row.params = {**(row.params or {}), "transitions": cleaned}
+        row.version = row.version + 1
+    session.flush()
+    return rules_of(session, warehouse_id=warehouse_id)
+
+
+def assert_transition(from_status: str, to_status: str,
+                      transitions: dict[str, tuple[str, ...]] | None = None) -> None:
+    table = transitions or TRANSITIONS
+    allowed = table.get(from_status)
     if allowed is None:
         raise ValidationError(f"unknown quality status {from_status!r}")
     if to_status not in allowed:
@@ -81,7 +137,9 @@ def convert(
     location = session.get(Location, location_id)
     if location is None:
         raise ValidationError(f"unknown location {location_id}")
-    assert_transition(identity.quality_status, to_status)
+    configured = rules_of(session, warehouse_id=location.warehouse_id)
+    assert_transition(identity.quality_status, to_status,
+                      configured["transitions"])
     if needs_approval(identity.quality_status, to_status) and approval is None:
         raise ConflictError(
             f"{identity.quality_status} -> {to_status} requires an approval grant"
