@@ -184,7 +184,10 @@ def trace(session: Session, *, warehouse_id: int, serial_no: str,
                 InventoryIdentity.serial_id == row.id))).limit(1))
         if seen is not None or owner_id is None:
             in_warehouse.append(row)
-    candidates = in_warehouse or scoped
+    # No fallback to non-warehouse candidates: a serial that never touched this warehouse
+    # is unknown here, not "found somewhere else". Falling back would hand out another
+    # warehouse's product and identity.
+    candidates = in_warehouse
 
     if not candidates:
         raise ValidationError(

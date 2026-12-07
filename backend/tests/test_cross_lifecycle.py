@@ -936,6 +936,13 @@ def test_af5_cross_warehouse_start_does_not_split_a_pallet(db, wh):
     other = Warehouse(code=uniq("WH2"), name="Second")
     db.add(other)
     db.flush()
+    target_zone = Zone(warehouse_id=other.id, code=uniq("Z2"), name="Bulk", kind="bulk")
+    db.add(target_zone)
+    db.flush()
+    target_bin = Location(warehouse_id=other.id, code=uniq("B2X"), name="Bin",
+                          kind="bulk", zone_id=target_zone.id)
+    db.add(target_bin)
+    db.flush()
     bucket_zone = Zone(
         warehouse_id=wh.warehouse.id, code=uniq("ZT"), name="Transit", kind="in_transit"
     )
@@ -1033,17 +1040,23 @@ def test_af5_partial_plan_is_refused_before_any_posting(db, wh):
 def test_af5_cross_warehouse_full_pallet_completes(db, wh):
     """A-F5 §4–5: whole pallet goes into IN_TRANSIT and completes its arrival.
 
-    Source 0, bucket 0, destination 80, HU at the destination, conserving ledger
-    and no invariant left behind. The destination is a location in the same
-    warehouse: the *bookkeeping* of the in-transit leg is what this package
-    covers, while posting into another warehouse's locations is still refused by
-    the placement rules and remains a registered gap (see handoff).
+    Source 0, bucket 0, destination 80, HU at the destination, conserving ledger and no
+    invariant left behind. Since P0005.5 checkpoint C a cross-warehouse delivery really
+    ends in a location of the declared target warehouse (the old "same warehouse only"
+    placement gap is closed), so the destination below lives in that warehouse.
     """
     unit, identities = _two_lot_pallet(db, wh, 50, 30)
     assert total_on_hand(db, wh) == D("80")
 
     other = Warehouse(code=uniq("WH2"), name="Second")
     db.add(other)
+    db.flush()
+    target_zone = Zone(warehouse_id=other.id, code=uniq("Z2X"), name="Bulk", kind="bulk")
+    db.add(target_zone)
+    db.flush()
+    target_bin = Location(warehouse_id=other.id, code=uniq("B2X"), name="Bin",
+                          kind="bulk", zone_id=target_zone.id)
+    db.add(target_bin)
     db.flush()
     transit_zone = Zone(
         warehouse_id=wh.warehouse.id, code=uniq("ZT"), name="Transit", kind="in_transit"
@@ -1073,7 +1086,7 @@ def test_af5_cross_warehouse_full_pallet_completes(db, wh):
                     or 0
                 ),
                 "from_location_id": wh.bin_a.id,
-                "to_location_id": wh.bin_b.id,
+                "to_location_id": target_bin.id,
             }
             for identity in identities
         ],
@@ -1105,11 +1118,12 @@ def test_af5_cross_warehouse_full_pallet_completes(db, wh):
 
     assert on_hand_at(db, wh.bin_a.id) == D("0"), "source stays empty"
     assert on_hand_at(db, bucket.id) == D("0"), "the bucket is emptied"
-    assert on_hand_at(db, wh.bin_b.id) == D("80"), "the whole pallet arrived"
-    assert total_on_hand(db, wh) == D("80")
+    assert on_hand_at(db, target_bin.id) == D("80"), "the whole pallet arrived"
+    assert total_on_hand(db, wh) == D("0"), "the source warehouse is empty"
+    assert on_hand_at(db, target_bin.id) == D("80"), "conservation: 80 in the target"
     db.expire_all()
     unit = db.get(HandlingUnit, unit.id)
-    assert unit.location_id == wh.bin_b.id, "HU position is the real position"
+    assert unit.location_id == target_bin.id, "HU position is the real position"
     task = db.get(WarehouseTask, task.id)
     assert task.state == "posted"
 
@@ -1121,7 +1135,7 @@ def test_af5_cross_warehouse_full_pallet_completes(db, wh):
     arrivals = db.scalars(
         select(StockLedger).where(
             StockLedger.movement_type == "transfer",
-            StockLedger.location_id == wh.bin_b.id,
+            StockLedger.location_id == target_bin.id,
         )
     ).all()
     assert sum((D(row.qty_change) for row in arrivals), D(0)) == D("80")

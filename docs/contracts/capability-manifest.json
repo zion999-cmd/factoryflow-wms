@@ -2430,7 +2430,9 @@
             "list",
             "verify",
             "resolve",
-            "reject"
+            "reject",
+            "protect",
+            "unprotect"
           ]
         },
         "warehouse_id": {
@@ -6245,7 +6247,8 @@
           "type": "string",
           "enum": [
             "mark_lost",
-            "write_off_loss"
+            "write_off_loss",
+            "restore_loss"
           ]
         },
         "task_id": {
@@ -6254,6 +6257,13 @@
         "reason": {
           "type": "string",
           "maxLength": 200
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
         },
         "approval_token": {
           "type": "string",
@@ -6309,7 +6319,8 @@
     "approval_scope_fields": [
       "task_id",
       "task_no",
-      "action"
+      "action",
+      "loss_digest"
     ]
   },
   {

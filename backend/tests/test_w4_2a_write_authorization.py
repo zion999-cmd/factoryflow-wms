@@ -422,7 +422,7 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 # ------------------------------------------------------------ 准入未变更
 def test_the_three_are_formally_admitted_after_independent_review():
-    assert len(ADMITTED_CAPABILITIES) == 63
+    assert len(ADMITTED_CAPABILITIES) == 75
     for capability_id in THREE:
         assert capability_id in ADMITTED_CAPABILITIES
     # Isolation test assembly still exists and is still not usable for a probe of
@@ -856,7 +856,9 @@ def test_admit_previous_nineteen_still_work(db, world):
     earlier = ADMITTED_CAPABILITIES - set(THREE)
     # 13 W3 + 6 reads = 19 capabilities admitted before W4-2A; the task lifecycle
     # batch (W4-2B-ADMIT) added four more, which is why the count is checked below.
-    assert len(earlier) in (19, 23, 27, 36, 38, 40, 42, 44, 47, 54, 60), "the earlier batches remain admitted"
+    # Every admission batch since W4-2A grew this set; P0005.2–P0005.5 took it past 63.
+    assert len(earlier) >= 19, "the earlier batches remain admitted"
+    assert set(THREE) <= ADMITTED_CAPABILITIES
     result = _production_client(
         db, world, warehouses={world["wh_a"].id}, owners={world["ox"].id},
         permissions={"stock.read"},

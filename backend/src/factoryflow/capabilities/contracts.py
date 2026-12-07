@@ -1445,7 +1445,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                                 "list",
                                                 "verify",
                                                 "resolve",
-                                                "reject"
+                                                "reject",
+                                                "protect",
+                                                "unprotect"
                                 ]
                 },
                 "warehouse_id": {
@@ -3703,9 +3705,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["mark_lost", "write_off_loss"]},
+                               "enum": ["mark_lost", "write_off_loss", "restore_loss"]},
                     "task_id": {"type": "integer"},
                     "reason": {"type": "string", "maxLength": 200},
+                    "location_id": {"type": "integer"},
+                    "qty": _QTY_STR,
                     "approval_token": {"type": "string", "maxLength": 64},
                 },
             },
@@ -3725,7 +3729,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                          "CONFLICT"],
             audit_events=["transit.loss_confirmed", "transit.loss_written_off",
                           "transit.loss_recovered"],
-            approval_scope_fields=("task_id", "task_no", "action"),
+            approval_scope_fields=("task_id", "task_no", "action", "loss_digest"),
             documentation_ref="help/capabilities/cap-task-005-evidence-loss.md",
         )
     )
@@ -4349,6 +4353,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 session, task.id, grant=grant, reason=reason or "confirmed loss",
                 actor=_actor())
             return {"action": action, "result": result, "rows": result["written_off"]}
+        if action == "restore_loss":
+            grant = payload.get("_approval_grant")
+            result = transfer_service.restore_written_off_loss(
+                session, task.id, grant=grant, location_id=payload["location_id"],
+                qty=payload.get("qty"), reason=reason or "found again", actor=_actor())
+            return {"action": action, "result": result, "rows": result["restored"]}
         raise ValidationError(f"unknown loss action {action!r}")
 
     def audit_history(payload: dict) -> dict:
@@ -4492,6 +4502,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
     def mismatch_admin(payload: dict) -> dict:
         from factoryflow.services import transfer_service
 
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
         action = payload["action"]
         if action == "detect":
             rows = transfer_service.persist_position_mismatches(
@@ -4502,15 +4514,29 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                                metadata={"kind": row["kind"]})
             return {"action": action, "rows": rows, "result": {}}
         if action == "list":
-            return {"action": action, "rows": transfer_service.list_position_mismatches(
+            listed = transfer_service.list_position_mismatches(
                 session, warehouse_id=payload["warehouse_id"],
-                include_closed=bool(payload.get("include_closed", False))), "result": {}}
+                include_closed=bool(payload.get("include_closed", False)))
+            # A discrepancy names an owner; another owner's records are not "filtered out
+            # for convenience", they are not visible at all.
+            visible = []
+            for row in listed:
+                if row.get("owner_id") is None:
+                    continue
+                try:
+                    scope.assert_owner(row["owner_id"])
+                except Exception:
+                    continue
+                visible.append(row)
+            return {"action": action, "rows": visible,
+                    "result": {"count": len(visible)}}
         result = transfer_service.resolve_position_mismatch(
             session, mismatch_id=payload["mismatch_id"], action=action,
-            note=payload.get("note", ""), actor=_actor())
-        audit_business(session, action="mismatch.resolved", entity="position_mismatch",
+            note=payload.get("note", ""), actor=_actor(), scope=scope)
+        audit_business(session, action=f"mismatch.{action}", entity="position_mismatch",
                        entity_id=str(result["id"]), actor=_actor(),
-                       metadata={"state": result["state"]})
+                       metadata={"state": result.get("state"),
+                                 "hold_id": result.get("hold_id")})
         return {"action": action, "result": result, "rows": []}
 
     def replenishment_admin(payload: dict) -> dict:

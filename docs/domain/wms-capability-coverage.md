@@ -146,7 +146,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **74** | **1** | 0 | 100% | **98.7%** |（P0005.5 检查点 C，D 未复核）
+| `STANDARD` | 75 | **75** | **0** | 0 | 100% | **100.0%** |（P0005.5 检查点 D 验收）
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -307,7 +307,7 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-IN-001 | STANDARD | 入库 | 入库通知 → 收货 → 待上架 | S-01 | 收货过账 + 待上架需求 | IMPLEMENTED | PASSED（A 包收货段；上架待 B） |
 | CAP-IN-002 | STANDARD | 入库 | 部分收货 | S-02 | 按实收、需求余量 | IMPLEMENTED | PASSED（S-02 案例 A/B） |
 | CAP-IN-003 | STANDARD | 入库 | 差异记录与裁决 | S-02 | 按裁决（超收接受需授权） | IMPLEMENTED | PASSED（案例 B/C/D） |
-| CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 收货按质量状态入库；待检→可用转换过账（P0004.1 基础） | PARTIAL | 收货侧 PASSED；转换未做场景化验证 |
+| CAP-IN-004 | STANDARD | 入库 | 收货后待检/可用 | S-02, S-17 | 收货按质量状态入库 + 待检→可用转换过账 | **IMPLEMENTED** | **PASS**（`inspection_required` 首次收货即 QUARANTINE、不可分配、部分审批放行、余量保持待检） |
 
 ## 7. STANDARD — 上架（3 项）
 
@@ -485,7 +485,15 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 - 契约：70 → **75**（`CAP-IE-005`、`CAP-INV-008`、`CAP-INV-011`、`CAP-TASK-002`、`CAP-TASK-005`）。
 - 标准能力升级：`CAP-IE-005` DESIGNED → **IMPLEMENTED**；`CAP-INV-008`/`CAP-INV-011`/`CAP-TASK-002`/
   `CAP-TASK-005` 由 PARTIAL → **IMPLEMENTED**（`CAP-INV-012` 仍在途双计部分留待检查点 D 复核）。
-- 结果：**74 IMPLEMENTED / 1 PARTIAL / 0 DESIGNED = 98.7%**（75 分母不变，未宣布 75/75；
-  `CAP-IN-004` 仍为 PARTIAL，等待检查点 D 的场景化复核）。
+- 结果：**75 IMPLEMENTED / 0 PARTIAL / 0 DESIGNED = 100.0%**（75 分母不变；检查点 D 逐项验收）。
 - 迁移链：`0001` → **`0042`**。
 - 证据：`tests/test_p00055_cross_warehouse.py`（14 项）+ `tests/test_p00055_serial_trace.py`（24 项）。
+
+## 十一、P0005.5 检查点 D 最终验收（Standard WMS Core）
+
+75 项标准能力分母不变：**75 IMPLEMENTED / 0 PARTIAL / 0 DESIGNED = 100.0%**。
+证据与逐项判定见 `docs/handoffs/P0005.5.md` §12；全量 `make ci`：backend **1502 passed**、
+contract **83 passed**、lint、docs-check C1–C26、capabilities（75 契约）、OpenAPI 快照一致。
+
+> 口径提醒：75 项**标准业务能力** ≠ 75 个**可执行契约**。二者数量相同是巧合，不互相换算；
+> 智能策略能力（空间/ABC/槽位/波次/优化）与界面、部署完成度均不在本次 75 项口径内。

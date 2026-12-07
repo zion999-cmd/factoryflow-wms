@@ -314,6 +314,6 @@ def test_idempotent_replay_and_its_refusal(db, world):
 
 
 def test_capabilities_are_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 63
+    assert len(ADMITTED_CAPABILITIES) == 75
     for capability_id in SEVEN:
         assert capability_id in ADMITTED_CAPABILITIES

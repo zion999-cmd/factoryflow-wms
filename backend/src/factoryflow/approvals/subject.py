@@ -124,6 +124,11 @@ def resolve_approval_scope(
             # usable to *write it off*.
             scope["action"] = payload.get("action") or "write_off_loss"
             scope["warehouse_id"] = task.warehouse_id
+            from factoryflow.services import transfer_service as _transfer
+
+            facts = _transfer.loss_scope(session, task)
+            scope["loss_digest"] = facts["loss_digest"]
+            scope["loss_facts"] = facts["loss_facts"]
 
     if capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
         from factoryflow.domain.counting import CountVariance
@@ -180,7 +185,7 @@ AUTHORITATIVE_FIELDS = {
     "CAP-INV-016": ("warehouse_id", "run_id", "digest", "mismatch_count"),
     # The executing service compares exactly these facts against the grant.
     "CAP-IE-003": ("identity_id", "location_id", "qty", "from_status", "to_status"),
-    "CAP-TASK-005": ("task_id", "task_no", "action"),
+    "CAP-TASK-005": ("task_id", "task_no", "action", "loss_digest"),
 }
 
 

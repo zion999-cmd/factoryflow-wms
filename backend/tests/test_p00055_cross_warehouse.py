@@ -472,18 +472,20 @@ def test_freeze_stops_the_dispatch_and_survives_transit(db, two_warehouses):
         StockBalance.location_id == source_dock.id))) == D(4)
 
 
-def test_position_mismatch_is_recorded_then_resolved_without_editing_stock(db, two_warehouses):
+def test_position_mismatch_needs_a_real_correction_before_it_can_be_resolved(db, two_warehouses):
     client, headers, scene = client_and_headers(db, two_warehouses)
     source = two_warehouses["loc"][two_warehouses["source"].id]
-    _stock_in(db, scene | {"bin": source["bin"]}, hu_type="pallet", qty=3)
+    _stock_in(db, scene | {"bin": source["bin"], "dock": source["dock"]},
+              hu_type="pallet", qty=3)
     db.commit()
     from factoryflow.domain.hu import HandlingUnit
 
     pallet = db.scalar(select(HandlingUnit).where(
         HandlingUnit.owner_id == two_warehouses["owner"].id))
-    # Simulate an observation: the pallet is not where its stock is booked.
-    other = source["bin2"]
-    pallet.location_id = other.id
+    identity_id = db.scalar(select(StockBalance.identity_id).where(
+        StockBalance.location_id == source["bin"].id, StockBalance.on_hand > 0))
+    # Simulate an observation: the container is reported somewhere its content is not.
+    pallet.location_id = source["bin2"].id
     db.commit()
 
     detected = call(client, headers, "CAP-INV-012", {
@@ -493,23 +495,116 @@ def test_position_mismatch_is_recorded_then_resolved_without_editing_stock(db, t
     assert rows, "the discrepancy is found"
     mismatch_id = rows[0]["id"]
 
-    listed = call(client, headers, "CAP-INV-012", {
-        "action": "list", "warehouse_id": two_warehouses["source"].id})
-    assert listed.status_code == 200 and listed.json()["result"]["rows"]
+    # Its stock is protected by its own, traceable freeze.
+    protected = call(client, headers, "CAP-INV-012", {
+        "action": "protect", "warehouse_id": two_warehouses["source"].id,
+        "mismatch_id": mismatch_id})
+    assert protected.status_code == 200, protected.text
+    hold_id = protected.json()["result"]["result"]["hold_id"]
+    db.expire_all()
+    from factoryflow.domain.reservation import StockHold
 
-    verified = call(client, headers, "CAP-INV-012", {
-        "action": "verify", "mismatch_id": mismatch_id, "note": "counted twice"})
-    assert verified.status_code == 200, verified.text
-    assert verified.json()["result"]["result"]["state"] == "verified"
+    hold = db.get(StockHold, hold_id)
+    assert hold.reason_code == f"position_mismatch:{mismatch_id}"
+    assert D(hold.allocated_qty) == D(3)
+
+    # Resolving while the discrepancy still exists is refused: a state change is not a fix.
+    early = call(client, headers, "CAP-INV-012", {
+        "action": "resolve", "warehouse_id": two_warehouses["source"].id,
+        "mismatch_id": mismatch_id, "note": "looks fine to me"})
+    assert early.status_code in (400, 409, 422), early.text
+
+    # The protection blocks the stock from being promised to a customer...
+    from factoryflow.domain.reservation import ReservationAllocation  # noqa: F401
+    from factoryflow.services import inventory_service
+
+    available_now = inventory_service.available(
+        db, location_id=source["bin"].id, identity_id=identity_id)
+    assert available_now.allocatable == D(0), "protected stock cannot be allocated"
+
+    # ...and releasing it is explicit, so the correction can be a real movement.
+    unprotected = call(client, headers, "CAP-INV-012", {
+        "action": "unprotect", "warehouse_id": two_warehouses["source"].id,
+        "mismatch_id": mismatch_id})
+    assert unprotected.status_code == 200, unprotected.text
+
+    # Correct it with a real movement: the stock travels to where the container is.
+    from factoryflow.services import transfer_service
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=two_warehouses["source"].id,
+        lines=[{"identity_id": identity_id, "from_location_id": source["bin"].id,
+                "to_location_id": source["bin2"].id, "qty": D(3)}])
+    db.commit()
+    task_id = call(client, headers, "CAP-MV-003",
+                   {"order_id": order.id}).json()["result"]["task_id"]
+    call(client, headers, "CAP-TASK-008", {"task_id": task_id, "assignee": "clerk"})
+    call(client, headers, "CAP-TASK-011", {"task_id": task_id})
+    line_no = line_no_of(db, task_id)
+    call(client, headers, "CAP-TASK-010", {"task_id": task_id, "line_no": line_no,
+                                          "to_location_id": source["bin2"].id})
+    assert call(client, headers, "CAP-MV-001",
+                {"task_id": task_id}).status_code == 200
+    db.expire_all()
+
     resolved = call(client, headers, "CAP-INV-012", {
-        "action": "resolve", "mismatch_id": mismatch_id, "note": "pallet returned"})
+        "action": "resolve", "warehouse_id": two_warehouses["source"].id,
+        "mismatch_id": mismatch_id, "note": "stock moved to the container"})
     assert resolved.status_code == 200, resolved.text
     assert resolved.json()["result"]["result"]["state"] == "resolved"
-    # Resolution is a decision, not a data edit: the stock is untouched.
+    # Only this discrepancy's protection was released; the stock is really at bin2.
     db.expire_all()
-    assert sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
-        StockBalance.identity_id.in_(select(InventoryIdentity.id).where(
-            InventoryIdentity.hu_id == pallet.id)))).all()), D(0)) == D(3)
+    assert db.get(StockHold, hold_id).state == "released"
+    assert on_hand(db, identity_id, source["bin2"].id) == D(3)
+    again = call(client, headers, "CAP-INV-012", {
+        "action": "detect", "warehouse_id": two_warehouses["source"].id})
+    assert [row for row in again.json()["result"]["rows"]
+            if row["id"] == mismatch_id] == [], "the discrepancy is really gone"
+
+
+def test_mismatch_records_are_scoped_to_their_owner(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    source = two_warehouses["loc"][two_warehouses["source"].id]
+    _stock_in(db, scene | {"bin": source["bin"], "dock": source["dock"]},
+              hu_type="pallet", qty=2)
+    db.commit()
+    from factoryflow.domain.hu import HandlingUnit
+
+    pallet = db.scalar(select(HandlingUnit).where(
+        HandlingUnit.owner_id == two_warehouses["owner"].id))
+    pallet.location_id = source["bin2"].id
+    db.commit()
+    assert call(client, headers, "CAP-INV-012", {
+        "action": "detect", "warehouse_id": two_warehouses["source"].id}).status_code == 200
+
+    other = operator_in(db, warehouses=(two_warehouses["source"],),
+                        owners=(two_warehouses["other"].id,))
+    listed = call(client, other, "CAP-INV-012", {
+        "action": "list", "warehouse_id": two_warehouses["source"].id})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["result"]["rows"] == [], "another owner's discrepancy is invisible"
+
+    mine = call(client, headers, "CAP-INV-012", {
+        "action": "list", "warehouse_id": two_warehouses["source"].id})
+    assert mine.status_code == 200 and mine.json()["result"]["rows"]
+
+    # Leave the warehouse consistent for the rest of the suite: correct the position with a
+    # real movement instead of leaving a deliberate discrepancy behind.
+    from factoryflow.services import transfer_service as _transfer
+
+    identity_id = db.scalar(select(StockBalance.identity_id).where(
+        StockBalance.location_id == source["bin"].id, StockBalance.on_hand > 0))
+    order = _transfer.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=two_warehouses["source"].id,
+        lines=[{"identity_id": identity_id, "from_location_id": source["bin"].id,
+                "to_location_id": source["bin2"].id, "qty": D(2)}])
+    db.commit()
+    task = _transfer.create_transfer_task(db, order_id=order.id)
+    _transfer.start_transfer_task(db, task.id)
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task.id))
+    _transfer.confirm_transfer_line(db, task_id=task.id, line_no=line_no)
+    _transfer.post_transfer_task(db, task.id)
+    db.commit()
 
 
 # ------------------------------------------------------------ D: the LOST closure

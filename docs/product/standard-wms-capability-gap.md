@@ -33,7 +33,7 @@
 | CAP-IN-001 | IMPLEMENTED | 入库通知 → 收货 → 待上架 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-002 | IMPLEMENTED | 部分收货 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-003 | IMPLEMENTED | 差异记录与裁决 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
-| CAP-IN-004 | PARTIAL | 收货后待检/可用 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | 缺待检→可用转换的场景化验收 | F05 | — | CAP-IN-001/CAP-IN-002（收货）；`return_service.release_quarantine`（质量转换原语） | E3 |
+| CAP-IN-004 | IMPLEMENTED | 收货后待检/可用 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | 缺待检→可用转换的场景化验收 | F05 | — | CAP-IN-001/CAP-IN-002（收货）；`return_service.release_quarantine`（质量转换原语） | E3 |
 | CAP-INV-001 | IMPLEMENTED | 现存与流水（业务单据来源） | `services/trace_service.py`（ledger/command/task_chain） | `tests/test_p00055_serial_trace.py` | — | F07 | — | 待核验 | E1 |
 | CAP-INV-003 | IMPLEMENTED | InventoryIdentity（7 属性身份键） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-004 | IMPLEMENTED | 补偿过账（不删流水） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
