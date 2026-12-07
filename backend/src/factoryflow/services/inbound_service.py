@@ -149,8 +149,16 @@ def _effective_quality(session: Session, *, receipt_id: int, line_no: int,
     product = session.get(Product, line.product_id) if line is not None else None
     wanted = (requested or "").upper() or None
     if product is not None and product.inspection_required:
-        if wanted in (None, "AVAILABLE"):
+        if wanted is None:
+            # Omission follows the master-data policy: the arrival is not sellable yet.
             return "QUARANTINE"
+        if wanted == "AVAILABLE":
+            # An explicit sellable state would bypass the inspection policy: refuse it
+            # rather than silently "fixing" the caller's intent.
+            raise ValidationError(
+                "this product requires inspection: a receipt lands in QUARANTINE "
+                "and cannot be posted as AVAILABLE"
+            )
         return wanted
     return wanted or "AVAILABLE"
 

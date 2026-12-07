@@ -1066,6 +1066,17 @@
         "qty": {
           "type": "string"
         },
+        "freeze_scope": {
+          "type": "string",
+          "enum": [
+            "identity",
+            "hu",
+            "location"
+          ]
+        },
+        "hu_id": {
+          "type": "integer"
+        },
         "reason_code": {
           "type": "string",
           "maxLength": 64
@@ -1082,6 +1093,9 @@
           "maxLength": 64
         },
         "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
           "type": "integer"
         },
         "include_released": {
@@ -1147,6 +1161,7 @@
           "enum": [
             "convert",
             "history",
+            "get_rules",
             "set_rule"
           ]
         },
@@ -1182,6 +1197,17 @@
         },
         "owner_id": {
           "type": "integer"
+        },
+        "transitions": {
+          "type": "object",
+          "description": "Per source status, the allowed target statuses; may narrow, never bypass approval.",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 24
+            }
+          }
         }
       }
     },

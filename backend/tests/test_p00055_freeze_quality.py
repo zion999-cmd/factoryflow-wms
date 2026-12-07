@@ -565,6 +565,154 @@ def test_quality_rules_may_narrow_but_not_widen(db, scene):
         "transitions": {"AVAILABLE": ["QUARANTINE"]}})
     assert narrowed.status_code == 200, narrowed.text
     rules = narrowed.json()["result"]
-    assert rules["transitions"]["AVAILABLE"] == ("QUARANTINE",)
+    # HTTP/JSON 传输会把 tuple 序列化为数组；断言实际传输形态（语义不变）
+    assert rules["transitions"]["AVAILABLE"] == ["QUARANTINE"]
     # Blocking sellable stock is still a high-risk move after the narrowing.
     assert ["AVAILABLE", "BLOCKED"] in rules["approval_required"]
+
+
+# ------------------------------------------------- checkpoint A remainder
+def test_quality_command_ref_replays_the_same_effect_over_http(db, scene):
+    """One command_ref, one business effect: a real HTTP replay answers, it does not re-run."""
+    identity, location_id = _stocked(db, scene, 10)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    # 真实 HTTP 幂等重放由**请求信封**的 command_ref 驱动（payload 内字段只作用于业务层）
+    ref = uniq("replay")
+    payload = {"action": "convert", "identity_id": identity.id,
+               "location_id": location_id, "qty": "4",
+               "to_status": "QUARANTINE", "command_ref": ref}
+    first = client.post("/v1/capabilities/CAP-IE-003", headers=headers,
+                        json={"payload": payload, "command_ref": ref})
+    assert first.status_code == 200, first.text
+    db.expire_all()
+    available_qty = D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location_id)) or 0)
+    assert available_qty == D(6)
+
+    replay = client.post("/v1/capabilities/CAP-IE-003", headers=headers,
+                         json={"payload": dict(payload), "command_ref": ref})
+    assert replay.status_code == 200, replay.text
+    assert replay.json().get("replayed") is True, replay.text
+    db.expire_all()
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location_id)) or 0) == D(6), \
+        "a replay must not convert a second time"
+
+    conflicting = client.post("/v1/capabilities/CAP-IE-003", headers=headers,
+                              json={"payload": {**payload, "qty": "5"}, "command_ref": ref})
+    assert conflicting.status_code == 409, conflicting.text
+
+
+def test_approval_for_another_subject_is_refused(db, scene):
+    """An approval binds its subject: a grant for one location cannot release another's stock."""
+    identity, location_id = _stocked(db, scene, 6)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id, "location_id": location_id,
+        "qty": "6", "to_status": "QUARANTINE", "command_ref": uniq("q")})
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    assert quarantine is not None
+
+    approval = _approve(db, scene, client, headers, {
+        "action": "convert", "identity_id": quarantine.id, "location_id": location_id,
+        "qty": "6", "to_status": "AVAILABLE", "command_ref": uniq("r")})
+
+    # Same identity and quantity, but the grant was issued for another location.
+    attempted = call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": quarantine.id,
+        "location_id": scene["dock"].id, "qty": "6", "to_status": "AVAILABLE",
+        "command_ref": uniq("r2"), "approval_token": approval})
+    # 服务端按既有映射返回 409 CONFLICT（"approval does not cover location_id"）
+    assert attempted.status_code in (400, 403, 404, 409, 422), attempted.text
+    assert "approval does not cover" in attempted.text, attempted.text
+    db.expire_all()
+    still = D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == quarantine.id,
+        StockBalance.location_id == location_id)) or 0)
+    assert still == D(6), "a grant for another subject must not move this stock"
+
+
+def test_first_receipt_posting_lands_in_inspection(db, scene):
+    """A product that requires inspection is quarantined by its first posting, not by a later fix."""
+    from factoryflow.domain.models import Product
+
+    product = db.get(Product, scene["product"].id)
+    product.inspection_required = True
+    db.commit()
+
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)   # receiving needs its own permissions
+
+    order_id = _open_order(db, client, headers, scene, 5)
+    receipt_id = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order_id,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    posted = call(client, headers, "CAP-IN-008", {
+        "receipt_id": receipt_id, "line_no": 1, "qty": "5",
+        "command_ref": uniq("arr")})
+    assert posted.status_code == 200, posted.text
+    db.expire_all()
+    landed = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.owner_id == scene["ox"].id))
+    assert landed is not None and landed.quality_status == "QUARANTINE", \
+        "the first posting of an inspection-required product must land in inspection"
+
+    # An explicit AVAILABLE is refused by the policy, not silently downgraded.
+    order2 = _open_order(db, client, headers, scene, 3)
+    receipt2 = call(client, headers, "CAP-IN-007", {
+        "receipt_no": uniq("RCV"), "inbound_order_id": order2,
+        "dock_location_id": scene["dock"].id}).json()["result"]["receipt_id"]
+    bypass = call(client, headers, "CAP-IN-008", {
+        "receipt_id": receipt2, "line_no": 1, "qty": "3",
+        "quality_status": "AVAILABLE", "command_ref": uniq("arr")})
+    assert bypass.status_code in (400, 409, 422), bypass.text
+
+
+def test_range_freeze_is_atomic_when_the_quantity_does_not_fit(db, scene):
+    """A range freeze allocates per balance: it either takes everything asked or leaves nothing behind."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    from test_p00052_container_flows import _stock_in
+    from factoryflow.domain.reservation import StockHold
+
+    hu = _stock_in(db, scene, hu_type="pallet", qty=4)
+    db.expire_all()
+    # 用本用例自己创建的库存所在库位，避免选到其它用例的余额（跨作用域会 404）
+    location_id = hu.location_id
+
+    reason = uniq("atomic-audit")   # 每个用例独立 reason，避免命中其它用例的同名冻结
+    ok = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": location_id, "reason_code": reason,
+        "responsible": "clerk"})
+    assert ok.status_code == 200, ok.text
+
+    too_much = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": location_id, "qty": "99", "reason_code": reason,
+        "responsible": "clerk"})
+    assert too_much.status_code in (400, 409, 422), too_much.text
+    db.expire_all()
+    holds_after = db.scalars(select(StockHold).where(
+        StockHold.reason_code == reason,
+        StockHold.state != "released")).all()
+    assert len(holds_after) == 1, "a refused range freeze must not create partial holds"
+
+
+def _open_order(db, client, headers, scene, qty) -> int:
+    """Create and dispatch an inbound order, returning its id (no receipt yet)."""
+    from test_p00054_ops import _dispatch
+
+    order_id = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": scene["product"].id, "expected_qty": str(qty)}]}).json()[
+            "result"]["inbound_order_id"]
+    _dispatch(db, order_id)
+    return order_id

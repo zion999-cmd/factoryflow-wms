@@ -1213,3 +1213,13 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - RB-004 库位缺仓库内唯一约束：**已修复**。
 - RB-005 余额重建静默清零 `reserved`：**已修复**。
 - RB-006 测试库无保护地 DROP SCHEMA：**已修复**（前缀 + 标识符校验）。
+
+### P0005.5 检查点 A 收口（第三轮整改）
+
+- `CAP-IE-002` / `CAP-IE-003` 契约与 handler 对齐：`owner_id`（多货主查询）、`get_rules` + `transitions`
+  （规则维护，按来源状态给出目标状态数组）、范围冻结按 HU/库位对象授权。
+- 收货待检真正落地：`CAP-IN-008` 不再默认 `AVAILABLE`；`inspection_required` 物料省略质量即 `QUARANTINE`，
+  显式 `AVAILABLE` 被明确拒绝（不再静默降级）。
+- 专项 `tests/test_p00055_freeze_quality.py` **19/19**（新增幂等重放、错误用途审批、首检落地、范围冻结核销原子性）。
+- 回归：能力矩阵 / 审批 / 身份 / 收货 / 补货 / 盘点 / 退货 / 容器 / 资源 / 出库 全部通过；
+  `make capabilities` 与 `make docs-check` 通过；迁移 head 0040。

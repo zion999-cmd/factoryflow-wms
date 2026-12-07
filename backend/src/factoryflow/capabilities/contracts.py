@@ -1170,6 +1170,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "warehouse_id": {
                                 "type": "integer"
                 },
+                "owner_id": {
+                                "type": "integer"
+                },
                 "include_released": {
                                 "type": "boolean"
                 }
@@ -1211,6 +1214,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                 "enum": [
                                                 "convert",
                                                 "history",
+                                                "get_rules",
                                                 "set_rule"
                                 ]
                 },
@@ -1246,6 +1250,14 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 },
                 "owner_id": {
                                 "type": "integer"
+                },
+                "transitions": {
+                                "type": "object",
+                                "description": "Per source status, the allowed target statuses; may narrow, never bypass approval.",
+                                "additionalProperties": {
+                                                "type": "array",
+                                                "items": {"type": "string", "maxLength": 24}
+                                }
                 }
 },
             },
@@ -3562,13 +3574,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                            entity_id=str(payload["hold_id"]), actor=_actor(),
                            metadata={"remaining": view["remaining"]})
             return {"action": action, "result": view, "rows": []}
-        identity_row = session.get(_Identity, payload["identity_id"])
-        location_row = session.get(_Location, payload["location_id"])
-        if identity_row is None or location_row is None:
-            raise ValidationError("unknown stock identity or location")
-        authorize_object(session, scope, identity_row)
-        authorize_object(session, scope, location_row)
         if payload.get("freeze_scope") in ("hu", "location"):
+            # 范围冻结按 HU / 库位对象授权，不需要（也不应要求）identity_id
             ref_id = payload.get("hu_id") or payload.get("location_id")
             if ref_id is None:
                 raise ValidationError("a range freeze needs its hu_id or location_id")
@@ -3594,6 +3601,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                                metadata={"qty": view_row["qty"],
                                          "scope": payload["freeze_scope"]})
             return {"action": action, "result": holds[0], "rows": holds}
+        identity_row = session.get(_Identity, payload["identity_id"])
+        location_row = session.get(_Location, payload["location_id"])
+        if identity_row is None or location_row is None:
+            raise ValidationError("unknown stock identity or location")
+        authorize_object(session, scope, identity_row)
+        authorize_object(session, scope, location_row)
         view = freeze_service.create_freeze(
             session, identity_id=payload["identity_id"],
             location_id=payload["location_id"], qty=payload["qty"],
@@ -3633,8 +3646,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 product_id=payload.get("product_id"),
                 owner_id=_owner_scope(payload.get("owner_id"))), "result": {}}
         if action == "get_rules":
-            return {"action": action, "result": quality_service.rules_of(
-                session, warehouse_id=payload["warehouse_id"]), "rows": []}
+            # 规则（含 approval_required）直接出现在响应结果里，调用方不必猜嵌套结构
+            return {"action": action, "rows": [], **quality_service.rules_of(
+                session, warehouse_id=payload["warehouse_id"])}
         if action == "set_rule":
             rules = quality_service.set_rules(
                 session, warehouse_id=payload["warehouse_id"],
@@ -3642,7 +3656,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             audit_business(session, action="quality.rules_set", entity="strategy_config",
                            entity_id=str(payload["warehouse_id"]), actor=_actor(),
                            metadata={"configured": rules["configured"]})
-            return {"action": action, "result": rules, "rows": []}
+            return {"action": action, "rows": [], **rules}
         identity = session.get(InventoryIdentity, payload["identity_id"])
         if identity is None:
             raise ValidationError(f"unknown identity {payload['identity_id']}")
@@ -5258,7 +5272,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             command_ref=payload["command_ref"],
             hu_allocations=allocations or None,
             lot_code=payload.get("lot_code"),
-            quality_status=payload.get("quality_status", "AVAILABLE"),
+            # No default here: omitting quality lets the master-data inspection policy
+            # decide, so a receipt cannot slip into sellable stock by omission.
+            quality_status=payload.get("quality_status"),
             note=payload.get("note"),
         )
         session.flush()
