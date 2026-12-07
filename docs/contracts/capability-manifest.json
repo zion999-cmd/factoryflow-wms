@@ -1211,7 +1211,7 @@
     "effects": [
       "write:stock"
     ],
-    "side_effect_level": "high_risk",
+    "side_effect_level": "write",
     "idempotency": "by command_ref",
     "completion_semantics": "sync",
     "error_codes": [
@@ -1224,7 +1224,13 @@
     "documentation_ref": "help/capabilities/cap-ie-003-quality.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
-    "approval_scope_fields": []
+    "approval_scope_fields": [
+      "identity_id",
+      "location_id",
+      "qty",
+      "from_status",
+      "to_status"
+    ]
   },
   {
     "capability_id": "CAP-IN-005",

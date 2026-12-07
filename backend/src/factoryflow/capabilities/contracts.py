@@ -3384,12 +3384,16 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
 
 # ------------------------------------------------------------------ handlers
-def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
+def make_handlers(session: Session, *, scope=None, principal: str | None = None) -> dict[str, callable]:
     """Deterministic handlers used by the test client (no LLM involved).
 
     `scope` is the verified data scope (RP-01 W3). Handlers wired for object
     authorisation refuse to run without one, and apply it **inside the query**
     rather than trimming results afterwards.
+
+    `principal` is the verified principal *id* of the caller. It is what audit attribution
+    and approval-executor binding must use: `DataScope` carries no identity, so deriving
+    "who is acting" from it would produce "system" and silently break approval binding.
     """
     from factoryflow.services import (
         inbound_service,
@@ -3486,9 +3490,11 @@ def make_handlers(session: Session, *, scope=None) -> dict[str, callable]:
         return date.fromisoformat(str(value))
 
     def _actor() -> str:
-        """The invoking principal, for audit attribution (never a payload field)."""
+        """The invoking principal id, for audit attribution and approval binding."""
+        if principal is not None:
+            return principal
         scope = _require_scope()
-        return scope.principal if hasattr(scope, "principal") else "system"
+        return getattr(scope, "principal", "system")
 
     def _authorize_hu(hu) -> None:
         from factoryflow.security.authorization import authorize_hu

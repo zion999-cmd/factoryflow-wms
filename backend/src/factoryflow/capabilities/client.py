@@ -212,7 +212,11 @@ class CapabilityClient:
             data_scope = DataScope.from_context(self.context)
         else:
             data_scope = None
-        self.handlers = make_handlers(session, scope=data_scope)
+        self.handlers = make_handlers(
+            session, scope=data_scope,
+            principal=(self.context.principal.principal_id
+                       if self.context is not None else None),
+        )
         self.caller = caller or CallContext(
             user_id="anonymous", service_id="capability-client", session_id="local"
         )

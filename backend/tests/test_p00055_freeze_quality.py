@@ -245,3 +245,205 @@ def test_scope_and_permission_are_enforced(db, scene):
         "action": "freeze", "identity_id": identity.id, "location_id": location_id,
         "qty": "1", "reason_code": "x", "responsible": "y"})
     assert refused.status_code in (403, 404), refused.text
+
+
+# ------------------------------------------------- approvals: negative paths
+def _approve(db, scene, client, headers, payload):
+    approval_id, _ = approve_via_http(db, client, scene, headers, "CAP-IE-003", payload)
+    return approval_id
+
+
+def test_approval_is_bound_to_the_facts_it_approved(db, scene):
+    identity, location_id = _stocked(db, scene, 10)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id, "location_id": location_id,
+        "qty": "8", "to_status": "QUARANTINE", "command_ref": uniq("q")})
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    base = {"action": "convert", "identity_id": quarantine.id,
+            "location_id": location_id, "to_status": "AVAILABLE",
+            "command_ref": uniq("r")}
+
+    approval = _approve(db, scene, client, headers, {**base, "qty": "3"})
+    # A different quantity than the one approved is refused.
+    wrong_qty = call(client, headers, "CAP-IE-003",
+                     {**base, "qty": "5", "approval_token": approval})
+    assert wrong_qty.status_code in (400, 409, 422), wrong_qty.text
+
+    # Executing as another principal (the grant was issued to the requester) is refused.
+    other = operator(db, scene, permissions=PERMS)
+    wrong_principal = call(client, other, "CAP-IE-003",
+                           {**base, "qty": "3", "approval_token": approval})
+    assert wrong_principal.status_code in (400, 403, 409, 422), wrong_principal.text
+
+    # The approved facts themselves still work.
+    ok = call(client, headers, "CAP-IE-003",
+              {**base, "qty": "3", "approval_token": approval})
+    assert ok.status_code == 200, ok.text
+    db.expire_all()
+    from factoryflow.approvals import ApprovalRequest
+
+    row = db.scalar(select(ApprovalRequest).where(
+        ApprovalRequest.approval_id == approval))
+    assert row.status == "consumed" and row.consumed_by is not None
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == quarantine.id)) or 0) == D(5)
+
+
+def test_failed_execution_does_not_burn_the_approval(db, scene):
+    identity, location_id = _stocked(db, scene, 6)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id, "location_id": location_id,
+        "qty": "3", "to_status": "QUARANTINE", "command_ref": uniq("q")})
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    payload = {"action": "convert", "identity_id": quarantine.id,
+               "location_id": location_id, "qty": "3", "to_status": "AVAILABLE",
+               "command_ref": uniq("r")}
+    approval = _approve(db, scene, client, headers, payload)
+
+    # Freeze the quarantine stock: the conversion must fail, and the approval must survive.
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.identity_id == quarantine.id,
+        StockBalance.location_id == location_id))
+    balance.held = D(3)
+    db.commit()
+    failed = call(client, headers, "CAP-IE-003", {**payload, "approval_token": approval})
+    assert failed.status_code in (409, 422), failed.text
+    db.expire_all()
+    from factoryflow.approvals import ApprovalRequest
+
+    row = db.scalar(select(ApprovalRequest).where(
+        ApprovalRequest.approval_id == approval))
+    assert row.status == "approved", "a failed execution must not consume the approval"
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == quarantine.id)) or 0) == D(3)
+
+    # After releasing the freeze the same approval works.
+    held_row = db.scalar(select(StockBalance).where(
+        StockBalance.identity_id == quarantine.id,
+        StockBalance.location_id == location_id))
+    held_row.held = D(0)
+    db.commit()
+    ok = call(client, headers, "CAP-IE-003", {**payload, "approval_token": approval})
+    assert ok.status_code == 200, ok.text
+
+
+# ---------------------------------------------------- receipt to inspection (D)
+def test_receipt_then_inspection_partial_release(db, scene):
+    """Receive → putaway → inspect (quarantine) → partial release → remainder stays held."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)   # receiving needs its own permissions
+    from test_p00054_acceptance import _receive_task
+    from factoryflow.domain.task import TaskLine
+
+    task_id = _receive_task(db, client, headers, scene, 12)
+    assert call(client, headers, "CAP-TASK-008",
+                {"task_id": task_id, "assignee": "clerk"}).status_code == 200
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+    confirmed = call(client, headers, "CAP-TASK-010", {
+        "task_id": task_id, "line_no": line_no,
+        "to_location_id": scene["bin"].id})
+    assert confirmed.status_code == 200, confirmed.text
+    assert call(client, headers, "CAP-PA-005",
+                {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.owner_id == scene["ox"].id,
+        InventoryIdentity.quality_status == "AVAILABLE"))
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == scene["bin"].id)) or 0) == D(12)
+
+    # Inspection: the whole receipt goes on hold.
+    inspected = call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id,
+        "location_id": scene["bin"].id, "qty": "12", "to_status": "QUARANTINE",
+        "command_ref": uniq("insp"), "reason": "incoming inspection"})
+    assert inspected.status_code == 200, inspected.text
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    assert quarantine is not None
+
+    # Only part is released; the rest stays in inspection.
+    payload = {"action": "convert", "identity_id": quarantine.id,
+               "location_id": scene["bin"].id, "qty": "7", "to_status": "AVAILABLE",
+               "command_ref": uniq("rel")}
+    approval = _approve(db, scene, client, headers, payload)
+    released = call(client, headers, "CAP-IE-003", {**payload, "approval_token": approval})
+    assert released.status_code == 200, released.text
+    db.expire_all()
+    remaining_q = D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == quarantine.id,
+        StockBalance.location_id == scene["bin"].id)) or 0)
+    assert remaining_q == D(5), "the unapproved remainder stays quarantined"
+    available = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "AVAILABLE"))
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == available.id,
+        StockBalance.location_id == scene["bin"].id)) or 0) == D(7)
+
+    # Quarantined stock is not allocatable: an outbound order cannot take it.
+    from test_p00051_http_outbound import _stage as build_stage
+
+    stage = build_stage(db, scene)
+    order = call(client, headers, "CAP-OUT-001", {
+        "order_no": uniq("OUT"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "staging_location_id": stage.id,
+        "lines": [{"product_id": scene["product"].id, "qty": "10"}]})
+    assert order.status_code == 200, order.text
+    allocated = call(client, headers, "CAP-OUT-002", {
+        "order_id": order.json()["result"]["order_id"], "command_ref": uniq("a")})
+    assert allocated.status_code == 200, allocated.text
+    assert D(allocated.json()["result"]["short"]) >= D(3), \
+        "the quarantined remainder cannot be allocated"
+
+
+def test_freeze_blocks_allocation_pick_and_repack(db, scene):
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene)
+    from test_p00052_container_flows import _stock_in
+    from test_p00051_http_outbound import _stage
+
+    hu = _stock_in(db, scene, hu_type="pallet", qty=10)
+    identity = db.scalar(select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id))
+    freeze_service.create_freeze(db, identity_id=identity.id,
+                                 location_id=hu.location_id, qty="10",
+                                 reason_code="investigation", responsible="clerk")
+    db.commit()
+
+    stage = _stage(db, scene)
+    order = call(client, headers, "CAP-OUT-001", {
+        "order_no": uniq("OUT"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "staging_location_id": stage.id,
+        "lines": [{"product_id": scene["product"].id, "qty": "4"}]})
+    order_id = order.json()["result"]["order_id"]
+    allocated = call(client, headers, "CAP-OUT-002", {
+        "order_id": order_id, "command_ref": uniq("a")})
+    assert allocated.status_code == 200, allocated.text
+    assert D(allocated.json()["result"]["short"]) == D(4), \
+        "fully frozen stock cannot be allocated"
+
+    # Repacking out of the frozen pallet is refused while the freeze holds.
+    from factoryflow.services import hu_service
+
+    target = hu_service.create_hu(db, code=uniq("HU"), owner_id=scene["ox"].id,
+                                  hu_type="carton", warehouse_id=scene["wh"].id)
+    target.location_id = hu.location_id
+    db.commit()
+    with pytest.raises(Exception) as refused:
+        hu_service.repack(db, from_hu=hu, to_hu=target, identity_id=identity.id,
+                          qty=D(2), command_ref=uniq("rp"))
+    db.rollback()
+    assert "frozen" in str(getattr(refused.value, "internal_message",
+                                   refused.value)).lower()
