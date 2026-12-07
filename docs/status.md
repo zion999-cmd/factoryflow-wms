@@ -2,7 +2,7 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（P0005.5 检查点 A）
+## 当前阶段（Standard WMS Core 已结案：P0005.5 CLOSED / PASS）
 
 - **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。
   它完成的是**可信执行基础**，不是产品完成。
@@ -66,7 +66,7 @@
   新增智能策略产品能力单独记录（`docs/product/standard-wms-acceptance.md` §P0005.4），
   最终 Handoff `docs/handoffs/P0005.4.md`；**P0005.5 未启动**。
 
-- **P0005.5 多仓、异常恢复及剩余标准业务闭环：AUTHORIZED / DOING（检查点 A READY FOR REVIEW）**。
+- **P0005.5 多仓、异常恢复及剩余标准业务闭环：CLOSED / PASS**（独立复审 PASS；APPROVED_SHA `595cef5`，已 fast-forward 合并 main）。
   检查点 A 完成 `CAP-IE-002`（冻结/解冻、HU/库位范围冻结）、`CAP-IE-003`（质量转换 + 规则收窄 + 真实审批闭环）、
   `CAP-IN-004`（首次收货即待检、部分放行）；契约 68；迁移 head `0040`；专项 **23 项**。
   检查点 B 完成 `CAP-MD-006`（逐件序列号 + 权威事务串行化唯一性）、`CAP-INV-001`（统一业务追溯）、
@@ -79,7 +79,23 @@
   OpenAPI 快照一致；迁移 head `0042`。**复审整改后**：损失核销锁内重判、核销后找回绑定已核销事实、
 HU 级异常范围保护、序列号跨仓单链路验收；全量 CI 重跑 backend **1509 passed** / contract 83。
 **P0005.5 DONE / PENDING REVIEW**。
-  收尾整改（恢复数量严格校验、HU 异常范围保持、测试证据修正）：跨仓专项 23 项 + 相关回归合计 119 项通过。**P0005.5 整体未完成，75/75 未成立**。
+  收尾整改（恢复数量严格校验、HU 异常范围保持、测试证据修正）：跨仓专项 23 项 + 相关回归合计 119 项通过。
+
+## 正式基线（P0005.5 结案，CLOSED / PASS）
+
+| 项 | 值 |
+|---|---|
+| 标准业务能力 | **75/75 = 100.0%**（分母固定 75） |
+| 可信契约 / 准入 | **75 / 75** |
+| Alembic head | **`0042`** |
+| 全量 CI（对应提交 `db2321c`） | backend **1509 passed** / contract **83 passed** / lint / docs-check C1–C26 / capabilities 75 / OpenAPI 快照 |
+| 最终增量回归（对应提交 `595cef5`） | **119 passed**（0 failed / 0 skipped） |
+| main（合并后） | `595cef5ccc07770c9e28442bd9c6d6b5b1abe4fa` |
+
+> 全量与增量验证对应**不同提交**，不得互相替代或混用；结案时未重跑全量 CI。
+
+**Standard WMS Core 建设阶段结束。下一阶段（未启动）**：WMS 产品交互层 —— Web 管理端、
+Warehouse Designer、PDA 现场作业、AI Copilot 产品化。
 - **P0005 产品主线：规划收口完成**（基线更新 + 统一接口架构 + 阶段范围 + P0005.1 草案）。
   产品总体蓝图与功能域 F01–F20 不变。
 - **标准业务能力完成度：Core 75/75 = 100.0%**；权威来源

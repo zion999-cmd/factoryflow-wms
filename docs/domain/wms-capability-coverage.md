@@ -497,3 +497,11 @@ contract **83 passed**、lint、docs-check C1–C26、capabilities（75 契约�
 
 > 口径提醒：75 项**标准业务能力** ≠ 75 个**可执行契约**。二者数量相同是巧合，不互相换算；
 > 智能策略能力（空间/ABC/槽位/波次/优化）与界面、部署完成度均不在本次 75 项口径内。
+
+## 十二、P0005.5 结案（CLOSED / PASS）
+
+- 复审：PASS，APPROVED_SHA `595cef5`；`main` 以 fast-forward-only 合并（17 提交线性）。
+- 标准能力分母固定 75：**75 IMPLEMENTED / 0 PARTIAL / 0 DESIGNED = 100.0%**。
+- 可信契约 75 / 准入 75；Alembic head `0042`。
+- 验证对应提交：全量 CI `db2321c`（backend 1509 / contract 83）；最终增量回归 `595cef5`（119）。
+- Standard WMS Core 建设阶段结束；下一阶段为 WMS 产品交互层（未启动）。

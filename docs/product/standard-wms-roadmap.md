@@ -26,6 +26,8 @@
 | 口径 | 数值 | 说明 |
 |---|---|---|
 | 标准业务能力（STANDARD） | **75/75 = 100.0%** | 权威来源 `docs/domain/wms-capability-coverage.md` §0.4 / §七 |
+| Standard WMS Core 阶段 | **CLOSED / PASS**（P0005.5，main `595cef5`，迁移 head `0042`） | `docs/proposals/P0005.5.md` §结案记录 |
+| 下一阶段（未启动） | **WMS 产品交互层**：Web 管理端 / Warehouse Designer / PDA 现场作业 / AI Copilot 产品化 | 待立项 |
 | 其中 PARTIAL | 17 | 已有原语/部分实现，缺业务编排或验收 |
 | 其中 DESIGNED | 9 | 仅设计依据 |
 | 可执行契约准入 | **45/45** | 与注册表完全一致，但契约 ≠ 标准能力（见差距矩阵 §2.1） |
