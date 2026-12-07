@@ -61,6 +61,12 @@ TRANSIT_STATES = (
     "RETURNED",
     "LOST",
     "CANCELLED",
+    #: A human decided the units are gone and the loss was posted out of stock.
+    "LOST_WRITTEN_OFF",
+    #: The units were found again after a suspected loss; the movement continues.
+    "RECOVERED",
+    #: The remainder will not arrive and was accepted as a shortage.
+    "SHORT",
 )
 
 
@@ -182,3 +188,49 @@ class TaskTransit(Base):
     evidence_ref: Mapped[str | None] = mapped_column(String(200))
     #: Why it ended the way it did — required for RETURNED / LOST / CANCELLED.
     close_reason: Mapped[str | None] = mapped_column(String(200))
+
+
+class TransferVariance(Base):
+    """What was expected at the destination versus what actually arrived.
+
+    A partial arrival is a fact, not an error: the units that arrived are received, the
+    shortage is recorded here with its business reason, and the remainder stays on the
+    road until somebody accepts it as short or it arrives. Recording the gap is what makes
+    "the order is closed but 3 units never came" an auditable statement instead of an
+    arithmetic surprise.
+    """
+
+    __tablename__ = "transfer_variance"
+    __table_args__ = (
+        CheckConstraint("kind IN ('short_arrival','over_arrival')",
+                        name="ck_transfer_variance_kind"),
+        CheckConstraint("state IN ('open','accepted','closed')",
+                        name="ck_transfer_variance_state"),
+        Index("ix_transfer_variance_order", "order_id"),
+        Index("ix_transfer_variance_state", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("transfer_order.id"), index=True
+    )
+    transfer_line_id: Mapped[int] = mapped_column(
+        ForeignKey("transfer_line.id"), index=True
+    )
+    task_id: Mapped[int] = mapped_column(ForeignKey("warehouse_task.id"), index=True)
+    task_line_id: Mapped[int] = mapped_column(ForeignKey("task_line.id"), index=True)
+    identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"))
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"))
+    kind: Mapped[str] = mapped_column(String(24), default="short_arrival")
+    expected_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    arrived_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    short_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(24), default="open", index=True)
+    reason: Mapped[str | None] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(String(500))
+    resolved_by: Mapped[str | None] = mapped_column(String(64))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

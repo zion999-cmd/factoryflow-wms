@@ -142,22 +142,54 @@ def assert_serial_unique(session: Session, *, owner_id: int, product_id: int,
 
 def trace(session: Session, *, warehouse_id: int, serial_no: str,
           owner_id: int | None = None, product_id: int | None = None,
+          allowed_owners: Iterable[int] | None = None,
           limit: int = 200) -> dict[str, Any]:
-    """Full history of one serial, resolved to a concrete product and owner scope.
+    """Full history of one serial, resolved *inside* the caller's authority.
 
-    A serial *string* is not unique in the world: two products can legitimately carry
-    "SN-1". The trace therefore demands enough information to pin the object down -
-    product when the code is ambiguous - and then reports only stock that is inside the
-    requested warehouse and owner scope. The master row of another owner's serial is never
-    used to enrich the answer.
+    The order of operations is the security property: the candidates are filtered to the
+    warehouse and to the owners the caller may see **before** the code is checked for
+    ambiguity. A serial that only exists for somebody else's product therefore looks
+    unknown - it never becomes an "ambiguous code" that leaks the other product.
+
+    History is read from the ledger, not from live stock: a piece that has been shipped in
+    full still has a history, and an empty balance is not "no data".
     """
     from factoryflow.domain.masterdata import Serial
+    from factoryflow.domain.models import StockLedger
     from factoryflow.services import trace_service
 
-    candidates = session.scalars(select(Serial).where(
+    owners = None
+    if allowed_owners is not None:
+        owners = set(allowed_owners)
+    if owner_id is not None:
+        owners = {owner_id} if owners is None else (owners & {owner_id})
+
+    rows = session.scalars(select(Serial).where(
         Serial.serial_no == serial_no)).all()
+    # Keep only serials whose product is owned by an allowed owner...
+    scoped = []
+    for row in rows:
+        product = session.get(Product, row.product_id)
+        if product is None:
+            continue
+        if owners is not None and product.owner_id not in owners:
+            continue
+        scoped.append(row)
+    # ...and that actually have stock history inside this warehouse.
+    in_warehouse = []
+    for row in scoped:
+        seen = session.scalar(select(StockLedger.id).where(
+            StockLedger.warehouse_id == warehouse_id,
+            StockLedger.identity_id.in_(select(InventoryIdentity.id).where(
+                InventoryIdentity.serial_id == row.id))).limit(1))
+        if seen is not None or owner_id is None:
+            in_warehouse.append(row)
+    candidates = in_warehouse or scoped
+
     if not candidates:
-        raise ValidationError(f"unknown serial {serial_no!r}")
+        raise ValidationError(
+            f"unknown serial {serial_no!r} in this warehouse and owner scope")
+
     if product_id is not None:
         candidates = [row for row in candidates if row.product_id == product_id]
         if not candidates:
@@ -171,24 +203,21 @@ def trace(session: Session, *, warehouse_id: int, serial_no: str,
 
     identity_stmt = select(InventoryIdentity).where(
         InventoryIdentity.serial_id == serial.id)
-    if owner_id is not None:
-        identity_stmt = identity_stmt.where(InventoryIdentity.owner_id == owner_id)
+    if owners is not None:
+        identity_stmt = identity_stmt.where(InventoryIdentity.owner_id.in_(owners))
     identities = session.scalars(identity_stmt).all()
 
     live: list[dict[str, Any]] = []
-    scoped_owners: set[int] = set()
+    scope_owners: set[int] = {identity.owner_id for identity in identities}
     for identity in identities:
-        rows = session.execute(
+        rows_ = session.execute(
             select(StockBalance.location_id, StockBalance.on_hand)
             .where(StockBalance.identity_id == identity.id,
                    StockBalance.on_hand > 0)).all()
-        for location_id, on_hand in rows:
+        for location_id, on_hand in rows_:
             location = session.get(Location, location_id)
             if location is None or location.warehouse_id != warehouse_id:
                 continue
-            if owner_id is not None and identity.owner_id != owner_id:
-                continue
-            scoped_owners.add(identity.owner_id)
             live.append({"identity_id": identity.id,
                          "owner_id": identity.owner_id,
                          "location_id": location_id, "code": location.code,
@@ -197,7 +226,7 @@ def trace(session: Session, *, warehouse_id: int, serial_no: str,
                          "hu_id": identity.hu_id})
 
     movements: list[dict[str, Any]] = []
-    for owner in sorted(scoped_owners):
+    for owner in sorted(scope_owners):
         page = trace_service.ledger(
             session, warehouse_id=warehouse_id, owner_id=owner,
             serial_id=serial.id, limit=limit)
@@ -214,8 +243,7 @@ def trace(session: Session, *, warehouse_id: int, serial_no: str,
         "live_count": len(live),
         "identities": [{"id": identity.id, "owner_id": identity.owner_id,
                         "quality_status": identity.quality_status,
-                        "hu_id": identity.hu_id} for identity in identities
-                       if owner_id is None or identity.owner_id == owner_id],
+                        "hu_id": identity.hu_id} for identity in identities],
         "movements": movements,
         "link": "stock_ledger" if movements else "unknown",
     }

@@ -1412,6 +1412,108 @@
     ]
   },
   {
+    "capability_id": "CAP-IE-005",
+    "name": "Cross-warehouse receipt and return to source",
+    "description": "Receive a cross-warehouse delivery in parts or in full, declare the remainder short with its reason, close the order on real posted facts, or return the goods to their source. Arrival, confirmation and posting stay separate steps.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "receive",
+            "declare_short",
+            "close",
+            "variances"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "order_id": {
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "line_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^\\d+(\\.\\d+)?$"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "final": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the task belongs to the caller's warehouses"
+    ],
+    "permissions": [
+      "task.execute",
+      "task.post"
+    ],
+    "effects": [
+      "write:task_execution",
+      "write:stock"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by task line and quantity (a repeated arrival is refused)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "TRANSIT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "transfer.short_arrival",
+      "transfer.completed"
+    ],
+    "documentation_ref": "help/capabilities/cap-ie-005-cross-warehouse.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-IN-005",
     "name": "Query inbound documents",
     "description": "Read one inbound order or one receipt with its lines, HU allocations, variances and pending putaway demand. Read-only.",
@@ -2145,6 +2247,167 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-inv-001-trace.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-INV-008",
+    "name": "Reservations follow the stock",
+    "description": "See which claims sit on which stock, and verify that every reservation still has the stock it claims. A reservation is never moved by editing a number: it follows a real movement, or the invariant reports it.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id",
+        "owner_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "verify"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "identity_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read",
+      "stock.reconcile"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-inv-008-reservations.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-INV-011",
+    "name": "In-transit stock management",
+    "description": "List and inspect stock that is committed but not arrived: source, destination, quantity, how long it has been travelling, and the facts needed to diagnose it. A long transit is a question, never a conclusion.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "detail",
+            "diagnose"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "order_id": {
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "transit_id": {
+          "type": "integer"
+        },
+        "hu_id": {
+          "type": "integer"
+        },
+        "identity_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "include_closed": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    },
+    "preconditions": [
+      "the in-transit record touches the caller's warehouse"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-inv-011-in-transit.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
@@ -5802,6 +6065,78 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-TASK-002",
+    "name": "Task and document lifecycle",
+    "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id",
+        "owner_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "task",
+            "document",
+            "evidence",
+            "takeovers"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "order_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-task-002-lifecycle.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-004",
     "name": "Pause / resume / exception / takeover",
     "description": "Manage interrupted work: pause, resume, mark an exception, or hand it to another executor with the chain recorded. None of these moves stock or claims an arrival.",
@@ -5823,7 +6158,8 @@
             "pause",
             "resume",
             "exception",
-            "takeover"
+            "takeover",
+            "recover"
           ]
         },
         "reason": {
@@ -5885,12 +6221,96 @@
       "task.paused",
       "task.resumed",
       "task.exception",
-      "task.manual_override"
+      "task.manual_override",
+      "transit.loss_recovered"
     ],
     "documentation_ref": "help/capabilities/cap-task-004-recovery.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-TASK-005",
+    "name": "Execution evidence, takeovers and loss handling",
+    "description": "Execution evidence and the takeover chain for a task, plus the only path that may call stock lost: declare a suspected loss (no stock change), write it off with a high-risk approval, or recover the units when they are found.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "mark_lost",
+            "write_off_loss"
+          ]
+        },
+        "task_id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "approval_token": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the task is inside the caller's data scope"
+    ],
+    "permissions": [
+      "task.execute",
+      "task.read"
+    ],
+    "effects": [
+      "write:stock",
+      "write:task_execution"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "by task and action (a written-off line cannot be written off twice)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "TASK_STATE_INVALID",
+      "TRANSIT_RULE_VIOLATION",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "transit.loss_confirmed",
+      "transit.loss_written_off",
+      "transit.loss_recovered"
+    ],
+    "documentation_ref": "help/capabilities/cap-task-005-evidence-loss.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "task_id",
+      "task_no",
+      "action"
+    ]
   },
   {
     "capability_id": "CAP-TASK-008",

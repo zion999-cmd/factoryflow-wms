@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：70 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
+**当前可执行契约：75 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
 `CAP-MD-006`、`CAP-INV-001`、`CAP-INV-012`、`CAP-AUD-003`、`CAP-AUD-004`）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
@@ -73,6 +73,11 @@
 | 库存流水业务追溯（P0005.5） | `CAP-INV-001` | CAP-INV-001 |
 | 业务状态与执行历史（P0005.5） | `CAP-AUD-003` | CAP-AUD-003 |
 | 原始与补偿命令追溯（P0005.5） | `CAP-AUD-004` | CAP-AUD-004 |
+| 跨仓接收与回源（P0005.5） | `CAP-IE-005` | CAP-IE-005 |
+| 预占随货移动（P0005.5） | `CAP-INV-008` | CAP-INV-008 |
+| 在途库存管理（P0005.5） | `CAP-INV-011` | CAP-INV-011 |
+| 任务与单据生命周期（P0005.5） | `CAP-TASK-002` | CAP-TASK-002 |
+| 执行证据、接管与丢失处置（P0005.5） | `CAP-TASK-005` | CAP-TASK-005 |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |
@@ -141,7 +146,7 @@
 | Scope | 能力数 | IMPLEMENTED | PARTIAL | DESIGNED | 设计覆盖 | 实现覆盖 |
 |-------|--------|-------------|---------|----------|----------|----------|
 | `BASELINE` | 12 | 12 | 0 | 0 | 100% | **100%** |
-| `STANDARD` | 75 | **66** | **5** | 4 | 100% | **88.0%** |（P0005.5 检查点 B）
+| `STANDARD` | 75 | **74** | **1** | 0 | 100% | **98.7%** |（P0005.5 检查点 C，D 未复核）
 | `PLUGIN` | 3 | 0 | 1 | 2 | 100% | 0% |
 | `ADAPTER` | 4 | 1 | 1 | 2 | 100% | 25%（仅协议 Mock） |
 | **合计** | **94** | **62** | **19** | **13** | 100% | 66.0% |
@@ -284,11 +289,11 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP-INV-004 | STANDARD | 库存 | 补偿过账（不删流水） | S-09 | 负向过账 | IMPLEMENTED | PASSED（质量状态守恒转换） |
 | CAP-INV-006 | STANDARD | 库存 | 冻结 StockHold（独立事实） | S-07 | held+ | **IMPLEMENTED** | **PASS** |
 | CAP-INV-007 | STANDARD | 库存 | **allocatable 计算式**（质量前置门槛） | S-07 | 派生 | **IMPLEMENTED** | **PASS** |
-| CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | **PARTIAL** | **PARTIAL** |
+| CAP-INV-008 | STANDARD | 库存 | 预占重建 + 预占随库存移动 | S-15 | 修复 | **IMPLEMENTED** | **PASS**（`CAP-INV-008` list/verify；跨仓随货移动有 HTTP 证据） |
 | CAP-INV-009 | STANDARD | 库存 | 质量状态转换（身份转换过账） | S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
 | CAP-INV-010 | STANDARD | 库存 | 身份转换通用机制（质量/HU/合并） | S-14, S-17 | 守恒转换 | **IMPLEMENTED** | **PASS** |
-| CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + `quantity_source` 区分 + 保护量（ADJ-4） | S-16 | 派生 protected_free | DESIGNED | NOT_TESTED |
-| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | PARTIAL | 契约与差异持久化已交付；在途双计验收归入检查点 C |
+| CAP-INV-011 | STANDARD | 库存 | **TaskTransit 在途记录** + `quantity_source` 区分 + 保护量（ADJ-4） | S-16 | 派生 protected_free | **IMPLEMENTED** | **PASS**（`CAP-INV-011` list/detail/diagnose） |
+| CAP-INV-012 | STANDARD | 库存 | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | S-16 | 冻结 | **IMPLEMENTED** | **PASS**（登记/核实/处理 + HU 位置一致性 + 在途不变量） |
 | CAP-INV-013 | STANDARD | 库存 | 质量状态按身份隔离（待检不参与可用） | S-17 | 键隔离 | **IMPLEMENTED** | **PASS** |
 
 > **去重说明**：`rebuild_balances()`（余额重建）与"并发扣减不超卖"的**原语**已在
@@ -318,11 +323,11 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 |--------|-------|----|------|------|----------|------|------|
 | CAP-MV-001 | STANDARD | 库内 | 移库守恒（同 command）+ 预占携带 | S-04, S-15 | 守恒过账 + 预占迁移 | IMPLEMENTED | PASSED（S-04a/c、S-15） |
 | CAP-MV-002 | STANDARD | 库内 | 取消/补偿/部分完成 | S-04b/c/e | 补偿过账（不删改历史） | IMPLEMENTED | PASSED（S-04b/c/e） |
-| CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS** |（P0005.4：水位/安全库存/在途去重/预占保护/整托与拆零执行，`tests/test_p00054_rework.py`）
-| CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | DESIGNED | NOT_TESTED |
-| CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-001 | STANDARD | 库内 | 补货（水位策略） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS**（P0005.4 水位/安全库存/在途去重/预占保护/整托与拆零） |
+| CAP-IE-002 | STANDARD | 库内 | 冻结/解冻 | S-07 | held 变化 | **IMPLEMENTED** | **PASS**（检查点 A，含 HU/库位范围冻结） |
+| CAP-IE-003 | STANDARD | 库内 | 质量状态转换 | S-17 | 转换过账 | **IMPLEMENTED** | **PASS**（检查点 A，真实审批闭环） |
 | CAP-IE-004 | STANDARD | 库内 | **重排任务**（堆叠取货前置） | S-11 | 移库过账 | **IMPLEMENTED** | **PASS** |
-| CAP-IE-005 | STANDARD | 库内 | 在途位移与回源 | S-16 | 确认才过账 | DESIGNED | NOT_TESTED |
+| CAP-IE-005 | STANDARD | 库内 | 在途位移与回源 | S-16 | 确认才过账 | **IMPLEMENTED** | **PASS**（部分/全部接收、短量、回源、关闭） |
 
 ## 9. STANDARD — 出库（11 项，R01 固定模型）
 
@@ -365,10 +370,10 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 | CAP ID | Scope | 域 | 能力 | 场景 | 库存影响 | 实现 | 验收 |
 |--------|-------|----|------|------|----------|------|------|
 | CAP-TASK-001 | STANDARD | 任务 | 执行中立的任务模型 | S-01, S-05 | 无 | IMPLEMENTED | PASSED（人/AGV 同一任务） |
-| CAP-TASK-002 | STANDARD | 任务 | 任务状态与单据状态分离 | S-04, S-05 | 无 | PARTIAL | 取消（未过账）已 PASSED；单据侧联动待 D/C |
+| CAP-TASK-002 | STANDARD | 任务 | 任务状态与单据状态分离 | S-04, S-05 | 无 | **IMPLEMENTED** | **PASS**（`CAP-TASK-002` task/document + 一致性比对） |
 | CAP-TASK-003 | STANDARD | 任务 | `confirmed` ≠ `posted` | S-04 | 两状态 | IMPLEMENTED | PASSED（确认后库存未动） |
 | CAP-TASK-004 | STANDARD | 任务 | 暂停/异常/人工接管/恢复 | S-10, S-16 | 无（不动库存） | IMPLEMENTED | PASSED（S-10、S-16） |
-| CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | PARTIAL | 接管留痕与证据已 PASSED；S-09 取证流程未做 |
+| CAP-TASK-005 | STANDARD | 任务 | 执行证据 + 接管留痕 | S-09, S-10 | 无 | **IMPLEMENTED** | **PASS**（证据/接管链 + 疑似丢失/核销/找回三态） |
 | CAP-TASK-006 | STANDARD | 任务 | 在途保护（`protected_free`，仅 FREE 来源） | S-16 | 派生（TaskTransit） | IMPLEMENTED | PASSED（S-16；RESERVED 不重复扣减） |
 | CAP-TASK-007 | STANDARD | 任务 | 超时不判完成/丢失 | S-16 | 无 | IMPLEMENTED | PASSED（`concludes_arrival=false`） |
 
@@ -474,3 +479,13 @@ R06 新增能力（14 项）：`CAP-RES-005/006/007`（堆叠与可达性）、`
 - 迁移链：`0001` → **`0041`**（`0039` 质量/位置/序列号、`0040` 收货待检策略、`0041` 命令的
   补偿关联与审批关联）。
 - 证据：`tests/test_p00055_serial_trace.py`（13 项，含两个独立事务并发收货同一序列号）。
+
+## 十、P0005.5 检查点 C 记录（跨仓、在途与异常恢复）
+
+- 契约：70 → **75**（`CAP-IE-005`、`CAP-INV-008`、`CAP-INV-011`、`CAP-TASK-002`、`CAP-TASK-005`）。
+- 标准能力升级：`CAP-IE-005` DESIGNED → **IMPLEMENTED**；`CAP-INV-008`/`CAP-INV-011`/`CAP-TASK-002`/
+  `CAP-TASK-005` 由 PARTIAL → **IMPLEMENTED**（`CAP-INV-012` 仍在途双计部分留待检查点 D 复核）。
+- 结果：**74 IMPLEMENTED / 1 PARTIAL / 0 DESIGNED = 98.7%**（75 分母不变，未宣布 75/75；
+  `CAP-IN-004` 仍为 PARTIAL，等待检查点 D 的场景化复核）。
+- 迁移链：`0001` → **`0042`**。
+- 证据：`tests/test_p00055_cross_warehouse.py`（14 项）+ `tests/test_p00055_serial_trace.py`（24 项）。

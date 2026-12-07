@@ -123,12 +123,21 @@ def _pinned_candidate(session: Session, *, order, line, serial_no: str):
                 raise ConflictError(
                     f"serial {serial_no!r} has no allocatable quantity left "
                     f"({item.allocatable}); it is reserved or held")
-            already = session.scalar(select(func.coalesce(func.sum(OutboundAllocation.qty), 0))
-                                     .where(OutboundAllocation.identity_id == identity.id,
-                                            OutboundAllocation.state != "released"))
+            # Only a *live* claim blocks a new allocation. An order that already shipped
+            # (or was cancelled) is history: after a returned piece is released back to
+            # AVAILABLE it must be allocatable again.
+            from factoryflow.domain.outbound import OutboundOrder
+
+            already = session.scalar(
+                select(func.coalesce(func.sum(OutboundAllocation.qty), 0))
+                .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
+                .join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
+                .where(OutboundAllocation.identity_id == identity.id,
+                       OutboundAllocation.state.in_(("allocated", "reserved", "picked")),
+                       OutboundOrder.state.not_in(("shipped", "closed", "cancelled"))))
             if _dec(already) > 0:
                 raise ConflictError(
-                    f"serial {serial_no!r} is already allocated to another line")
+                    f"serial {serial_no!r} is already allocated to another live line")
             return item
     raise ConflictError(
         f"serial {serial_no!r} has no live stock in warehouse {order.warehouse_id}")

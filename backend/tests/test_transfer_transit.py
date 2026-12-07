@@ -639,11 +639,13 @@ def test_s16_verified_absence_needs_approval_and_creates_a_hold(db, site):
     with pytest.raises(TransitError, match="approval grant"):
         transfer_service.mark_lost(db, task.id, grant=None, reason="gone")
 
+    # P0005.5 C moved the loss decisions into CAP-TASK-005; the subject now also binds the
+    # task number, so an approval for another task cannot be replayed here.
     grant = ApprovalGrant(
         grant_id=uniq("g"),
-        capability_id="CAP-TASK-004",
+        capability_id="CAP-TASK-005",
         approver="duty-manager",
-        scope={"task_id": task.id, "action": "mark_lost"},
+        scope={"task_id": task.id, "task_no": task.task_no, "action": "mark_lost"},
     )
     result = transfer_service.mark_lost(
         db, task.id, grant=grant, reason="verified missing on the floor"

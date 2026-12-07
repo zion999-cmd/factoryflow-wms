@@ -113,6 +113,18 @@ def resolve_approval_scope(
                 if balance is not None:
                     scope["uom"] = balance.uom
 
+    if capability_id == "CAP-TASK-005" and payload.get("task_id") is not None:
+        from factoryflow.domain.task import WarehouseTask
+
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is not None:
+            scope["task_id"] = task.id
+            scope["task_no"] = task.task_no
+            # The action is part of the subject: an approval to *suspect* a loss must not be
+            # usable to *write it off*.
+            scope["action"] = payload.get("action") or "write_off_loss"
+            scope["warehouse_id"] = task.warehouse_id
+
     if capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
         from factoryflow.domain.counting import CountVariance
 
@@ -132,7 +144,7 @@ def scope_warehouse_owner(
     warehouse_id = scope.get("warehouse_id")
     owner_id = scope.get("owner_id")
 
-    if capability_id == "CAP-MV-002" and scope.get("task_id") is not None:
+    if capability_id in ("CAP-MV-002", "CAP-TASK-005") and scope.get("task_id") is not None:
         from factoryflow.domain.task import WarehouseTask
 
         task = session.get(WarehouseTask, int(scope["task_id"]))
@@ -168,6 +180,7 @@ AUTHORITATIVE_FIELDS = {
     "CAP-INV-016": ("warehouse_id", "run_id", "digest", "mismatch_count"),
     # The executing service compares exactly these facts against the grant.
     "CAP-IE-003": ("identity_id", "location_id", "qty", "from_status", "to_status"),
+    "CAP-TASK-005": ("task_id", "task_no", "action"),
 }
 
 

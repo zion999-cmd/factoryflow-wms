@@ -523,9 +523,9 @@ def test_command_pair_traces_a_compensation_in_both_directions(db, scene):
     posted = call(client, headers, "CAP-MV-001", {"task_id": task_id})
     assert posted.status_code == 200, posted.text
     db.expire_all()
+    task_no = db.get(WarehouseTask, task_id).task_no
     original = db.scalar(select(PostingCommand).where(
-        PostingCommand.command_ref == f"transfer:{db.get(WarehouseTask, task_id).task_no}:"
-                                      f"{line_no}"))
+        PostingCommand.command_ref.like(f"transfer:{task_no}:%")))
     assert original is not None
 
     from test_p00051_capability_http_matrix import approve_via_http
@@ -947,3 +947,198 @@ def test_historical_balance_is_derived_not_copied_from_current(db, scene):
         "action": "ledger", "warehouse_id": scene["wh"].id,
         "owner_id": scene["ox"].id, "serial_no": "SN-UNKNOWN"})
     assert unknown.status_code in (400, 404, 422), unknown.text
+
+
+# ---------------------- B closeout 0.1: only the piece that really shipped returns
+def test_return_cannot_use_an_unshipped_sibling_serial(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    shipped_serial = f"SN-{uniq('s1')}"
+    left_behind = f"SN-{uniq('s2')}"
+    receive_serials(db, scene, product_id, [shipped_serial, left_behind],
+                    client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    stage = _stage(db, scene)
+
+    from factoryflow.domain.outbound import (
+        OutboundAllocation,
+        ShipmentLine,
+        StagingBinding,
+    )
+    from factoryflow.services import outbound_service
+
+    order_id = _outbound_order(db, client, headers, scene, product_id, 2, stage=stage)
+    allocated = call(client, headers, "CAP-OUT-002", {
+        "order_id": order_id, "command_ref": uniq("a"),
+        "serial_pins": [{"line_no": 1, "serial_no": shipped_serial},
+                        {"line_no": 1, "serial_no": left_behind}]})
+    assert allocated.status_code == 200, allocated.text
+    assert call(client, headers, "CAP-OUT-003", {
+        "order_id": order_id, "command_ref": uniq("r")}).status_code == 200
+    pick = outbound_service.create_pick_task(
+        db, order_id=order_id, staging_location_id=stage.id)
+    db.commit()
+    assert call(client, headers, "CAP-TASK-008", {
+        "task_id": pick.id, "assignee": "picker"}).status_code == 200
+    for line_no in (1,):
+        for line in db.scalars(select(TaskLine).where(TaskLine.task_id == pick.id)).all():
+            identity = db.get(InventoryIdentity, line.identity_id)
+            from factoryflow.domain.masterdata import Serial
+
+            serial_no = db.scalar(select(Serial.serial_no).where(
+                Serial.id == identity.serial_id))
+            assert call(client, headers, "CAP-OUT-004", {
+                "task_id": pick.id, "line_no": line.line_no,
+                "evidence": [{"kind": "scan", "value": serial_no}]}).status_code == 200
+    assert call(client, headers, "CAP-OUT-004",
+                {"task_id": pick.id}).status_code == 200
+
+    db.expire_all()
+    shipped_identity = db.scalar(select(InventoryIdentity).join(
+        Serial, Serial.id == InventoryIdentity.serial_id).where(
+        Serial.serial_no == shipped_serial))
+    binding = db.scalar(select(StagingBinding).where(
+        StagingBinding.identity_id == shipped_identity.id))
+    shipment = outbound_service.create_shipment(
+        db, order_id=order_id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding.id, "qty": D(1)}])
+    db.commit()
+    assert call(client, headers, "CAP-OUT-005",
+                {"shipment_id": shipment.id}).status_code == 200
+    db.expire_all()
+    shipment_line_id = db.scalar(select(ShipmentLine.id).where(
+        ShipmentLine.shipment_id == shipment.id))
+
+    # The sibling was allocated to the same line but never shipped: it cannot ride this
+    # consignment back in.
+    return_order = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": product_id, "qty": "1",
+                   "shipment_line_id": shipment_line_id}]})
+    assert return_order.status_code == 200, return_order.text
+    return_order_id = return_order.json()["result"]["return_order_id"]
+    forged = call(client, headers, "CAP-RET-003", {
+        "return_order_id": return_order_id, "receipt_no": uniq("RR"),
+        "location_id": scene["bin2"].id,
+        "lines": [{"line_no": 1, "qty": "1", "serial_no": left_behind}]})
+    assert forged.status_code in (400, 409, 422), forged.text
+
+    # The piece that really shipped comes back.
+    good = call(client, headers, "CAP-RET-003", {
+        "return_order_id": return_order_id, "receipt_no": uniq("RR2"),
+        "location_id": scene["bin2"].id,
+        "lines": [{"line_no": 1, "qty": "1", "serial_no": shipped_serial}]})
+    assert good.status_code == 200, good.text
+
+    # The same historical shipment line cannot fund a second return.
+    again = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET2"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment.id,
+        "lines": [{"product_id": product_id, "qty": "1",
+                   "shipment_line_id": shipment_line_id}]})
+    assert again.status_code in (400, 409, 422), again.text
+
+
+# ------------------- B closeout 0.2: a returned piece can be allocated again
+def test_returned_serial_can_be_allocated_again_after_release(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    serial = f"SN-{uniq('again')}"
+    receive_serials(db, scene, product_id, [serial], client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    stage = _stage(db, scene)
+    shipment_id, shipment_line_id = _ship_one_serial(
+        db, client, headers, scene, product_id, serial, stage)
+    db.expire_all()
+
+    returned = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment_id,
+        "lines": [{"product_id": product_id, "qty": "1",
+                   "shipment_line_id": shipment_line_id}]})
+    return_order_id = returned.json()["result"]["return_order_id"]
+    assert call(client, headers, "CAP-RET-003", {
+        "return_order_id": return_order_id, "receipt_no": uniq("RR"),
+        "location_id": scene["bin2"].id,
+        "lines": [{"line_no": 1, "qty": "1", "serial_no": serial}]}
+    ).status_code == 200
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).join(
+        Serial, Serial.id == InventoryIdentity.serial_id).where(
+        Serial.serial_no == serial,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    released = call(client, headers, "CAP-RET-005", {
+        "location_id": scene["bin2"].id, "identity_id": quarantine.id,
+        "qty": "1", "command_ref": uniq("q"), "approve": True})
+    assert released.status_code == 200, released.text
+
+    # The old consignment is history: the released piece is allocatable again.
+    second = _outbound_order(db, client, headers, scene, product_id, 1, stage=stage)
+    pinned = call(client, headers, "CAP-OUT-002", {
+        "order_id": second, "command_ref": uniq("a2"),
+        "serial_pins": [{"line_no": 1, "serial_no": serial}]})
+    assert pinned.status_code == 200, pinned.text
+    db.expire_all()
+    from factoryflow.domain.outbound import OutboundAllocation
+
+    allocation = db.scalar(select(OutboundAllocation).where(
+        OutboundAllocation.order_line_id.is_not(None)).order_by(
+            OutboundAllocation.id.desc()))
+    identity = db.get(InventoryIdentity, allocation.identity_id)
+    assert identity.serial_id == quarantine.serial_id
+    assert identity.quality_status == "AVAILABLE"
+
+
+# ------------- B closeout 0.3: history survives shipping, scope filters first
+def test_fully_shipped_serial_still_has_a_history(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    serial = f"SN-{uniq('gone')}"
+    receive_serials(db, scene, product_id, [serial], client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    stage = _stage(db, scene)
+    _ship_one_serial(db, client, headers, scene, product_id, serial, stage)
+    db.expire_all()
+
+    trace = call(client, headers, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "product_id": product_id, "serial_no": serial})
+    assert trace.status_code == 200, trace.text
+    body = trace.json()["result"]["result"]
+    assert body["live_count"] == 0, "nothing is on hand"
+    assert {row["movement_type"] for row in body["movements"]} >= {
+        "receipt", "shipment"}
+    assert all(row["warehouse_id"] == scene["wh"].id for row in body["movements"])
+
+
+def test_serial_trace_scope_filters_before_disambiguating(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    serial = f"SN-{uniq('scope2')}"
+    receive_serials(db, scene, product_id, [serial], client=client, headers=headers)
+
+    # Another owner uses the same serial string for their own product.
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    theirs = Product(sku=uniq("OY"), name="Other owner", uom="EA",
+                     owner_id=scene["oy"].id, serial_controlled=True)
+    db.add(theirs)
+    db.commit()
+    line = PostingLine(location_id=scene["bin"].id, product_id=theirs.id,
+                       qty_change=D(1), uom="EA", movement_type="receipt",
+                       owner_id=scene["oy"].id, serial_no=serial)
+    post(db, command_ref=uniq("oy"), payload_hash=compute_payload_hash([line]),
+         lines=[line])
+    db.commit()
+
+    mine = call(client, headers, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "serial_no": serial})
+    assert mine.status_code == 200, mine.text
+    body = mine.json()["result"]["result"]
+    assert body["product_id"] == product_id, "the other owner's product is not even named"
+    assert {row["owner_id"] for row in body["movements"]} == {scene["ox"].id}
+
+    other = operator(db, scene, permissions=PERMS, owner=scene["oy"].id)
+    theirs_view = call(client, other, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["oy"].id, "serial_no": serial})
+    assert theirs_view.status_code == 200, theirs_view.text
+    assert theirs_view.json()["result"]["result"]["product_id"] == theirs.id

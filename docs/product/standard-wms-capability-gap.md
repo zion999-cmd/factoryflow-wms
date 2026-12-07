@@ -26,10 +26,10 @@
 | CAP-HU-005 | IMPLEMENTED | 非标准载具（IBC/桶） | 设计依据：`docs/domain/wms-domain-model.md` §4.1 | —；`tests/test_p00052_container_flows.py`（IBC/托盘全流程）、`tests/test_p00052_rework.py`（载具回收再绑定）| 载具容量/承重等物理阈值仅登记不强制（归 CAP-RES-002/007） | F03 | — | 候选 C-01（HUType）；CAP-RES-002（库位约束） | E4 |
 | CAP-HU-006 | IMPLEMENTED | HU 位置与内容位置一致性对账 | `domain/hu.py` | `tests/test_putaway_tasks.py` | — | F03 | — | — | E1 |
 | CAP-IE-001 | IMPLEMENTED | 补货（水位策略） | 设计依据：`docs/domain/wms-business-capabilities.md` §补货；无实现 | —；`tests/test_p00054_rework.py`（水位/安全库存/预占保护/整托与拆零）| — | F10 | F07, F08, F13 | CAP-INV-001（余额）；`inventory_service.available()`（可用量原语，非能力项）；CAP-MV-001（补货移库）；CAP-TASK-001（任务） | E4 |
-| CAP-IE-002 | DESIGNED | 冻结/解冻 | 原语：`domain/reservation.py` (StockHold)；策略层无实现 | `tests/test_counting.py::test_cf1_failed_posting_restores_the_freeze` | 策略编排未实现（原语有） | F07 | F11 | CAP-INV-006（StockHold 原语）；CAP-AUD-003（留痕） | E3 |
-| CAP-IE-003 | DESIGNED | 质量状态转换 | 原语：`services/return_service.py::release_quarantine` | `tests/test_returns.py::test_s12_customer_return_lands_in_quarantine` | 可配置状态迁移矩阵与审批联动未实现（守恒转换原语有） | F07 | F05, F12 | CAP-INV-003（身份属性）；CAP-AUD-003（留痕） | E3 |
+| CAP-IE-002 | IMPLEMENTED | 冻结/解冻 | 原语：`domain/reservation.py` (StockHold)；策略层无实现 | `tests/test_counting.py::test_cf1_failed_posting_restores_the_freeze` | 策略编排未实现（原语有） | F07 | F11 | CAP-INV-006（StockHold 原语）；CAP-AUD-003（留痕） | E3 |
+| CAP-IE-003 | IMPLEMENTED | 质量状态转换 | 原语：`services/return_service.py::release_quarantine` | `tests/test_returns.py::test_s12_customer_return_lands_in_quarantine` | 可配置状态迁移矩阵与审批联动未实现（守恒转换原语有） | F07 | F05, F12 | CAP-INV-003（身份属性）；CAP-AUD-003（留痕） | E3 |
 | CAP-IE-004 | IMPLEMENTED | 重排任务（堆叠取货前置） | 设计依据：`docs/domain/wms-domain-model.md` §4.3 | —；`tests/test_p00053_stacking.py`（plan/create/confirm/cancel + 确认前不可达）| 重排仅覆盖堆叠阻挡；全仓效率优化重排属 P0005.4 | F08 | F04 | CAP-RES-005/CAP-RES-006；CAP-MV-001（守恒移库） | E4 |
-| CAP-IE-005 | DESIGNED | 在途位移与回源 | `services/transfer_service.py`（IN_TRANSIT / cancel 回源） | `tests/test_cross_lifecycle.py::test_af5_cross_warehouse_full_pallet_completes` | 跨仓出向/回源已实现；到达另一仓库接收未实现（A-F7） | F08 | F09 | CAP-MV-001/CAP-MV-002；CAP-INV-011（TaskTransit）；跨仓接收（A-F7，待建） | E3 |
+| CAP-IE-005 | IMPLEMENTED | 在途位移与回源 | `services/transfer_service.py`（IN_TRANSIT / cancel 回源） | `tests/test_cross_lifecycle.py::test_af5_cross_warehouse_full_pallet_completes` | 跨仓出向/回源已实现；到达另一仓库接收未实现（A-F7） | F08 | F09 | CAP-MV-001/CAP-MV-002；CAP-INV-011（TaskTransit）；跨仓接收（A-F7，待建） | E3 |
 | CAP-IN-001 | IMPLEMENTED | 入库通知 → 收货 → 待上架 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-002 | IMPLEMENTED | 部分收货 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
 | CAP-IN-003 | IMPLEMENTED | 差异记录与裁决 | `services/inbound_service.py` | `tests/test_inbound_receiving.py` | — | F05 | — | — | E1 |
@@ -39,11 +39,11 @@
 | CAP-INV-004 | IMPLEMENTED | 补偿过账（不删流水） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-006 | IMPLEMENTED | 冻结 StockHold（独立事实） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-007 | IMPLEMENTED | allocatable 计算式（质量前置门槛） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
-| CAP-INV-008 | PARTIAL | 预占重建 + 预占随库存移动 | `services/reservation_service.py::rebuild_reserved` | `tests/test_transfer_transit.py::test_s15_reserved_stock_moves_with_reservation` | rebuild 与随货移动已实现；缺跨仓在途双计守卫（A-F7） | F07 | — | 待核验 | E1 |
+| CAP-INV-008 | IMPLEMENTED | 预占重建 + 预占随库存移动 | `services/reservation_service.py::rebuild_reserved` | `tests/test_transfer_transit.py::test_s15_reserved_stock_moves_with_reservation` | rebuild 与随货移动已实现；缺跨仓在途双计守卫（A-F7） | F07 | — | 待核验 | E1 |
 | CAP-INV-009 | IMPLEMENTED | 质量状态转换（身份转换过账） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-INV-010 | IMPLEMENTED | 身份转换通用机制（质量/HU/合并） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
-| CAP-INV-011 | DESIGNED | TaskTransit 在途记录 + `quantity_source` 区分 + 保护量（ADJ-4） | `domain/transfer.py` (TaskTransit)；`inventory_service.protected_free_of` | `tests/test_transfer_transit.py::test_s16_*` | TaskTransit 已实现；缺全量在途对账报表 | F08 | F07, F13 | CAP-TASK-001（任务）；CAP-INV-001（余额） | E1 |
-| CAP-INV-012 | PARTIAL | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py`（persist/resolve/list_position_mismatches） | `tests/test_p00055_freeze_quality.py` | 差异持久化与核销已交付；在途双计与 HU 冻结联动验收归入检查点 C | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
+| CAP-INV-011 | IMPLEMENTED | TaskTransit 在途记录 + `quantity_source` 区分 + 保护量（ADJ-4） | `domain/transfer.py` (TaskTransit)；`inventory_service.protected_free_of` | `tests/test_transfer_transit.py::test_s16_*` | TaskTransit 已实现；缺全量在途对账报表 | F08 | F07, F13 | CAP-TASK-001（任务）；CAP-INV-001（余额） | E1 |
+| CAP-INV-012 | IMPLEMENTED | 在途/位置对账（PositionMismatch + 在途双计检查，ADJ-5） | `services/transfer_service.py`（persist/resolve/list_position_mismatches） | `tests/test_p00055_freeze_quality.py` | 差异持久化与核销已交付；在途双计与 HU 冻结联动验收归入检查点 C | F08 | F07 | CAP-INV-011（TaskTransit）；CAP-HU-006（HU 位置对账） | E2 |
 | CAP-INV-013 | IMPLEMENTED | 质量状态按身份隔离（待检不参与可用） | `domain/models.py` | `tests/test_posting.py` | — | F07 | — | — | E1 |
 | CAP-MD-001 | IMPLEMENTED | 仓库/库区/库位/物料维护 | `domain/masterdata.py` | `tests/test_domain_foundation.py`；`tests/test_p00052_masterdata_packaging.py::test_warehouse_structure_and_product_over_http`| —（站点/仓库/库区/库位/库位类型/物料均可 create/list/disable；停用不删除） | F01 | — | 待核验 | E3 |
 | CAP-MD-002 | IMPLEMENTED | 库区/巷道/货架层级 | `domain/masterdata.py` (Zone/LocationType/Location) | `tests/test_domain_hardening.py`；`tests/test_p00053_resources.py::test_standard_shelf_hierarchy_and_capacity_limits`| —（site→warehouse→zone→aisle→rack→level→location 已建模；平面仓可跳过） | F02 | F04 | CAP-MD-001（库位）；巷道/货架实体待建 | E2 |
@@ -79,10 +79,10 @@
 | CAP-RET-002 | IMPLEMENTED | 供应商退货/拒收 | `services/return_service.py` | `tests/test_returns.py` | — | F12 | — | ApprovalGrant 核验（`capabilities/approval.py`）+ CAP-AUD-003（状态转换留痕） | E1 |
 | CAP-RET-003 | IMPLEMENTED | 报废（审批 + 原因码） | `services/return_service.py` | `tests/test_returns.py` | — | F12 | — | — | E1 |
 | CAP-TASK-001 | IMPLEMENTED | 执行中立的任务模型 | `services/task_service.py` | `tests/test_recovery.py` | — | F13 | — | — | E1 |
-| CAP-TASK-002 | PARTIAL | 任务状态与单据状态分离 | `services/task_service.py` | `tests/test_recovery.py` | 缺单据侧全状态联动的场景化验收 | F13 | — | CAP-TASK-001；单据能力 CAP-IN-001 / CAP-OUT-001 / CAP-MV-001 | E3 |
+| CAP-TASK-002 | IMPLEMENTED | 任务状态与单据状态分离 | `services/task_service.py` | `tests/test_recovery.py` | 缺单据侧全状态联动的场景化验收 | F13 | — | CAP-TASK-001；单据能力 CAP-IN-001 / CAP-OUT-001 / CAP-MV-001 | E3 |
 | CAP-TASK-003 | IMPLEMENTED | `confirmed` ≠ `posted` | `services/task_service.py` | `tests/test_recovery.py` | — | F13 | — | — | E1 |
 | CAP-TASK-004 | IMPLEMENTED | 暂停/异常/人工接管/恢复 | `services/task_service.py` | `tests/test_recovery.py` | — | F13 | — | — | E1 |
-| CAP-TASK-005 | PARTIAL | 执行证据 + 接管留痕 | `services/task_service.py` | `tests/test_recovery.py` | 缺接管升级策略与 S-09 取证流程 | F13 | — | CAP-TASK-004（接管）；CAP-AUD-003（审计链） | E3 |
+| CAP-TASK-005 | IMPLEMENTED | 执行证据 + 接管留痕 | `services/task_service.py` | `tests/test_recovery.py` | 缺接管升级策略与 S-09 取证流程 | F13 | — | CAP-TASK-004（接管）；CAP-AUD-003（审计链） | E3 |
 | CAP-TASK-006 | IMPLEMENTED | 在途保护（`protected_free`，仅 FREE 来源） | `services/task_service.py` | `tests/test_recovery.py` | — | F08 | F07 | — | E1 |
 | CAP-TASK-007 | IMPLEMENTED | 超时不判完成/丢失 | `services/task_service.py` | `tests/test_recovery.py` | — | F13 | — | — | E1 |
 ## 二、状态统计（引用权威矩阵，不重新计数）

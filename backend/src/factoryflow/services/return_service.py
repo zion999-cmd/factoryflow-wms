@@ -255,12 +255,7 @@ def _assert_return_serial(session: Session, *, order, line, serial_no: str | Non
     must appear on the shipment this return refers to.
     """
     from factoryflow.domain.masterdata import Serial
-    from factoryflow.domain.outbound import (
-        OutboundAllocation,
-        OutboundLine,
-        ShipmentLine,
-        StagingBinding,
-    )
+    from factoryflow.domain.outbound import ShipmentLine
 
     product = session.get(Product, line.product_id)
     if product is None:
@@ -281,19 +276,35 @@ def _assert_return_serial(session: Session, *, order, line, serial_no: str | Non
             "a serialised return needs the shipment it reverses; without it the piece "
             "cannot be proven to have left the warehouse")
 
-    shipped = session.execute(
-        select(InventoryIdentity.serial_id)
-        .join(OutboundAllocation,
-              OutboundAllocation.identity_id == InventoryIdentity.id)
-        .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
-        .join(StagingBinding, StagingBinding.outbound_line_id == OutboundLine.id)
-        .join(ShipmentLine, ShipmentLine.binding_id == StagingBinding.id)
-        .where(ShipmentLine.shipment_id == order.shipment_id,
-               OutboundLine.product_id == line.product_id)
-    ).scalars().all()
+    # Only what was *actually shipped on this consignment* counts. The shipment line holds
+    # the identity that left the building; widening this to every allocation of the same
+    # outbound line would let an unshipped sibling be "returned" through somebody else's
+    # consignment.
+    shipment_lines = session.scalars(select(ShipmentLine).where(
+        ShipmentLine.shipment_id == order.shipment_id)).all()
+    if line.shipment_line_id is not None:
+        shipment_lines = [row for row in shipment_lines
+                          if row.id == line.shipment_line_id]
+        if not shipment_lines:
+            raise ReturnError(
+                f"shipment line {line.shipment_line_id} is not part of this consignment")
+    else:
+        shipment_lines = [
+            row for row in shipment_lines
+            if (session.get(InventoryIdentity, row.identity_id) is not None
+                and session.get(InventoryIdentity, row.identity_id).product_id
+                == line.product_id)
+        ]
+    shipped: set[int] = set()
+    for row in shipment_lines:
+        if row.state not in ("shipped", "delivered"):
+            continue
+        identity = session.get(InventoryIdentity, row.identity_id)
+        if identity is not None and identity.serial_id is not None:
+            shipped.add(identity.serial_id)
     serial = session.scalar(select(Serial).where(
         Serial.serial_no == serial_no, Serial.product_id == line.product_id))
-    if serial is None or serial.id not in set(shipped):
+    if serial is None or serial.id not in shipped:
         raise ReturnError(
             f"serial {serial_no!r} was not shipped on this consignment; a return cannot "
             "invent a piece")
@@ -509,6 +520,15 @@ def record_return_variance(
 # ---------------------------------------------------------------------------
 
 
+def _serial_code(session: Session, identity) -> str | None:
+    if getattr(identity, "serial_id", None) is None:
+        return None
+    from factoryflow.domain.masterdata import Serial
+
+    row = session.get(Serial, identity.serial_id)
+    return None if row is None else row.serial_no
+
+
 def release_quarantine(
     session: Session,
     *,
@@ -600,6 +620,9 @@ def release_quarantine(
             movement_type="quality_release",
             actor=actor,
             batch=session.get(Lot, identity.lot_id).code if identity.lot_id else None,
+            # The piece keeps its serial through the inspection door: a released unit is
+            # still *that* unit, not "an unidentified piece of the same SKU".
+            serial_no=_serial_code(session, identity),
             hu_id=identity.hu_id,
             owner_id=identity.owner_id,
             quality_status=target_quality,

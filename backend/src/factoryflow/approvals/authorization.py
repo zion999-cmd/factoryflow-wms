@@ -27,6 +27,8 @@ HIGH_RISK = {
     # P0005.5: releasing quarantine/blocked stock, or blocking sellable stock, changes what
     # may be picked - it is a consequential decision and takes an approval.
     "CAP-IE-003": "quality_transition",
+    # P0005.5 C: writing off lost stock is a consequential decision with a real posting.
+    "CAP-TASK-005": "loss_write_off",
 }
 
 
@@ -132,6 +134,30 @@ def approval_objects(
                 owners.add(identity.owner_id)
                 scope.assert_owner(identity.owner_id)
         return warehouses, owners
+
+    if kind == "loss_write_off":
+        # The approval must prove the loss task and every owner whose stock it writes off.
+        task_id = payload.get("task_id")
+        if task_id is None:
+            raise ValidationError("a task_id is required to authorise a loss write-off")
+        from factoryflow.domain.task import TaskLine, WarehouseTask
+        from factoryflow.domain.models import InventoryIdentity
+
+        task = session.get(WarehouseTask, int(task_id))
+        if task is None:
+            raise ValidationError("the task is not resolvable")
+        scope.assert_warehouse(task.warehouse_id)
+        owners: set[int] = set()
+        for line in session.scalars(select(TaskLine).where(
+                TaskLine.task_id == task.id)).all():
+            identity = session.get(InventoryIdentity, line.identity_id)
+            if identity is None:
+                raise ValidationError("a task line has no resolvable identity")
+            scope.assert_owner(identity.owner_id)
+            owners.add(identity.owner_id)
+        if not owners:
+            raise ValidationError("a task without lines cannot be written off")
+        return {task.warehouse_id}, owners
 
     if kind == "transfer_compensation":
         task_id = payload.get("task_id")

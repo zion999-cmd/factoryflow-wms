@@ -2391,7 +2391,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "task_id": _RECEIPT_ID,
                     "action": {
                         "type": "string",
-                        "enum": ["pause", "resume", "exception", "takeover"],
+                        "enum": ["pause", "resume", "exception", "takeover", "recover"],
                     },
                     "reason": {"type": "string", "maxLength": 200},
                     "reason_code": {"type": "string", "maxLength": 64},
@@ -2416,7 +2416,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID"),
             audit_events=("task.paused", "task.resumed", "task.exception",
-                          "task.manual_override"),
+                          "task.manual_override", "transit.loss_recovered"),
             documentation_ref="help/capabilities/cap-task-004-recovery.md",
         )
     )
@@ -3521,6 +3521,214 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             documentation_ref="help/capabilities/cap-aud-004-compensation.md",
         )
     )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-IE-005",
+            name="Cross-warehouse receipt and return to source",
+            description=(
+                "Receive a cross-warehouse delivery in parts or in full, declare the "
+                "remainder short with its reason, close the order on real posted facts, or "
+                "return the goods to their source. Arrival, confirmation and posting stay "
+                "separate steps."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["receive", "declare_short", "close", "variances"]},
+                    "warehouse_id": {"type": "integer"},
+                    "order_id": {"type": "integer"},
+                    "task_id": {"type": "integer"},
+                    "line_no": {"type": "integer", "minimum": 1},
+                    "qty": _QTY_STR,
+                    "reason": {"type": "string", "maxLength": 200},
+                    "note": {"type": "string", "maxLength": 500},
+                    "evidence": {"type": "array", "items": {"type": "object"}},
+                    "final": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"}, "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the task belongs to the caller's warehouses",),
+            permissions=("task.execute", "task.post"),
+            effects=("write:task_execution", "write:stock"),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by task line and quantity (a repeated arrival is refused)",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "TASK_STATE_INVALID", "TRANSIT_RULE_VIOLATION"],
+            audit_events=["transfer.short_arrival", "transfer.completed"],
+            documentation_ref="help/capabilities/cap-ie-005-cross-warehouse.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-INV-008",
+            name="Reservations follow the stock",
+            description=(
+                "See which claims sit on which stock, and verify that every reservation "
+                "still has the stock it claims. A reservation is never moved by editing a "
+                "number: it follows a real movement, or the invariant reports it."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id", "owner_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "verify"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "identity_id": {"type": "integer"},
+                    "location_id": {"type": "integer"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"}, "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("stock.read", "stock.reconcile"),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-inv-008-reservations.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-INV-011",
+            name="In-transit stock management",
+            description=(
+                "List and inspect stock that is committed but not arrived: source, "
+                "destination, quantity, how long it has been travelling, and the facts "
+                "needed to diagnose it. A long transit is a question, never a conclusion."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "detail", "diagnose"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "order_id": {"type": "integer"},
+                    "task_id": {"type": "integer"},
+                    "transit_id": {"type": "integer"},
+                    "hu_id": {"type": "integer"},
+                    "identity_id": {"type": "integer"},
+                    "state": {"type": "string", "maxLength": 24},
+                    "include_closed": {"type": "boolean"},
+                    "limit": {"type": "integer", "minimum": 1},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"}, "rows": {"type": "array"},
+                               "result": {"type": "object"}},
+            },
+            preconditions=("the in-transit record touches the caller's warehouse",),
+            permissions=("task.read",),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-inv-011-in-transit.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-002",
+            name="Task and document lifecycle",
+            description=(
+                "The life of a task next to the life of the document it serves: state "
+                "timestamps, executions, and whether the document state agrees with what "
+                "was really posted. Confirmed is not posted, and neither is arrived."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "warehouse_id", "owner_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["task", "document", "evidence", "takeovers"]},
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "task_id": {"type": "integer"},
+                    "order_id": {"type": "integer"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"}, "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("task.read",),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-task-002-lifecycle.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-TASK-005",
+            name="Execution evidence, takeovers and loss handling",
+            description=(
+                "Execution evidence and the takeover chain for a task, plus the only path "
+                "that may call stock lost: declare a suspected loss (no stock change), "
+                "write it off with a high-risk approval, or recover the units when they "
+                "are found."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action", "task_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["mark_lost", "write_off_loss"]},
+                    "task_id": {"type": "integer"},
+                    "reason": {"type": "string", "maxLength": 200},
+                    "approval_token": {"type": "string", "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"}, "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the task is inside the caller's data scope",),
+            permissions=("task.execute", "task.read"),
+            effects=("write:stock", "write:task_execution"),
+            side_effect_level=SideEffect.HIGH_RISK,
+            idempotency="by task and action (a written-off line cannot be written off twice)",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "TASK_STATE_INVALID", "TRANSIT_RULE_VIOLATION",
+                         "CONFLICT"],
+            audit_events=["transit.loss_confirmed", "transit.loss_written_off",
+                          "transit.loss_recovered"],
+            approval_scope_fields=("task_id", "task_no", "action"),
+            documentation_ref="help/capabilities/cap-task-005-evidence-loss.md",
+        )
+    )
     return registry
 
 
@@ -3539,6 +3747,25 @@ def _scoped_owner(scope, owner_id: int | None, *, what: str) -> int | None:
         return next(iter(scope.owner_ids))
     raise ValidationError(
         f"a {what} query needs an explicit owner_id when the scope covers several owners")
+
+
+def _dec_value(value) -> "Decimal":
+    from decimal import Decimal as _Decimal
+
+    return value if isinstance(value, _Decimal) else _Decimal(str(value or 0))
+
+
+def _authorize_owner_or_warehouse(session, scope, order) -> None:
+    """A transfer order is of two warehouses; the caller must hold the ones it touches."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.domain.transfer import TransferLine
+
+    scope.assert_warehouse(order.warehouse_id)
+    for line in session.scalars(select(TransferLine).where(
+            TransferLine.order_id == order.id)).all():
+        identity = session.get(InventoryIdentity, line.identity_id)
+        if identity is not None:
+            scope.assert_owner(identity.owner_id)
 
 
 def _parse_moment(value):
@@ -3870,6 +4097,260 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                                  "approval_id": result["approval_used"]})
         return {"action": action, "result": result, "rows": []}
 
+    def transfer_arrival(payload: dict) -> dict:
+        """CAP-IE-005: cross-warehouse arrival, short declaration and closure."""
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.domain.transfer import TransferOrder, TransferVariance
+        from factoryflow.security.authorization import authorize_task
+        from factoryflow.services import transfer_service
+
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        action = payload["action"]
+
+        if action == "variances":
+            order = session.get(TransferOrder, payload["order_id"])
+            if order is None:
+                raise ValidationError(f"unknown transfer order {payload['order_id']}")
+            if order.warehouse_id != payload["warehouse_id"] and (
+                    order.to_warehouse_id != payload["warehouse_id"]):
+                raise ScopeViolation("transfer order is outside this warehouse")
+            rows = session.scalars(select(TransferVariance).where(
+                TransferVariance.order_id == order.id).order_by(
+                    TransferVariance.id.desc())).all()
+            return {"action": action, "rows": [
+                {"id": row.id, "transfer_line_id": row.transfer_line_id,
+                 "kind": row.kind, "state": row.state,
+                 "expected_qty": str(row.expected_qty),
+                 "arrived_qty": str(row.arrived_qty),
+                 "short_qty": str(row.short_qty), "uom": row.uom,
+                 "reason": row.reason,
+                 "resolved_by": row.resolved_by,
+                 "recorded_at": None if row.recorded_at is None
+                 else row.recorded_at.isoformat()} for row in rows],
+                "result": {"count": len(rows)}}
+
+        if action == "close":
+            order = session.get(TransferOrder, payload["order_id"])
+            if order is None:
+                raise ValidationError(f"unknown transfer order {payload['order_id']}")
+            if order.to_warehouse_id != payload["warehouse_id"]:
+                raise ScopeViolation(
+                    "only the destination warehouse can close a cross-warehouse delivery")
+            _authorize_owner_or_warehouse(session, scope, order)
+            result = transfer_service.close_transfer_order(
+                session, order_id=order.id, actor=_actor())
+            return {"action": action, "result": result, "rows": []}
+
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ValidationError(f"unknown task {payload['task_id']}")
+        authorize_task(session, scope, task)
+        if action == "receive":
+            result = transfer_service.confirm_transfer_line(
+                session, task_id=task.id, line_no=payload["line_no"],
+                qty=payload.get("qty"), actor=_actor(),
+                note=payload.get("note"), final=bool(payload.get("final", False)),
+                evidence=[(item.get("kind", "manual"), str(item.get("value", "")))
+                          for item in payload.get("evidence") or []])
+            return {"action": action, "result": result, "rows": []}
+        result = transfer_service.record_short_arrival(
+            session, task_id=task.id, line_no=payload["line_no"],
+            qty=payload.get("qty"), reason=payload.get("reason") or "short arrival",
+            actor=_actor())
+        return {"action": action, "result": result, "rows": []}
+
+    def reservation_follows_stock(payload: dict) -> dict:
+        """CAP-INV-008: what is reserved where, and whether the stock is still there."""
+        from factoryflow.domain.models import InventoryIdentity, Location
+        from factoryflow.domain.reservation import (
+            ReservationAllocation,
+            ReservationGroup,
+        )
+        from factoryflow.services import inventory_service
+
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        scope.assert_owner(payload["owner_id"])
+        action = payload["action"]
+        if action == "list":
+            stmt = (select(ReservationAllocation)
+                    .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+                    .where(ReservationGroup.state.in_(("open", "partially_fulfilled"))))
+            if payload.get("identity_id") is not None:
+                stmt = stmt.where(ReservationAllocation.identity_id == payload["identity_id"])
+            if payload.get("location_id") is not None:
+                stmt = stmt.where(ReservationAllocation.location_id == payload["location_id"])
+            rows = []
+            for allocation in session.scalars(
+                    stmt.order_by(ReservationAllocation.id.desc()).limit(200)).all():
+                group = session.get(ReservationGroup, allocation.group_id)
+
+                identity = session.get(InventoryIdentity, allocation.identity_id)
+                location = session.get(Location, allocation.location_id)
+                if identity is None or location is None:
+                    continue
+                if identity.owner_id != payload["owner_id"]:
+                    continue
+                if location.warehouse_id != payload["warehouse_id"]:
+                    continue
+                rows.append({"allocation_id": allocation.id,
+                             "group_id": group.id, "group_state": group.state,
+                             "identity_id": allocation.identity_id,
+                             "location_id": allocation.location_id,
+                             "qty": str(allocation.qty),
+                             "source_type": group.source_type,
+                             "source_id": group.source_id})
+            return {"action": action, "rows": rows, "result": {"count": len(rows)}}
+        problems = [
+            row for row in inventory_service.invariant_violations(
+                session, warehouse_id=payload["warehouse_id"])
+            if row.get("owner_id") in (None, payload["owner_id"])
+        ]
+        return {"action": action, "rows": problems, "result": {
+            "verified": not problems, "problems": len(problems)}}
+
+    def in_transit(payload: dict) -> dict:
+        """CAP-INV-011: what is on the road, and what cannot be concluded about it."""
+        from factoryflow.services import transfer_service
+
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        action = payload["action"]
+        owner_id = payload.get("owner_id")
+        if owner_id is not None:
+            scope.assert_owner(owner_id)
+        else:
+            owner_id = _scoped_owner(scope, None, what="in-transit")
+        if action == "detail":
+            detail = transfer_service.transit_detail(
+                session, warehouse_id=payload["warehouse_id"],
+                transit_id=payload["transit_id"])
+            # The record names an owner and two warehouses; both must be ours.
+            if detail.get("owner_id") is None:
+                raise ValidationError(
+                    "this in-transit record has no resolvable owner; its scope cannot be "
+                    "proven")
+            scope.assert_owner(detail["owner_id"])
+            if owner_id is not None and detail["owner_id"] != owner_id:
+                raise ValidationError("in-transit record is outside this owner's scope")
+            return {"action": action, "rows": [], "result": detail}
+        if action == "diagnose":
+            rows = transfer_service.list_transits(
+                session, warehouse_id=payload["warehouse_id"], owner_id=owner_id,
+                include_closed=False)
+            stale = [row for row in rows if (row["age_hours"] or 0) >= 24]
+            return {"action": action, "rows": stale, "result": {
+                "open_transits": len(rows), "stale_transits": len(stale),
+                "conclusion": "unknown",
+                "note": "a long transit is a question; it is not evidence of arrival, "
+                        "loss or completion"}}
+        rows = transfer_service.list_transits(
+            session, warehouse_id=payload["warehouse_id"], owner_id=owner_id,
+            order_id=payload.get("order_id"), task_id=payload.get("task_id"),
+            hu_id=payload.get("hu_id"), identity_id=payload.get("identity_id"),
+            state=payload.get("state"),
+            include_closed=bool(payload.get("include_closed", False)),
+            limit=payload.get("limit", 200))
+        return {"action": action, "rows": rows, "result": {"count": len(rows)}}
+
+    def task_lifecycle(payload: dict) -> dict:
+        """CAP-TASK-002: task timeline beside the document it serves."""
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.domain.transfer import TransferOrder
+        from factoryflow.security.authorization import authorize_task
+        from factoryflow.services import audit_trace_service, transfer_service
+
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        scope.assert_owner(payload["owner_id"])
+        action = payload["action"]
+        if action in ("evidence", "takeovers"):
+            task = session.get(WarehouseTask, payload["task_id"])
+            if task is None:
+                raise ValidationError(f"unknown task {payload['task_id']}")
+            authorize_task(session, scope, task)
+            history = audit_trace_service.task_history(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], task_id=task.id, scope=scope)
+            if action == "takeovers":
+                return {"action": action, "rows": history["takeovers"],
+                        "result": {"count": len(history["takeovers"])}}
+            return {"action": action, "rows": history["executions"],
+                    "result": {"executions": history["executions"],
+                               "audit": history["audit"]}}
+        if action == "task":
+            task = session.get(WarehouseTask, payload["task_id"])
+            if task is None:
+                raise ValidationError(f"unknown task {payload['task_id']}")
+            authorize_task(session, scope, task)
+            history = audit_trace_service.task_history(
+                session, warehouse_id=payload["warehouse_id"],
+                owner_id=payload["owner_id"], task_id=task.id, scope=scope)
+            document = None
+            if task.source_type == "transfer_order" and task.source_id is not None:
+                order = session.get(TransferOrder, int(task.source_id))
+                if order is not None:
+                    document = {"type": "transfer_order", "id": order.id,
+                                "order_no": order.order_no, "state": order.state}
+            return {"action": action, "rows": history["states"],
+                    "result": {**history, "document": document}}
+
+        order = session.get(TransferOrder, payload["order_id"])
+        if order is None:
+            raise ValidationError(f"unknown transfer order {payload['order_id']}")
+        if order.warehouse_id != payload["warehouse_id"] and (
+                order.to_warehouse_id != payload["warehouse_id"]):
+            raise ScopeViolation("transfer order is outside this warehouse")
+        tasks = []
+        for task in session.scalars(select(WarehouseTask).where(
+                WarehouseTask.source_type == "transfer_order",
+                WarehouseTask.source_id == str(order.id))).all():
+            authorize_task(session, scope, task)
+            posted = sum((_dec_value(ln.posted_qty) for ln in task.lines), Decimal(0))
+            tasks.append({"task_id": task.id, "task_no": task.task_no,
+                          "state": task.state, "posted_qty": str(posted),
+                          "lines": len(task.lines)})
+        posted_total = sum((Decimal(item["posted_qty"]) for item in tasks), Decimal(0))
+        demand = sum((_dec_value(line.qty) for line in order.lines), Decimal(0))
+        consistent = (order.state in ("completed", "cancelled")
+                      or posted_total < demand)
+        return {"action": action, "rows": tasks, "result": {
+            "document": {"type": "transfer_order", "id": order.id,
+                         "order_no": order.order_no, "state": order.state},
+            "demand_qty": str(demand), "posted_qty": str(posted_total),
+            "state_matches_facts": consistent,
+            "short_qty": str(sum((_dec_value(v.short_qty) for v in
+                                  transfer_service.shortages(session, order.id)), Decimal(0)))}}
+
+    def loss_admin(payload: dict) -> dict:
+        """CAP-TASK-005: evidence, takeover chain and the only loss path."""
+        from factoryflow.domain.task import WarehouseTask
+        from factoryflow.security.authorization import authorize_task
+        from factoryflow.services import audit_trace_service, transfer_service
+
+        scope = _require_scope()
+        task = session.get(WarehouseTask, payload["task_id"])
+        if task is None:
+            raise ValidationError(f"unknown task {payload['task_id']}")
+        scope.assert_warehouse(task.warehouse_id)
+        authorize_task(session, scope, task)
+        action = payload["action"]
+        reason = payload.get("reason") or ""
+        if action == "mark_lost":
+            grant = payload.get("_approval_grant")
+            result = transfer_service.mark_lost(
+                session, task.id, grant=grant, reason=reason or "suspected loss",
+                actor=_actor())
+            return {"action": action, "result": result, "rows": result["holds"]}
+        if action == "write_off_loss":
+            grant = payload.get("_approval_grant")
+            result = transfer_service.write_off_loss(
+                session, task.id, grant=grant, reason=reason or "confirmed loss",
+                actor=_actor())
+            return {"action": action, "result": result, "rows": result["written_off"]}
+        raise ValidationError(f"unknown loss action {action!r}")
+
     def audit_history(payload: dict) -> dict:
         """CAP-AUD-003: status/execution history from stored facts."""
         from factoryflow.services import audit_trace_service
@@ -3968,7 +4449,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             session, warehouse_id=payload["warehouse_id"],
             serial_no=payload["serial_no"],
             owner_id=_owner_scope(payload.get("owner_id")),
-            product_id=payload.get("product_id"))
+            product_id=payload.get("product_id"),
+            # 授权范围在消歧之前生效：别的货主的同号序列号连"存在"都不该泄漏
+            allowed_owners=None if scope.is_global else set(scope.owner_ids))
         return {"action": action, "result": result, "rows": result["movements"]}
 
     def trace_admin(payload: dict) -> dict:
@@ -5701,9 +6184,22 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             # task's own warehouse: a confirmation cannot redirect stock elsewhere.
             if not _in_scope_warehouse(_require_scope(), target.warehouse_id):
                 raise ScopeViolation("target location is outside the authorised scope")
-            if target.warehouse_id != task.warehouse_id:
+            if task.kind != "transfer" and target.warehouse_id != task.warehouse_id:
                 raise ScopeViolation("target location is not in the task's warehouse")
 
+        if task.kind == "transfer":
+            # A transfer confirmation is an *arrival*: it must be measured against the
+            # in-transit protection, so it goes through the transfer service rather than
+            # the generic line confirm.
+            from factoryflow.services import transfer_service
+
+            result = transfer_service.confirm_transfer_line(
+                session, task_id=task.id, line_no=payload["line_no"],
+                qty=payload.get("qty"),
+                evidence=[(item.get("kind", "manual"), str(item.get("value", "")))
+                          for item in payload.get("evidence") or []])
+            session.flush()
+            return result
         result = task_service.confirm_task_line(
             session,
             task_id=payload["task_id"],
@@ -5751,6 +6247,16 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             raise ScopeViolation("task is not available")
         # Authorisation is never skipped, including for an already cancelled task.
         _authorize_task(task)
+        if task.kind == "transfer":
+            # A dispatched cross-warehouse movement must return its stock; the generic
+            # task cancel would release the protection and leave the goods in the bucket.
+            from factoryflow.services import transfer_service as _transfer
+
+            cancelled = _transfer.cancel_transfer_task(
+                session, payload["task_id"], reason=payload["reason"])
+            session.flush()
+            return {"task_id": cancelled.id, "state": cancelled.state,
+                    "cancelled_from_state": cancelled.cancelled_from_state}
         if task.state == "cancelled":
             # Idempotent repeat: the service returns the existing cancellation. Its
             # historical demand may have been re-claimed by a newer task, which
@@ -5921,6 +6427,14 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
 
         action = payload["action"]
         task_id = payload["task_id"]
+        if action == "recover":
+            # Found again: the protection is released and the movement continues. No stock
+            # changes here, so this is a recovery decision, not a loss decision.
+            result = transfer_service.recover_lost(
+                session, task_id, reason=payload.get("reason") or "recovered",
+                actor=_actor())
+            return {"task_id": task_id, "state": result["task_state"],
+                    "assigned_to": task.assigned_to, "recovered": result["recovered"]}
         if action == "pause":
             task = transfer_service.pause_task(
                 session, task_id, reason=payload.get("reason") or "paused"
@@ -6575,6 +7089,11 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         "CAP-IE-003": quality_admin,
         "CAP-MD-006": serial_admin,
         "CAP-INV-001": trace_admin,
+        "CAP-IE-005": transfer_arrival,
+        "CAP-INV-008": reservation_follows_stock,
+        "CAP-INV-011": in_transit,
+        "CAP-TASK-002": task_lifecycle,
+        "CAP-TASK-005": loss_admin,
         "CAP-AUD-003": audit_history,
         "CAP-AUD-004": compensation_trace,
         "CAP-INV-012": mismatch_admin,

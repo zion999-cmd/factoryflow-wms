@@ -1,0 +1,759 @@
+"""P0005.5 checkpoint C — cross-warehouse movement, in-transit facts and recovery.
+
+The tests follow the goods: they assert balances at the source, in the in-transit bucket and
+at the destination after every step, so "no double counting" and "arrival is not posting"
+are checked against the database rather than against a status code.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import func, select
+
+from factoryflow.domain.masterdata import Owner, Site, Zone
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    StockLedger,
+    Warehouse,
+)
+from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.domain.transfer import TaskTransit, TransferLine, TransferOrder
+
+from test_p00051_capability_http_matrix import (  # shared fixtures
+    approve_via_http,
+    call,
+    http,
+    operator,
+    uniq,
+)
+from test_p00052_container_flows import _stock_in  # noqa: F401  (helper)
+
+D = Decimal
+PERMS = ("stock.read", "stock.reconcile", "masterdata.write", "inbound.receive",
+         "inbound.write", "task.read", "task.write", "task.post", "task.execute",
+         "outbound.write", "outbound.allocate", "outbound.reserve", "outbound.ship",
+         "outbound.read", "return.write", "return.receive", "return.quality",
+         "return.read", "count.write", "task.compensate")
+
+
+# --------------------------------------------------------------------- fixtures
+@pytest.fixture()
+def two_warehouses(db):
+    """Two warehouses, one owner, one product, and a legal location in each."""
+    tag = uniq("CW").replace("-", "")[:8]
+    site = Site(code=f"S{tag}", name="Site")
+    db.add(site)
+    db.flush()
+    first = Warehouse(code=f"W1{tag}", name="Source", site_id=site.id)
+    second = Warehouse(code=f"W2{tag}", name="Target", site_id=site.id)
+    db.add_all([first, second])
+    db.flush()
+    owner = Owner(code=f"OW{tag}", name="Owner")
+    other_owner = Owner(code=f"OX{tag}", name="Other")
+    db.add_all([owner, other_owner])
+    db.flush()
+    locations = {}
+    for warehouse in (first, second):
+        zone = Zone(warehouse_id=warehouse.id, code=f"Z{warehouse.id}", name="Bulk",
+                    kind="bulk")
+        db.add(zone)
+        db.flush()
+        dock = Location(warehouse_id=warehouse.id, code=f"D{warehouse.id}", name="Dock",
+                        kind="dock", zone_id=zone.id)
+        bin_a = Location(warehouse_id=warehouse.id, code=f"B{warehouse.id}", name="Bin",
+                         kind="bulk", zone_id=zone.id, pick_sequence=1)
+        bin_b = Location(warehouse_id=warehouse.id, code=f"B2{warehouse.id}", name="Bin2",
+                         kind="bulk", zone_id=zone.id, pick_sequence=2)
+        stage_zone = Zone(warehouse_id=warehouse.id, code=f"SZ{warehouse.id}",
+                          name="Stage", kind="staging")
+        db.add(stage_zone)
+        db.flush()
+        stage = Location(warehouse_id=warehouse.id, code=f"ST{warehouse.id}", name="Stage",
+                        kind="staging", zone_id=stage_zone.id)
+        transit_zone = Zone(warehouse_id=warehouse.id, code=f"IT{warehouse.id}",
+                           name="In transit", kind="in_transit")
+        db.add(transit_zone)
+        db.flush()
+        bucket = Location(warehouse_id=warehouse.id, code=f"ITL{warehouse.id}",
+                          name="In transit", kind="in_transit", zone_id=transit_zone.id)
+        db.add_all([dock, bin_a, bin_b, stage, bucket])
+        db.flush()
+        locations[warehouse.id] = {"dock": dock, "bin": bin_a, "bin2": bin_b,
+                                   "stage": stage, "zone": zone, "bucket": bucket}
+    product = Product(sku=f"SKU{tag}", name="Widget", uom="EA", owner_id=owner.id)
+    db.add(product)
+    db.commit()
+    return {"source": first, "target": second, "owner": owner, "other": other_owner,
+            "product": product, "loc": locations, "tag": tag}
+
+
+PASSWORD = "correct horse battery staple"
+
+
+def operator_in(db, *, warehouses, owners, permissions=PERMS):
+    """A principal that really holds both warehouses (a transfer needs both)."""
+    from factoryflow.identity import create_principal, create_role, grant_role, login, set_scopes
+
+    code = uniq("op")
+    create_principal(db, code=code, kind="user", password=PASSWORD)
+    role = uniq("r")
+    create_role(db, code=role, permissions=set(permissions))
+    grant_role(db, code=code, role_code=role)
+    set_scopes(db, code=code, warehouse_ids={w.id for w in warehouses},
+               owner_ids=set(owners))
+    db.commit()
+    token = login(db, code=code, password=PASSWORD)["access_token"]
+    db.commit()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def client_and_headers(db, two_warehouses, *extra_owners):
+    scene = {"wh": two_warehouses["source"], "ox": two_warehouses["owner"],
+             "oy": two_warehouses["other"], "product": two_warehouses["product"]}
+    headers = operator_in(
+        db, warehouses=(two_warehouses["source"], two_warehouses["target"]),
+        owners=(two_warehouses["owner"].id, *extra_owners))
+    return http(db), headers, scene
+
+
+def stock_in_warehouse(db, whs, scene, qty, *, warehouse="source", location="dock"):
+    """Real receiving into a dock of the chosen warehouse."""
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    loc = whs["loc"][whs[warehouse].id][location]
+    line = PostingLine(location_id=loc.id, product_id=whs["product"].id,
+                       qty_change=D(qty), uom="EA", movement_type="receipt",
+                       owner_id=whs["owner"].id)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([line]),
+         lines=[line])
+    db.commit()
+    return db.scalar(select(StockBalance.identity_id).where(
+        StockBalance.location_id == loc.id, StockBalance.on_hand > 0))
+
+
+def approve_cross(db, client, whs, requester_headers, capability_id, payload):
+    """File and approve through the real API with an approver who covers both warehouses."""
+    from factoryflow.identity import (
+        create_principal, create_role, grant_role, login, set_scopes,
+    )
+
+    created = client.post("/v1/approvals", headers=requester_headers,
+                          json={"capability_id": capability_id, "payload": payload})
+    assert created.status_code == 200, created.text
+    approval_id = created.json()["approval_id"]
+
+    code = uniq("appr")
+    create_principal(db, code=code, kind="user", password=PASSWORD)
+    role = uniq("appr-role")
+    create_role(db, code=role, permissions={"approval.decide"})
+    grant_role(db, code=code, role_code=role)
+    set_scopes(db, code=code,
+               warehouse_ids={whs["source"].id, whs["target"].id},
+               owner_ids={whs["owner"].id})
+    db.commit()
+    token = login(db, code=code, password=PASSWORD)["access_token"]
+    db.commit()
+    decided = client.post(f"/v1/approvals/{approval_id}/decide",
+                          headers={"Authorization": f"Bearer {token}"},
+                          json={"approve": True})
+    assert decided.status_code == 200, decided.text
+    return approval_id, requester_headers
+
+
+def on_hand(db, identity_id, location_id) -> Decimal:
+    return D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity_id,
+        StockBalance.location_id == location_id)) or 0)
+
+
+def transit_bucket(db, warehouse_id) -> Location:
+    return db.scalar(select(Location).where(
+        Location.warehouse_id == warehouse_id, Location.kind == "in_transit"))
+
+
+def start_cross_warehouse(db, client, headers, whs, identity_id, qty, *, target="bin",
+                          source="dock"):
+    """Create the order + task through the API and start the movement."""
+    from factoryflow.services import transfer_service
+
+    target_location = whs["loc"][whs["target"].id][target]
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=whs["source"].id,
+        kind="cross_warehouse", to_warehouse_id=whs["target"].id,
+        lines=[{"identity_id": identity_id,
+                "from_location_id": whs["loc"][whs["source"].id][source].id,
+                "to_location_id": target_location.id, "qty": D(qty)}])
+    db.commit()
+    created = call(client, headers, "CAP-MV-003", {"order_id": order.id})
+    assert created.status_code == 200, created.text
+    task_id = created.json()["result"]["task_id"]
+    started = call(client, headers, "CAP-TASK-011", {"task_id": task_id})
+    assert started.status_code == 200, started.text
+    return order.id, task_id
+
+
+def line_no_of(db, task_id) -> int:
+    return db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == task_id))
+
+
+# ------------------------------------------------------- A: the normal delivery
+def test_cross_warehouse_partial_then_full_delivery(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 10)
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 10)
+    db.expire_all()
+    bucket = transit_bucket(db, two_warehouses["source"].id)
+    assert on_hand(db, identity, source_dock.id) == D(0), "the source is emptied"
+    assert on_hand(db, identity, bucket.id) == D(10), "the goods are in the bucket"
+
+    listed = call(client, headers, "CAP-INV-011", {
+        "action": "list", "warehouse_id": two_warehouses["source"].id,
+        "owner_id": two_warehouses["owner"].id})
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["result"]["rows"]
+    assert len(rows) == 1 and rows[0]["qty"] == "10.0000"
+    assert rows[0]["to_warehouse_id"] == two_warehouses["target"].id
+
+    line_no = line_no_of(db, task_id)
+    partial = call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "4"})
+    assert partial.status_code == 200, partial.text
+    posted = call(client, headers, "CAP-MV-001", {"task_id": task_id})
+    assert posted.status_code == 200, posted.text
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    assert on_hand(db, identity, target_bin.id) == D(4), "what arrived is posted"
+    assert on_hand(db, identity, bucket.id) == D(6), "the rest stays on the road"
+
+    rest = call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "6"})
+    assert rest.status_code == 200, rest.text
+    assert call(client, headers, "CAP-MV-001",
+                {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    assert on_hand(db, identity, target_bin.id) == D(10)
+    assert on_hand(db, identity, bucket.id) == D(0)
+
+    closed = call(client, headers, "CAP-IE-005", {
+        "action": "close", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id})
+    assert closed.status_code == 200, closed.text
+    db.expire_all()
+    assert db.get(TransferOrder, order_id).state == "completed"
+    assert len(db.scalars(select(TaskTransit).where(
+        TaskTransit.task_line_id.in_(select(TaskLine.id).where(
+            TaskLine.task_id == task_id)),
+        TaskTransit.state == "PENDING")).all()) == 0
+
+    # Nothing was counted twice: the ledger for this identity nets to what exists.
+    net = sum((D(row.qty_change) for row in db.scalars(select(StockLedger).where(
+        StockLedger.identity_id == identity)).all()), D(0))
+    assert net == D(10)
+    assert on_hand(db, identity, target_bin.id) == D(10)
+
+
+def test_cross_warehouse_whole_pallet(db, two_warehouses):
+    """A pallet travels as a pallet: same HU, same content, one position."""
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    # The pallet receives its stock on the source dock of *this* fixture's warehouse.
+    source = two_warehouses["loc"][two_warehouses["source"].id]
+    scene = scene | {"dock": source["dock"], "bin": source["bin"]}
+    _stock_in(db, scene, hu_type="pallet", qty=6)
+    db.commit()
+    pallet = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == two_warehouses["product"].id))
+    hu_id = pallet.hu_id
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              pallet.id, 6, source="bin")
+    db.expire_all()
+    from factoryflow.domain.hu import HandlingUnit
+
+    bucket = transit_bucket(db, two_warehouses["source"].id)
+    assert db.get(HandlingUnit, hu_id).location_id == bucket.id, "the pallet moved too"
+    line_no = line_no_of(db, task_id)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no}).status_code == 200
+    assert call(client, headers, "CAP-MV-001",
+                {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    assert db.get(HandlingUnit, hu_id).location_id == target_bin.id
+    assert on_hand(db, pallet.id, target_bin.id) == D(6)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "close", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id}).status_code == 200
+
+
+# ---------------------------------------- B: cancellation, shortage, return to source
+def test_cancel_before_dispatch_keeps_stock_at_source(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 5)
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    from factoryflow.services import transfer_service
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=two_warehouses["source"].id,
+        kind="cross_warehouse", to_warehouse_id=two_warehouses["target"].id,
+        lines=[{"identity_id": identity, "from_location_id": source_dock.id,
+                "to_location_id": two_warehouses["loc"][
+                    two_warehouses["target"].id]["bin"].id, "qty": D(5)}])
+    db.commit()
+    task_id = call(client, headers, "CAP-MV-003",
+                   {"order_id": order.id}).json()["result"]["task_id"]
+    cancelled = call(client, headers, "CAP-TASK-009", {
+        "task_id": task_id, "reason": "wrong paperwork"})
+    assert cancelled.status_code == 200, cancelled.text
+    db.expire_all()
+    assert on_hand(db, identity, source_dock.id) == D(5), "nothing moved"
+    assert transit_bucket(db, two_warehouses["source"].id) is None or on_hand(
+        db, identity, transit_bucket(db, two_warehouses["source"].id).id) == D(0)
+
+
+def test_return_to_source_after_dispatch(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 8)
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 8)
+    # Nothing has arrived yet, so returning the goods to their source is a *cancellation*
+    # with a real reverse posting, not a compensation of a delivered movement.
+    returned = call(client, headers, "CAP-TASK-009", {
+        "task_id": task_id, "reason": "wrong destination"})
+    assert returned.status_code == 200, returned.text
+    db.expire_all()
+    bucket = transit_bucket(db, two_warehouses["source"].id)
+    assert on_hand(db, identity, source_dock.id) == D(8), "the goods came back"
+    assert on_hand(db, identity, bucket.id) == D(0)
+    transits = db.scalars(select(TaskTransit).where(
+        TaskTransit.task_line_id.in_(select(TaskLine.id).where(
+            TaskLine.task_id == task_id)))).all()
+    assert {row.state for row in transits} == {"CANCELLED"}
+    assert db.get(TransferOrder, order_id).state in ("in_progress", "cancelled")
+
+
+def test_short_delivery_requires_a_written_off_loss_before_closing(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 10)
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 10)
+    line_no = line_no_of(db, task_id)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "7"}).status_code == 200
+    assert call(client, headers, "CAP-MV-001", {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    declared = call(client, headers, "CAP-IE-005", {
+        "action": "declare_short", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "reason": "carton never loaded"})
+    assert declared.status_code == 200, declared.text
+    assert declared.json()["result"]["result"]["short_qty"] == "3.0000"
+
+    # The three units are still on the books: closing now would lie about them.
+    refused = call(client, headers, "CAP-IE-005", {
+        "action": "close", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id})
+    assert refused.status_code in (400, 409, 422), refused.text
+
+    approval, _ = approve_cross(db, client, two_warehouses, headers, "CAP-TASK-005",
+                                {"action": "write_off_loss", "task_id": task_id,
+                                 "reason": "verified loss"})
+    written = call(client, headers, "CAP-TASK-005", {
+        "action": "write_off_loss", "task_id": task_id, "reason": "verified loss"},
+        approval=approval)
+    assert written.status_code == 200, written.text
+    db.expire_all()
+    bucket = transit_bucket(db, two_warehouses["source"].id)
+    assert on_hand(db, identity, bucket.id) == D(0), "the missing units left the books"
+    net = sum((D(row.qty_change) for row in db.scalars(select(StockLedger).where(
+        StockLedger.identity_id == identity)).all()), D(0))
+    assert net == D(7), "seven delivered, three written off"
+
+    closed = call(client, headers, "CAP-IE-005", {
+        "action": "close", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id})
+    assert closed.status_code == 200, closed.text
+    variances = call(client, headers, "CAP-IE-005", {
+        "action": "variances", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id})
+    assert variances.status_code == 200, variances.text
+    assert variances.json()["result"]["rows"][0]["state"] == "accepted"
+
+
+# ----------------------------------------------- C: protection, freeze, reconciling
+def test_reserved_stock_and_its_claim_arrive_together(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 6)
+    db.commit()
+    # A real reservation: an outbound order allocated and reserved against this stock.
+    order = call(client, headers, "CAP-OUT-001", {
+        "order_no": uniq("OUT"), "owner_id": two_warehouses["owner"].id,
+        "warehouse_id": two_warehouses["source"].id,
+        "staging_location_id": two_warehouses["loc"][
+            two_warehouses["source"].id]["stage"].id,
+        "lines": [{"product_id": two_warehouses["product"].id, "qty": "2"}]})
+    assert order.status_code == 200, order.text
+    outbound_id = order.json()["result"]["order_id"]
+    assert call(client, headers, "CAP-OUT-002", {
+        "order_id": outbound_id, "command_ref": uniq("a")}).status_code == 200
+    assert call(client, headers, "CAP-OUT-003", {
+        "order_id": outbound_id, "command_ref": uniq("r")}).status_code == 200
+    db.expire_all()
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 6)
+    line_no = line_no_of(db, task_id)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no}).status_code == 200
+    assert call(client, headers, "CAP-MV-001", {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    from factoryflow.domain.reservation import ReservationAllocation
+
+    allocations = db.scalars(select(ReservationAllocation).where(
+        ReservationAllocation.identity_id == identity,
+        ReservationAllocation.location_id == target_bin.id)).all()
+    assert allocations, "the reservation followed the goods"
+    assert sum((D(row.qty) for row in allocations), D(0)) == D(2)
+
+    listed = call(client, headers, "CAP-INV-008", {
+        "action": "list", "warehouse_id": two_warehouses["target"].id,
+        "owner_id": two_warehouses["owner"].id, "identity_id": identity})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["result"]["rows"], "the claim is visible from the destination"
+    verified = call(client, headers, "CAP-INV-008", {
+        "action": "verify", "warehouse_id": two_warehouses["target"].id,
+        "owner_id": two_warehouses["owner"].id})
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["result"]["result"]["problems"] == 0
+
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    source_claims = db.scalars(select(ReservationAllocation).where(
+        ReservationAllocation.identity_id == identity,
+        ReservationAllocation.location_id == source_dock.id)).all()
+    assert not source_claims, "no claim was left behind on an empty source"
+
+
+def test_freeze_stops_the_dispatch_and_survives_transit(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 4)
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    frozen = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "identity_id": identity, "location_id": source_dock.id,
+        "qty": "4", "reason_code": "quality-hold", "responsible": "clerk"})
+    assert frozen.status_code == 200, frozen.text
+
+    from factoryflow.services import transfer_service
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=two_warehouses["source"].id,
+        kind="cross_warehouse", to_warehouse_id=two_warehouses["target"].id,
+        lines=[{"identity_id": identity, "from_location_id": source_dock.id,
+                "to_location_id": two_warehouses["loc"][
+                    two_warehouses["target"].id]["bin"].id, "qty": D(4)}])
+    db.commit()
+    task_id = call(client, headers, "CAP-MV-003",
+                   {"order_id": order.id}).json()["result"]["task_id"]
+    started = call(client, headers, "CAP-TASK-011", {"task_id": task_id})
+    assert started.status_code in (400, 409, 422), started.text
+    db.expire_all()
+    assert on_hand(db, identity, source_dock.id) == D(4), "frozen stock did not move"
+    assert D(db.scalar(select(StockBalance.held).where(
+        StockBalance.identity_id == identity,
+        StockBalance.location_id == source_dock.id))) == D(4)
+
+
+def test_position_mismatch_is_recorded_then_resolved_without_editing_stock(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    source = two_warehouses["loc"][two_warehouses["source"].id]
+    _stock_in(db, scene | {"bin": source["bin"]}, hu_type="pallet", qty=3)
+    db.commit()
+    from factoryflow.domain.hu import HandlingUnit
+
+    pallet = db.scalar(select(HandlingUnit).where(
+        HandlingUnit.owner_id == two_warehouses["owner"].id))
+    # Simulate an observation: the pallet is not where its stock is booked.
+    other = source["bin2"]
+    pallet.location_id = other.id
+    db.commit()
+
+    detected = call(client, headers, "CAP-INV-012", {
+        "action": "detect", "warehouse_id": two_warehouses["source"].id})
+    assert detected.status_code == 200, detected.text
+    rows = detected.json()["result"]["rows"]
+    assert rows, "the discrepancy is found"
+    mismatch_id = rows[0]["id"]
+
+    listed = call(client, headers, "CAP-INV-012", {
+        "action": "list", "warehouse_id": two_warehouses["source"].id})
+    assert listed.status_code == 200 and listed.json()["result"]["rows"]
+
+    verified = call(client, headers, "CAP-INV-012", {
+        "action": "verify", "mismatch_id": mismatch_id, "note": "counted twice"})
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["result"]["result"]["state"] == "verified"
+    resolved = call(client, headers, "CAP-INV-012", {
+        "action": "resolve", "mismatch_id": mismatch_id, "note": "pallet returned"})
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["result"]["result"]["state"] == "resolved"
+    # Resolution is a decision, not a data edit: the stock is untouched.
+    db.expire_all()
+    assert sum((D(row.on_hand) for row in db.scalars(select(StockBalance).where(
+        StockBalance.identity_id.in_(select(InventoryIdentity.id).where(
+            InventoryIdentity.hu_id == pallet.id)))).all()), D(0)) == D(3)
+
+
+# ------------------------------------------------------------ D: the LOST closure
+def test_suspected_loss_changes_nothing_and_verified_loss_posts(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 5)
+    source_dock = two_warehouses["loc"][two_warehouses["source"].id]["dock"]
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 5)
+    db.expire_all()
+    bucket = transit_bucket(db, two_warehouses["source"].id)
+    booked_before = on_hand(db, identity, bucket.id)
+
+    approval, _ = approve_cross(db, client, two_warehouses, headers, "CAP-TASK-005",
+                                {"action": "mark_lost", "task_id": task_id,
+                                 "reason": "van did not arrive"})
+    suspected = call(client, headers, "CAP-TASK-005", {
+        "action": "mark_lost", "task_id": task_id, "reason": "van did not arrive"},
+        approval=approval)
+    assert suspected.status_code == 200, suspected.text
+    db.expire_all()
+    assert on_hand(db, identity, bucket.id) == booked_before, (
+        "a suspected loss must not touch stock")
+    assert db.scalar(select(StockBalance.held).where(
+        StockBalance.identity_id == identity,
+        StockBalance.location_id == bucket.id)) == booked_before, "it is protected"
+
+    # Found again: recovery releases the protection and continues the movement.
+    recovered = call(client, headers, "CAP-TASK-004", {
+        "action": "recover", "task_id": task_id, "reason": "found in the wrong bay"})
+    assert recovered.status_code == 200, recovered.text
+    db.expire_all()
+    assert on_hand(db, identity, bucket.id) == booked_before
+    assert D(db.scalar(select(StockBalance.held).where(
+        StockBalance.identity_id == identity,
+        StockBalance.location_id == bucket.id)) or 0) == D(0)
+
+    line_no = line_no_of(db, task_id)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no}).status_code == 200
+    assert call(client, headers, "CAP-MV-001", {"task_id": task_id}).status_code == 200
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    assert on_hand(db, identity, target_bin.id) == D(5)
+
+
+def test_loss_write_off_needs_the_right_approval(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 2)
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 2)
+    # An approval to *suspect* a loss must not authorise *writing it off*: the action is
+    # part of the subject, not a label on the request.
+    approval, _ = approve_cross(db, client, two_warehouses, headers, "CAP-TASK-005",
+                                {"action": "mark_lost", "task_id": task_id,
+                                 "reason": "suspected only"})
+    refused = call(client, headers, "CAP-TASK-005", {
+        "action": "write_off_loss", "task_id": task_id, "reason": "no evidence"},
+        approval=approval)
+    assert refused.status_code in (400, 403, 409, 422), refused.text
+    db.expire_all()
+    assert on_hand(db, identity, transit_bucket(
+        db, two_warehouses["source"].id).id) == D(2)
+
+
+# ------------------------------------------------ E: a serial across two warehouses
+def test_serial_piece_crosses_warehouses_and_stays_one_piece(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    created = call(client, headers, "CAP-MD-013", {
+        "action": "create", "sku": uniq("SER"), "name": "Serialised", "uom": "EA",
+        "owner_id": two_warehouses["owner"].id, "serial_controlled": True})
+    product_id = created.json()["result"]["product"]["id"]
+    serial = f"SN-{uniq('cw')}"
+
+    from test_p00055_serial_trace import receive_serials
+
+    scene_for_receipt = {"wh": two_warehouses["source"], "ox": two_warehouses["owner"],
+                         "oy": two_warehouses["other"],
+                         "dock": two_warehouses["loc"][two_warehouses["source"].id]["dock"],
+                         "product": two_warehouses["product"]}
+    result, _, _, _ = receive_serials(db, scene_for_receipt, product_id, [serial],
+                                      client=client, headers=headers)
+    assert result.status_code == 200, result.text
+    db.expire_all()
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == product_id))
+
+    # Put it away in the source warehouse, then send it across.
+    putaway = call(client, headers, "CAP-PA-004",
+                   {"warehouse_id": two_warehouses["source"].id})
+    task_id = putaway.json()["result"]["tasks"][0]["task_id"]
+    call(client, headers, "CAP-TASK-008", {"task_id": task_id, "assignee": "clerk"})
+    line_no = line_no_of(db, task_id)
+    call(client, headers, "CAP-TASK-010", {
+        "task_id": task_id, "line_no": line_no,
+        "to_location_id": two_warehouses["loc"][two_warehouses["source"].id]["bin"].id})
+    assert call(client, headers, "CAP-PA-005",
+                {"task_id": task_id}).status_code == 200
+
+    from factoryflow.services import transfer_service
+
+    order = transfer_service.create_transfer_order(
+        db, order_no=uniq("TR"), warehouse_id=two_warehouses["source"].id,
+        kind="cross_warehouse", to_warehouse_id=two_warehouses["target"].id,
+        lines=[{"identity_id": identity.id,
+                "from_location_id": two_warehouses["loc"][
+                    two_warehouses["source"].id]["bin"].id,
+                "to_location_id": two_warehouses["loc"][
+                    two_warehouses["target"].id]["bin"].id, "qty": D(1)}])
+    db.commit()
+    move_task = call(client, headers, "CAP-MV-003",
+                     {"order_id": order.id}).json()["result"]["task_id"]
+    assert call(client, headers, "CAP-TASK-011",
+                {"task_id": move_task}).status_code == 200
+
+    # In transit the piece is still one piece: receiving the same serial again is refused.
+    again, _, _, _ = receive_serials(db, scene_for_receipt, product_id, [serial],
+                                     client=client, headers=headers)
+    assert again.status_code in (400, 409, 422), again.text
+
+    line = line_no_of(db, move_task)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": move_task, "line_no": line}).status_code == 200
+    assert call(client, headers, "CAP-MV-001",
+                {"task_id": move_task}).status_code == 200
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    assert on_hand(db, identity.id, target_bin.id) == D(1)
+    trace = call(client, headers, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": two_warehouses["source"].id,
+        "owner_id": two_warehouses["owner"].id, "product_id": product_id,
+        "serial_no": serial})
+    assert trace.status_code == 200, trace.text
+    body = trace.json()["result"]["result"]
+    assert {row["movement_type"] for row in body["movements"]} >= {"transfer_out",
+                                                                  "transfer"}
+    assert body["live_count"] == 0, "nothing is live in the source warehouse any more"
+
+
+# ------------------------------------------- F: authorisation and failure protection
+def test_foreign_warehouse_and_owner_cannot_drive_the_delivery(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 3)
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 3)
+    # A caller who only sees the target warehouse cannot confirm or post the movement.
+    target_only = operator_in(db, warehouses=(two_warehouses["target"],),
+                              owners=(two_warehouses["owner"].id,))
+    line_no = line_no_of(db, task_id)
+    refused = call(client, target_only, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "3"})
+    assert refused.status_code in (400, 403, 404, 422), refused.text
+
+    other_owner = operator_in(
+        db, warehouses=(two_warehouses["source"], two_warehouses["target"]),
+        owners=(two_warehouses["other"].id,))
+    refused_owner = call(client, other_owner, "CAP-INV-011", {
+        "action": "detail", "warehouse_id": two_warehouses["source"].id,
+        "transit_id": db.scalar(select(TaskTransit.id).where(
+            TaskTransit.task_line_id.in_(select(TaskLine.id).where(
+                TaskLine.task_id == task_id))))})
+    assert refused_owner.status_code in (400, 403, 404, 422), refused_owner.text
+
+
+def test_repeated_arrival_and_post_do_not_double_count(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 4)
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 4)
+    line_no = line_no_of(db, task_id)
+    first = call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "4"})
+    assert first.status_code == 200, first.text
+    second = call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "4"})
+    assert second.status_code in (400, 409, 422), second.text
+
+    assert call(client, headers, "CAP-MV-001", {"task_id": task_id}).status_code == 200
+    replay = call(client, headers, "CAP-MV-001", {"task_id": task_id})
+    assert replay.status_code in (200, 400, 409, 422), replay.text
+    db.expire_all()
+    target_bin = two_warehouses["loc"][two_warehouses["target"].id]["bin"]
+    assert on_hand(db, identity, target_bin.id) == D(4), "not eight"
+
+
+# -------------------------------------------------- G: lifecycle and trace facts
+def test_lifecycle_and_trace_explain_the_closure(db, two_warehouses):
+    client, headers, scene = client_and_headers(db, two_warehouses)
+    identity = stock_in_warehouse(db, two_warehouses, scene, 9)
+    order_id, task_id = start_cross_warehouse(db, client, headers, two_warehouses,
+                                              identity, 9)
+    line_no = line_no_of(db, task_id)
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "receive", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "qty": "6"}).status_code == 200
+    assert call(client, headers, "CAP-MV-001", {"task_id": task_id}).status_code == 200
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "declare_short", "warehouse_id": two_warehouses["target"].id,
+        "task_id": task_id, "line_no": line_no, "reason": "damaged in transit"
+    }).status_code == 200
+    approval, _ = approve_cross(db, client, two_warehouses, headers, "CAP-TASK-005",
+                                {"action": "write_off_loss", "task_id": task_id,
+                                 "reason": "damage confirmed"})
+    assert call(client, headers, "CAP-TASK-005", {
+        "action": "write_off_loss", "task_id": task_id, "reason": "damage confirmed"},
+        approval=approval).status_code == 200
+    assert call(client, headers, "CAP-IE-005", {
+        "action": "close", "warehouse_id": two_warehouses["target"].id,
+        "order_id": order_id}).status_code == 200
+
+    lifecycle = call(client, headers, "CAP-TASK-002", {
+        "action": "document", "warehouse_id": two_warehouses["target"].id,
+        "owner_id": two_warehouses["owner"].id, "order_id": order_id})
+    assert lifecycle.status_code == 200, lifecycle.text
+    body = lifecycle.json()["result"]["result"]
+    assert body["document"]["state"] == "completed"
+    assert body["posted_qty"] == "6.0000"
+    assert body["short_qty"] == "3.0000"
+    assert body["state_matches_facts"] is True
+
+    task_view = call(client, headers, "CAP-TASK-002", {
+        "action": "task", "warehouse_id": two_warehouses["source"].id,
+        "owner_id": two_warehouses["owner"].id, "task_id": task_id})
+    assert task_view.status_code == 200, task_view.text
+    states = [row["state"] for row in task_view.json()["result"]["rows"]]
+    # The timeline is built from real timestamps, so an abandoned task shows the steps it
+    # really passed through (started → confirmed → abandoned by the loss decision).
+    assert "started" in states and "confirmed" in states
+
+    evidence = call(client, headers, "CAP-TASK-002", {
+        "action": "evidence", "warehouse_id": two_warehouses["source"].id,
+        "owner_id": two_warehouses["owner"].id, "task_id": task_id})
+    assert evidence.status_code == 200, evidence.text
+    kinds = {row["kind"] for row in evidence.json()["result"]["rows"]}
+    assert {"start", "post"} <= kinds
+
+    in_transit = call(client, headers, "CAP-INV-011", {
+        "action": "list", "warehouse_id": two_warehouses["source"].id,
+        "owner_id": two_warehouses["owner"].id, "include_closed": True})
+    assert in_transit.status_code == 200, in_transit.text
+    states = {row["state"] for row in in_transit.json()["result"]["rows"]}
+    assert "LOST_WRITTEN_OFF" in states
