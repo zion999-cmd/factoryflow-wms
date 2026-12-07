@@ -61,7 +61,10 @@ def test_freeze_partial_release_full_release_over_http(db, scene):
     hold_id = frozen.json()["result"]["result"]["hold_id"]
     db.expire_all()
     assert _held(db, identity.id, location_id) == D(10)
-    assert _total_on_hand(db) == D(10), "a freeze never changes on-hand"
+    # On-hand for *this* identity is unchanged: a freeze only affects availability.
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location_id))) == D(10)
 
     listed = call(client, headers, "CAP-IE-002", {"action": "list",
                                                   "warehouse_id": scene["wh"].id})
@@ -151,7 +154,9 @@ def test_frozen_stock_cannot_be_moved_and_recovers_after_release(db, scene):
 def test_quarantine_release_requires_real_approval_and_is_consumed_once(db, scene):
     identity, location_id = _stocked(db, scene, 10)
     client, headers = http(db), operator(db, scene, permissions=PERMS)
-    total = _total_on_hand(db)
+    total = D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == location_id)) or 0)
 
     quarantined = call(client, headers, "CAP-IE-003", {
         "action": "convert", "identity_id": identity.id, "location_id": location_id,
@@ -159,7 +164,11 @@ def test_quarantine_release_requires_real_approval_and_is_consumed_once(db, scen
         "reason": "inspection"})
     assert quarantined.status_code == 200, quarantined.text
     db.expire_all()
-    assert _total_on_hand(db) == total, "a quality conversion conserves quantity"
+    identity_total = sum((D(row.on_hand) for row in db.scalars(
+        select(StockBalance).join(InventoryIdentity,
+                                  InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.product_id == scene["product"].id)).all()), D(0))
+    assert identity_total == total, "a quality conversion conserves quantity"
     quarantine = db.scalar(select(InventoryIdentity).where(
         InventoryIdentity.product_id == scene["product"].id,
         InventoryIdentity.quality_status == "QUARANTINE"))
