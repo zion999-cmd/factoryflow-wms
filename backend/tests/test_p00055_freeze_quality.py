@@ -770,33 +770,49 @@ def _open_order(db, client, headers, scene, qty) -> int:
 
 # ---------------------------------------------- range freeze scope correctness
 def test_location_freeze_does_not_touch_the_same_identity_elsewhere(db, scene):
-    """A: one identity in two locations; freezing one must leave the other alone."""
+    """A: one identity in two locations; freezing one must leave the other alone.
+
+    Built from plain (HU-less) stock plus a conserving move, so the *same* identity really does
+    carry two balance rows - not from a HU split, which would create two identities.
+    """
     _weigh(db, scene, weight=D("1"), volume=D("1"))
     client, headers = http(db), operator(db, scene, permissions=PERMS)
-    from test_p00052_container_flows import _stock_in
-    from factoryflow.services import hu_service
+    from factoryflow.domain.posting import compute_payload_hash, move, post, PostingLine
 
-    hu = _stock_in(db, scene, hu_type="pallet", qty=6)
-    identity = db.scalar(select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id))
-    other = _shelf(db, scene, storage_mode="random")
+    here, there = _shelf(db, scene, storage_mode="random"), _shelf(db, scene, storage_mode="random")
     db.commit()
-    # Move half of the identity to a second location (real conserving move).
-    hu_service.split(db, hu=hu, identity_id=identity.id, qty=D(2),
-                     new_hu=_new_hu(db, scene, other), command_ref=uniq("sp"))
+    receipt = PostingLine(location_id=here.id, product_id=scene["product"].id,
+                          qty_change=D(6), uom="EA", movement_type="receipt",
+                          owner_id=scene["ox"].id, hu_id=None)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([receipt]),
+         lines=[receipt])
     db.commit()
+    identity_id = db.scalar(select(StockBalance.identity_id).where(
+        StockBalance.location_id == here.id))
+    move(db, command_ref=uniq("mv"), from_location_id=here.id, to_location_id=there.id,
+         product_id=scene["product"].id, qty=D(2), uom="EA", owner_id=scene["ox"].id)
+    db.commit()
+    db.expire_all()
+
+    # The premise of the counterexample, asserted before anything is frozen.
+    rows = {(row.location_id): (row.identity_id, D(row.on_hand)) for row in db.scalars(
+        select(StockBalance).join(InventoryIdentity,
+                                  InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.product_id == scene["product"].id)).all()}
+    assert rows[here.id] == (identity_id, D(4))
+    assert rows[there.id] == (identity_id, D(2)), "same identity, second location"
+
     frozen = call(client, headers, "CAP-IE-002", {
         "action": "freeze", "freeze_scope": "location",
-        "location_id": hu.location_id, "reason_code": uniq("loc"),
+        "location_id": here.id, "reason_code": uniq("loc"),
         "responsible": "clerk"})
     assert frozen.status_code == 200, frozen.text
     db.expire_all()
-    held_here = D(db.scalar(select(StockBalance.held).where(
-        StockBalance.identity_id == identity.id,
-        StockBalance.location_id == hu.location_id)) or 0)
-    held_elsewhere = D(db.scalar(select(func.coalesce(func.sum(StockBalance.held), 0)).where(
-        StockBalance.location_id == other.id)) or 0)
-    assert held_here == D(4), "only the stock in that location is frozen"
-    assert held_elsewhere == D(0), "the other location of the same identity is untouched"
+    assert _held(db, identity_id, here.id) == D(4), "that location's stock is frozen"
+    assert _held(db, identity_id, there.id) == D(0), "the same identity elsewhere is untouched"
+    # On-hand is never changed by a freeze, at either location.
+    assert rows_on_hand(db, identity_id, here.id) == D(4)
+    assert rows_on_hand(db, identity_id, there.id) == D(2)
 
 
 def _new_hu(db, scene, location):
@@ -807,6 +823,12 @@ def _new_hu(db, scene, location):
     hu.location_id = location.id
     db.commit()
     return hu
+
+
+def rows_on_hand(db, identity_id, location_id) -> Decimal:
+    return D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == identity_id,
+        StockBalance.location_id == location_id)) or 0)
 
 
 def test_range_freeze_refuses_a_partially_authorised_location(db, scene):

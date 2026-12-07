@@ -38,31 +38,27 @@ def freeze_scope(session: Session, *, scope: str, ref_id: int,
     A range freeze takes what is free there; an explicit quantity must match that total, and
     quantities in different units are never added together.
     """
-    from factoryflow.domain.hu import HandlingUnit
-    from factoryflow.domain.models import InventoryIdentity as _I
-    from factoryflow.services import locks
-
     quantity = None if qty is None else D(str(qty))
 
-    if scope == "hu":
-        hu = session.get(HandlingUnit, ref_id)
-        if hu is None:
-            raise ValidationError(f"unknown HU {ref_id}")
-        # Nested children are part of the HU's load only through their own HU: the rows are
-        # selected by the HU ids of the family, and the position of each is checked below.
-        from factoryflow.services import hu_service
+    rows, expected_location = _range_facts(session, scope=scope, ref_id=ref_id, fresh=False)
+    if not rows:
+        raise ConflictError("nothing to freeze in that range")
 
-        hu_ids = [hu.id] + [child.id for child in hu_service.descendants(session, hu)]
-        rows = _balance_rows(session, hu_ids=hu_ids)
-        expected_location = hu.location_id
-    elif scope == "location":
-        location = session.get(Location, ref_id)
-        if location is None:
-            raise ValidationError(f"unknown location {ref_id}")
-        rows = _balance_rows(session, location_id=location.id)
-        expected_location = location.id
+    # Take the warehouse scope locks first, then re-read the *whole* range from the database:
+    # the HU family, the balance set and the position facts are all re-established under the
+    # lock, so quantity, authorisation and the frozen set are decided on facts that cannot move
+    # underneath the transaction.
+    locked: set[int] = set()
+    for _ in range(_MAX_RANGE_REFRESH):
+        pending = {row.warehouse_id for row in rows} - locked
+        if not pending:
+            break
+        for warehouse_id in sorted(pending):
+            acquire_scope_lock(session, warehouse_id)
+        locked |= pending
+        rows, expected_location = _range_facts(session, scope=scope, ref_id=ref_id, fresh=True)
     else:
-        raise ValidationError(f"unknown freeze scope {scope!r}")
+        raise ConflictError("the freeze range kept changing; retry the request")
 
     if not rows:
         raise ConflictError("nothing to freeze in that range")
@@ -80,20 +76,12 @@ def freeze_scope(session: Session, *, scope: str, ref_id: int,
                 "positions before freezing"
             )
 
-    # One warehouse scope lock covers every row in the range (sorted order inside).
-    warehouse_ids = sorted({row.warehouse_id for row in rows})
-    for warehouse_id in warehouse_ids:
-        acquire_scope_lock(session, warehouse_id)
-
-    # Re-read the rows under the lock and prove authorisation of *every* row before freezing
-    # anything: a partially visible range is a refusal, never a partial freeze.
-    rows = [session.execute(select(StockBalance).where(
-        StockBalance.id == row.balance_id).with_for_update()).scalar_one()
-        for row in rows]
+    # Prove authorisation of *every* row before freezing anything: a partially visible range
+    # is a refusal, never a partial freeze.
     for row in rows:
-        identity = session.get(_I, row.identity_id)
+        identity = session.get(InventoryIdentity, row.identity_id)
         if identity is None:
-            raise ConflictError(f"balance {row.id} has no identity")
+            raise ConflictError(f"balance {row.identity_id} has no identity")
         if authorize is not None:
             authorize(identity, session.get(Location, row.location_id))
 
@@ -128,19 +116,86 @@ def freeze_scope(session: Session, *, scope: str, ref_id: int,
     return holds
 
 
+_MAX_RANGE_REFRESH = 3
+
+
+def _range_facts(session: Session, *, scope: str, ref_id: int, fresh: bool):
+    """(balance rows in range, expected location) read from current facts.
+
+    With `fresh` the HU/location objects are refreshed and the balance rows are re-read
+    `populate_existing` + `FOR UPDATE`, so a range computed before the lock is never used to
+    decide what to freeze afterwards.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.services import hu_service
+
+    def _query(*args, **kwargs):
+        stmt = _balance_stmt(*args, **kwargs)
+        if fresh:
+            stmt = stmt.execution_options(populate_existing=True).with_for_update()
+        return _balance_rows(session, stmt)
+
+    if scope == "hu":
+        hu = session.get(HandlingUnit, ref_id)
+        if hu is None:
+            raise ValidationError(f"unknown HU {ref_id}")
+        if fresh:
+            session.refresh(hu)
+        hu_ids = [hu.id] + [child.id for child in hu_service.descendants(session, hu)]
+        return _query(hu_ids=hu_ids), hu.location_id
+    if scope == "location":
+        location = session.get(Location, ref_id)
+        if location is None:
+            raise ValidationError(f"unknown location {ref_id}")
+        if fresh:
+            session.refresh(location)
+        return _query(location_id=location.id), location.id
+    raise ValidationError(f"unknown freeze scope {scope!r}")
+
+
 class _Row:
-    __slots__ = ("balance_id", "identity_id", "location_id", "uom", "warehouse_id")
+    """A balance row in range, read together with the location that gives it a warehouse."""
+
+    __slots__ = ("balance", "location")
 
     def __init__(self, balance, location):
-        self.balance_id = balance.id
-        self.identity_id = balance.identity_id
-        self.location_id = balance.location_id
-        self.uom = balance.uom
-        self.warehouse_id = location.warehouse_id
+        self.balance = balance
+        self.location = location
+
+    @property
+    def balance_id(self) -> int:
+        return self.balance.id
+
+    @property
+    def identity_id(self) -> int:
+        return self.balance.identity_id
+
+    @property
+    def location_id(self) -> int:
+        return self.balance.location_id
+
+    @property
+    def uom(self) -> str:
+        return self.balance.uom
+
+    @property
+    def warehouse_id(self) -> int:
+        return self.location.warehouse_id
+
+    @property
+    def on_hand(self) -> Decimal:
+        return self.balance.on_hand
+
+    @property
+    def reserved(self) -> Decimal:
+        return self.balance.reserved
+
+    @property
+    def held(self) -> Decimal:
+        return self.balance.held
 
 
-def _balance_rows(session: Session, *, hu_ids=None, location_id=None) -> list[Any]:
-    """Balance rows in range, each with its own identity/location/unit."""
+def _balance_stmt(*, hu_ids=None, location_id=None):
     from factoryflow.domain.models import InventoryIdentity as _I
 
     stmt = (select(StockBalance, Location)
@@ -151,6 +206,11 @@ def _balance_rows(session: Session, *, hu_ids=None, location_id=None) -> list[An
         stmt = stmt.where(_I.hu_id.in_(hu_ids))
     if location_id is not None:
         stmt = stmt.where(StockBalance.location_id == location_id)
+    return stmt.order_by(StockBalance.id)
+
+
+def _balance_rows(session: Session, stmt) -> list[Any]:
+    """Execute the range query and keep each row tied to its own identity/location/unit."""
     return [_Row(balance, location) for balance, location in session.execute(stmt).all()]
 
 
