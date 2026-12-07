@@ -129,6 +129,16 @@ def resolve_approval_scope(
             facts = _transfer.loss_scope(session, task)
             scope["loss_digest"] = facts["loss_digest"]
             scope["loss_facts"] = facts["loss_facts"]
+            if scope["action"] == "restore_loss":
+                # Restoring binds *written-off* facts: the loss commands, the written and
+                # already-restored quantities, this restoration's quantity and location.
+                subject = _transfer.restore_scope(
+                    session, task,
+                    location_id=int(payload.get("location_id") or 0),
+                    qty=payload.get("qty"))
+                scope.update({"restore_digest": subject["restore_digest"],
+                              "restore_qty": subject["restore_qty"],
+                              "location_id": subject["location_id"]})
 
     if capability_id == "CAP-CNT-009" and payload.get("variance_id") is not None:
         from factoryflow.domain.counting import CountVariance
@@ -185,7 +195,8 @@ AUTHORITATIVE_FIELDS = {
     "CAP-INV-016": ("warehouse_id", "run_id", "digest", "mismatch_count"),
     # The executing service compares exactly these facts against the grant.
     "CAP-IE-003": ("identity_id", "location_id", "qty", "from_status", "to_status"),
-    "CAP-TASK-005": ("task_id", "task_no", "action", "loss_digest"),
+    "CAP-TASK-005": ("task_id", "task_no", "action", "loss_digest",
+                     "restore_digest", "restore_qty", "location_id"),
 }
 
 

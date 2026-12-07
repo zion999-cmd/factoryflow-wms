@@ -2298,9 +2298,12 @@ def mark_lost(
     acquire_scope_lock(session, task.warehouse_id)
     held: list[dict[str, Any]] = []
     for line in task.lines:
+        # Units suspected lost are whatever has not arrived yet: still-protected quantity
+        # or a remainder somebody already declared short.
         lost_rows = session.scalars(
             select(TaskTransit).where(
-                TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
+                TaskTransit.task_line_id == line.id,
+                TaskTransit.state.in_(("PENDING", "SHORT", "LOST")),
             )
         ).all()
         if not lost_rows:
@@ -2360,6 +2363,13 @@ def write_off_loss(
     task = _task(session, task_id)
     if not isinstance(grant, ApprovalGrant):
         raise TransitError("writing off a loss needs a verified approval grant")
+
+    # The decision is taken *inside* the warehouse lock: the task, its loss records and the
+    # facts the approval binds are all re-read here, so a loss that changed while the
+    # approval was pending cannot be written off under the old grant.
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
+    task = _task(session, task_id)
     expected = loss_scope(session, task)
     if not grant.covers("CAP-TASK-005", {
             "task_id": task.id, "task_no": task.task_no,
@@ -2367,10 +2377,6 @@ def write_off_loss(
         raise TransitError(
             f"approval grant {grant.grant_id} does not cover these loss facts "
             "(task, action or the loss record set changed since approval)")
-
-    acquire_scope_lock(session, task.warehouse_id)
-    session.expire_all()
-    task = _task(session, task_id)
     written: list[dict[str, Any]] = []
     for line in task.lines:
         lost_rows = session.scalars(select(TaskTransit).where(
@@ -2425,20 +2431,81 @@ def write_off_loss(
     return {"task_id": task.id, "task_state": task.state, "written_off": written}
 
 
+def _written_off_facts(session: Session, task) -> list[dict[str, Any]]:
+    """What was really written off for this task, per line, and how much came back.
+
+    The loss command is resolved from the *task line* and its written-off transit records -
+    never "the most recent loss of this identity", which could belong to another task.
+    """
+    from factoryflow.domain.models import PostingCommand as _Command
+
+    out: list[dict[str, Any]] = []
+    for line in sorted(task.lines, key=lambda ln: ln.line_no):
+        rows = session.scalars(select(TaskTransit).where(
+            TaskTransit.task_line_id == line.id,
+            TaskTransit.state == "LOST_WRITTEN_OFF").order_by(TaskTransit.id)).all()
+        if not rows:
+            continue
+        written = sum((_dec(r.qty) for r in rows), Decimal(0))
+        loss_ref = f"loss:{task.task_no}:{line.line_no}"
+        loss_command = session.scalar(select(_Command).where(
+            _Command.command_ref == loss_ref))
+        restored = _dec(session.scalar(select(func.coalesce(func.sum(StockLedger.qty_change), 0))
+                                       .join(_Command, _Command.id == StockLedger.command_id)
+                                       .where(_Command.command_ref.like(
+                                           f"loss-recovery:{task.task_no}:{line.line_no}%"),
+                                           StockLedger.qty_change > 0)) or 0)
+        out.append({
+            "line_no": line.line_no,
+            "task_line_id": line.id,
+            "identity_id": line.identity_id,
+            "uom": line.uom,
+            "written_qty": str(written),
+            "restored_qty": str(restored),
+            "open_qty": str(written - restored),
+            "loss_command_ref": None if loss_command is None else loss_command.command_ref,
+            "transit_ids": [r.id for r in rows],
+        })
+    return out
+
+
+def restore_scope(session: Session, task, *, location_id: int, qty=None) -> dict[str, Any]:
+    """The subject an approval must bind for recovering written-off stock."""
+    import hashlib
+    import json
+
+    facts = _written_off_facts(session, task)
+    open_total = sum((_dec(f["open_qty"]) for f in facts), Decimal(0))
+    amount = open_total if qty is None else _dec(qty)
+    digest = hashlib.sha256(json.dumps({
+        "locs": location_id,
+        "facts": facts,
+        "qty": str(amount),
+    }, sort_keys=True).encode()).hexdigest()
+    return {
+        "task_id": task.id,
+        "task_no": task.task_no,
+        "action": "restore_loss",
+        "restore_digest": digest,
+        "restore_qty": str(amount),
+        "location_id": location_id,
+        "facts": facts,
+    }
+
+
 def restore_written_off_loss(
     session: Session, task_id: int, *, grant, location_id: int, qty=None,
     reason: str, actor: str = "system",
 ) -> dict[str, Any]:
     """A written-off loss is found: put the units back through a real posting.
 
-    This is not "undo the task": the original loss ledger rows stay untouched, and the
-    recovery is a *new* command that references the loss command it answers
-    (`compensates_command_id`), names where the units physically are, and cannot exceed
-    what was written off and not yet restored. Repeating it therefore does not add stock
-    twice - the second attempt finds nothing left to restore.
+    The recovery answers *actual written-off facts*: the approval binds the loss commands,
+    identities, written quantity, already-restored quantity, this restoration's quantity and
+    location. The cumulative restoration can never exceed what was written off, repeated
+    commands do not add stock twice, and the original loss ledger rows stay untouched -
+    the recovery is a new command that references the loss command it answers.
     """
     from factoryflow.capabilities.approval import ApprovalGrant
-    from factoryflow.domain.models import PostingCommand as _Command
 
     if not isinstance(grant, ApprovalGrant):
         raise TransitError("restoring written-off stock needs a verified approval grant")
@@ -2453,39 +2520,47 @@ def restore_written_off_loss(
     if location.warehouse_id != task.warehouse_id:
         raise TransitError("the recovery location is not in this task's warehouse")
 
-    facts = loss_scope(session, task)
+    facts = _written_off_facts(session, task)
+    if not facts:
+        raise TransitError(f"task {task.task_no} has no written-off loss to restore")
+    subject = restore_scope(session, task, location_id=location_id, qty=qty)
     if not grant.covers("CAP-TASK-005", {
-            "task_id": task.id, "task_no": task.task_no,
-            "action": "restore_loss", "loss_digest": facts["loss_digest"]}):
+            "task_id": task.id, "task_no": task.task_no, "action": "restore_loss",
+            "loss_digest": loss_scope(session, task)["loss_digest"],
+            "restore_digest": subject["restore_digest"],
+            "restore_qty": subject["restore_qty"],
+            "location_id": location_id}):
         raise TransitError(
-            f"approval grant {grant.grant_id} does not cover restoring this loss")
+            f"approval grant {grant.grant_id} does not cover this restoration "
+            "(quantity, location or the written-off facts changed since approval)")
 
+    remaining = _dec(subject["restore_qty"])
     restored: list[dict[str, Any]] = []
-    for line in task.lines:
-        rows = session.scalars(select(TaskTransit).where(
-            TaskTransit.task_line_id == line.id,
-            TaskTransit.state == "LOST_WRITTEN_OFF").order_by(TaskTransit.id)).all()
-        if not rows:
+    for fact in facts:
+        if remaining <= 0:
+            break
+        open_qty = _dec(fact["open_qty"])
+        if open_qty <= 0:
             continue
-        written = sum((_dec(r.qty) for r in rows), Decimal(0))
-        command_ref = f"loss-recovery:{task.task_no}:{line.line_no}"
-        already = session.scalar(select(_Command.id).where(
-            _Command.command_ref == command_ref))
-        if already is not None:
-            restored.append({"line_no": line.line_no, "qty": "0",
-                             "replayed": True})
+        amount = min(open_qty, remaining)
+        line = session.get(TaskLine, fact["task_line_id"])
+        identity = session.get(InventoryIdentity, fact["identity_id"])
+        # One command per restoration segment: the cumulative restored quantity is part of
+        # the reference, so a second partial recovery is a new movement while a retry of the
+        # same one replays instead of adding stock twice.
+        command_ref = (f"loss-recovery:{task.task_no}:{line.line_no}:"
+                       f"{_dec(fact['restored_qty']).normalize()}")
+        from factoryflow.domain.models import PostingCommand as _CommandModel
+
+        already = session.scalar(select(func.count()).select_from(_CommandModel).where(
+            _CommandModel.command_ref == command_ref))
+        if already:
+            # The command exists: the units were already put back. Replaying must not add
+            # stock a second time.
+            restored.append({"line_no": line.line_no, "qty": "0", "replayed": True,
+                             "command_ref": command_ref})
+            remaining -= min(open_qty, remaining)
             continue
-        amount = written if qty is None else _dec(qty)
-        if amount <= 0 or amount > written:
-            raise TransitError(
-                f"line {line.line_no} wrote off {written}; {amount} cannot be restored")
-        identity = session.get(InventoryIdentity, line.identity_id)
-        loss_command = session.scalar(
-            select(_Command.command_ref)
-            .join(StockLedger, StockLedger.command_id == _Command.id)
-            .where(StockLedger.identity_id == identity.id,
-                   StockLedger.movement_type == "loss_write_off").order_by(
-                       StockLedger.id.desc()).limit(1))
         posting = [PostingLine(
             location_id=location.id, product_id=identity.product_id,
             qty_change=amount, uom=line.uom, movement_type="loss_recovery",
@@ -2493,19 +2568,23 @@ def restore_written_off_loss(
             note=f"recovered after written-off loss on {task.task_no}: {reason}")]
         post(session, command_ref=command_ref,
              payload_hash=compute_payload_hash(posting), lines=posting,
-             compensates_ref=loss_command, approval_ref=grant.grant_id)
+             compensates_ref=fact["loss_command_ref"], approval_ref=grant.grant_id)
         restored.append({"line_no": line.line_no, "qty": str(amount),
                          "location_id": location.id,
-                         "compensates": loss_command})
+                         "compensates": fact["loss_command_ref"],
+                         "identity_id": fact["identity_id"]})
+        remaining -= amount
+
     if not restored:
-        raise TransitError(f"task {task.task_no} has no written-off loss to restore")
+        raise TransitError(f"task {task.task_no} has nothing left to restore")
     session.flush()
     record_audit(
         session, action="transit.loss_restored", entity_type="warehouse_task",
         entity_id=task.id, actor_id=actor,
         metadata={"task_no": task.task_no, "lines": restored,
-                  "grant": grant.grant_id, "reason": reason})
-    return {"task_id": task.id, "restored": restored}
+                  "grant": grant.grant_id, "reason": reason,
+                  "location_id": location_id})
+    return {"task_id": task.id, "restored": restored, "requested_qty": str(subject["restore_qty"])}
 
 
 def recover_lost(
@@ -2683,11 +2762,14 @@ def mismatch_protection_hold(session: Session, *, row) -> int | None:
 
 
 def protect_position_mismatch(session: Session, *, mismatch_id: int,
-                              responsible: str) -> dict[str, Any]:
-    """Freeze the stock behind one discrepancy, as its own traceable protection.
+                              responsible: str, scope=None) -> dict[str, Any]:
+    """Freeze **everything** one discrepancy puts in doubt, as its own protection.
 
-    The hold carries `position_mismatch:<id>` as its reason, so releasing it later cannot
-    touch a freeze somebody else created for another reason or another discrepancy.
+    A container can carry several products, owners and units. Protecting only the first
+    balance would leave the rest allocatable, so the range of the discrepancy is resolved
+    to every affected (identity, location, uom) row, authorised row by row, and frozen
+    exactly like a HU/library range freeze. Each hold carries
+    `position_mismatch:<id>`, so releasing it cannot touch another discrepancy's freeze.
     """
     from factoryflow.domain.masterdata import PositionMismatch
     from factoryflow.domain.reservation import StockHold
@@ -2698,47 +2780,83 @@ def protect_position_mismatch(session: Session, *, mismatch_id: int,
         raise ValidationError(f"unknown position mismatch {mismatch_id}")
     if row.state not in ("open", "verified"):
         raise ConflictError(f"mismatch {mismatch_id} is {row.state}")
-    identity_id = row.identity_id
-    expected_location_id = row.expected_location_id
-    if identity_id is None and row.hu_id is not None:
-        # A container-level discrepancy names the load, not one identity: protect what the
-        # container actually carries, at the location its stock is booked at.
-        first = session.execute(
-            select(StockBalance.identity_id, StockBalance.location_id)
-            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
-            .where(InventoryIdentity.hu_id == row.hu_id, StockBalance.on_hand > 0)
-            .limit(1)).first()
-        if first is not None:
-            identity_id, expected_location_id = first
-    if identity_id is None or expected_location_id is None:
-        raise TransitError(
-            f"mismatch {mismatch_id} names no stock, so there is nothing to protect")
-    row.identity_id = row.identity_id or identity_id
-    row.expected_location_id = row.expected_location_id or expected_location_id
     if mismatch_protection_hold(session, row=row) is not None:
         raise ConflictError(f"mismatch {mismatch_id} is already protected")
-    balance = session.scalar(select(StockBalance).where(
-        StockBalance.identity_id == row.identity_id,
-        StockBalance.location_id == row.expected_location_id))
-    if balance is None or _dec(balance.on_hand) <= 0:
+    if scope is not None:
+        scope.assert_warehouse(row.warehouse_id)
+
+    stmt = (select(StockBalance, Location)
+            .join(Location, Location.id == StockBalance.location_id)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(StockBalance.on_hand > StockBalance.reserved + StockBalance.held))
+    if row.hu_id is not None and row.identity_id is None:
+        stmt = stmt.where(InventoryIdentity.hu_id == row.hu_id)
+    elif row.identity_id is not None:
+        stmt = stmt.where(StockBalance.identity_id == row.identity_id)
+    else:
         raise TransitError(
-            f"mismatch {mismatch_id} has no stock at the booked location")
-    hold = reservation_service.create_hold(
-        session,
-        scope="location",
-        qty=_dec(balance.on_hand) - _dec(balance.reserved) - _dec(balance.held),
-        uom=balance.uom,
-        reason_code=f"position_mismatch:{row.id}",
-        responsible=responsible,
-        location_id=row.expected_location_id,
-        identity_id=row.identity_id,
-    )
+            f"mismatch {mismatch_id} names no stock, so there is nothing to protect")
+
+    rows = session.execute(stmt.order_by(StockBalance.id)).all()
+    if not rows:
+        raise TransitError(f"mismatch {mismatch_id} has no stock left to protect")
+
+    frozen: list[dict[str, Any]] = []
+    for balance, location in rows:
+        identity = session.get(InventoryIdentity, balance.identity_id)
+        if identity is None:
+            continue
+        if scope is not None:
+            from factoryflow.security.authorization import authorize_object
+
+            # Each row is authorised: a partially visible range is refused as a whole.
+            authorize_object(session, scope, identity)
+            authorize_object(session, scope, location)
+        free = _dec(balance.on_hand) - _dec(balance.reserved) - _dec(balance.held)
+        if free <= 0:
+            continue
+        hold = reservation_service.create_hold(
+            session,
+            scope="location",
+            qty=free,
+            uom=balance.uom,
+            reason_code=f"position_mismatch:{row.id}",
+            responsible=responsible,
+            location_id=balance.location_id,
+            identity_id=balance.identity_id,
+        )
+        frozen.append({"hold_id": hold.id, "identity_id": balance.identity_id,
+                       "location_id": balance.location_id, "qty": str(free),
+                       "uom": balance.uom,
+                       "owner_id": identity.owner_id})
+    if not frozen:
+        raise TransitError(f"mismatch {mismatch_id} has nothing free to protect")
+    row.identity_id = row.identity_id or frozen[0]["identity_id"]
+    row.expected_location_id = row.expected_location_id or frozen[0]["location_id"]
     record_audit(
         session, action="mismatch.protected", entity_type="position_mismatch",
         entity_id=row.id, actor_id=responsible,
-        metadata={"hold_id": hold.id, "identity_id": row.identity_id,
-                  "location_id": row.expected_location_id})
-    return {"id": row.id, "hold_id": hold.id}
+        metadata={"holds": frozen})
+    return {"id": row.id, "hold_id": frozen[0]["hold_id"], "holds": frozen}
+
+
+def release_mismatch_protection(session: Session, *, row, actor: str) -> list[int]:
+    """Release every hold belonging to *this* discrepancy, and no other."""
+    from factoryflow.domain.reservation import StockHold
+    from factoryflow.services import reservation_service
+
+    holds = session.scalars(select(StockHold).where(
+        StockHold.reason_code == f"position_mismatch:{row.id}",
+        StockHold.state != "released")).all()
+    released = []
+    for hold in holds:
+        reservation_service.release_hold(session, hold_id=hold.id)
+        released.append(hold.id)
+    if released:
+        record_audit(session, action="mismatch.unprotected",
+                     entity_type="position_mismatch", entity_id=row.id,
+                     actor_id=actor, metadata={"hold_ids": released})
+    return released
 
 
 def _recheck_mismatch(session: Session, *, row) -> list[dict[str, Any]]:
@@ -2786,18 +2904,14 @@ def resolve_position_mismatch(session: Session, *, mismatch_id: int,
         scope.assert_owner(row.owner_id)
 
     if action == "protect":
-        return protect_position_mismatch(session, mismatch_id=row.id, responsible=actor)
+        return protect_position_mismatch(session, mismatch_id=row.id,
+                                         responsible=actor, scope=scope)
     if action == "unprotect":
-        # Releasing is explicit and limited to *this* discrepancy's protection, so the
-        # correction can be performed by a real movement.
-        hold_id = mismatch_protection_hold(session, row=row)
-        if hold_id is None:
+        # Releasing is explicit and limited to *this* discrepancy's protections.
+        released = release_mismatch_protection(session, row=row, actor=actor)
+        if not released:
             raise ConflictError(f"mismatch {row.id} has no protection to release")
-        reservation_service.release_hold(session, hold_id=hold_id)
-        record_audit(session, action="mismatch.unprotected",
-                     entity_type="position_mismatch", entity_id=row.id,
-                     actor_id=actor, metadata={"hold_id": hold_id})
-        return {"id": row.id, "hold_id": hold_id, "state": row.state}
+        return {"id": row.id, "hold_ids": released, "state": row.state}
 
     if action == "resolve":
         still = _recheck_mismatch(session, row=row)
@@ -2817,9 +2931,7 @@ def resolve_position_mismatch(session: Session, *, mismatch_id: int,
 
     if action in ("resolve", "reject"):
         # Only the protection this discrepancy created may be released.
-        hold_id = mismatch_protection_hold(session, row=row)
-        if hold_id is not None:
-            reservation_service.release_hold(session, hold_id=hold_id)
+        release_mismatch_protection(session, row=row, actor=actor)
     session.flush()
     record_audit(
         session, action=f"mismatch.{action}", entity_type="position_mismatch",
