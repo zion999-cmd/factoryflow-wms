@@ -90,7 +90,8 @@ def _approval_view(session: Session, command: PostingCommand | None) -> dict[str
             "consumed_at": None if row.consumed_at is None else row.consumed_at.isoformat()}
 
 
-def _balance_snapshot(session: Session, ledger_row: StockLedger) -> dict[str, Any] | None:
+def _current_balance(session: Session, ledger_row: StockLedger) -> dict[str, Any] | None:
+    """The balance as it stands *now* - explicitly labelled, never sold as history."""
     if ledger_row.identity_id is None:
         return None
     row = session.scalar(select(StockBalance).where(
@@ -101,6 +102,25 @@ def _balance_snapshot(session: Session, ledger_row: StockLedger) -> dict[str, An
         return None
     return {"on_hand": str(row.on_hand), "reserved": str(row.reserved),
             "held": str(row.held)}
+
+
+def _balance_after(session: Session, ledger_row: StockLedger) -> str | None:
+    """On-hand immediately after that movement, summed from the append-only ledger.
+
+    The current `StockBalance` says nothing about the past: after receiving 10 and
+    shipping 4 it reads 6, and reporting 6 as "the balance after the receipt" would be a
+    lie. The ledger is the history, so the historical figure is recomputed from it; when
+    the row cannot be located there, the value is reported as unknown instead of guessed.
+    """
+    if ledger_row.identity_id is None:
+        return None
+    total = session.scalar(
+        select(func.coalesce(func.sum(StockLedger.qty_change), 0)).where(
+            StockLedger.identity_id == ledger_row.identity_id,
+            StockLedger.location_id == ledger_row.location_id,
+            StockLedger.id <= ledger_row.id,
+        ))
+    return None if total is None else str(total)
 
 
 def ledger(session: Session, *, warehouse_id: int, owner_id: int,
@@ -118,8 +138,19 @@ def ledger(session: Session, *, warehouse_id: int, owner_id: int,
     if serial_no is not None and serial_id is None:
         from factoryflow.domain.masterdata import Serial
 
-        serial_id = session.scalar(select(Serial.id).where(
-            Serial.serial_no == serial_no))
+        rows = session.scalars(select(Serial.id).where(
+            Serial.serial_no == serial_no)).all()
+        if not rows:
+            raise ValidationError(f"unknown serial {serial_no!r}")
+        if len(rows) > 1:
+            # The same serial string can exist for two different products; refusing beats
+            # returning a mixture of both.
+            raise ValidationError(
+                f"serial {serial_no!r} exists for several products; name the product too",
+                details={"products": sorted({
+                    pid for pid in session.scalars(select(Serial.product_id).where(
+                        Serial.serial_no == serial_no)).all()})})
+        serial_id = rows[0]
 
     stmt = (select(StockLedger)
             .where(StockLedger.warehouse_id == warehouse_id,
@@ -183,7 +214,8 @@ def ledger(session: Session, *, warehouse_id: int, owner_id: int,
             "quality_status": None if identity is None else identity.quality_status,
             "actor": row.actor,
             "note": row.note,
-            "balance_after": _balance_snapshot(session, row),
+            "current_balance": _current_balance(session, row),
+            "balance_after": _balance_after(session, row),
             "command": None if command is None else {
                 "command_id": command.id, "command_ref": command.command_ref,
                 "compensates_command_id": command.compensates_command_id,
@@ -203,7 +235,7 @@ def ledger(session: Session, *, warehouse_id: int, owner_id: int,
 
 
 def command(session: Session, *, warehouse_id: int, owner_id: int,
-            command_ref: str) -> dict[str, Any]:
+            command_ref: str, scope=None) -> dict[str, Any]:
     """Everything behind one command: ledger rows, task, evidence, approval, compensations."""
     row = session.scalar(select(PostingCommand).where(
         PostingCommand.command_ref == command_ref))
@@ -218,6 +250,24 @@ def command(session: Session, *, warehouse_id: int, owner_id: int,
     for ledger_row in ledger_rows:
         if ledger_row.warehouse_id != warehouse_id:
             raise ValidationError(f"command {command_ref} is outside this warehouse")
+
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_object
+
+        scope.assert_warehouse(warehouse_id)
+        scope.assert_owner(owner_id)
+        for ledger_row in ledger_rows:
+            identity = (session.get(InventoryIdentity, ledger_row.identity_id)
+                        if ledger_row.identity_id else None)
+            if identity is None:
+                raise ValidationError(
+                    f"command {command_ref} has a ledger row without an identity")
+            authorize_object(session, scope, identity)
+            location = session.get(Location, ledger_row.location_id)
+            if location is None:
+                raise ValidationError(
+                    f"command {command_ref} has a ledger row without a location")
+            authorize_object(session, scope, location)
 
     task_refs = {ledger_row.task_ref for ledger_row in ledger_rows if ledger_row.task_ref}
     tasks = [task for task in (_task_for_ref(session, warehouse_id=warehouse_id,
@@ -262,7 +312,8 @@ def _compensates_view(session: Session, command_id: int | None) -> dict[str, Any
 
 
 def task_chain(session: Session, *, warehouse_id: int, owner_id: int,
-               task_id: int, limit: int | None = None) -> dict[str, Any]:
+               task_id: int, limit: int | None = None,
+               scope=None) -> dict[str, Any]:
     """Task → lines → executions/evidence → commands → ledger rows, within one scope."""
     task = session.get(WarehouseTask, task_id)
     if task is None:
@@ -271,10 +322,24 @@ def task_chain(session: Session, *, warehouse_id: int, owner_id: int,
         raise ValidationError(f"task {task_id} is outside this warehouse")
     lines = session.scalars(select(TaskLine).where(
         TaskLine.task_id == task.id).order_by(TaskLine.line_no)).all()
+    if not lines:
+        raise ValidationError(f"task {task_id} has no lines: its scope cannot be proven")
+    owners = set()
     for line in lines:
         identity = session.get(InventoryIdentity, line.identity_id)
-        if identity is None or identity.owner_id != owner_id:
-            raise ValidationError(f"task {task_id} is outside this owner's scope")
+        if identity is None:
+            raise ValidationError(f"task {task_id} has a line without an identity")
+        owners.add(identity.owner_id)
+    if owner_id not in owners:
+        raise ValidationError(f"task {task_id} is outside this owner's scope")
+    if scope is not None:
+        # A task with lines for two owners is readable only by someone holding both:
+        # one owner's permission must not expose the other's stock.
+        from factoryflow.security.authorization import authorize_task
+
+        authorize_task(session, scope, task)
+        for owner in owners:
+            scope.assert_owner(owner)
 
     executions = session.scalars(select(TaskExecution).where(
         TaskExecution.task_line_id.in_([line.id for line in lines])).order_by(

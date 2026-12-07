@@ -2547,6 +2547,19 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "order_id": _RECEIPT_ID,
                     "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
                     "lines": {"type": "array", "items": {"type": "integer"}},
+                    "serial_pins": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["line_no", "serial_no"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "line_no": {"type": "integer", "minimum": 1},
+                                "serial_no": {"type": "string", "minLength": 1,
+                                              "maxLength": 64},
+                            },
+                        },
+                    },
                 },
             },
             output_schema={
@@ -3187,6 +3200,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                 "line_no": {"type": "integer", "minimum": 1},
                                 "qty": _QTY_STR,
                                 "lot_code": {"type": "string", "maxLength": 64},
+                                "serial_no": {"type": "string", "maxLength": 64},
                             },
                         },
                     },
@@ -3860,36 +3874,46 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         """CAP-AUD-003: status/execution history from stored facts."""
         from factoryflow.services import audit_trace_service
 
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        scope.assert_owner(payload["owner_id"])
         action = payload["action"]
         if action == "task_history":
             result = audit_trace_service.task_history(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], task_id=payload["task_id"])
+                owner_id=payload["owner_id"], task_id=payload["task_id"],
+                scope=scope)
         elif action == "identity_history":
             result = audit_trace_service.identity_history(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], identity_id=payload["identity_id"])
+                owner_id=payload["owner_id"], identity_id=payload["identity_id"],
+                scope=scope)
         else:
             result = audit_trace_service.document_history(
                 session, warehouse_id=payload["warehouse_id"],
                 owner_id=payload["owner_id"],
                 document_type=payload["document_type"],
-                document_id=payload["document_id"])
+                document_id=payload["document_id"], scope=scope)
         return {"action": action, "result": result, "rows": result.get("audit", [])}
 
     def compensation_trace(payload: dict) -> dict:
         """CAP-AUD-004: original ↔ compensating commands, both directions."""
         from factoryflow.services import audit_trace_service
 
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        scope.assert_owner(payload["owner_id"])
         action = payload["action"]
         if action == "command_pair":
             result = audit_trace_service.command_pair(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], command_ref=payload["command_ref"])
+                owner_id=payload["owner_id"], command_ref=payload["command_ref"],
+                scope=scope)
         else:
             result = audit_trace_service.task_compensations(
                 session, warehouse_id=payload["warehouse_id"],
-                owner_id=payload["owner_id"], task_id=payload["task_id"])
+                owner_id=payload["owner_id"], task_id=payload["task_id"],
+                scope=scope)
         return {"action": action, "result": result,
                 "rows": result.get("compensations", [])}
 
@@ -3939,10 +3963,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             return {"action": action, "result": {"product_id": product.id,
                                                 "policy": product.serial_policy},
                     "rows": []}
+        scope.assert_warehouse(payload["warehouse_id"])
         result = serial_service.trace(
             session, warehouse_id=payload["warehouse_id"],
             serial_no=payload["serial_no"],
-            owner_id=_owner_scope(payload.get("owner_id")))
+            owner_id=_owner_scope(payload.get("owner_id")),
+            product_id=payload.get("product_id"))
         return {"action": action, "result": result, "rows": result["movements"]}
 
     def trace_admin(payload: dict) -> dict:
@@ -3957,6 +3983,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             return _parse_moment(value)
 
         action = payload["action"]
+        scope.assert_warehouse(payload["warehouse_id"])
         if action == "ledger":
             page = trace_service.ledger(
                 session, warehouse_id=payload["warehouse_id"],
@@ -3973,11 +4000,11 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             return {"action": action, "result": trace_service.command(
                 session, warehouse_id=payload["warehouse_id"],
                 owner_id=_owner_scope(payload.get("owner_id")),
-                command_ref=payload["command_ref"]), "rows": []}
+                command_ref=payload["command_ref"], scope=scope), "rows": []}
         return {"action": action, "result": trace_service.task_chain(
             session, warehouse_id=payload["warehouse_id"],
             owner_id=_owner_scope(payload.get("owner_id")),
-            task_id=payload["task_id"]), "rows": []}
+            task_id=payload["task_id"], scope=scope), "rows": []}
 
     def mismatch_admin(payload: dict) -> dict:
         from factoryflow.services import transfer_service
@@ -5983,6 +6010,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             order_id=payload["order_id"],
             command_ref=payload["command_ref"],
             lines=payload.get("lines"),
+            serial_pins=[(item["line_no"], item["serial_no"])
+                         for item in payload.get("serial_pins") or []],
         )
         session.flush()
         return result
@@ -6355,7 +6384,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             evidence_ref=payload.get("evidence_ref"),
             lines=[
                 {"line_no": item["line_no"], "qty": Decimal(item["qty"]),
-                 "lot_code": item.get("lot_code")}
+                 "lot_code": item.get("lot_code"),
+                 "serial_no": item.get("serial_no")}
                 for item in payload["lines"]
             ],
         )

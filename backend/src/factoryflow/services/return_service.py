@@ -57,7 +57,8 @@ class ReturnError(DomainError):
 
 
 def _request_digest(
-    *, return_order_id: int, location_id: int, lines: list[tuple[int, Decimal, str | None]]
+    *, return_order_id: int, location_id: int,
+    lines: list[tuple[int, Decimal, str | None, str | None]]
 ) -> str:
     """Canonical digest of one receive request (F02)."""
     import hashlib
@@ -67,7 +68,8 @@ def _request_digest(
         "return_order_id": return_order_id,
         "location_id": location_id,
         "lines": sorted(
-            [[int(line_no), str(Decimal(str(qty)).normalize()), lot] for line_no, qty, lot in lines]
+            [[int(line_no), str(Decimal(str(qty)).normalize()), lot, serial]
+             for line_no, qty, lot, serial in lines]
         ),
     }
     return hashlib.sha256(
@@ -243,6 +245,61 @@ def _assert_returnable(
         )
 
 
+def _assert_return_serial(session: Session, *, order, line, serial_no: str | None,
+                          qty: Decimal) -> str | None:
+    """A serialised return must name the piece that was really shipped.
+
+    Accepting whatever serial the caller sends would let a "return" import a unit that
+    never left the building, and accepting none would dissolve the piece into anonymous
+    stock. So the serial is required for a serialised product, it must be one piece, and it
+    must appear on the shipment this return refers to.
+    """
+    from factoryflow.domain.masterdata import Serial
+    from factoryflow.domain.outbound import (
+        OutboundAllocation,
+        OutboundLine,
+        ShipmentLine,
+        StagingBinding,
+    )
+
+    product = session.get(Product, line.product_id)
+    if product is None:
+        raise ValidationError(f"unknown product {line.product_id}")
+    if not product.serial_controlled:
+        if serial_no:
+            raise ReturnError(
+                f"{product.sku} is not serial controlled; it has no serial to return")
+        return None
+    if not serial_no:
+        raise ReturnError(
+            f"{product.sku} is serial controlled; name the serial being returned")
+    if qty != 1:
+        raise ReturnError(
+            f"one returned serial is one piece; {qty} pieces cannot share {serial_no!r}")
+    if order.shipment_id is None:
+        raise ReturnError(
+            "a serialised return needs the shipment it reverses; without it the piece "
+            "cannot be proven to have left the warehouse")
+
+    shipped = session.execute(
+        select(InventoryIdentity.serial_id)
+        .join(OutboundAllocation,
+              OutboundAllocation.identity_id == InventoryIdentity.id)
+        .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
+        .join(StagingBinding, StagingBinding.outbound_line_id == OutboundLine.id)
+        .join(ShipmentLine, ShipmentLine.binding_id == StagingBinding.id)
+        .where(ShipmentLine.shipment_id == order.shipment_id,
+               OutboundLine.product_id == line.product_id)
+    ).scalars().all()
+    serial = session.scalar(select(Serial).where(
+        Serial.serial_no == serial_no, Serial.product_id == line.product_id))
+    if serial is None or serial.id not in set(shipped):
+        raise ReturnError(
+            f"serial {serial_no!r} was not shipped on this consignment; a return cannot "
+            "invent a piece")
+    return serial_no
+
+
 def receive_return(
     session: Session,
     *,
@@ -268,6 +325,7 @@ def receive_return(
             "line_no": item["line_no"],
             "qty": _dec(item["qty"]),
             "lot_code": item.get("lot_code") or lot_code,
+            "serial_no": item.get("serial_no"),
         }
         for item in lines
     ]
@@ -285,7 +343,8 @@ def receive_return(
     digest = _request_digest(
         return_order_id=return_order_id,
         location_id=location_id,
-        lines=[(item["line_no"], item["qty"], item["lot_code"]) for item in items],
+        lines=[(item["line_no"], item["qty"], item["lot_code"], item["serial_no"])
+               for item in items],
     )
     # Lock, refresh and authorise **before** the idempotent return: a replay is still a
     # request from some principal and must not succeed without object authority
@@ -351,6 +410,8 @@ def receive_return(
             raise ReturnError(
                 f"return line {line.line_no} expects {remaining} more; {qty} exceeds it"
             )
+        serial_no = _assert_return_serial(
+            session, order=order, line=line, serial_no=item["serial_no"], qty=qty)
         posting = [
             PostingLine(
                 location_id=location_id,
@@ -360,6 +421,7 @@ def receive_return(
                 movement_type="return_receipt",
                 actor=actor,
                 batch=item["lot_code"],
+                serial_no=serial_no,
                 owner_id=order.owner_id,
                 # Returned goods are not sellable until someone says they are.
                 quality_status="QUARANTINE",

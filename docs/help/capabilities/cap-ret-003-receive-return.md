@@ -40,3 +40,13 @@ high
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 与 `services/return_service.py`。
+
+## 序列号退货（P0005.5 B）
+
+序列号物料的退货行必须带 `serial_no`，且：
+- 一件一号（`qty` 必须为 1）；
+- 该序列号必须出现在本退货单引用的**发运单**上（由 `ShipmentLine → StagingBinding →
+  OutboundLine → OutboundAllocation → InventoryIdentity.serial` 证明），
+  否则视为"凭空退货"被拒绝；
+- 退货入库一律进入 `QUARANTINE`，需质量放行后才可分配；
+- 同一发运量的重复退货由发运行剩余可退量拦截。

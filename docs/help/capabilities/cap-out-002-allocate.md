@@ -42,3 +42,11 @@ medium
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 与 `services/outbound_service.py`。
+
+## 指定序列号分配（P0005.5 B）
+
+`serial_pins: [{"line_no": 1, "serial_no": "SN-001"}]` 允许把某个出库行绑定到**具体单件**。
+- 序列号不存在、不属于该行的物料、不属于该单号货主、不在本仓、质量状态非 `AVAILABLE`、
+  库位不可拣、已被预占或已分配给其它行——一律拒绝，**绝不静默替换**为其它序列号。
+- 未指定的剩余数量仍按 FEFO/FIFO 自动分配（自动分配同样落在具体单件身份上）。
+- 指定的件数超过该行需求即拒绝。

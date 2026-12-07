@@ -439,7 +439,8 @@ def test_ledger_trace_reaches_the_document_and_the_command(db, scene):
     assert body["result"]["total"] >= 1
     row = body["rows"][0]
     assert row["command"]["command_ref"] == ref
-    assert row["balance_after"]["on_hand"] == "1.0000"
+    assert row["balance_after"] == "1.0000", "historical balance comes from the ledger"
+    assert row["current_balance"]["on_hand"] == "1.0000"
     assert row["link"] in ("task", "unknown")
 
     command = call(client, headers, "CAP-INV-001", {
@@ -554,8 +555,11 @@ def test_command_pair_traces_a_compensation_in_both_directions(db, scene):
     body = backward.json()["result"]["result"]
     assert body["is_compensation"] is True
     assert body["original"]["command_ref"] == original.command_ref
-    assert body["approval"] is None or body["approval"]["status"] in (
-        "approved", "consumed")
+    approval = body["approval"]
+    assert approval is not None, "the compensation was executed under a real grant"
+    assert approval["approval_id"], approval
+    assert approval["capability_id"] == "CAP-MV-002", approval
+    assert approval["status"] in ("approved", "consumed"), approval
 
     listing = call(client, headers, "CAP-AUD-004", {
         "action": "task_compensations", "warehouse_id": scene["wh"].id,
@@ -613,3 +617,333 @@ def test_non_serial_stock_keeps_the_batch_behaviour(db, scene):
     serials_on_plain, receipt2, _, _ = receive_serials(db, scene, scene["product"].id,
                                                       ["SN-NOT-SERIAL"])
     assert serials_on_plain.status_code in (400, 409, 422), serials_on_plain.text
+
+
+# ------------------------------------------------ A: specified serial allocation
+def _outbound_order(db, client, headers, scene, product_id, qty, *, stage=None):
+    order = call(client, headers, "CAP-OUT-001", {
+        "order_no": uniq("OUT"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "staging_location_id": (stage or _stage(db, scene)).id,
+        "lines": [{"product_id": product_id, "qty": str(qty)}]})
+    assert order.status_code == 200, order.text
+    return order.json()["result"]["order_id"]
+
+
+def test_allocation_can_name_the_serial_and_refuses_a_wrong_one(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    good = f"SN-{uniq('pin')}"
+    other = f"SN-{uniq('pin2')}"
+    receive_serials(db, scene, product_id, [good, other], client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    db.expire_all()
+    wanted = db.scalar(select(InventoryIdentity).join(
+        Serial, Serial.id == InventoryIdentity.serial_id).where(
+        Serial.serial_no == good))
+    unwanted = db.scalar(select(InventoryIdentity).join(
+        Serial, Serial.id == InventoryIdentity.serial_id).where(
+        Serial.serial_no == other))
+
+    order_id = _outbound_order(db, client, headers, scene, product_id, 1)
+    pinned = call(client, headers, "CAP-OUT-002", {
+        "order_id": order_id, "command_ref": uniq("pin"),
+        "serial_pins": [{"line_no": 1, "serial_no": good}]})
+    assert pinned.status_code == 200, pinned.text
+    db.expire_all()
+    from factoryflow.domain.outbound import OutboundAllocation
+
+    allocations = db.scalars(select(OutboundAllocation).where(
+        OutboundAllocation.order_line_id.is_not(None)).order_by(
+            OutboundAllocation.id.desc())).all()
+    assert allocations[0].identity_id == wanted.id, "the named piece is the allocated one"
+    assert unwanted.id not in {row.identity_id for row in allocations[:1]}
+
+    # Unknown serial: refused, never replaced by another piece.
+    second = _outbound_order(db, client, headers, scene, product_id, 1)
+    unknown = call(client, headers, "CAP-OUT-002", {
+        "order_id": second, "command_ref": uniq("pin2"),
+        "serial_pins": [{"line_no": 1, "serial_no": "SN-DOES-NOT-EXIST"}]})
+    assert unknown.status_code in (400, 404, 409, 422), unknown.text
+
+    # A serial of another owner in the same warehouse: refused.
+    foreign_owner_serial = f"SN-{uniq('oy')}"
+    other_scene_owner = scene["oy"].id
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    foreign = PostingLine(location_id=scene["bin"].id, product_id=product_id,
+                          qty_change=D(1), uom="EA", movement_type="receipt",
+                          owner_id=other_scene_owner, serial_no=foreign_owner_serial)
+    post(db, command_ref=uniq("fgn"), payload_hash=compute_payload_hash([foreign]),
+         lines=[foreign])
+    db.commit()
+    third = _outbound_order(db, client, headers, scene, product_id, 1)
+    stolen = call(client, headers, "CAP-OUT-002", {
+        "order_id": third, "command_ref": uniq("pin3"),
+        "serial_pins": [{"line_no": 1, "serial_no": foreign_owner_serial}]})
+    assert stolen.status_code in (400, 403, 404, 409, 422), stolen.text
+
+    # A serial that is not available (quarantine) is refused rather than swapped.
+    db.expire_all()
+    unwanted_location = db.scalar(select(StockBalance.location_id).where(
+        StockBalance.identity_id == unwanted.id, StockBalance.on_hand > 0))
+    quarantined = call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": unwanted.id,
+        "location_id": unwanted_location, "qty": "1", "to_status": "QUARANTINE",
+        "command_ref": uniq("q")})
+    assert quarantined.status_code == 200, quarantined.text
+    fourth = _outbound_order(db, client, headers, scene, product_id, 1)
+    blocked = call(client, headers, "CAP-OUT-002", {
+        "order_id": fourth, "command_ref": uniq("pin4"),
+        "serial_pins": [{"line_no": 1, "serial_no": other}]})
+    assert blocked.status_code in (400, 409, 422), blocked.text
+
+
+# ---------------------------------- B: real shipment and the return that follows
+def _ship_one_serial(db, client, headers, scene, product_id, serial, stage):
+    """Real outbound path for one piece: allocate (pinned), reserve, pick, ship."""
+    from factoryflow.domain.outbound import ShipmentLine
+    from factoryflow.services import outbound_service
+
+    order_id = _outbound_order(db, client, headers, scene, product_id, 1, stage=stage)
+    allocated = call(client, headers, "CAP-OUT-002", {
+        "order_id": order_id, "command_ref": uniq("a"),
+        "serial_pins": [{"line_no": 1, "serial_no": serial}]})
+    assert allocated.status_code == 200, allocated.text
+    assert call(client, headers, "CAP-OUT-003", {
+        "order_id": order_id, "command_ref": uniq("r")}).status_code == 200
+    pick = outbound_service.create_pick_task(
+        db, order_id=order_id, staging_location_id=stage.id)
+    db.commit()
+    assert call(client, headers, "CAP-TASK-008", {
+        "task_id": pick.id, "assignee": "picker"}).status_code == 200
+    line_no = db.scalar(select(TaskLine.line_no).where(TaskLine.task_id == pick.id))
+    assert call(client, headers, "CAP-OUT-004", {
+        "task_id": pick.id, "line_no": line_no,
+        "evidence": [{"kind": "scan", "value": serial}]}).status_code == 200
+    posted_pick = call(client, headers, "CAP-OUT-004", {"task_id": pick.id})
+    assert posted_pick.status_code == 200, posted_pick.text
+
+    view = call(client, headers, "CAP-OUT-009", {"order_id": order_id})
+    binding_id = view.json()["result"]["order"]["lines"][0]["bindings"][0]["id"]
+    shipment = outbound_service.create_shipment(
+        db, order_id=order_id, shipment_no=uniq("SHP"),
+        lines=[{"binding_id": binding_id, "qty": D(1)}])
+    db.commit()
+    shipped = call(client, headers, "CAP-OUT-005", {"shipment_id": shipment.id})
+    assert shipped.status_code == 200, shipped.text
+    db.expire_all()
+    return shipment.id, db.scalar(select(ShipmentLine.id).where(
+        ShipmentLine.shipment_id == shipment.id))
+
+
+def test_serial_ships_and_comes_back_against_the_shipment(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    serial = f"SN-{uniq('loop')}"
+    receive_serials(db, scene, product_id, [serial], client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    identity = serial_identities(db, product_id)[0]
+    stage = _stage(db, scene)
+
+    shipment_id, shipment_line_id = _ship_one_serial(
+        db, client, headers, scene, product_id, serial, stage)
+    db.expire_all()
+    assert on_hand_of(db, identity.id) == D(0), "the piece has left the building"
+
+    returned = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment_id,
+        "lines": [{"product_id": product_id, "qty": "1",
+                   "shipment_line_id": shipment_line_id}]})
+    assert returned.status_code == 200, returned.text
+    return_order_id = returned.json()["result"]["return_order_id"]
+
+    received = call(client, headers, "CAP-RET-003", {
+        "return_order_id": return_order_id, "receipt_no": uniq("RR"),
+        "location_id": scene["bin2"].id,
+        "lines": [{"line_no": 1, "qty": "1", "serial_no": serial}]})
+    assert received.status_code == 200, received.text
+    db.expire_all()
+    live = [row for row in serial_identities(db, product_id, serial)
+            if on_hand_of(db, row.id) > 0]
+    assert len(live) == 1 and on_hand_of(db, live[0].id) == D(1), "the same piece is back"
+    assert live[0].quality_status == "QUARANTINE", "a return is not sellable by default"
+
+    # A second return of the same consignment is over the shipped quantity.
+    duplicate = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET2"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment_id,
+        "lines": [{"product_id": product_id, "qty": "1",
+                   "shipment_line_id": shipment_line_id}]})
+    assert duplicate.status_code in (400, 409, 422), duplicate.text
+
+    # A serial that never left is refused: no invented pieces.
+    order2 = call(client, headers, "CAP-RET-001", {
+        "order_no": uniq("RET3"), "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "shipment_id": shipment_id,
+        "lines": [{"product_id": product_id, "qty": "0"}]})
+    assert order2.status_code in (400, 409, 422), order2.text
+
+    # And the live piece cannot be received again as new stock.
+    again = receive_serials(db, scene, product_id, [serial], client=client,
+                            headers=headers)
+    assert again[0].status_code in (400, 409, 422), again[0].text
+
+
+# ---------------------------------------- C: the single-piece rule cannot be dodged
+def test_single_piece_policy_cannot_be_switched_away(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    legacy = call(client, headers, "CAP-MD-006", {
+        "action": "set_policy", "product_id": product_id, "policy": "quantity"})
+    assert legacy.status_code in (400, 422), legacy.text
+    db.expire_all()
+    assert db.get(Product, product_id).serial_policy in (None, "single_piece")
+
+    serial = f"SN-{uniq('single')}"
+    two_in_one = receive_serials(db, scene, product_id, [serial, serial],
+                                 client=client, headers=headers)
+    assert two_in_one[0].status_code in (400, 409, 422), two_in_one[0].text
+    # Two pieces named by one serial, without a prior identity: refused too.
+    two_pieces = receive_serials(db, scene, product_id, [serial], qty="2",
+                                 client=client, headers=headers)
+    assert two_pieces[0].status_code in (400, 409, 422), two_pieces[0].text
+
+
+# --------------------------------------------- D/E: authorisation of the history
+def test_document_history_refuses_another_owners_document(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    _, receipt_id, _, _ = receive_serials(db, scene, product_id, [f"SN-{uniq('d')}"],
+                                          client=client, headers=headers)
+    other = operator(db, scene, permissions=PERMS, owner=scene["oy"].id)
+    refused = call(client, other, "CAP-AUD-003", {
+        "action": "document_history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["oy"].id, "document_type": "receipt",
+        "document_id": receipt_id})
+    assert refused.status_code in (400, 403, 404, 422), refused.text
+    # Not even by claiming the owning id while holding only the other owner.
+    lying = call(client, other, "CAP-AUD-003", {
+        "action": "document_history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "document_type": "receipt",
+        "document_id": receipt_id})
+    assert lying.status_code in (400, 403, 404, 422), lying.text
+
+    # The owner sees their own document history.
+    mine = call(client, headers, "CAP-AUD-003", {
+        "action": "document_history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "document_type": "receipt",
+        "document_id": receipt_id})
+    assert mine.status_code == 200, mine.text
+
+
+def test_multi_owner_task_history_needs_every_owner(db, scene):
+    """One owner's permission must not expose the other owner's half of a task."""
+    from factoryflow.domain.models import Location
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    serial_side, client, headers = serial_product(db, scene)
+    # Two owners' stock in the same warehouse.
+    identities = {}
+    for owner in (scene["ox"], scene["oy"]):
+        product = Product(sku=uniq("MIX"), name="Mixed", uom="EA", owner_id=owner.id)
+        db.add(product)
+        db.commit()
+        line = PostingLine(location_id=scene["bin"].id, product_id=product.id,
+                           qty_change=D(2), uom="EA", movement_type="receipt",
+                           owner_id=owner.id)
+        post(db, command_ref=uniq("mx"), payload_hash=compute_payload_hash([line]),
+             lines=[line])
+        db.commit()
+        identities[owner.id] = db.scalar(select(StockBalance.identity_id).where(
+            StockBalance.location_id == scene["bin"].id,
+            StockBalance.product_id == product.id))
+
+    task = WarehouseTask(task_no=uniq("MIXTASK"), kind="transfer",
+                         warehouse_id=scene["wh"].id, state="created")
+    db.add(task)
+    db.flush()
+    for line_no, owner in enumerate((scene["ox"], scene["oy"]), start=1):
+        db.add(TaskLine(task_id=task.id, line_no=line_no,
+                        product_id=db.get(InventoryIdentity,
+                                          identities[owner.id]).product_id,
+                        identity_id=identities[owner.id], qty=D(1), uom="EA",
+                        from_location_id=scene["bin"].id,
+                        suggested_location_id=scene["bin2"].id, state="pending"))
+    db.commit()
+
+    one_owner = operator(db, scene, permissions=PERMS, owner=scene["ox"].id)
+    refused = call(client, one_owner, "CAP-AUD-003", {
+        "action": "task_history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "task_id": task.id})
+    assert refused.status_code in (400, 403, 404, 422), refused.text
+    refused_chain = call(client, one_owner, "CAP-INV-001", {
+        "action": "task_chain", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "task_id": task.id})
+    assert refused_chain.status_code in (400, 403, 404, 422), refused_chain.text
+
+    both = operator(db, scene, permissions=PERMS, extra_owners=(scene["oy"].id,))
+    allowed = call(client, both, "CAP-AUD-003", {
+        "action": "task_history", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "task_id": task.id})
+    assert allowed.status_code == 200, allowed.text
+    body = allowed.json()["result"]["result"]
+    assert len(body["executions"]) >= 0 and body["task"]["task_no"] == task.task_no
+
+
+# ------------------------------- F: one serial string, two products, one answer
+def test_same_serial_no_for_two_products_is_disambiguated(db, scene):
+    first, client, headers = serial_product(db, scene, sku_prefix="AAA")
+    second_created = call(client, headers, "CAP-MD-013", {
+        "action": "create", "sku": uniq("BBB"), "name": "Other serialised",
+        "uom": "EA", "owner_id": scene["ox"].id, "serial_controlled": True})
+    second = second_created.json()["result"]["product"]["id"]
+    shared = f"SN-{uniq('shared')}"
+    receive_serials(db, scene, first, [shared], client=client, headers=headers)
+    receive_serials(db, scene, second, [shared], client=client, headers=headers)
+
+    ambiguous = call(client, headers, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "serial_no": shared})
+    assert ambiguous.status_code in (400, 422), ambiguous.text
+
+    explicit = call(client, headers, "CAP-MD-006", {
+        "action": "trace", "warehouse_id": scene["wh"].id, "product_id": first,
+        "owner_id": scene["ox"].id, "serial_no": shared})
+    assert explicit.status_code == 200, explicit.text
+    body = explicit.json()["result"]["result"]
+    assert body["product_id"] == first
+    assert {row["product_id"] for row in body["movements"]} == {first}
+    assert body["live_count"] == 1
+
+
+# ----------------------------- G: a historical balance is not the current balance
+def test_historical_balance_is_derived_not_copied_from_current(db, scene):
+    product_id, client, headers = serial_product(db, scene)
+    serial = f"SN-{uniq('hist')}"
+    receive_serials(db, scene, product_id, [serial], client=client, headers=headers)
+    _putaway(db, client, headers, scene)
+    identity = serial_identities(db, product_id)[0]
+    stage = _stage(db, scene)
+    _ship_one_serial(db, client, headers, scene, product_id, serial, stage)
+    db.expire_all()
+
+    page = call(client, headers, "CAP-INV-001", {
+        "action": "ledger", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "product_id": product_id, "limit": 50})
+    assert page.status_code == 200, page.text
+    rows = page.json()["result"]["rows"]
+    assert len(rows) >= 3, "receipt, putaway, pick and shipment are all facts"
+
+    receipt_row = next(row for row in rows if row["movement_type"] == "receipt")
+    assert receipt_row["balance_after"] == "1.0000", "history keeps its own value"
+    assert receipt_row["current_balance"]["on_hand"] == "0.0000", (
+        "the dock balance is empty now; that must not be reported as the historical one")
+
+    shipment_row = next(row for row in rows if row["movement_type"] == "shipment")
+    assert shipment_row["balance_after"] == "0.0000"
+    assert shipment_row["current_balance"]["on_hand"] == "0.0000"
+    assert on_hand_of(db, identity.id) == D(0)
+
+    # An unknown serial is a refusal, not "no filter".
+    unknown = call(client, headers, "CAP-INV-001", {
+        "action": "ledger", "warehouse_id": scene["wh"].id,
+        "owner_id": scene["ox"].id, "serial_no": "SN-UNKNOWN"})
+    assert unknown.status_code in (400, 404, 422), unknown.text

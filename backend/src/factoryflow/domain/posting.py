@@ -451,8 +451,7 @@ def _assert_serial_rules(session, lines) -> None:
             locked.add(serial_id)
         if line.qty_change <= 0:
             continue
-        if ((product.serial_policy or "single_piece") == "single_piece"
-                and net.get(line.identity_id or 0, line.qty_change) > 0):
+        if net.get(line.identity_id or 0, line.qty_change) > 0:
             serial_service.assert_serial_not_already_live(
                 session, identity_id=line.identity_id, serial_no=line.serial_no)
         serial_service.assert_serial_unique(

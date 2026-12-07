@@ -22,7 +22,11 @@ from factoryflow.domain.models import InventoryIdentity, Location, Product, Stoc
 from factoryflow.domain.masterdata import Serial
 
 D = Decimal
+#: `quantity` survives for **historical** rows only: stock that was recorded under the old
+#: "many pieces under one serial" rule must still be readable and movable. It is not an
+#: operational choice any more - one serial means one physical piece, always.
 POLICIES = ("single_piece", "quantity")
+LEGACY_POLICIES = ("quantity",)
 
 
 def set_policy(session: Session, *, product_id: int, policy: str | None) -> Product:
@@ -35,6 +39,12 @@ def set_policy(session: Session, *, product_id: int, policy: str | None) -> Prod
     if policy is not None and not product.serial_controlled:
         raise ValidationError(
             f"product {product.sku} is not serial controlled; set that flag first")
+    if policy in LEGACY_POLICIES:
+        raise ValidationError(
+            f"{policy!r} is a legacy policy for historical stock only; one serial now "
+            "identifies exactly one piece",
+            details={"allowed": ["single_piece"]},
+        )
     product.serial_policy = policy
     session.flush()
     return product
@@ -74,10 +84,12 @@ def assert_serial_quantity(session: Session, *, product: Product,
     if qty != qty.to_integral_value():
         raise ConflictError(
             f"product {product.sku} is serial controlled; {qty} is not a whole piece")
-    if effective == "single_piece" and qty != 1:
+    if qty != 1:
+        # Holds for the legacy `quantity` policy too: switching a policy must never become
+        # the way to put several pieces under one serial.
         raise ConflictError(
-            f"product {product.sku} is serial controlled as single pieces; "
-            f"{qty} pieces cannot share one serial",
+            f"product {product.sku} is serial controlled; "
+            f"{qty} pieces cannot share one serial {serial_no!r}",
             details={"serial_no": serial_no, "policy": effective},
         )
 
@@ -129,25 +141,42 @@ def assert_serial_unique(session: Session, *, owner_id: int, product_id: int,
 
 
 def trace(session: Session, *, warehouse_id: int, serial_no: str,
-          owner_id: int | None = None, limit: int = 200) -> dict[str, Any]:
-    """Full history of one serial: master row, live pieces, movements and their sources.
+          owner_id: int | None = None, product_id: int | None = None,
+          limit: int = 200) -> dict[str, Any]:
+    """Full history of one serial, resolved to a concrete product and owner scope.
 
-    The movements come from the same ledger query the stock trace uses, so a serial's
-    history and the stock history can never tell two different stories.
+    A serial *string* is not unique in the world: two products can legitimately carry
+    "SN-1". The trace therefore demands enough information to pin the object down -
+    product when the code is ambiguous - and then reports only stock that is inside the
+    requested warehouse and owner scope. The master row of another owner's serial is never
+    used to enrich the answer.
     """
     from factoryflow.domain.masterdata import Serial
     from factoryflow.services import trace_service
 
-    serial = session.scalar(select(Serial).where(Serial.serial_no == serial_no))
-    if serial is None:
+    candidates = session.scalars(select(Serial).where(
+        Serial.serial_no == serial_no)).all()
+    if not candidates:
         raise ValidationError(f"unknown serial {serial_no!r}")
+    if product_id is not None:
+        candidates = [row for row in candidates if row.product_id == product_id]
+        if not candidates:
+            raise ValidationError(
+                f"serial {serial_no!r} does not belong to product {product_id}")
+    if len(candidates) > 1:
+        raise ValidationError(
+            f"serial {serial_no!r} exists for several products; name product_id too",
+            details={"product_ids": sorted(row.product_id for row in candidates)})
+    serial = candidates[0]
 
-    stmt = select(InventoryIdentity).where(InventoryIdentity.serial_id == serial.id)
+    identity_stmt = select(InventoryIdentity).where(
+        InventoryIdentity.serial_id == serial.id)
     if owner_id is not None:
-        stmt = stmt.where(InventoryIdentity.owner_id == owner_id)
-    identities = session.scalars(stmt).all()
+        identity_stmt = identity_stmt.where(InventoryIdentity.owner_id == owner_id)
+    identities = session.scalars(identity_stmt).all()
 
-    live = []
+    live: list[dict[str, Any]] = []
+    scoped_owners: set[int] = set()
     for identity in identities:
         rows = session.execute(
             select(StockBalance.location_id, StockBalance.on_hand)
@@ -157,29 +186,36 @@ def trace(session: Session, *, warehouse_id: int, serial_no: str,
             location = session.get(Location, location_id)
             if location is None or location.warehouse_id != warehouse_id:
                 continue
+            if owner_id is not None and identity.owner_id != owner_id:
+                continue
+            scoped_owners.add(identity.owner_id)
             live.append({"identity_id": identity.id,
+                         "owner_id": identity.owner_id,
                          "location_id": location_id, "code": location.code,
                          "qty": str(on_hand),
                          "quality_status": identity.quality_status,
                          "hu_id": identity.hu_id})
 
     movements: list[dict[str, Any]] = []
-    for owner in sorted({identity.owner_id for identity in identities}):
+    for owner in sorted(scoped_owners):
         page = trace_service.ledger(
             session, warehouse_id=warehouse_id, owner_id=owner,
             serial_id=serial.id, limit=limit)
         movements.extend(page["rows"])
 
+    product = session.get(Product, serial.product_id)
     return {
         "serial_no": serial.serial_no,
         "product_id": serial.product_id,
-        "policy": session.scalar(select(Product.serial_policy).where(
-            Product.id == serial.product_id)) or "single_piece",
+        "sku": None if product is None else product.sku,
+        "policy": (None if product is None
+                   else product.serial_policy or "single_piece"),
         "live": live,
         "live_count": len(live),
         "identities": [{"id": identity.id, "owner_id": identity.owner_id,
                         "quality_status": identity.quality_status,
-                        "hu_id": identity.hu_id} for identity in identities],
+                        "hu_id": identity.hu_id} for identity in identities
+                       if owner_id is None or identity.owner_id == owner_id],
         "movements": movements,
         "link": "stock_ledger" if movements else "unknown",
     }

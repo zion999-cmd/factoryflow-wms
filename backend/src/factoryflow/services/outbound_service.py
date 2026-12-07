@@ -58,12 +58,80 @@ class OutboundError(DomainError):
     code = "OUTBOUND_RULE_VIOLATION"
 
 
-def _allocation_digest(order_id: int, line_nos: list[int] | None) -> str:
-    """Canonical payload of one allocation command."""
+def _allocation_digest(order_id: int, line_nos: list[int] | None,
+                       pins: Iterable[tuple[int, str]] = ()) -> str:
+    """Canonical payload of one allocation command (lines + named serials)."""
     import hashlib
 
-    payload = f"{order_id}|{'ALL' if line_nos is None else ','.join(map(str, line_nos))}"
+    payload = (f"{order_id}|{'ALL' if line_nos is None else ','.join(map(str, line_nos))}"
+               f"|{','.join(f'{line}:{serial}' for line, serial in sorted(pins))}")
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def product_is_serial(session: Session, product_id: int) -> bool:
+    product = session.get(Product, product_id)
+    return bool(product is not None and product.serial_controlled)
+
+
+def _pinned_candidate(session: Session, *, order, line, serial_no: str):
+    """The one identity a named serial really is - or a refusal, never a substitution.
+
+    A pin is a promise to the customer: this piece, not "something equivalent". So every
+    reason the piece cannot be taken is an error the caller can act on.
+    """
+    from factoryflow.domain.masterdata import Serial
+
+    serial = session.scalar(select(Serial).where(
+        Serial.serial_no == serial_no, Serial.product_id == line.product_id))
+    if serial is None:
+        other = session.scalar(select(Serial.product_id).where(
+            Serial.serial_no == serial_no))
+        if other is not None:
+            raise ValidationError(
+                f"serial {serial_no!r} belongs to another product; it cannot serve "
+                f"line {line.line_no} of {order.order_no}")
+        raise ValidationError(f"unknown serial {serial_no!r}")
+
+    identities = session.scalars(select(InventoryIdentity).where(
+        InventoryIdentity.serial_id == serial.id,
+        InventoryIdentity.owner_id == order.owner_id)).all()
+    if not identities:
+        raise ConflictError(
+            f"serial {serial_no!r} is not stock of owner {order.owner_id}; "
+            "a named serial cannot be replaced by another piece")
+
+    for identity in identities:
+        rows = session.execute(select(StockBalance).where(
+            StockBalance.identity_id == identity.id,
+            StockBalance.on_hand > 0)).scalars().all()
+        for balance in rows:
+            location = session.get(Location, balance.location_id)
+            if location is None or location.warehouse_id != order.warehouse_id:
+                continue
+            if identity.quality_status != "AVAILABLE":
+                raise ConflictError(
+                    f"serial {serial_no!r} is {identity.quality_status}; it is not "
+                    "available for allocation")
+            from factoryflow.services import masterdata_service as _md
+
+            if not _md.location_is_allocatable(session, location):
+                raise ConflictError(
+                    f"serial {serial_no!r} sits in {location.code}, which cannot be picked")
+            item = inventory_service.available(
+                session, location_id=balance.location_id, identity_id=identity.id)
+            if item.allocatable < 1:
+                raise ConflictError(
+                    f"serial {serial_no!r} has no allocatable quantity left "
+                    f"({item.allocatable}); it is reserved or held")
+            already = session.scalar(select(func.coalesce(func.sum(OutboundAllocation.qty), 0))
+                                     .where(OutboundAllocation.identity_id == identity.id,
+                                            OutboundAllocation.state != "released"))
+            if _dec(already) > 0:
+                raise ConflictError(
+                    f"serial {serial_no!r} is already allocated to another line")
+            return item
+    raise ConflictError(
+        f"serial {serial_no!r} has no live stock in warehouse {order.warehouse_id}")
 
 
 def _dec(value) -> Decimal:
@@ -172,6 +240,7 @@ def allocate_order(
     order_id: int,
     command_ref: str,
     lines: Iterable[int] | None = None,
+    serial_pins: Iterable[tuple[int, str]] | None = None,
     actor: str = "system",
 ) -> dict[str, Any]:
     """Decide which stock this demand will use. Never touches a balance.
@@ -189,7 +258,8 @@ def allocate_order(
     # Idempotency is a property of the *command*: one command may create several
     # allocations (60 from one bin, 40 from another), so it cannot live on a row.
     line_filter = sorted(set(lines)) if lines is not None else None
-    digest = _allocation_digest(order.id, line_filter)
+    pins = [(int(line_no), str(serial)) for line_no, serial in (serial_pins or ())]
+    digest = _allocation_digest(order.id, line_filter, pins)
     command = session.scalar(
         select(OutboundAllocationCommand).where(
             OutboundAllocationCommand.command_ref == command_ref
@@ -230,6 +300,12 @@ def allocate_order(
             ),
         }
 
+    known_lines = {line.line_no for line in order.lines}
+    unknown = sorted({line_no for line_no, _serial in pins} - known_lines)
+    if unknown:
+        raise ValidationError(
+            f"serial pins name lines {unknown} that this order does not have")
+
     acquire_scope_lock(session, order.warehouse_id)
     session.add(
         OutboundAllocationCommand(
@@ -257,6 +333,32 @@ def allocate_order(
         need = _dec(line.qty) - _dec(line.allocated_qty)
         if need <= 0:
             continue
+
+        pinned = [(line_no, serial) for line_no, serial in pins if line_no == line.line_no]
+        if pinned and not product_is_serial(session, line.product_id):
+            raise ValidationError(
+                f"line {line.line_no} names serials but its product is not serial controlled")
+        if len(pinned) > need:
+            raise ValidationError(
+                f"line {line.line_no} names {len(pinned)} serials but only needs {need}")
+        for _line_no, serial_no in pinned:
+            item = _pinned_candidate(session, order=order, line=line, serial_no=serial_no)
+            session.add(
+                OutboundAllocation(
+                    order_line_id=line.id,
+                    identity_id=item.identity_id,
+                    location_id=item.location_id,
+                    hu_id=(session.get(InventoryIdentity, item.identity_id).hu_id
+                           if item.identity_id else None),
+                    qty=Decimal(1),
+                    uom=line.uom,
+                    state="allocated",
+                    command_ref=command_ref,
+                )
+            )
+            session.flush()
+            need -= Decimal(1)
+            line.allocated_qty = _dec(line.allocated_qty) + Decimal(1)
 
         candidates = inventory_service.candidates(
             session,

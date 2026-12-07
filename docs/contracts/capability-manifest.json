@@ -3517,6 +3517,28 @@
           "items": {
             "type": "integer"
           }
+        },
+        "serial_pins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "line_no",
+              "serial_no"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "line_no": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "serial_no": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
         }
       }
     },
@@ -5467,6 +5489,10 @@
                 "pattern": "^\\d+(\\.\\d+)?$"
               },
               "lot_code": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "serial_no": {
                 "type": "string",
                 "maxLength": 64
               }
