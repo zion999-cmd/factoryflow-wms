@@ -3591,10 +3591,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 if loc_row is None:
                     raise ValidationError(f"unknown location {ref_id}")
                 authorize_object(session, scope, loc_row)
+            def _authorize_row(identity, location) -> None:
+                """Every balance in the range must be in scope: a partial view is a refusal."""
+                authorize_object(session, scope, identity)
+                authorize_object(session, scope, location)
+
             holds = freeze_service.freeze_scope(
                 session, scope=payload["freeze_scope"], ref_id=ref_id,
                 qty=payload.get("qty"), reason_code=payload["reason_code"],
-                responsible=payload["responsible"])
+                responsible=payload["responsible"], authorize=_authorize_row)
             for view_row in holds:
                 audit_business(session, action="freeze.created", entity="stock_hold",
                                entity_id=str(view_row["hold_id"]), actor=_actor(),

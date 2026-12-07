@@ -19,77 +19,139 @@ from factoryflow.domain.errors import ConflictError, ValidationError
 from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
 from factoryflow.domain.reservation import StockHold, StockHoldAllocation
 from factoryflow.services import reservation_service
-from factoryflow.services import locks
+from factoryflow.services.locks import acquire_scope_lock
 
 D = Decimal
 
 
 def freeze_scope(session: Session, *, scope: str, ref_id: int,
                  qty: Decimal | str | None = None, reason_code: str,
-                 responsible: str, expires_at=None) -> list[dict[str, Any]]:
+                 responsible: str, expires_at=None, authorize=None) -> list[dict[str, Any]]:
     """Freeze a whole HU or a whole location as precise allocations.
 
-    A range freeze is expressed with the *existing* hold model - one allocation per balance -
-    instead of a new freeze ledger, so every consumer that already honours `held` keeps
-    working. Partial quantities across the range are refused: a range freeze takes what is
-    free there, or it names an explicit identity.
+    The unit of a range freeze is the **balance row**, not the identity: an identity can sit in
+    two locations, and freezing one location must not touch the other. Every balance in range
+    is selected with its own (identity, location, uom) and its own free quantity, and the whole
+    range is refused as a unit if any row's scope cannot be proven (`authorize`) - a partially
+    authorised range never silently freezes the subset it is allowed to see.
+
+    A range freeze takes what is free there; an explicit quantity must match that total, and
+    quantities in different units are never added together.
     """
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.models import InventoryIdentity as _I
+    from factoryflow.services import locks
 
     quantity = None if qty is None else D(str(qty))
+
     if scope == "hu":
         hu = session.get(HandlingUnit, ref_id)
         if hu is None:
             raise ValidationError(f"unknown HU {ref_id}")
-        identities = session.scalars(select(_I).where(_I.hu_id == hu.id)).all()
-        if not identities:
-            raise ConflictError(f"HU {hu.code} carries no stock to freeze")
-        total_free = sum((_free_at_identity(session, identity) for identity in identities),
-                         D(0))
-        if quantity is not None and quantity != total_free:
-            raise ConflictError(
-                f"a range freeze takes all free stock of the HU ({total_free} available)")
+        # Nested children are part of the HU's load only through their own HU: the rows are
+        # selected by the HU ids of the family, and the position of each is checked below.
+        from factoryflow.services import hu_service
+
+        hu_ids = [hu.id] + [child.id for child in hu_service.descendants(session, hu)]
+        rows = _balance_rows(session, hu_ids=hu_ids)
+        expected_location = hu.location_id
     elif scope == "location":
         location = session.get(Location, ref_id)
         if location is None:
             raise ValidationError(f"unknown location {ref_id}")
-        rows = session.execute(
-            select(_I).join(StockBalance, StockBalance.identity_id == _I.id).where(
-            StockBalance.location_id == location.id, StockBalance.on_hand > 0)).scalars().all()
-        identities = list(dict.fromkeys(rows))
-        if not identities:
-            raise ConflictError(f"location {location.code} holds no stock to freeze")
-        total_free = sum((_free_at_identity(session, identity) for identity in identities),
-                         D(0))
-        if quantity is not None and quantity != total_free:
-            raise ConflictError(
-                f"a range freeze takes all free stock at {location.code} "
-                f"({total_free} available)")
+        rows = _balance_rows(session, location_id=location.id)
+        expected_location = location.id
     else:
         raise ValidationError(f"unknown freeze scope {scope!r}")
 
-    holds = []
-    for identity in identities:
-        free = _free_at_identity(session, identity)
+    if not rows:
+        raise ConflictError("nothing to freeze in that range")
+    if scope == "hu":
+        # Nested content physically sits where the outer HU is; if the HU has no position, or
+        # if some of its stock is booked elsewhere, the range cannot be proven and is refused
+        # rather than frozen at a guessed location.
+        if expected_location is None:
+            raise ConflictError(
+                "the HU has no position; place it before freezing its stock")
+        stray = [row for row in rows if row.location_id != expected_location]
+        if stray:
+            raise ConflictError(
+                "the range contains stock booked at another location; reconcile the "
+                "positions before freezing"
+            )
+
+    # One warehouse scope lock covers every row in the range (sorted order inside).
+    warehouse_ids = sorted({row.warehouse_id for row in rows})
+    for warehouse_id in warehouse_ids:
+        acquire_scope_lock(session, warehouse_id)
+
+    # Re-read the rows under the lock and prove authorisation of *every* row before freezing
+    # anything: a partially visible range is a refusal, never a partial freeze.
+    rows = [session.execute(select(StockBalance).where(
+        StockBalance.id == row.balance_id).with_for_update()).scalar_one()
+        for row in rows]
+    for row in rows:
+        identity = session.get(_I, row.identity_id)
+        if identity is None:
+            raise ConflictError(f"balance {row.id} has no identity")
+        if authorize is not None:
+            authorize(identity, session.get(Location, row.location_id))
+
+    total_by_uom: dict[str, Decimal] = {}
+    free_rows = []
+    for row in rows:
+        free = max(D(0), D(row.on_hand) - D(row.reserved) - D(row.held))
         if free <= 0:
             continue
-        location_id = session.scalar(select(StockBalance.location_id).where(
-            StockBalance.identity_id == identity.id, StockBalance.on_hand > 0))
-        holds.append(create_freeze(session, identity_id=identity.id,
-                                   location_id=location_id, qty=free,
+        free_rows.append((row, free))
+        total_by_uom[row.uom] = total_by_uom.get(row.uom, D(0)) + free
+    if not free_rows:
+        raise ConflictError("nothing free to freeze in that range")
+    if quantity is not None:
+        if len(total_by_uom) != 1:
+            raise ValidationError(
+                "the range holds several units of measure; say which quantity you mean",
+                details={"units": sorted(total_by_uom)},
+            )
+        total = next(iter(total_by_uom.values()))
+        if quantity != total:
+            raise ConflictError(
+                f"a range freeze takes all free stock in the range ({total} available)"
+            )
+
+    holds = []
+    for row, free in free_rows:
+        holds.append(create_freeze(session, identity_id=row.identity_id,
+                                   location_id=row.location_id, qty=free,
                                    reason_code=reason_code, responsible=responsible,
                                    expires_at=expires_at))
-    if not holds:
-        raise ConflictError("nothing free to freeze in that range")
     return holds
 
 
-def _free_at_identity(session: Session, identity) -> Decimal:
-    rows = session.execute(select(StockBalance.on_hand, StockBalance.reserved,
-                                  StockBalance.held).where(
-        StockBalance.identity_id == identity.id)).all()
-    return sum((max(D(0), D(on) - D(res) - D(held)) for on, res, held in rows), D(0))
+class _Row:
+    __slots__ = ("balance_id", "identity_id", "location_id", "uom", "warehouse_id")
+
+    def __init__(self, balance, location):
+        self.balance_id = balance.id
+        self.identity_id = balance.identity_id
+        self.location_id = balance.location_id
+        self.uom = balance.uom
+        self.warehouse_id = location.warehouse_id
+
+
+def _balance_rows(session: Session, *, hu_ids=None, location_id=None) -> list[Any]:
+    """Balance rows in range, each with its own identity/location/unit."""
+    from factoryflow.domain.models import InventoryIdentity as _I
+
+    stmt = (select(StockBalance, Location)
+            .join(Location, Location.id == StockBalance.location_id)
+            .join(_I, _I.id == StockBalance.identity_id)
+            .where(StockBalance.on_hand > 0))
+    if hu_ids is not None:
+        stmt = stmt.where(_I.hu_id.in_(hu_ids))
+    if location_id is not None:
+        stmt = stmt.where(StockBalance.location_id == location_id)
+    return [_Row(balance, location) for balance, location in session.execute(stmt).all()]
 
 
 def create_freeze(session: Session, *, identity_id: int, location_id: int,
@@ -156,7 +218,7 @@ def release_freeze(session: Session, *, hold_id: int, qty: Decimal | str | None 
     if allocation is None:
         raise ConflictError(f"freeze {hold_id} has no allocation row")
     warehouse_id = session.get(Location, allocation.location_id).warehouse_id
-    locks.acquire_scope_lock(session, warehouse_id)
+    acquire_scope_lock(session, warehouse_id)
     balance = session.scalar(select(StockBalance).where(
         StockBalance.identity_id == allocation.identity_id,
         StockBalance.location_id == allocation.location_id).with_for_update())

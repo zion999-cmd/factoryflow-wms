@@ -20,7 +20,7 @@ from test_p00051_capability_http_matrix import (  # shared fixtures
     scene,  # noqa: F401  (fixture re-export)
     uniq,
 )
-from test_p00053_resources import _weigh  # noqa: F401  (helper)
+from test_p00053_resources import _shelf, _weigh  # noqa: F401  (helpers)
 from test_p00052_container_flows import _stock_in  # noqa: F401  (helper)
 
 D = Decimal
@@ -614,6 +614,41 @@ def test_quality_command_ref_replays_the_same_effect_over_http(db, scene):
     assert conflicting.status_code == 409, conflicting.text
 
 
+def test_approval_for_another_capability_is_refused(db, scene):
+    """E: a *valid* approval issued for a different capability must not authorise this one."""
+    identity, location_id = _stocked(db, scene, 6)
+    # The requester needs the other capability's own permission to file that request.
+    client, headers = http(db), operator(db, scene)
+    call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": identity.id, "location_id": location_id,
+        "qty": "6", "to_status": "QUARANTINE", "command_ref": uniq("q")})
+    db.expire_all()
+    quarantine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE"))
+    # A genuinely approved CAP-RET-004 (scrap) grant - a real approval, wrong purpose.
+    scrap_payload = {"doc_no": uniq("SCR"), "warehouse_id": scene["wh"].id,
+                     "reason": "wrong-purpose probe",
+                     "lines": [{"identity_id": quarantine.id,
+                                "location_id": location_id, "qty": "1"}]}
+    foreign_grant, _ = approve_via_http(db, client, scene, headers, "CAP-RET-004",
+                                        scrap_payload)
+    refused = call(client, headers, "CAP-IE-003", {
+        "action": "convert", "identity_id": quarantine.id, "location_id": location_id,
+        "qty": "6", "to_status": "AVAILABLE", "command_ref": uniq("r"),
+        "approval_token": foreign_grant})
+    assert refused.status_code in (400, 403, 409, 422), refused.text
+    db.expire_all()
+    assert D(db.scalar(select(StockBalance.on_hand).where(
+        StockBalance.identity_id == quarantine.id,
+        StockBalance.location_id == location_id)) or 0) == D(6)
+    from factoryflow.approvals import ApprovalRequest
+
+    row = db.scalar(select(ApprovalRequest).where(
+        ApprovalRequest.approval_id == foreign_grant))
+    assert row.status == "approved", "a misused grant is not consumed by the attempt"
+
+
 def test_approval_for_another_subject_is_refused(db, scene):
     """An approval binds its subject: a grant for one location cannot release another's stock."""
     identity, location_id = _stocked(db, scene, 6)
@@ -731,3 +766,169 @@ def _open_order(db, client, headers, scene, qty) -> int:
             "result"]["inbound_order_id"]
     _dispatch(db, order_id)
     return order_id
+
+
+# ---------------------------------------------- range freeze scope correctness
+def test_location_freeze_does_not_touch_the_same_identity_elsewhere(db, scene):
+    """A: one identity in two locations; freezing one must leave the other alone."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    from test_p00052_container_flows import _stock_in
+    from factoryflow.services import hu_service
+
+    hu = _stock_in(db, scene, hu_type="pallet", qty=6)
+    identity = db.scalar(select(InventoryIdentity).where(InventoryIdentity.hu_id == hu.id))
+    other = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    # Move half of the identity to a second location (real conserving move).
+    hu_service.split(db, hu=hu, identity_id=identity.id, qty=D(2),
+                     new_hu=_new_hu(db, scene, other), command_ref=uniq("sp"))
+    db.commit()
+    frozen = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": hu.location_id, "reason_code": uniq("loc"),
+        "responsible": "clerk"})
+    assert frozen.status_code == 200, frozen.text
+    db.expire_all()
+    held_here = D(db.scalar(select(StockBalance.held).where(
+        StockBalance.identity_id == identity.id,
+        StockBalance.location_id == hu.location_id)) or 0)
+    held_elsewhere = D(db.scalar(select(func.coalesce(func.sum(StockBalance.held), 0)).where(
+        StockBalance.location_id == other.id)) or 0)
+    assert held_here == D(4), "only the stock in that location is frozen"
+    assert held_elsewhere == D(0), "the other location of the same identity is untouched"
+
+
+def _new_hu(db, scene, location):
+    from factoryflow.services import hu_service
+
+    hu = hu_service.create_hu(db, code=uniq("HU"), owner_id=scene["ox"].id,
+                              hu_type="pallet", warehouse_id=scene["wh"].id)
+    hu.location_id = location.id
+    db.commit()
+    return hu
+
+
+def test_range_freeze_refuses_a_partially_authorised_location(db, scene):
+    """B: two owners share a location; a single-owner scope must refuse the whole range."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    from factoryflow.domain.masterdata import Owner
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+    from test_p00052_container_flows import _stock_in
+
+    shared = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    _stock_in(db, scene, hu_type="pallet", qty=3)
+    other = Owner(code=uniq("OW"), name="Other")
+    db.add(other)
+    db.commit()
+    line = PostingLine(location_id=shared.id, product_id=scene["product"].id,
+                       qty_change=D(2), uom="EA", movement_type="receipt",
+                       owner_id=other.id)
+    post(db, command_ref=uniq("rcv"), payload_hash=compute_payload_hash([line]),
+         lines=[line])
+    mine = PostingLine(location_id=shared.id, product_id=scene["product"].id,
+                       qty_change=D(4), uom="EA", movement_type="receipt",
+                       owner_id=scene["ox"].id)
+    post(db, command_ref=uniq("rcv2"), payload_hash=compute_payload_hash([mine]),
+         lines=[mine])
+    db.commit()
+
+    client = http(db)
+    mine_only = operator(db, scene, permissions=PERMS)
+    held_before = sum((D(row.held or 0) for row in db.scalars(select(StockBalance)).all()),
+                      D(0))
+    refused = call(client, mine_only, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": shared.id, "reason_code": uniq("mixed"),
+        "responsible": "clerk"})
+    assert refused.status_code in (403, 404), refused.text
+    db.expire_all()
+    held_after = sum((D(row.held or 0) for row in db.scalars(select(StockBalance)).all()),
+                     D(0))
+    assert held_after == held_before, "a refused range freeze leaves every balance alone"
+    from factoryflow.domain.reservation import StockHold as _Hold
+
+    assert db.scalar(select(_Hold).where(
+        _Hold.reason_code == "mixed")) is None
+
+    # With both owners in scope the whole range freezes and releases together.
+    both = operator(db, scene, permissions=PERMS, extra_owners=(other.id,))
+    ok = call(client, both, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": shared.id, "reason_code": uniq("all"),
+        "responsible": "clerk"})
+    assert ok.status_code == 200, ok.text
+    holds = ok.json()["result"]["rows"]
+    assert sum(D(row["qty"]) for row in holds) == D(6)
+    for row in holds:
+        released = call(client, both, "CAP-IE-002",
+                        {"action": "release", "hold_id": row["hold_id"]})
+        assert released.status_code == 200, released.text
+
+
+def test_hu_range_freeze_covers_nested_content_and_units(db, scene):
+    """D: nested HU content is frozen; mixed units are never added together."""
+    _weigh(db, scene, weight=D("1"), volume=D("1"))
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    from factoryflow.services import hu_service
+    from test_p00052_container_flows import _stock_in
+
+    parent = _stock_in(db, scene, hu_type="pallet", qty=4)
+    child = _new_hu(db, scene, db.scalar(select(__import__(
+        "factoryflow.domain.models", fromlist=["Location"]).Location).where(
+        __import__("factoryflow.domain.models", fromlist=["Location"]).Location.id
+        == parent.location_id)))
+    child.hu_type = "carton"
+    child.location_id = parent.location_id
+    db.commit()
+    _stock_in(db, scene, hu_type="carton", qty=3, hu=child)
+    hu_service.nest(db, hu=child, parent=parent)
+    db.commit()
+
+    frozen = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "hu", "hu_id": parent.id,
+        "reason_code": uniq("nest"), "responsible": "clerk"})
+    assert frozen.status_code == 200, frozen.text
+    holds = frozen.json()["result"]["rows"]
+    assert sum(D(row["qty"]) for row in holds) == D(7), "parent and nested child are covered"
+
+    # Two units in one range: an explicit quantity is refused rather than summed.
+    from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+
+    mixed_location = _shelf(db, scene, storage_mode="random")
+    db.commit()
+    from factoryflow.domain.models import Product
+
+    kg_product = Product(sku=uniq("SKU"), name="Liquid", uom="KG",
+                         owner_id=scene["ox"].id)
+    db.add(kg_product)
+    db.commit()
+    for product, uom, qty in ((scene["product"], "EA", 2), (kg_product, "KG", 3)):
+        line = PostingLine(location_id=mixed_location.id,
+                           product_id=product.id, qty_change=D(qty),
+                           uom=uom, movement_type="receipt", owner_id=scene["ox"].id)
+        post(db, command_ref=uniq(f"mix{uom}"), payload_hash=compute_payload_hash([line]),
+             lines=[line])
+    db.commit()
+    refused = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": mixed_location.id, "qty": "5", "reason_code": uniq("mix"),
+        "responsible": "clerk"})
+    assert refused.status_code in (400, 409, 422), refused.text
+    # Without an explicit quantity the range freezes per unit row.
+    ok = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "location",
+        "location_id": mixed_location.id, "reason_code": uniq("mix2"),
+        "responsible": "clerk"})
+    assert ok.status_code == 200, ok.text
+    assert {row["uom"] for row in ok.json()["result"]["rows"]} == {"EA", "KG"}
+
+    # An unpositioned HU cannot be frozen: the range would have to guess where its stock is.
+    loose = _stock_in(db, scene, hu_type="carton", qty=2)
+    loose.location_id = None            # deliberate inconsistency: stock booked, HU unplaced
+    db.commit()
+    refused_unplaced = call(client, headers, "CAP-IE-002", {
+        "action": "freeze", "freeze_scope": "hu", "hu_id": loose.id,
+        "reason_code": uniq("unplaced"), "responsible": "clerk"})
+    assert refused_unplaced.status_code in (400, 409, 422), refused_unplaced.text
