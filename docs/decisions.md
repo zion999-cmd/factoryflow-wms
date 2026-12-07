@@ -226,3 +226,32 @@
 
 **影响**：禁止以自由文本备注承载执行参数；禁止以前端或调用方声称的"封箱状态"替代库内事实；
 不新增内容账，箱级追溯一律由 `ShipmentLine`/`StagingBinding`/`InventoryIdentity`/`HuRelation` 派生。
+
+## D0015 — 产品交互层技术选型（P0006.1）
+
+- **状态**：ACCEPTED（P0006.1 实施并验收）
+- **背景**：Standard WMS Core 已 CLOSED / PASS，产品层从零开始。需要一套能支撑 Web 管理端、
+  Warehouse Designer、PDA 与 AI Copilot 的共同前端基础，同时不改变已验收的后端技术栈。
+- **决策**：
+  1. 前端采用 **React 18 + TypeScript 5 + Vite 6**，单应用结构（非 Monorepo）。
+  2. 企业组件库采用 **Ant Design 5（MIT）**：表格/表单/弹窗/国际化/可访问性完备，中文默认，
+     社区与维护活跃，可直接满足仓储运营的高信息密度界面；不自行开发表格、表单、弹窗、
+     菜单、权限或图标体系。
+  3. 路由 **react-router-dom 6**，`basename=/app` 与 FastAPI 挂载点一致。
+  4. API 类型由 `docs/contracts/openapi.json` 经 **openapi-typescript** 生成；
+     业务调用只走 `POST /v1/capabilities/{id}`。
+  5. 测试采用 **Vitest + Testing Library**（单元/组件）与 **Playwright**（真实浏览器、真实后端）。
+  6. 生产形态：静态资源由 FastAPI 同进程提供（`/app`），**不引入 Node 后端运行时**。
+- **理由**：全部为成熟、许可证清晰（MIT）的实现，符合 AGENTS.md §2.5「成熟实现优先复用」；
+  与既有 Python/FastAPI/Capability 体系无冲突；后续 Designer/PDA 可复用同一 `src/api` 与上下文契约。
+- **影响**：仓库新增 `web/`；`make ci` 增加前端类型检查、lint、单元测试与构建；
+  部署需要一次前端构建（可离线产物）。
+- **未选择**：Vue（团队与既有示例少）、Angular（学习与构建成本高）、自研组件库（重复造轮子）、
+  独立 Node 服务（增加运行时与部署面）。
+
+## D0016 — 前端权限与作用域口径（P0006.1）
+
+- **状态**：ACCEPTED
+- **决策**：前端权限仅决定**可见性**；`/v1/auth/me` 返回服务端验证的权限与作用域；
+  默认货主为"全部授权货主"（不默认收窄到第一个货主）；作用域切换只是过滤。
+- **理由**：默认只显示第一个货主会静默隐藏其余库存，属产品缺陷；隐藏按钮不是安全边界。

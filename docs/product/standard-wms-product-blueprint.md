@@ -128,3 +128,12 @@
 
 **结论**：FactoryFlow WMS 目前是**可信的仓储核心后端**，不是可交付销售的产品；
 F01–F20 的产品蓝图与阶段划分不变，执行顺序见路线图 §零。
+
+## P0006.1 实施结果（产品交互层起点）
+
+- 已交付：Web 管理端骨架与首批真实功能（运营工作台、主数据、系统管理、审批中心、
+  报废闭环、Copilot 交互架构）。
+- 未交付：Warehouse Designer、完整业务操作页、PDA、Copilot 运行时。
+- 技术形态：React SPA（`/app`）+ 既有 FastAPI Capability 入口；静态资源同进程提供。
+- 页面与契约映射见 `docs/product/p0006.1-page-capability-map.md`；
+  架构见 `docs/architecture/web-product-layer.md`；决策见 D0015 / D0016。

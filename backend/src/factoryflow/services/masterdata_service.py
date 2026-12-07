@@ -292,6 +292,10 @@ def create_product(
 ) -> Product:
     if session.execute(select(Product).where(Product.sku == sku)).scalar_one_or_none():
         raise ConflictError(f"product sku {sku!r} already exists")
+    # A unit that does not exist as master data would make every later quantity ambiguous;
+    # refuse with a business error instead of failing deep inside the identity resolution.
+    if session.scalar(select(Uom).where(Uom.code == uom)) is None:
+        raise ValidationError(f"unknown unit of measure {uom!r}")
     if serial_controlled and batch_tracked:
         raise ValidationError("serial-controlled products are tracked individually, not by batch")
     if serial_controlled and decimals_allowed:

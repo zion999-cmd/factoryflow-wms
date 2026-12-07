@@ -2,7 +2,16 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（Standard WMS Core 已结案：P0005.5 CLOSED / PASS）
+## 当前阶段（产品交互层：P0006.1 DONE / PENDING REVIEW）
+
+- **P0006.1 Web 产品基础及共享交互架构：DONE / PENDING REVIEW**（分支 `p0006.1`，基线 `7743a39`）。
+  交付可运行 Web 管理端：真实身份/会话/作用域、运营工作台（`CAP-RPT-001`）、主数据闭环、
+  系统管理与真实审批闭环、统一 API Client、Copilot 交互架构前置。
+  前端 React 18 + TypeScript + Vite + Ant Design 5（D0015）；生产为静态资源 + FastAPI。
+  验证：tsc / eslint / Vitest 11 / 生产构建 / Playwright 5 场景（真实后端 + PostgreSQL）。
+- **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
+  （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
+- **P0006.2–P0006.5 未启动**：Designer、完整业务操作页、PDA、Copilot 运行时。
 
 - **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。
   它完成的是**可信执行基础**，不是产品完成。

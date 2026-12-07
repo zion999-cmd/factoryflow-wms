@@ -44,7 +44,42 @@ def create_app(config: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(router)
     app.include_router(capability_router)
+    _mount_web_product(app, config)
     return app
+
+
+def _mount_web_product(app: FastAPI, config: Settings) -> None:
+    """Serve the built web console as static assets, when a build is present.
+
+    The product ships as React assets served by the same FastAPI process (P0006.1 §3): no
+    Node runtime in production. The mount is added *last* and only when the directory exists,
+    so an API-only deployment is unaffected and the API routes always win. Client-side routes
+    fall back to index.html.
+    """
+    import os
+    from pathlib import Path
+
+    from fastapi.staticfiles import StaticFiles
+    from starlette.responses import FileResponse
+
+    configured = os.environ.get("FFWMS_WEB_DIST")
+    candidates = [Path(configured)] if configured else []
+    candidates.append(Path(__file__).resolve().parents[3] / "web" / "dist")
+    for directory in candidates:
+        if directory is None or not (directory / "index.html").exists():
+            continue
+        app.mount("/app/assets", StaticFiles(directory=directory / "assets"),
+                  name="web-assets")
+
+        @app.get("/app", include_in_schema=False)
+        @app.get("/app/{path:path}", include_in_schema=False)
+        def web_app(path: str = "") -> FileResponse:  # noqa: ARG001 - path is the SPA route
+            return FileResponse(directory / "index.html")
+
+        @app.get("/", include_in_schema=False)
+        def web_root() -> FileResponse:
+            return FileResponse(directory / "index.html")
+        return
 
 
 _REGISTRY = None

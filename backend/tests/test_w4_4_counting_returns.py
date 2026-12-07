@@ -249,7 +249,7 @@ def test_cnt008_foreign_plan_is_refused(db, world):
 
 
 def test_the_nine_are_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 75
+    assert len(ADMITTED_CAPABILITIES) == 76
     for capability_id in NINE:
         assert capability_id in ADMITTED_CAPABILITIES
 

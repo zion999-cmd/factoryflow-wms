@@ -3234,7 +3234,9 @@
             "warehouse",
             "zone",
             "location",
-            "location_type"
+            "location_type",
+            "owner",
+            "uom"
           ]
         },
         "code": {
@@ -3287,6 +3289,9 @@
           "type": "integer"
         },
         "allocatable": {
+          "type": "boolean"
+        },
+        "decimals_allowed": {
           "type": "boolean"
         }
       }
@@ -3387,6 +3392,9 @@
         "category": {
           "type": "string",
           "maxLength": 64
+        },
+        "inspection_required": {
+          "type": "boolean"
         }
       }
     },
@@ -6062,6 +6070,69 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-ret-006-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-001",
+    "name": "Operations overview",
+    "description": "The console's front page, answered from the business tables: stock, open receipts, open tasks by kind, open outbound orders, in-transit records, position discrepancies, pending approvals and protected quantity, each with a bounded sample of the real rows. Read-only and scope-filtered.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the scope is inside the caller's data scope"
+    ],
+    "permissions": [
+      "stock.read",
+      "task.read",
+      "inbound.read",
+      "outbound.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-rpt-001-overview.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

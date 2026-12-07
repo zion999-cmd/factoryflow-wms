@@ -422,7 +422,7 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 # ------------------------------------------------------------ 准入未变更
 def test_the_three_are_formally_admitted_after_independent_review():
-    assert len(ADMITTED_CAPABILITIES) == 75
+    assert len(ADMITTED_CAPABILITIES) == 76
     for capability_id in THREE:
         assert capability_id in ADMITTED_CAPABILITIES
     # Isolation test assembly still exists and is still not usable for a probe of

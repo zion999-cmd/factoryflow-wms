@@ -11,7 +11,7 @@ PYTEST ?= backend/.venv/bin/pytest
 ALEMBIC?= backend/.venv/bin/alembic
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install migrate seed acceptance evidence test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean
+.PHONY: help venv install migrate seed acceptance evidence test contract docs-check capabilities invariants reconcile shadow-check check lint ci clean web-install web-build web-check web-e2e
 
 help:
 	@echo "make venv      创建 backend 虚拟环境"
@@ -77,6 +77,22 @@ lint:
 check: test
 
 ci: lint docs-check capabilities contract check
+
+# ---------------------------------------------------------------- web (P0006.1)
+web-install:
+	cd web && npm ci
+
+web-build:
+	cd web && npm run build
+
+web-check:
+	cd web && npx tsc -b --noEmit
+	cd web && npx eslint .
+	cd web && npx vitest run
+
+web-e2e:
+	bash web/e2e/prepare-db.sh
+	cd web && npx playwright test
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +

@@ -173,3 +173,13 @@ User / External Agent
 - 让模型自行生成 `command_ref` 或审批 scope
 - 用「工具返回 200」作为业务完成证据
 - 用 RAG 文档内容决定权限或跳过审批
+
+## P0006.1 交付：Web 侧交互架构（运行时仍未接入）
+
+- 入口：`/app/copilot`（侧边交互区域可复用），页面明确显示 `runtime: not_enabled`。
+- 上下文契约：`web/src/copilot/context.ts` —— `{ module, subject?, scope, capabilityIds[] }`，
+  作用域与能力清单均来自 `/v1/auth/me` 与 `/v1/capabilities` 的服务端答案。
+- 边界：Copilot 不获得超出当前用户的权限；不直连数据库；不生成库存事实；
+  任何执行必须经审批并由服务端过账。
+- 未交付：真实模型运行时、提案（P-01/P-02）链路、自然语言到能力的安全编排（P0006.5）。
+- 本阶段界面**不模拟** AI 回答：未启用状态如实展示，避免用脚本冒充模型输出。

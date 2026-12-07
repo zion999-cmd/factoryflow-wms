@@ -1,0 +1,81 @@
+/** Shapes the console relies on. They mirror the server payloads, not a local model. */
+export interface ScopeWarehouse {
+  id: number;
+  code: string;
+  name: string;
+}
+export interface ScopeOwner {
+  id: number;
+  code: string;
+  name: string;
+}
+export interface SessionInfo {
+  principal_id: string;
+  principal_type: string;
+  session_id: string;
+  permissions: string[];
+  global_scope: boolean;
+  warehouse_ids: number[];
+  owner_ids: number[];
+  warehouses: ScopeWarehouse[];
+  owners: ScopeOwner[];
+  delegated_by?: string | null;
+}
+
+export interface LoginResult {
+  access_token: string;
+  principal: string;
+  session_id: string;
+  expires_at?: string;
+}
+
+export interface CapabilityEnvelope<T = unknown> {
+  capability_id: string;
+  status: string;
+  result: T;
+  command_ref: string | null;
+  request_id: string | null;
+  approval_consumed: boolean;
+  contract: string;
+  replayed?: boolean;
+}
+
+export interface CommandLookup {
+  command_ref: string;
+  capability_id: string;
+  status: string;
+  result: unknown;
+  replayed?: boolean;
+}
+
+export interface ApprovalSummary {
+  approval_id: string;
+  capability_id: string;
+  status: string;
+  requested_by: string;
+  decided_by?: string | null;
+  requested_at?: string | null;
+  decided_at?: string | null;
+  warehouse_id?: number | null;
+  owner_id?: number | null;
+  executable?: boolean;
+}
+
+export interface ApprovalDetail extends ApprovalSummary {
+  scope_digest: string;
+  expires_at?: string | null;
+  consumed_at?: string | null;
+  consumed_by?: string | null;
+  approved_for?: string | null;
+  decision_note?: string | null;
+  subject?: Record<string, unknown>;
+}
+
+export interface Page<T> {
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  rows?: T[];
+  [key: string]: unknown;
+}

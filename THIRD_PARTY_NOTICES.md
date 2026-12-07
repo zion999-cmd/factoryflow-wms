@@ -77,3 +77,22 @@ and re-implemented against the FactoryFlow/SQLAlchemy stack:
 
 **Not yet decided.** Until the project owner approves a licence, no product
 licence file is added and the third-party notices above must be preserved.
+
+## 前端依赖（P0006.1，`web/`）
+
+| 组件/库 | 版本 | 许可证 | 用途 |
+|---|---|---|---|
+| react / react-dom | 18.x | MIT | UI 运行时 |
+| antd | 5.x | MIT | 企业级组件库（表格/表单/弹窗/国际化） |
+| @ant-design/icons | 5.x | MIT | 图标 |
+| react-router-dom | 6.x | MIT | 路由 |
+| dayjs | 1.x | MIT | 日期（AntD 同源） |
+| vite | 6.x | MIT | 开发与构建 |
+| typescript | 5.x | Apache-2.0 | 类型系统 |
+| vitest / @testing-library/* | 2.x / 16.x | MIT | 单元与组件测试 |
+| playwright / @playwright/test | 1.49.x | Apache-2.0 | 浏览器 E2E |
+| openapi-typescript | 7.x | MIT | 由 OpenAPI 生成类型 |
+| eslint 及插件 | 9.x / 8.x | MIT | 静态检查 |
+
+完整依赖树与许可证以 `web/package-lock.json` 与各包 `LICENSE` 为准；均为宽松许可证，
+未引入 GPL/AGPL 类传染性许可证。构建产物不包含第三方源码的修改版本。

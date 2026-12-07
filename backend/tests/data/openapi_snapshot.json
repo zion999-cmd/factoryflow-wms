@@ -1,5 +1,4 @@
 {
-  "components": "{\"schemas\": {\"ApprovalDecisionIn\": {\"properties\": {\"approve\": {\"title\": \"Approve\", \"type\": \"boolean\"}, \"note\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Note\"}}, \"required\": [\"approve\"], \"title\": \"ApprovalDecisionIn\", \"type\": \"object\"}, \"ApprovalRequestIn\": {\"properties\": {\"capability_id\": {\"title\": \"Capability Id\", \"type\": \"string\"}, \"payload\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Payload\"}, \"request_id\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}, \"scope\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Scope\"}}, \"required\": [\"capability_id\"], \"title\": \"ApprovalRequestIn\", \"type\": \"object\"}, \"CapabilityRequest\": {\"properties\": {\"approval_token\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Approval Token\"}, \"command_ref\": {\"anyOf\": [{\"maxLength\": 96, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Command Ref\"}, \"payload\": {\"additionalProperties\": true, \"title\": \"Payload\", \"type\": \"object\"}, \"request_id\": {\"anyOf\": [{\"maxLength\": 64, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}}, \"title\": \"CapabilityRequest\", \"type\": \"object\"}, \"DelegationRequest\": {\"properties\": {\"agent_code\": {\"title\": \"Agent Code\", \"type\": \"string\"}, \"delegator_code\": {\"title\": \"Delegator Code\", \"type\": \"string\"}, \"purpose\": {\"default\": \"\", \"title\": \"Purpose\", \"type\": \"string\"}, \"valid_until\": {\"anyOf\": [{\"format\": \"date-time\", \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Valid Until\"}}, \"required\": [\"agent_code\", \"delegator_code\"], \"title\": \"DelegationRequest\", \"type\": \"object\"}, \"HTTPValidationError\": {\"properties\": {\"detail\": {\"items\": {\"$ref\": \"#/components/schemas/ValidationError\"}, \"title\": \"Detail\", \"type\": \"array\"}}, \"title\": \"HTTPValidationError\", \"type\": \"object\"}, \"LoginRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"code\", \"password\"], \"title\": \"LoginRequest\", \"type\": \"object\"}, \"PasswordChangeRequest\": {\"properties\": {\"current_password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Current Password\", \"type\": \"string\"}, \"new_password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"New Password\", \"type\": \"string\"}}, \"required\": [\"current_password\", \"new_password\"], \"title\": \"PasswordChangeRequest\", \"type\": \"object\"}, \"PasswordRequest\": {\"properties\": {\"password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"password\"], \"title\": \"PasswordRequest\", \"type\": \"object\"}, \"PrincipalRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"delegator_code\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Delegator Code\"}, \"display_name\": {\"default\": \"\", \"title\": \"Display Name\", \"type\": \"string\"}, \"kind\": {\"default\": \"user\", \"title\": \"Kind\", \"type\": \"string\"}, \"password\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Password\"}}, \"required\": [\"code\"], \"title\": \"PrincipalRequest\", \"type\": \"object\"}, \"RoleGrantRequest\": {\"properties\": {\"role_code\": {\"title\": \"Role Code\", \"type\": \"string\"}}, \"required\": [\"role_code\"], \"title\": \"RoleGrantRequest\", \"type\": \"object\"}, \"RoleRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"is_admin\": {\"default\": false, \"title\": \"Is Admin\", \"type\": \"boolean\"}, \"name\": {\"default\": \"\", \"title\": \"Name\", \"type\": \"string\"}, \"permissions\": {\"items\": {\"type\": \"string\"}, \"title\": \"Permissions\", \"type\": \"array\"}}, \"required\": [\"code\"], \"title\": \"RoleRequest\", \"type\": \"object\"}, \"ScopeRequest\": {\"properties\": {\"owner_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Owner Ids\"}, \"warehouse_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Warehouse Ids\"}}, \"title\": \"ScopeRequest\", \"type\": \"object\"}, \"StatusRequest\": {\"properties\": {\"status\": {\"title\": \"Status\", \"type\": \"string\"}}, \"required\": [\"status\"], \"title\": \"StatusRequest\", \"type\": \"object\"}, \"ValidationError\": {\"properties\": {\"ctx\": {\"title\": \"Context\", \"type\": \"object\"}, \"input\": {\"title\": \"Input\"}, \"loc\": {\"items\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"integer\"}]}, \"title\": \"Location\", \"type\": \"array\"}, \"msg\": {\"title\": \"Message\", \"type\": \"string\"}, \"type\": {\"title\": \"Error Type\", \"type\": \"string\"}}, \"required\": [\"loc\", \"msg\", \"type\"], \"title\": \"ValidationError\", \"type\": \"object\"}}}",
   "paths": {
     "/health": {
       "GET": {
@@ -32,20 +31,11 @@
       }
     },
     "/v1/admin/delegations": {
-      "DELETE": {
-        "parameters": [
-          [
-            "agent_code",
-            "{\"title\": \"Agent Code\", \"type\": \"string\"}"
-          ],
-          [
-            "delegator_code",
-            "{\"title\": \"Delegator Code\", \"type\": \"string\"}"
-          ]
-        ],
-        "request_schema": "{}",
+      "POST": {
+        "parameters": [],
+        "request_schema": "{\"$ref\": \"#/components/schemas/DelegationRequest\"}",
         "responses": {
-          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Revoke Delegation V1 Admin Delegations Delete\", \"type\": \"object\"}",
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Delegation V1 Admin Delegations Post\", \"type\": \"object\"}",
           "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
         },
         "security": "[]"
@@ -64,31 +54,40 @@
         },
         "security": "[]"
       },
-      "POST": {
-        "parameters": [],
-        "request_schema": "{\"$ref\": \"#/components/schemas/DelegationRequest\"}",
+      "DELETE": {
+        "parameters": [
+          [
+            "agent_code",
+            "{\"title\": \"Agent Code\", \"type\": \"string\"}"
+          ],
+          [
+            "delegator_code",
+            "{\"title\": \"Delegator Code\", \"type\": \"string\"}"
+          ]
+        ],
+        "request_schema": "{}",
         "responses": {
-          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Delegation V1 Admin Delegations Post\", \"type\": \"object\"}",
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Revoke Delegation V1 Admin Delegations Delete\", \"type\": \"object\"}",
           "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
         },
         "security": "[]"
       }
     },
     "/v1/admin/principals": {
-      "GET": {
-        "parameters": [],
-        "request_schema": "{}",
-        "responses": {
-          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin List Principals V1 Admin Principals Get\", \"type\": \"object\"}",
-          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
-        },
-        "security": "[]"
-      },
       "POST": {
         "parameters": [],
         "request_schema": "{\"$ref\": \"#/components/schemas/PrincipalRequest\"}",
         "responses": {
           "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Create Principal V1 Admin Principals Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      },
+      "GET": {
+        "parameters": [],
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin List Principals V1 Admin Principals Get\", \"type\": \"object\"}",
           "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
         },
         "security": "[]"
@@ -221,6 +220,36 @@
       }
     },
     "/v1/approvals": {
+      "GET": {
+        "parameters": [
+          [
+            "capability_id",
+            "{\"anyOf\": [{\"maxLength\": 32, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Capability Id\"}"
+          ],
+          [
+            "limit",
+            "{\"default\": 50, \"maximum\": 200, \"minimum\": 1, \"title\": \"Limit\", \"type\": \"integer\"}"
+          ],
+          [
+            "offset",
+            "{\"default\": 0, \"maximum\": 10000, \"minimum\": 0, \"title\": \"Offset\", \"type\": \"integer\"}"
+          ],
+          [
+            "status",
+            "{\"anyOf\": [{\"maxLength\": 16, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Status\"}"
+          ],
+          [
+            "view",
+            "{\"default\": \"all\", \"pattern\": \"^(all|mine|pending)$\", \"title\": \"View\", \"type\": \"string\"}"
+          ]
+        ],
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response List Approvals V1 Approvals Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      },
       "POST": {
         "parameters": [],
         "request_schema": "{\"$ref\": \"#/components/schemas/ApprovalRequestIn\"}",
@@ -281,6 +310,17 @@
         "request_schema": "{}",
         "responses": {
           "200": "{\"additionalProperties\": true, \"title\": \"Response Logout V1 Auth Logout Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      }
+    },
+    "/v1/auth/me": {
+      "GET": {
+        "parameters": [],
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Whoami V1 Auth Me Get\", \"type\": \"object\"}",
           "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
         },
         "security": "[]"
@@ -359,5 +399,6 @@
         "security": "[]"
       }
     }
-  }
+  },
+  "components": "{\"schemas\": {\"ApprovalDecisionIn\": {\"properties\": {\"approve\": {\"title\": \"Approve\", \"type\": \"boolean\"}, \"note\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Note\"}}, \"required\": [\"approve\"], \"title\": \"ApprovalDecisionIn\", \"type\": \"object\"}, \"ApprovalRequestIn\": {\"properties\": {\"capability_id\": {\"title\": \"Capability Id\", \"type\": \"string\"}, \"payload\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Payload\"}, \"request_id\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}, \"scope\": {\"anyOf\": [{\"additionalProperties\": true, \"type\": \"object\"}, {\"type\": \"null\"}], \"title\": \"Scope\"}}, \"required\": [\"capability_id\"], \"title\": \"ApprovalRequestIn\", \"type\": \"object\"}, \"CapabilityRequest\": {\"properties\": {\"approval_token\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Approval Token\"}, \"command_ref\": {\"anyOf\": [{\"maxLength\": 96, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Command Ref\"}, \"payload\": {\"additionalProperties\": true, \"title\": \"Payload\", \"type\": \"object\"}, \"request_id\": {\"anyOf\": [{\"maxLength\": 64, \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Request Id\"}}, \"title\": \"CapabilityRequest\", \"type\": \"object\"}, \"DelegationRequest\": {\"properties\": {\"agent_code\": {\"title\": \"Agent Code\", \"type\": \"string\"}, \"delegator_code\": {\"title\": \"Delegator Code\", \"type\": \"string\"}, \"purpose\": {\"default\": \"\", \"title\": \"Purpose\", \"type\": \"string\"}, \"valid_until\": {\"anyOf\": [{\"format\": \"date-time\", \"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Valid Until\"}}, \"required\": [\"agent_code\", \"delegator_code\"], \"title\": \"DelegationRequest\", \"type\": \"object\"}, \"HTTPValidationError\": {\"properties\": {\"detail\": {\"items\": {\"$ref\": \"#/components/schemas/ValidationError\"}, \"title\": \"Detail\", \"type\": \"array\"}}, \"title\": \"HTTPValidationError\", \"type\": \"object\"}, \"LoginRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"code\", \"password\"], \"title\": \"LoginRequest\", \"type\": \"object\"}, \"PasswordChangeRequest\": {\"properties\": {\"current_password\": {\"maxLength\": 256, \"minLength\": 1, \"title\": \"Current Password\", \"type\": \"string\"}, \"new_password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"New Password\", \"type\": \"string\"}}, \"required\": [\"current_password\", \"new_password\"], \"title\": \"PasswordChangeRequest\", \"type\": \"object\"}, \"PasswordRequest\": {\"properties\": {\"password\": {\"maxLength\": 256, \"minLength\": 8, \"title\": \"Password\", \"type\": \"string\"}}, \"required\": [\"password\"], \"title\": \"PasswordRequest\", \"type\": \"object\"}, \"PrincipalRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"delegator_code\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Delegator Code\"}, \"display_name\": {\"default\": \"\", \"title\": \"Display Name\", \"type\": \"string\"}, \"kind\": {\"default\": \"user\", \"title\": \"Kind\", \"type\": \"string\"}, \"password\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"null\"}], \"title\": \"Password\"}}, \"required\": [\"code\"], \"title\": \"PrincipalRequest\", \"type\": \"object\"}, \"RoleGrantRequest\": {\"properties\": {\"role_code\": {\"title\": \"Role Code\", \"type\": \"string\"}}, \"required\": [\"role_code\"], \"title\": \"RoleGrantRequest\", \"type\": \"object\"}, \"RoleRequest\": {\"properties\": {\"code\": {\"maxLength\": 64, \"minLength\": 1, \"title\": \"Code\", \"type\": \"string\"}, \"is_admin\": {\"default\": false, \"title\": \"Is Admin\", \"type\": \"boolean\"}, \"name\": {\"default\": \"\", \"title\": \"Name\", \"type\": \"string\"}, \"permissions\": {\"items\": {\"type\": \"string\"}, \"title\": \"Permissions\", \"type\": \"array\"}}, \"required\": [\"code\"], \"title\": \"RoleRequest\", \"type\": \"object\"}, \"ScopeRequest\": {\"properties\": {\"owner_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Owner Ids\"}, \"warehouse_ids\": {\"anyOf\": [{\"items\": {\"type\": \"integer\"}, \"type\": \"array\"}, {\"type\": \"null\"}], \"title\": \"Warehouse Ids\"}}, \"title\": \"ScopeRequest\", \"type\": \"object\"}, \"StatusRequest\": {\"properties\": {\"status\": {\"title\": \"Status\", \"type\": \"string\"}}, \"required\": [\"status\"], \"title\": \"StatusRequest\", \"type\": \"object\"}, \"ValidationError\": {\"properties\": {\"ctx\": {\"title\": \"Context\", \"type\": \"object\"}, \"input\": {\"title\": \"Input\"}, \"loc\": {\"items\": {\"anyOf\": [{\"type\": \"string\"}, {\"type\": \"integer\"}]}, \"title\": \"Location\", \"type\": \"array\"}, \"msg\": {\"title\": \"Message\", \"type\": \"string\"}, \"type\": {\"title\": \"Error Type\", \"type\": \"string\"}}, \"required\": [\"loc\", \"msg\", \"type\"], \"title\": \"ValidationError\", \"type\": \"object\"}}}"
 }

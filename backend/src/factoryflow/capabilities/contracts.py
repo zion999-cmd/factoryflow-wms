@@ -499,7 +499,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                "enum": ["create", "list", "disable"]},
                     "entity": {"type": "string",
                                "enum": ["site", "warehouse", "zone", "location",
-                                        "location_type"]},
+                                        "location_type", "owner", "uom"]},
                     "code": {"type": "string", "maxLength": 64},
                     "name": {"type": "string", "maxLength": 128},
                     "timezone": {"type": "string", "maxLength": 64},
@@ -515,6 +515,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "max_weight": {"type": "string"},
                     "pick_sequence": {"type": "integer"},
                     "allocatable": {"type": "boolean"},
+                    "decimals_allowed": {"type": "boolean"},
                 },
             },
             output_schema={
@@ -561,6 +562,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "serial_controlled": {"type": "boolean"},
                     "decimals_allowed": {"type": "boolean"},
                     "category": {"type": "string", "maxLength": 64},
+                    "inspection_required": {"type": "boolean"},
                 },
             },
             output_schema={
@@ -3733,6 +3735,44 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             documentation_ref="help/capabilities/cap-task-005-evidence-loss.md",
         )
     )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-RPT-001",
+            name="Operations overview",
+            description=(
+                "The console's front page, answered from the business tables: stock, open "
+                "receipts, open tasks by kind, open outbound orders, in-transit records, "
+                "position discrepancies, pending approvals and protected quantity, each "
+                "with a bounded sample of the real rows. Read-only and scope-filtered."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["warehouse_id"],
+                "additionalProperties": False,
+                "properties": {
+                    "warehouse_id": {"type": "integer"},
+                    "owner_id": {"type": "integer"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {"action": {"type": "string"},
+                               "result": {"type": "object"},
+                               "rows": {"type": "array"}},
+            },
+            preconditions=("the scope is inside the caller's data scope",),
+            permissions=("stock.read", "task.read", "inbound.read", "outbound.read"),
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR"],
+            audit_events=[],
+            documentation_ref="help/capabilities/cap-rpt-001-overview.md",
+        )
+    )
     return registry
 
 
@@ -3770,6 +3810,53 @@ def _authorize_owner_or_warehouse(session, scope, order) -> None:
         identity = session.get(InventoryIdentity, line.identity_id)
         if identity is not None:
             scope.assert_owner(identity.owner_id)
+
+
+def _structure_row(session, entity: str, row) -> dict:
+    """One master-data row, shaped for a real product table (never ids only).
+
+    The folder list needs names and parents to be usable: a table of bare codes forced the
+    UI to invent its own joins, which is exactly the second source of truth we avoid.
+    """
+    base = {"id": row.id, "code": row.code, "active": getattr(row, "active", True)}
+
+    def _clean(value):
+        """JSON-safe: decimals become exact strings, everything else keeps its type."""
+        from decimal import Decimal as _Decimal
+
+        if isinstance(value, _Decimal):
+            return str(value)
+        return value
+    if entity == "site":
+        base.update({"name": row.name, "timezone": getattr(row, "timezone", None)})
+    elif entity == "warehouse":
+        base.update({"name": row.name, "site_id": row.site_id,
+                     "site_code": (session.get(__import__(
+                         "factoryflow.domain.masterdata", fromlist=["Site"]).Site,
+                         row.site_id).code if row.site_id else None)})
+    elif entity == "zone":
+        base.update({"name": row.name, "kind": row.kind,
+                     "warehouse_id": row.warehouse_id,
+                     "warehouse_code": (session.get(__import__(
+                         "factoryflow.domain.models", fromlist=["Warehouse"]).Warehouse,
+                         row.warehouse_id).code if row.warehouse_id else None)})
+    elif entity == "location":
+        base.update({"name": row.name, "kind": row.kind, "access": row.access,
+                     "mixing": row.mixing, "warehouse_id": row.warehouse_id,
+                     "zone_id": row.zone_id, "location_type_id": row.location_type_id,
+                     "pick_sequence": int(getattr(row, "pick_sequence", 0) or 0),
+                     "capacity": None if getattr(row, "capacity", None) is None
+                     else str(row.capacity),
+                     "capacity_uom": getattr(row, "capacity_uom", None)})
+    elif entity == "location_type":
+        base.update({"name": row.name, "kind": row.kind,
+                     "allocatable": getattr(row, "allocatable", True)})
+    elif entity == "owner":
+        base.update({"name": row.name})
+    elif entity == "uom":
+        base.update({"name": row.name,
+                     "decimals_allowed": getattr(row, "decimals_allowed", False)})
+    return {key: _clean(value) for key, value in base.items()}
 
 
 def _parse_moment(value):
@@ -4360,6 +4447,20 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 qty=payload.get("qty"), reason=reason or "found again", actor=_actor())
             return {"action": action, "result": result, "rows": result["restored"]}
         raise ValidationError(f"unknown loss action {action!r}")
+
+    def operations_overview(payload: dict) -> dict:
+        """CAP-RPT-001: real counts plus real samples, inside the caller's scope."""
+        from factoryflow.services import overview_service
+
+        scope = _require_scope()
+        scope.assert_warehouse(payload["warehouse_id"])
+        owner_id = payload.get("owner_id")
+        if owner_id is not None:
+            scope.assert_owner(owner_id)
+        result = overview_service.overview(
+            session, scope=scope, warehouse_id=payload["warehouse_id"],
+            owner_id=owner_id, limit=payload.get("limit", 20))
+        return {"action": "overview", "result": result, "rows": result["tasks"]["sample"]}
 
     def audit_history(payload: dict) -> dict:
         """CAP-AUD-003: status/execution history from stored facts."""
@@ -5212,17 +5313,30 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         from factoryflow.domain.models import Location as _Location
         from factoryflow.domain.models import Warehouse
 
+        from factoryflow.domain.masterdata import Owner, Uom
+
         action, entity = payload["action"], payload["entity"]
+        model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
+                 "location": _Location, "location_type": LocationType,
+                 "owner": Owner, "uom": Uom}[entity]
         if action == "list":
-            model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
-                     "location": _Location, "location_type": LocationType}[entity]
             rows = session.scalars(select(model).order_by(model.id)).all()
             return {"action": action, "entity": entity,
-                    "rows": [{"id": row.id, "code": row.code,
-                              "active": getattr(row, "active", True)} for row in rows]}
+                    "rows": [_structure_row(session, entity, row) for row in rows]}
+        if entity in ("owner", "uom"):
+            if entity == "owner":
+                row = masterdata_service.create_owner(
+                    session, code=payload["code"], name=payload["name"])
+            else:
+                row = masterdata_service.create_uom(
+                    session, code=payload["code"], name=payload["name"],
+                    decimals_allowed=bool(payload.get("decimals_allowed", False)))
+            audit_business(session, action="masterdata.created", entity=entity,
+                           entity_id=row.id, actor=_actor(), metadata={"code": row.code})
+            session.flush()
+            return {"action": action, "entity": entity, "id": row.id,
+                    "row": _structure_row(session, entity, row)}
         if action == "disable":
-            model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
-                     "location": _Location, "location_type": LocationType}[entity]
             row = session.scalar(select(model).where(model.code == payload["code"]))
             if row is None:
                 raise ValidationError(f"unknown {entity} {payload['code']!r}")
@@ -5272,11 +5386,20 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
 
         action = payload["action"]
         if action == "list":
+            from factoryflow.domain.masterdata import Owner as _Owner
+
             rows = session.scalars(select(Product).order_by(Product.id)).all()
             return {"action": action, "products": [
-                {"id": row.id, "sku": row.sku, "uom": row.uom,
+                {"id": row.id, "sku": row.sku, "name": row.name, "uom": row.uom,
+                 "owner_id": row.owner_id,
+                 "owner_code": (session.get(_Owner, row.owner_id).code
+                                if row.owner_id else None),
+                 "category": getattr(row, "category", None),
                  "batch_tracked": row.batch_tracked,
                  "serial_controlled": row.serial_controlled,
+                 "serial_policy": getattr(row, "serial_policy", None),
+                 "inspection_required": bool(getattr(row, "inspection_required", False)),
+                 "decimals_allowed": getattr(row, "decimals_allowed", False),
                  "active": getattr(row, "active", True)} for row in rows]}
         if action == "create":
             product = masterdata_service.create_product(
@@ -5287,6 +5410,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 decimals_allowed=payload.get("decimals_allowed", False))
             if payload.get("category"):
                 product.category = payload["category"]
+            if payload.get("inspection_required"):
+                product.inspection_required = True
             audit_business(session, action="product.created", entity="product",
                            entity_id=product.id, actor=_actor(),
                            metadata={"sku": product.sku, "uom": product.uom})
@@ -5313,6 +5438,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             raise ValidationError(
                 f"product {product.sku} already has stock; tracking flags are frozen"
             )
+        if "inspection_required" in payload:
+            # Inspection policy is master data, not a per-receipt argument: it decides
+            # whether a receipt lands in QUARANTINE (P0005.5 A).
+            product.inspection_required = bool(payload["inspection_required"])
         if "batch_tracked" in payload:
             product.batch_tracked = bool(payload["batch_tracked"])
         if "serial_controlled" in payload:
@@ -5593,7 +5722,17 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 "action": action,
                 "hu_types": [
                     {"code": row.code, "name": row.name,
-                     "mixing_policy": row.mixing_policy, "status": row.status}
+                     "mixing_policy": row.mixing_policy, "status": row.status,
+                     "can_hold": row.can_hold,
+                     "max_weight_kg": None if row.max_weight_kg is None
+                     else str(row.max_weight_kg),
+                     "capacity_l": None if row.capacity_l is None
+                     else str(row.capacity_l),
+                     "max_bearing_weight_kg": None
+                     if getattr(row, "max_bearing_weight_kg", None) is None
+                     else str(row.max_bearing_weight_kg),
+                     "tare_weight_kg": None if getattr(row, "tare_weight_kg", None) is None
+                     else str(row.tare_weight_kg)}
                     for row in rows
                 ],
             }
@@ -5679,7 +5818,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                 "carriers": [
                     {"code": row.code, "carrier_type": row.carrier_type,
                      "model": row.model, "carrier_status": row.carrier_status,
-                     "current_hu_id": row.current_hu_id}
+                     "owner_id": row.owner_id,
+                     "current_hu_id": row.current_hu_id,
+                     "tare_weight_kg": None if row.tare_weight_kg is None
+                     else str(row.tare_weight_kg),
+                     "max_weight_kg": None if row.max_weight_kg is None
+                     else str(row.max_weight_kg),
+                     "max_bearing_weight_kg": None
+                     if getattr(row, "max_bearing_weight_kg", None) is None
+                     else str(row.max_bearing_weight_kg)}
                     for row in visible
                 ],
             }
@@ -7120,6 +7267,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         "CAP-INV-011": in_transit,
         "CAP-TASK-002": task_lifecycle,
         "CAP-TASK-005": loss_admin,
+        "CAP-RPT-001": operations_overview,
         "CAP-AUD-003": audit_history,
         "CAP-AUD-004": compensation_trace,
         "CAP-INV-012": mismatch_admin,

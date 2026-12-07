@@ -452,7 +452,7 @@ def test_c10_admission_and_isolation_still_hold(db, world):
     from factoryflow.security import ADMITTED_CAPABILITIES, CapabilityNotAdmitted
 
     assert "CAP-OUT-005" in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 75, "63 historical + the 12 admitted by P0005.2–P0005.5"
+    assert len(ADMITTED_CAPABILITIES) == 76, "63 historical + the 12 admitted by P0005.2–P0005.5"
 
     order, binding, shipment = _order_and_bindings(db, world, owner=world["oy"])
     with pytest.raises(ScopeViolation):

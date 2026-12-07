@@ -545,6 +545,9 @@ class DatabaseCredentialVerifier:
             owner_ids=frozenset(owners),
             session_id=session_id,
             delegation=delegation,
+            # `*.global` is the documented global grant (see DataScope.unrestricted_for).
+            # Without it an empty scope stays a refusal - the fail-closed rule is unchanged.
+            global_scope="*.global" in permissions,
         )
 
 

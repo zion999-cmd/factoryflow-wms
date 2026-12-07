@@ -37,7 +37,7 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：75 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
+**当前可执行契约：76 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
 `CAP-MD-006`、`CAP-INV-001`、`CAP-INV-012`、`CAP-AUD-003`、`CAP-AUD-004`）（`make capabilities` 输出，另见
 `docs/contracts/capability-manifest.json`）。
 
@@ -78,6 +78,7 @@
 | 在途库存管理（P0005.5） | `CAP-INV-011` | CAP-INV-011 |
 | 任务与单据生命周期（P0005.5） | `CAP-TASK-002` | CAP-TASK-002 |
 | 执行证据、接管与丢失处置（P0005.5） | `CAP-TASK-005` | CAP-TASK-005 |
+| 运营概览（P0006.1） | `CAP-RPT-001` | CAP-AUD-001（运营只读视图，不计入 75 项） |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |

@@ -58,3 +58,5 @@ venv/
 env/
 *.sqlite3
 db.sqlite3
+web/node_modules/
+web/dist/

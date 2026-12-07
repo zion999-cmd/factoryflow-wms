@@ -211,3 +211,18 @@ External MES/RCS ┘
 - **可发现性**：能力清单 + 契约 schema 即 AI 的 tool 目录来源（`docs/contracts/capability-manifest.json`）。
 - **可执行性**：`docs/product/ai-capability-eligibility.md` 定义的 eligibility 必须在实现时同步维护，
   不得先上线后补安全标注。
+
+## 已交付：Web 产品面（P0006.1）
+
+| 面 | 状态 | 说明 |
+|---|---|---|
+| Web 管理端 | **已交付（P0006.1）** | React SPA，由 FastAPI 在 `/app` 提供；登录、作用域、工作台、主数据、审批、系统管理 |
+| 统一能力入口 | 已交付 | `POST /v1/capabilities/{id}`；Web/PDA/Copilot 共用 |
+| 命令结果查询 | 已交付 | `GET /v1/commands/{ref}`，网络中断后先查询再决定重试 |
+| 审批平台 | 已交付 | `/v1/approvals*`（申请/列表/详情/决定/撤销），职责分离与作用域校验 |
+| 身份自助 | 已交付 | `GET /v1/auth/me`、改密、退出 |
+| PDA 现场作业 | 未交付（P0006.4） | 复用同一能力入口与上下文契约 |
+| AI Copilot 运行时 | 未交付（P0006.5） | 本阶段仅交付上下文契约与"未启用"交互 |
+
+> 历史口径说明：P0005 阶段文档中"Web/REST 未建设"指**当时**状态，保留原文不改写；
+> 当前事实以本节为准。

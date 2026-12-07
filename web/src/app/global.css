@@ -1,0 +1,53 @@
+:root {
+  --ffwms-gap: 16px;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+  background: #f5f6f8;
+}
+.ffwms-page {
+  padding: 16px 20px 32px;
+}
+.ffwms-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.ffwms-scope-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ffwms-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.ffwms-kpi {
+  background: #fff;
+  border: 1px solid #e6e8ec;
+  border-radius: 8px;
+  padding: 14px 16px;
+  cursor: pointer;
+}
+.ffwms-kpi:hover {
+  border-color: #91caff;
+}
+.ffwms-kpi-value {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.ffwms-kpi-label {
+  color: #5c6470;
+  font-size: 13px;
+}

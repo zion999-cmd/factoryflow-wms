@@ -125,6 +125,49 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=256)
 
 
+
+@router.get("/v1/auth/me")
+def whoami(
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """The verified principal behind this session, with the scope it really holds.
+
+    The web console must never guess its authority from a local role name: it renders the
+    permissions and scope the server just verified. Warehouse and owner names come from the
+    same rows the authorisation uses, filtered by that scope - a global principal sees all.
+    """
+    from factoryflow.domain.masterdata import Owner
+    from factoryflow.domain.models import Warehouse
+
+    scope = DataScope.from_context(context)
+    if scope.is_global:
+        warehouses = db.scalars(select(Warehouse).order_by(Warehouse.code)).all()
+        owners = db.scalars(select(Owner).order_by(Owner.code)).all()
+    else:
+        warehouses = (db.scalars(select(Warehouse).where(
+            Warehouse.id.in_(scope.warehouse_ids)).order_by(Warehouse.code)).all()
+            if scope.warehouse_ids else [])
+        owners = (db.scalars(select(Owner).where(
+            Owner.id.in_(scope.owner_ids)).order_by(Owner.code)).all()
+            if scope.owner_ids else [])
+    return {
+        "principal_id": context.principal.principal_id,
+        "principal_type": getattr(context.principal, "kind", "user"),
+        "session_id": context.session_id,
+        "permissions": sorted(context.permissions),
+        "global_scope": scope.is_global,
+        "warehouse_ids": sorted(scope.warehouse_ids),
+        "owner_ids": sorted(scope.owner_ids),
+        "warehouses": [{"id": row.id, "code": row.code, "name": row.name}
+                       for row in warehouses],
+        "owners": [{"id": row.id, "code": row.code, "name": row.name}
+                   for row in owners],
+        "delegated_by": (None if context.delegation is None
+                         else getattr(context.delegation, "delegator", None)),
+    }
+
+
 @router.post("/v1/auth/password")
 def change_own_password(
     body: PasswordChangeRequest,
@@ -563,6 +606,51 @@ def _require_approval_authority(context: AuthorizationContext) -> None:
         raise PermissionDenied("approving requires the approval.decide permission")
 
 
+
+@router.get("/v1/approvals")
+def list_approvals(
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+    status: str | None = Query(default=None, max_length=16),
+    capability_id: str | None = Query(default=None, max_length=32),
+    view: str = Query(default="all", pattern="^(all|mine|pending)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=10_000),
+) -> dict:
+    """Approvals the caller may actually see, filtered by the same rule as the detail.
+
+    The list is not "everything in the table": each row still has to pass
+    `_may_view_approval`, so a warehouse-scoped approver never sees another warehouse's
+    request, and an identity administrator without data authority sees nothing new.
+    """
+    principal = context.principal.principal_id
+    stmt = select(ApprovalRequestRow).order_by(ApprovalRequestRow.id.desc())
+    if status:
+        stmt = stmt.where(ApprovalRequestRow.status == status)
+    if capability_id:
+        stmt = stmt.where(ApprovalRequestRow.capability_id == capability_id)
+    if view == "mine":
+        stmt = stmt.where(ApprovalRequestRow.requested_by == principal)
+    elif view == "pending":
+        stmt = stmt.where(ApprovalRequestRow.status.in_(("requested", "approved")))
+
+    rows = db.scalars(stmt.limit(min(limit * 4, 800))).all()
+    visible = [row for row in rows if _may_view_approval(row, context)]
+    total = len(visible)
+    page = visible[offset:offset + limit]
+    return {
+        "count": len(page), "total": total, "limit": limit, "offset": offset,
+        "approvals": [
+            {**approval_describe(db, row.approval_id),
+             "requested_at": None if row.requested_at is None
+             else row.requested_at.isoformat(),
+             "decided_at": None if row.decided_at is None else row.decided_at.isoformat(),
+             "warehouse_id": row.warehouse_id, "owner_id": row.owner_id}
+            for row in page
+        ],
+    }
+
+
 @router.post("/v1/approvals")
 def create_approval(
     body: ApprovalRequestIn,
@@ -685,11 +773,15 @@ def decide_approval(
     if not _scope_covers_row(row, context):
         # Deciding *anything* (approve or reject) is an action on the object.
         raise HTTPException(status_code=404, detail="not found")
+    # A `*.global` approver holds no explicit warehouse/owner list; passing the empty set
+    # would read as "covers nothing". `None` means "not constrained here", and a
+    # non-global approver still fails the subset check below.
+    global_scope = bool(getattr(context, "global_scope", False))
     decided = approval_decide(
         db, approval_id=approval_id, approver=context.principal.principal_id,
         approve=body.approve, note=body.note,
-        approver_warehouse_ids=context.warehouse_ids,
-        approver_owner_ids=context.owner_ids,
+        approver_warehouse_ids=None if global_scope else context.warehouse_ids,
+        approver_owner_ids=None if global_scope else context.owner_ids,
         approved_for=row.approved_for,
         data_scope=DataScope.from_context(context) if body.approve else None,
     )
@@ -739,6 +831,15 @@ def get_approval(
         described["executable"] = False
     else:
         described["executable"] = described["status"] == "approved"
+    # 审批依据: the facts the grant binds, so an approver decides on evidence rather than on
+    # a label. They are shown only to a caller that may view this approval at all.
+    described["subject"] = row.subject_facts or {}
+    described["warehouse_id"] = row.warehouse_id
+    described["owner_id"] = row.owner_id
+    described["approved_for"] = row.approved_for
+    described["decision_note"] = row.decision_note
+    described["requested_at"] = None if row.requested_at is None else row.requested_at.isoformat()
+    described["decided_at"] = None if row.decided_at is None else row.decided_at.isoformat()
     return described
 
 

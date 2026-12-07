@@ -179,11 +179,19 @@ class AuthorizationContext:
     def narrow_owners(self, requested: set[int] | None) -> frozenset[int]:
         return self._narrow(self.owner_ids, requested, "owner")
 
+    def effective_warehouses(self) -> frozenset[int]:
+        """The warehouses this context actually covers (empty means "all" only globally)."""
+        return self.warehouse_ids
+
     def _narrow(self, allowed: frozenset[int], requested: set[int] | None, label: str) -> frozenset[int]:
         if requested is None:
             return allowed
         if not requested:
             raise ScopeViolation(f"empty {label} scope is a refusal, not 'unrestricted'")
+        if self.global_scope:
+            # A `*.global` principal is authorised for every warehouse/owner: narrowing to a
+            # concrete one is a filter on the request, not an escalation.
+            return frozenset(requested)
         if not allowed:
             raise ScopeViolation(f"principal has no {label} scope")
         extra = set(requested) - set(allowed)
@@ -506,6 +514,8 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-INV-011",
         "CAP-TASK-002",
         "CAP-TASK-005",
+        # P0006.1: the console's read-only operations overview
+        "CAP-RPT-001",
     }
 )
 
