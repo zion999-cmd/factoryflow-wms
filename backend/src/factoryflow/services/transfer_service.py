@@ -2450,11 +2450,17 @@ def _written_off_facts(session: Session, task) -> list[dict[str, Any]]:
         loss_ref = f"loss:{task.task_no}:{line.line_no}"
         loss_command = session.scalar(select(_Command).where(
             _Command.command_ref == loss_ref))
-        restored = _dec(session.scalar(select(func.coalesce(func.sum(StockLedger.qty_change), 0))
-                                       .join(_Command, _Command.id == StockLedger.command_id)
-                                       .where(_Command.command_ref.like(
-                                           f"loss-recovery:{task.task_no}:{line.line_no}%"),
-                                           StockLedger.qty_change > 0)) or 0)
+        # How much came back is read from the *real* recovery postings that reference this
+        # loss command, not from a command-name prefix (which could match another line).
+        restored = _dec(session.scalar(
+            select(func.coalesce(func.sum(StockLedger.qty_change), 0))
+            .join(_Command, _Command.id == StockLedger.command_id)
+            .where(_Command.compensates_command_id.is_not(None),
+                   StockLedger.qty_change > 0,
+                   StockLedger.identity_id == line.identity_id,
+                   StockLedger.movement_type == "loss_recovery",
+                   _Command.compensates_command_id == (
+                       None if loss_command is None else loss_command.id))) or 0)
         out.append({
             "line_no": line.line_no,
             "task_line_id": line.id,
@@ -2523,6 +2529,32 @@ def restore_written_off_loss(
     facts = _written_off_facts(session, task)
     if not facts:
         raise TransitError(f"task {task.task_no} has no written-off loss to restore")
+    unproven = [f["line_no"] for f in facts if f["loss_command_ref"] is None]
+    if unproven:
+        # Without the original loss command there is nothing to answer: refuse instead of
+        # posting an unrelated recovery.
+        raise TransitError(
+            f"task {task.task_no} lines {unproven} have no provable original loss command; "
+            "refusing to restore")
+    open_facts = [f for f in facts if _dec(f["open_qty"]) > 0]
+    if not open_facts:
+        raise TransitError(f"task {task.task_no} has nothing left to restore")
+    uoms = {f["uom"] for f in open_facts}
+    if len(uoms) > 1:
+        # Units are never added together: a restoration that spans kilograms and pieces has
+        # no single quantity to approve.
+        raise ValidationError(
+            "the written-off quantity spans several units of measure; restore per line",
+            details={"uoms": sorted(uoms)})
+    open_total = sum((_dec(f["open_qty"]) for f in open_facts), Decimal(0))
+    if qty is not None:
+        amount = _dec(qty)
+        if amount <= 0:
+            raise ValidationError("a restoration needs a positive quantity")
+        if amount > open_total:
+            raise TransitError(
+                f"task {task.task_no} has {open_total} left to restore; "
+                f"{amount} cannot be restored")
     subject = restore_scope(session, task, location_id=location_id, qty=qty)
     if not grant.covers("CAP-TASK-005", {
             "task_id": task.id, "task_no": task.task_no, "action": "restore_loss",
@@ -2536,6 +2568,7 @@ def restore_written_off_loss(
 
     remaining = _dec(subject["restore_qty"])
     restored: list[dict[str, Any]] = []
+    allocated = Decimal(0)
     for fact in facts:
         if remaining <= 0:
             break
@@ -2559,7 +2592,9 @@ def restore_written_off_loss(
             # stock a second time.
             restored.append({"line_no": line.line_no, "qty": "0", "replayed": True,
                              "command_ref": command_ref})
-            remaining -= min(open_qty, remaining)
+            taken = min(open_qty, remaining)
+            remaining -= taken
+            allocated += taken
             continue
         posting = [PostingLine(
             location_id=location.id, product_id=identity.product_id,
@@ -2574,9 +2609,16 @@ def restore_written_off_loss(
                          "compensates": fact["loss_command_ref"],
                          "identity_id": fact["identity_id"]})
         remaining -= amount
+        allocated += amount
 
     if not restored:
         raise TransitError(f"task {task.task_no} has nothing left to restore")
+    if allocated != _dec(subject["restore_qty"]):
+        # Saying "restore 4" and silently posting 3 would be a lie: the whole request is
+        # refused instead (raised inside the transaction, so nothing is posted).
+        raise TransitError(
+            f"restoration asked for {subject['restore_qty']} but only {allocated} could be "
+            "matched to written-off facts")
     session.flush()
     record_audit(
         session, action="transit.loss_restored", entity_type="warehouse_task",
@@ -2757,7 +2799,8 @@ def mismatch_protection_hold(session: Session, *, row) -> int | None:
     from factoryflow.domain.reservation import StockHold
 
     hit = session.scalar(select(StockHold).where(
-        StockHold.reason_code == f"position_mismatch:{row.id}"))
+        StockHold.reason_code == f"position_mismatch:{row.id}",
+        StockHold.state != "released"))
     return None if hit is None else hit.id
 
 
@@ -2831,8 +2874,12 @@ def protect_position_mismatch(session: Session, *, mismatch_id: int,
                        "owner_id": identity.owner_id})
     if not frozen:
         raise TransitError(f"mismatch {mismatch_id} has nothing free to protect")
-    row.identity_id = row.identity_id or frozen[0]["identity_id"]
-    row.expected_location_id = row.expected_location_id or frozen[0]["location_id"]
+    if row.hu_id is None:
+        # Only an identity-level discrepancy remembers the concrete identity/location. A
+        # container-level record keeps its HU scope, so protecting it again after an
+        # unprotect still covers *everything* the container carries.
+        row.identity_id = row.identity_id or frozen[0]["identity_id"]
+        row.expected_location_id = row.expected_location_id or frozen[0]["location_id"]
     record_audit(
         session, action="mismatch.protected", entity_type="position_mismatch",
         entity_id=row.id, actor_id=responsible,
