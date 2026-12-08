@@ -29,7 +29,6 @@ from factoryflow.domain.models import (
     StockBalance,
     Warehouse,
 )
-from factoryflow.domain.reservation import StockHold
 from factoryflow.errors import ValidationError
 from factoryflow.security import (
     PrincipalType,
@@ -272,22 +271,17 @@ def test_overview_refuses_a_warehouse_outside_the_callers_authority(db, structur
 
 def test_overview_sums_protected_quantity_per_uom(db, structure):
     """EA and KG must never be added together in one number."""
+    from factoryflow.services import freeze_service
+
     ea = _identity(db, structure)
     kg = _identity(db, structure, sku_suffix="-KG")
     assert kg.uom != ea.uom
 
-    for identity, qty in ((ea, Decimal("3")), (kg, Decimal("2.5"))):
+    for identity, qty in ((ea, "3"), (kg, "2.5")):
         balance = db.scalar(select(StockBalance).where(StockBalance.identity_id == identity.id))
-        db.add(StockHold(
-            scope="identity",
-            scope_ref=str(identity.id),
-            identity_id=identity.id,
-            location_id=balance.location_id,
-            uom=identity.uom,
-            qty=qty,
-            reason_code="count_scope",
-            responsible="alice",
-        ))
+        freeze_service.create_freeze(
+            db, identity_id=identity.id, location_id=balance.location_id, qty=qty,
+            reason_code="QUALITY_HOLD", responsible="alice")
     db.commit()
 
     context = _context_for(structure, principal="alice", permissions=("stock.read",))
@@ -372,3 +366,159 @@ def test_overview_empty_scope_is_a_refusal(db, structure):
     )
     with pytest.raises(ScopeViolation):
         DataScope.from_context(empty)
+
+
+# ------------------------------------------------------------------ final close-out
+def _second_owner(db, structure):
+    from factoryflow.domain.masterdata import Owner
+
+    owner = Owner(code="OW-SECOND-P61", name="Second owner")
+    db.add(owner)
+    db.flush()
+    return owner
+
+
+def _task_with_lines(db, structure, lines):
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    task = WarehouseTask(warehouse_id=structure.warehouse.id, kind="putaway",
+                         state="created", task_no=f"T-{len(lines)}-{lines[0][0].id}")
+    db.add(task)
+    db.flush()
+    for index, (identity, source, target) in enumerate(lines, start=1):
+        db.add(TaskLine(
+            task_id=task.id, line_no=index, identity_id=identity.id,
+            product_id=identity.product_id, uom=identity.uom, qty=Decimal("1"),
+            from_location_id=source.id, suggested_location_id=target.id,
+        ))
+    db.commit()
+    return task
+
+
+def _overview(db, context, *, warehouse_id=None, owner_id=None):
+    from factoryflow.security.authorization import DataScope
+
+    return overview_service.overview(
+        db,
+        scope=DataScope.from_context(context),
+        warehouse_id=warehouse_id,
+        owner_id=owner_id,
+        principal="alice",
+        permissions={"stock.read"},
+    )
+
+
+def test_multi_owner_task_is_not_granted_from_one_line(db, structure):
+    """Holding one line's owner is not permission for the whole task (mirrors authorize_task)."""
+    other = _second_owner(db, structure)
+    mine = _identity(db, structure)
+    theirs = _identity(db, structure, sku_suffix="-O2", owner_id=other.id)
+    mixed = _task_with_lines(db, structure, [
+        (mine, structure.loc_a, structure.loc_b),
+        (theirs, structure.loc_a, structure.loc_b),
+    ])
+
+    # A principal that only holds the first owner must not receive the mixed task at all.
+    single = _context_for(structure, principal="alice", permissions=("stock.read",))
+    payload = _overview(db, single, warehouse_id=structure.warehouse.id)
+    assert mixed.task_no not in [row["task_no"] for row in payload["tasks"]["sample"]]
+    assert payload["tasks"]["open"] == 0
+
+    # A principal holding both owners does see it, once (no duplicate row from the join).
+    both = _context_for(structure, principal="alice", permissions=("stock.read",),
+                        owners=(structure.owner.id, other.id))
+    payload = _overview(db, both, warehouse_id=structure.warehouse.id)
+    assert [row["task_no"] for row in payload["tasks"]["sample"]] == [mixed.task_no]
+    assert payload["tasks"]["open"] == 1
+
+    # The page filter narrows a global principal's view; it never stands in for authority.
+    glob = _context_for(structure, principal="alice", permissions=("stock.read",),
+                        global_scope=True)
+    payload = _overview(db, glob, warehouse_id=structure.warehouse.id,
+                        owner_id=structure.owner.id)
+    assert [row["task_no"] for row in payload["tasks"]["sample"]] == [mixed.task_no]
+
+
+def test_task_without_lines_is_refused(db, structure):
+    """`no evidence` is a refusal, never an implicit grant.
+
+    A line's `identity_id` is NOT NULL in the schema, so "a line with no resolvable identity"
+    cannot exist as a row; the service-level check stays as defence in depth, and what is
+    testable here is the line-less task.
+    """
+    from factoryflow.domain.task import WarehouseTask
+
+    db.add(WarehouseTask(warehouse_id=structure.warehouse.id, kind="putaway",
+                         state="created", task_no="T-NO-LINES"))
+    db.commit()
+
+    payload = _overview(db, _context_for(structure, principal="alice",
+                                         permissions=("stock.read",)),
+                        warehouse_id=structure.warehouse.id)
+    assert payload["tasks"]["open"] == 0
+
+
+def test_cross_warehouse_transit_needs_both_ends_in_scope(db, structure):
+    """The transit view follows the transfer contract: authority on both ends, filter on either."""
+    from factoryflow.domain.task import TaskLine
+    from factoryflow.domain.transfer import TaskTransit
+
+    target_wh = Warehouse(code="WH-REMOTE-P61", name="Remote", site_id=structure.site.id)
+    db.add(target_wh)
+    db.flush()
+    remote = Location(warehouse_id=target_wh.id, code="REMOTE-BIN", name="Remote bin",
+                      kind="bulk")
+    db.add(remote)
+    db.flush()
+    identity = _identity(db, structure)
+    task = _task_with_lines(db, structure, [(identity, structure.loc_a, structure.loc_b)])
+    line = db.scalars(select(TaskLine).where(TaskLine.task_id == task.id)).first()
+    db.add(TaskTransit(task_line_id=line.id, identity_id=identity.id, qty=Decimal("2"),
+                       quantity_source="FREE", from_location_id=structure.loc_a.id,
+                       to_location_id=remote.id, state="PENDING"))
+    db.commit()
+
+    # Authority covers the source warehouse only: the cross-warehouse trip is not visible,
+    # because `authorize_task` authorises every location the task touches.
+    source_only = _context_for(structure, principal="alice", permissions=("stock.read",))
+    payload = _overview(db, source_only, warehouse_id=structure.warehouse.id)
+    assert payload["in_transit"]["open"] == 0
+
+    # Authority covers both ends: the transit is visible from either end (the existing view
+    # rule), and the page filter decides which end is being looked from.
+    both_ends = _context_for(structure, principal="alice", permissions=("stock.read",),
+                            warehouses=(structure.warehouse.id, target_wh.id))
+    from_source = _overview(db, both_ends, warehouse_id=structure.warehouse.id)
+    assert from_source["in_transit"]["open"] == 1
+    from_target = _overview(db, both_ends, warehouse_id=target_wh.id)
+    assert from_target["in_transit"]["open"] == 1
+    # A warehouse the caller does not hold at all is still refused, not answered with zero.
+    with pytest.raises(ValidationError):
+        _overview(db, source_only, warehouse_id=target_wh.id)
+
+
+def test_protected_quantity_is_the_remaining_freeze_not_the_original_request(db, structure):
+    """10 frozen, 4 released -> the workbench reports 6."""
+    from factoryflow.services import freeze_service
+
+    identity = _identity(db, structure)
+    balance = db.scalar(select(StockBalance).where(StockBalance.identity_id == identity.id))
+    balance.on_hand = Decimal("20")
+    db.commit()
+    frozen = freeze_service.create_freeze(
+        db, identity_id=identity.id, location_id=balance.location_id, qty="10",
+        reason_code="QUALITY_HOLD", responsible="alice")
+    db.commit()
+
+    context = _context_for(structure, principal="alice", permissions=("stock.read",))
+    before = _overview(db, context, warehouse_id=structure.warehouse.id)
+    assert {row["uom"]: Decimal(row["qty"]) for row in before["protected"]["by_uom"]} \
+        == {"EA": Decimal("10")}
+
+    freeze_service.release_freeze(db, hold_id=frozen["hold_id"] if "hold_id" in frozen
+                                  else frozen["id"], qty="4")
+    db.commit()
+
+    after = _overview(db, context, warehouse_id=structure.warehouse.id)
+    assert {row["uom"]: Decimal(row["qty"]) for row in after["protected"]["by_uom"]} \
+        == {"EA": Decimal("6")}

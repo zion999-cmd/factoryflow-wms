@@ -3,11 +3,14 @@
 The console needs counts ("how many receipts are waiting, how much is on the road, which tasks are
 stuck"). Two rules decide whether those numbers can be trusted:
 
-1. **Scope is a predicate, not a post-filter.** Every query is restricted by the caller's
-   warehouse *and* owner authority, plus the warehouse/owner the user actually selected. A task is
-   attributed through the stock its lines move (`TaskLine → InventoryIdentity → owner`), not through
-   `WarehouseTask.warehouse_id` alone: a task can carry lines for several owners, and counting it
-   for somebody who may only see one of them leaks the rest.
+1. **Scope and page filter are two different predicates.** The *authority* predicate comes from the
+   caller's grants and mirrors the service layer's object authorisation (`authorize_task`: the task's
+   warehouse, **every** line's inventory-identity owner, and every source/target location warehouse
+   must be inside the scope). The *page filter* (selected warehouse/owner) only narrows what is
+   displayed; it can never stand in for authority. A task with lines for two owners is therefore
+   invisible to a single-owner principal in full - holding one of its lines is not permission to see
+   the other - while a global principal that filters by one owner still sees it, because its
+   authority already covers both.
 2. **Aggregates come from `SELECT`, samples come after filtering.** Loading every balance into Python
    to sum it would be both slow and a second source of truth; the sample rows are taken from the
    already-filtered query with a LIMIT, so "top 20" can never show something the caller may not see.
@@ -29,13 +32,13 @@ from factoryflow.domain.models import (
     Location,
     Product,
     StockBalance,
-    StockLedger,
 )
 from factoryflow.domain.outbound import OutboundOrder
-from factoryflow.domain.reservation import StockHold
+from factoryflow.domain.reservation import StockHold, StockHoldAllocation
 from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.domain.transfer import TaskTransit
 from factoryflow.errors import ValidationError
+from factoryflow.security import ScopeViolation
 
 SAMPLE = 20
 
@@ -66,6 +69,69 @@ def _allowed(scope, requested: int | None, authorised) -> list[int]:
             raise ValidationError("所选仓库/货主不在你的授权范围内")
         return [requested]
     return sorted(authorised)
+
+
+def _in_scope_warehouses(scope, column):
+    """Authority predicate: this warehouse column must be inside the granted warehouses."""
+    if scope.is_global:
+        return None
+    return column.in_(sorted(scope.warehouse_ids) or [-1])
+
+
+def _lines_with_unprovable_owner(owners: list[int]):
+    """Lines whose owner cannot be proven inside the authority (NULL identity included)."""
+    return select(TaskLine.id).where(
+        TaskLine.task_id == WarehouseTask.id,
+        or_(
+            TaskLine.identity_id.is_(None),
+            TaskLine.identity_id.in_(
+                select(InventoryIdentity.id).where(InventoryIdentity.owner_id.not_in(owners))
+            ),
+        ),
+    )
+
+
+def _lines_outside_warehouses(warehouses: list[int]):
+    """Lines whose source or (either) target location sits outside the authority."""
+    return (
+        select(TaskLine.id)
+        .where(
+            TaskLine.task_id == WarehouseTask.id,
+            or_(
+                TaskLine.from_location_id.in_(
+                    select(Location.id).where(Location.warehouse_id.not_in(warehouses))
+                ),
+                TaskLine.suggested_location_id.in_(
+                    select(Location.id).where(Location.warehouse_id.not_in(warehouses))
+                ),
+                TaskLine.actual_to_location_id.in_(
+                    select(Location.id).where(Location.warehouse_id.not_in(warehouses))
+                ),
+            ),
+        )
+    )
+
+
+def _task_authority(scope):
+    """The SQL form of `authorize_task`: authorise through **all** referenced objects.
+
+    A task is visible only when every line resolves to an owner inside the authority and every
+    location it touches is inside it too. `TaskLine.identity_id IS NULL` is treated as unprovable
+    and denied, exactly like the service layer's "no evidence is not no restriction".
+    """
+    predicates = []
+    if not scope.is_global:
+        predicates.append(WarehouseTask.warehouse_id.in_(
+            sorted(scope.warehouse_ids) or [-1]))
+        warehouses = sorted(scope.warehouse_ids)
+        predicates.append(~_lines_outside_warehouses(warehouses).exists())
+    owners = sorted(scope.owner_ids)
+    if owners and not scope.is_global:
+        predicates.append(~_lines_with_unprovable_owner(owners).exists())
+    # A task without lines has no evidence either - refuse rather than assume.
+    predicates.append(
+        select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id).exists())
+    return predicates
 
 
 def _approval_visibility(session, *, principal: str, permissions: set[str], scope,
@@ -102,6 +168,10 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
     """Counts and samples for the console's front page."""
     sample = max(1, min(int(limit), SAMPLE))
     permissions = set(permissions or ())
+    if not scope.is_global and not scope.warehouse_ids and not scope.owner_ids:
+        # Fail-closed: an empty scope is a refusal, never "unrestricted". Without this a
+        # revoked principal would be served every warehouse in the plant.
+        raise ScopeViolation("empty data scope is a refusal, not 'unrestricted'")
     warehouses = _allowed(scope, warehouse_id, scope.warehouse_ids)
     owners = _allowed(scope, owner_id, scope.owner_ids)
     # ---------------------------------------------------------------- stock
@@ -136,34 +206,44 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
     ).all()
 
     # ---------------------------------------------------------------- tasks
-    task_filters = [WarehouseTask.state.in_(OPEN_TASK_STATES)]
-    if warehouses:
-        task_filters.append(WarehouseTask.warehouse_id.in_(warehouses))
+    # Two predicate families, kept apart on purpose (see the module docstring):
+    #   authority - what the caller may see at all, mirroring `authorize_task`;
+    #   filter    - what the page asked for (selected warehouse/owner), which only narrows.
+    authority = _task_authority(scope)
+    task_filter = list(authority)
+    if warehouses and not scope.is_global:
+        # The selected warehouse is a display filter on the task's own warehouse; the authority
+        # predicate above already checked every location the lines touch.
+        task_filter.append(WarehouseTask.warehouse_id.in_(warehouses))
+    elif warehouses and scope.is_global:
+        task_filter.append(WarehouseTask.warehouse_id.in_(warehouses))
     if owners:
-        # The task is attributed through the owners of the stock it moves.
-        task_filters.append(TaskLine.identity_id.in_(
-            select(InventoryIdentity.id).where(InventoryIdentity.owner_id.in_(owners))))
-    task_join = (select(WarehouseTask)
-                 .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
-                 .where(*task_filters))
+        # Display filter: show tasks that move this owner's stock. It is *not* the authority
+        # rule - a multi-owner task stays hidden from a principal that only holds one owner.
+        task_filter.append(
+            select(TaskLine.id)
+            .where(
+                TaskLine.task_id == WarehouseTask.id,
+                TaskLine.identity_id.in_(
+                    select(InventoryIdentity.id).where(InventoryIdentity.owner_id.in_(owners))
+                ),
+            )
+            .exists())
     open_tasks = session.scalar(
-        select(func.count(func.distinct(WarehouseTask.id)))
-        .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
-        .where(*task_filters)) or 0
+        select(func.count()).select_from(WarehouseTask).where(*task_filter)) or 0
     kind_rows = session.execute(
-        select(WarehouseTask.kind, func.count(func.distinct(WarehouseTask.id)))
+        select(WarehouseTask.kind, func.count())
         .select_from(WarehouseTask)
-        .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
-        .where(*task_filters)
+        .where(*task_filter)
         .group_by(WarehouseTask.kind)).all()
     by_kind = {kind: int(count) for kind, count in kind_rows}
     stalled = session.scalar(
-        select(func.count(func.distinct(WarehouseTask.id)))
-        .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
-        .where(*task_filters, WarehouseTask.state.in_(("exception", "paused")))
-    ) or 0
+        select(func.count()).select_from(WarehouseTask)
+        .where(*task_filter, WarehouseTask.state.in_(("exception", "paused")))) or 0
+    # No join, therefore no duplicate task row: ordering + LIMIT apply to tasks themselves.
     task_rows = session.scalars(
-        task_join.order_by(WarehouseTask.id.desc()).limit(sample)).all()
+        select(WarehouseTask).where(*task_filter)
+        .order_by(WarehouseTask.id.desc()).limit(sample)).all()
 
     # ---------------------------------------------------------------- receipts
     receipt_filters = [Receipt.state.in_(OPEN_RECEIPT_STATES)]
@@ -189,24 +269,34 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
             OutboundOrder.id.desc()).limit(sample)).all()
 
     # ---------------------------------------------------------------- in transit
-    transit_filters = [TaskTransit.state.in_(("PENDING", "LOST"))]
+    # Cross-warehouse contract (as implemented by `transfer_service.list_transits`): both ends
+    # must be inside the caller's authority, because `authorize_task` authorises every location a
+    # task touches. The page filter is the *existing* transit view rule - the goods are shown
+    # from either end - and it never widens the authority set.
+    transit_authority = [TaskTransit.state.in_(("PENDING", "LOST"))]
+    if not scope.is_global:
+        for column in (TaskTransit.from_location_id, TaskTransit.to_location_id):
+            transit_authority.append(column.in_(
+                select(Location.id).where(
+                    Location.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]))))
+    transit_filter = list(transit_authority)
     if warehouses:
-        transit_filters.append(or_(
+        transit_filter.append(or_(
             TaskTransit.from_location_id.in_(
                 select(Location.id).where(Location.warehouse_id.in_(warehouses))),
             TaskTransit.to_location_id.in_(
                 select(Location.id).where(Location.warehouse_id.in_(warehouses))),
         ))
     if owners:
-        transit_filters.append(TaskTransit.identity_id.in_(
+        transit_filter.append(TaskTransit.identity_id.in_(
             select(InventoryIdentity.id).where(InventoryIdentity.owner_id.in_(owners))))
     transit_count = session.scalar(
-        select(func.count()).select_from(TaskTransit).where(*transit_filters)) or 0
+        select(func.count()).select_from(TaskTransit).where(*transit_filter)) or 0
     transits = session.execute(
         select(TaskTransit, TaskLine, WarehouseTask)
         .join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
         .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
-        .where(*transit_filters).order_by(TaskTransit.id.desc()).limit(sample)).all()
+        .where(*transit_filter).order_by(TaskTransit.id.desc()).limit(sample)).all()
 
     # ---------------------------------------------------------------- discrepancies
     mismatch_filters = [PositionMismatch.state.in_(("open", "verified"))]
@@ -232,18 +322,21 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
             approval_row.id.desc()).limit(sample)).all()
 
     # ---------------------------------------------------------------- protected
+    # "Protected" is the quantity frozen *right now*, not the quantity somebody once asked
+    # for: the materialised slices (`StockHoldAllocation`) are the truth, and a partial
+    # release shrinks them. Summing `StockHold.qty` would keep reporting the original request
+    # after 4 of 10 pieces were released.
     hold_filters = [StockHold.state != "released"]
     if owners:
-        hold_filters.append(StockHold.identity_id.in_(
+        hold_filters.append(StockHoldAllocation.identity_id.in_(
             select(InventoryIdentity.id).where(InventoryIdentity.owner_id.in_(owners))))
     if warehouses:
-        hold_filters.append(StockHold.location_id.in_(
+        hold_filters.append(StockHoldAllocation.location_id.in_(
             select(Location.id).where(Location.warehouse_id.in_(warehouses))))
-    # Holds are summed per unit of measure: adding 5 EA to 5 KG would be a number that means
-    # nothing. The hold carries the unit it was created with, so no join (and no duplicated
-    # row per ledger entry) is needed to group them.
+    # Grouped per unit of measure: adding 5 EA to 5 KG would be a number that means nothing.
     hold_rows = session.execute(
-        select(StockHold.uom, func.sum(StockHold.qty))
+        select(StockHold.uom, func.sum(StockHoldAllocation.qty))
+        .join(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
         .where(*hold_filters)
         .group_by(StockHold.uom)).all()
     protected_by_uom = [{"uom": uom, "qty": str(qty or 0)} for uom, qty in hold_rows]

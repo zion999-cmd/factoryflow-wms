@@ -9,12 +9,17 @@
   系统管理（主体/角色/权限/授权/凭证/会话/委托）、真实审批闭环（分页与可见性正确）、
   **统一写提交生命周期**（稳定 `command_ref`、未知结果保留并先行查询、按主体隔离）、Copilot 交互架构前置。
   前端 React 18 + TypeScript + Vite + Ant Design 5（D0015）；生产为静态资源 + FastAPI。
-  验证：tsc / eslint / Vitest 11 / 生产构建 / Playwright **8 场景 A–H**（真实后端 + PostgreSQL）。
+  验证：tsc / eslint / Vitest **23** / 生产构建 / Playwright **10 场景 A–J**（真实后端 + PostgreSQL）。
   **验收整改（本轮）**：主数据新建+编辑+启停按实体真实契约（不再统一发 `disable/entity/code`）；
   工作台指标按主体授权 + 选定仓库/货主 + 真实归属统一过滤，任务经 `TaskLine → InventoryIdentity` 归属，
   冻结量按计量单位分组、身份数用 `distinct identity_id`、越权参数改为拒绝而非清零；
   审批列表改为**先过滤后分页**（`total` = 真实可见数，过期状态在列表/详情/执行一致）；
   新增 `GET /v1/admin/roles`；前端写提交统一走 `useSubmission().write()`，未知结果**不得**显示成功。
+  **最终收口（本轮）**：工作台把**授权谓词**与**页面筛选**分离，任务按 `authorize_task` 全资源授权
+  （多货主任务不会被单货主账号获得）、跨仓在途要求两端授权、冻结量取当前剩余（10 冻 4 释放 = 6）、
+  非全局空授权 fail-closed；命令生命周期只读不登记、按主体隔离、逐字匹配、五态区分、结算后清理并刷新；
+  恢复 `CAP-MD-010` 单位换算列表/详情/创建。增量验证：后端专项 **14** + 直接相关回归 **71 passed**、
+  前端 **23 passed**、E2E **10 passed**（`1fe55b2` 的 1523 backend + 83 contract 全量记录保留）。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
   （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
 - **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。

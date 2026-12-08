@@ -2,7 +2,8 @@ import { Alert, Card, Col, Drawer, Row, Space, Spin, Table, Typography } from 'a
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
-import { callCapability } from '../../api/client';
+// The dashboard is a read: it must not create a pending business command.
+import { invokeRead } from '../../api/commands';
 import { describeError } from '../../api/errors';
 import { Quantity } from '../../components/Quantity';
 import { StatusTag } from '../../components/StatusTag';
@@ -83,7 +84,7 @@ export function DashboardPage() {
       const payload: Record<string, unknown> = { warehouse_id: scope.warehouseId, limit: 20 };
       if (scope.ownerId !== null) payload.owner_id = scope.ownerId;
       const generation = scopeGeneration;
-      const response = await callCapability<{ result: Overview }>(token, 'CAP-RPT-001', payload);
+      const response = await invokeRead<{ result: Overview }>(token, 'CAP-RPT-001', payload);
       // A reply that arrives after the user switched warehouse/owner describes the old scope.
       if (generation !== scopeGeneration) return;
       setData(response.result.result);

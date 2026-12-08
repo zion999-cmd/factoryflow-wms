@@ -224,6 +224,13 @@ def test_warehouse_structure_and_product_over_http(db, scene):
         "code": f"Z-{suffix}", "name": "Bulk", "kind": "bulk"})
     assert foreign_zone.status_code in (403, 404), foreign_zone.text
 
+    # A product may only reference a unit that really exists, so the unit is created here
+    # rather than assumed to exist from another test's side effects.
+    unit_code = f"U-{suffix}"
+    unit = call(client, headers, "CAP-MD-012", {
+        "action": "create", "entity": "uom", "code": unit_code, "name": "Piece"})
+    assert unit.status_code == 200, unit.text
+
     zone = call(client, headers, "CAP-MD-012", {
         "action": "create", "entity": "zone", "warehouse_id": scene["wh"].id,
         "code": f"Z-{suffix}", "name": "Bulk", "kind": "bulk"})
@@ -232,7 +239,7 @@ def test_warehouse_structure_and_product_over_http(db, scene):
     location = call(client, headers, "CAP-MD-012", {
         "action": "create", "entity": "location", "warehouse_id": scene["wh"].id,
         "zone_id": zone.json()["result"]["id"], "code": f"L-{suffix}", "name": "Bin",
-        "kind": "bulk", "capacity": "100", "capacity_uom": "EA"})
+        "kind": "bulk", "capacity": "100", "capacity_uom": unit_code})
     assert location.status_code == 200, location.text
 
     listed = call(client, headers, "CAP-MD-012", {"action": "list",
@@ -246,7 +253,7 @@ def test_warehouse_structure_and_product_over_http(db, scene):
     assert duplicate.status_code in (400, 409, 422), duplicate.text
 
     product = call(client, headers, "CAP-MD-013", {
-        "action": "create", "sku": f"SKU-{suffix}", "name": "Widget", "uom": "EA"})
+        "action": "create", "sku": f"SKU-{suffix}", "name": "Widget", "uom": unit_code})
     assert product.status_code == 200, product.text
     product_id = product.json()["result"]["product"]["id"]
 

@@ -324,12 +324,19 @@ test('F. 系统管理：角色、凭证、委托与主体', async ({ page, reque
   await page.screenshot({ path: `${EVIDENCE}/screenshots/08-admin.png`, fullPage: true });
 });
 
-test('G. 写入响应丢失：命令查询恢复结果，不产生重复业务事实', async ({ page, request }) => {
+test('G. 服务端已执行但响应丢失 → 查询恢复完成，不再次写入', async ({ page, request }) => {
   test.setTimeout(120_000);
   const adminLogin = await request.post('/v1/auth/login', {
     data: { code: ADMIN, password: PASSWORD },
   });
   const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+  const ownerRows = async () => {
+    const list = await request.post('/v1/capabilities/CAP-MD-012', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { payload: { action: 'list', entity: 'owner' } },
+    });
+    return ((await list.json()) as { result: { rows: { code: string }[] } }).result.rows;
+  };
 
   await login(page, ADMIN);
   await page.getByRole('menuitem', { name: '主数据' }).click();
@@ -338,14 +345,13 @@ test('G. 写入响应丢失：命令查询恢复结果，不产生重复业务�
   await page.getByLabel('代码').fill('E2E-LOST');
   await page.getByLabel('名称').fill('响应丢失货主');
 
-  // The request reaches the server, but the response never reaches the browser.
-  const dropped: string[] = [];
+  // The request reaches the server and is executed, but the response never reaches the browser.
+  let creates = 0;
   await page.route('**/v1/capabilities/CAP-MD-012', async (route) => {
-    const post = route.request().postDataJSON() as { payload?: { action?: string } };
-    if (post.payload?.action === 'create') {
-      // Forward it, then destroy the connection so the client sees "unknown".
+    const body = route.request().postDataJSON() as { payload?: { action?: string } };
+    if (body.payload?.action === 'create') {
+      creates += 1;
       await route.fetch();
-      dropped.push(JSON.stringify(post));
       await route.abort('failed');
       return;
     }
@@ -353,41 +359,158 @@ test('G. 写入响应丢失：命令查询恢复结果，不产生重复业务�
   });
 
   await page.getByRole('button', { name: /创\s*建/ }).click();
+  // The screen must not claim success: it keeps the form and reports an unknown outcome.
   await expect(page.locator('.ant-alert-error').first()).toContainText('提交结果未知',
     { timeout: 20_000 });
   await expect(page.locator('.ant-alert-warning').first()).toContainText('结果未知');
+  await expect(page.getByRole('cell', { name: 'E2E-LOST' })).toHaveCount(0);
 
   // The business fact exists exactly once on the server.
-  const list = await request.post('/v1/capabilities/CAP-MD-012', {
-    headers: { Authorization: `Bearer ${token}` },
-    data: { payload: { action: 'list', entity: 'owner' } },
-  });
-  const rows = ((await list.json()) as { result: { rows: { code: string }[] } }).result.rows;
-  expect(rows.filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
+  expect((await ownerRows()).filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
+  expect(creates).toBe(1);
 
-  // The console did not silently retry: the form is still there with the same input, and a
-  // deliberate retry with the *same* command_ref replays instead of creating a second owner.
-  const pending = await page.evaluate(() => sessionStorage.getItem('ffwms.pending_commands'));
-  expect(pending).toBeTruthy();
-  const originalRef = (JSON.parse(pending ?? '[]') as { commandRef: string }[])[0].commandRef;
+  // Ask the server about the reference: it reports the command as executed, the bar disappears
+  // and the page re-reads the real facts - without sending a second write.
   await page.unroute('**/v1/capabilities/CAP-MD-012');
-  // Retry reuses the original reference: the server replays rather than duplicates.
-  let retriedRef: string | null = null;
-  page.on('request', (request) => {
-    if (!request.url().includes('CAP-MD-012')) return;
-    const body = request.postDataJSON() as { command_ref?: string; payload?: { action?: string } };
-    if (body?.payload?.action === 'create' && body.command_ref) retriedRef = body.command_ref;
-  });
-  await page.getByRole('button', { name: /创\s*建/ }).click();
-  await expect.poll(() => retriedRef).toBe(originalRef);
-  await page.getByRole('button', { name: /关\s*闭/ }).click();
-  const after = await request.post('/v1/capabilities/CAP-MD-012', {
-    headers: { Authorization: `Bearer ${token}` },
-    data: { payload: { action: 'list', entity: 'owner' } },
-  });
-  const rowsAfter = ((await after.json()) as { result: { rows: { code: string }[] } }).result.rows;
-  expect(rowsAfter.filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
+  await page.locator('.ant-alert-warning').first().getByRole('button', { name: '查询结果' }).click();
+  await expect(page.getByRole('cell', { name: 'E2E-LOST' })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('.ant-alert-warning')).toHaveCount(0);
+  expect(creates).toBe(1);
+  expect((await ownerRows()).filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/09-unknown-outcome.png`, fullPage: true });
+});
+
+test('I. 请求未到达服务端 → 查询未找到 → 用原引用合法重试', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const adminLogin = await request.post('/v1/auth/login', {
+    data: { code: ADMIN, password: PASSWORD },
+  });
+  const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+  const ownerRows = async () => {
+    const list = await request.post('/v1/capabilities/CAP-MD-012', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { payload: { action: 'list', entity: 'owner' } },
+    });
+    return ((await list.json()) as { result: { rows: { code: string }[] } }).result.rows;
+  };
+
+  await login(page, ADMIN);
+  await page.getByRole('menuitem', { name: '主数据' }).click();
+  await openEntity(page, '货主');
+  await page.getByRole('button', { name: '新建货主' }).click();
+  await page.getByLabel('代码').fill('E2E-NEVER');
+  await page.getByLabel('名称').fill('未到达货主');
+
+  // The request never leaves the browser: the server has no such command.
+  await page.route('**/v1/capabilities/CAP-MD-012', async (route) => {
+    const body = route.request().postDataJSON() as { payload?: { action?: string } };
+    if (body.payload?.action === 'create') {
+      await route.abort('failed');
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect(page.locator('.ant-alert-warning').first()).toContainText('结果未知', { timeout: 20_000 });
+  expect((await ownerRows()).filter((row) => row.code === 'E2E-NEVER')).toHaveLength(0);
+
+  // 404 means "this query found nothing" - the bar says so and keeps the reference.
+  await page.locator('.ant-alert-warning').first().getByRole('button', { name: '查询结果' }).click();
+  await expect(page.locator('.ant-alert-warning').first())
+    .toContainText('服务端未找到该命令', { timeout: 20_000 });
+  const pending = await page.evaluate(() => sessionStorage.getItem('ffwms.pending_commands'));
+  const originalRef = (JSON.parse(pending ?? '[]') as { commandRef: string }[])[0].commandRef;
+  expect(originalRef).toBeTruthy();
+
+  // The legal retry reuses that reference, so the server can tell a replay from a new fact.
+  const sentRefs: string[] = [];
+  page.on('request', (sent) => {
+    if (!sent.url().includes('CAP-MD-012')) return;
+    const body = sent.postDataJSON() as { command_ref?: string; payload?: { action?: string } };
+    if (body?.payload?.action === 'create' && body.command_ref) sentRefs.push(body.command_ref);
+  });
+  await page.unroute('**/v1/capabilities/CAP-MD-012');
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect(page.getByRole('cell', { name: 'E2E-NEVER' })).toBeVisible({ timeout: 20_000 });
+  expect(sentRefs).toContain(originalRef);
+  expect((await ownerRows()).filter((row) => row.code === 'E2E-NEVER')).toHaveLength(1);
+  // A successful retry settles the submission: the bar is gone.
+  await expect(page.locator('.ant-alert-warning')).toHaveCount(0);
+});
+
+test('J. 单位换算：新建 → 持久化 → 非法换算被拒', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const adminLogin = await request.post('/v1/auth/login', {
+    data: { code: ADMIN, password: PASSWORD },
+  });
+  const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+  const conversions = async () => {
+    const list = await request.post('/v1/capabilities/CAP-MD-010', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { payload: { action: 'list' } },
+    });
+    return ((await list.json()) as {
+      result: { conversions: { from_uom: string; to_uom: string; factor: string }[] };
+    }).result.conversions;
+  };
+
+  // A second unit exists so a real conversion between two different units can be created.
+  await request.post('/v1/capabilities/CAP-MD-012', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { payload: { action: 'create', entity: 'uom', code: 'BOX', name: '箱' } },
+  });
+
+  await login(page, ADMIN);
+  await page.getByRole('menuitem', { name: '主数据' }).click();
+  await openEntity(page, '单位换算');
+  await page.getByRole('button', { name: '新建单位换算' }).click();
+  await pick(page, 'from_uom', 'EA');
+  await pick(page, 'to_uom', 'BOX');
+  await expect(page.locator('#from_uom')).toHaveCount(1);
+  await page.getByLabel('系数').fill('12');
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  const row = page.getByRole('row', { name: /EA\s+BOX\s+12/ });
+  await expect(row).toBeVisible();
+  // The detail view identifies the pair (a conversion has no code of its own).
+  await row.getByRole('button', { name: '详情' }).click();
+  await expect(page.locator('.ant-drawer').getByText('EA → BOX')).toBeVisible();
+  await expect(page.locator('.ant-drawer').getByText('12')).toBeVisible();
+  await page.locator('.ant-drawer').getByRole('button', { name: /关\s*闭/ }).click();
+
+  // Persisted by the server, and still there after a reload (the page re-reads the facts).
+  await page.reload();
+  await openEntity(page, '单位换算');
+  await expect(page.getByRole('row', { name: /EA\s+BOX\s+12/ })).toBeVisible();
+  expect((await conversions()).some((row) => row.from_uom === 'EA' && row.to_uom === 'BOX'
+    && Number(row.factor) === 12)).toBe(true);
+
+  // Illegal conversions are refused by the real rule, not by the form: same unit twice.
+  await page.getByRole('button', { name: '新建单位换算' }).click();
+  await pick(page, 'from_uom', 'EA');
+  await pick(page, 'to_uom', 'EA');
+  await page.getByLabel('系数').fill('1');
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect(page.locator('.ant-alert-error').first())
+    .toContainText(/不同|different|换算/i, { timeout: 20_000 });
+  await page.locator('.ant-drawer').getByRole('button', { name: /关\s*闭/ }).click();
+
+  // A duplicate pair is a conflict, and a non-positive factor is validation - both refused.
+  const duplicate = await request.post('/v1/capabilities/CAP-MD-010', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { payload: { action: 'create', from_uom: 'EA', to_uom: 'BOX', factor: '12' } },
+  });
+  expect([409, 422]).toContain(duplicate.status());
+  const negative = await request.post('/v1/capabilities/CAP-MD-010', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { payload: { action: 'create', from_uom: 'BOX', to_uom: 'PLT', factor: '0' } },
+  });
+  expect([400, 409, 422]).toContain(negative.status());
+  // Nothing illegal became a fact.
+  const rows = await conversions();
+  expect(rows.filter((row) => row.from_uom === 'EA' && row.to_uom === 'BOX')).toHaveLength(1);
+  expect(rows.some((row) => row.from_uom === row.to_uom)).toBe(false);
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/11-uom-conversion.png`, fullPage: true });
 });
 
 test('H. 作用域切换与跨仓/跨货主隔离', async ({ page, request }) => {

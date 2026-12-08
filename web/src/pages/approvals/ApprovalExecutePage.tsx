@@ -1,7 +1,8 @@
 import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Select, Space, Steps, Table, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { useSession } from '../../app/session-context';
-import { callCapability, getApproval, requestApproval, listApprovals } from '../../api/client';
+import { getApproval, requestApproval, listApprovals } from '../../api/client';
+import { invokeRead } from '../../api/commands';
 import { newCommandRef } from '../../api/commands';
 import { useSubmission } from '../../api/submission';
 import type { ApprovalSummary } from '../../api/types';
@@ -45,7 +46,7 @@ export function ApprovalExecutePage() {
     const payload: Record<string, unknown> = { warehouse_id: scope.warehouseId, limit: 20 };
     if (scope.ownerId !== null) payload.owner_id = scope.ownerId;
     try {
-      const response = await callCapability<{ result: { stock: { sample: StockRow[] } } }>(
+      const response = await invokeRead<{ result: { stock: { sample: StockRow[] } } }>(
         token, 'CAP-RPT-001', payload);
       setStock(response.result.result.stock.sample);
     } catch (cause) {

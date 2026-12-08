@@ -2,11 +2,10 @@ import {
   Alert, Button, Card, Descriptions, Drawer, Form, Input, Menu, Popconfirm, Select, Space,
   Switch, Table, Tag, Typography, message,
 } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
-import { callCapability } from '../../api/client';
+import { readCapability, useSubmission, type SubmissionOutcome } from '../../api/submission';
 import { describeError } from '../../api/errors';
-import { useSubmission, type SubmissionOutcome } from '../../api/submission';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
 import { EmptyState } from '../../components/EmptyState';
@@ -66,21 +65,29 @@ export function MasterDataPage() {
 
   const active = entities.find((entity) => entity.key === activeKey) ?? entities[0]!;
 
+  // Which load is current. Switching entity fires a new request while the previous one may
+  // still be in flight; without this counter the slower (older) answer would overwrite the
+  // new entity's table - the screen would show another entity's rows under these columns.
+  const loadSeq = useRef(0);
+
   const load = async (entity: EntityDef) => {
     if (!token) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
-      const response = await callCapability<Record<string, unknown>>(token, entity.capability, entity.list);
+      const response = await readCapability(token, entity.capability, entity.list);
+      if (seq !== loadSeq.current) return;   // a newer request owns the table now
       const payload = response.result as Record<string, unknown>;
       const nested = payload.result as Record<string, unknown> | undefined;
       const rowsValue = payload[entity.rowsKey] ?? nested?.[entity.rowsKey];
       setRows((rowsValue as Row[] | undefined) ?? []);
     } catch (cause) {
+      if (seq !== loadSeq.current) return;
       setError(describeError(cause));
       setRows([]);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 
@@ -88,6 +95,14 @@ export function MasterDataPage() {
     void load(active);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeKey, token, refreshKey]);
+
+  // A settled submission (recovered after an unknown outcome) must re-read the real facts
+  // instead of leaving the screen on what it showed when the response was lost.
+  useEffect(() => {
+    const handler = () => setRefreshKey((value) => value + 1);
+    window.addEventListener('ffwms:reload', handler);
+    return () => window.removeEventListener('ffwms:reload', handler);
+  }, []);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return rows;
@@ -216,7 +231,7 @@ export function MasterDataPage() {
               item.danger ? (
                 <Popconfirm
                   key={item.key}
-                  title={`${item.label}：${String(row.code ?? row.sku ?? row.id)}`}
+                  title={`${item.label}：${identityOf(row)}`}
                   description="该操作会改变该主数据的可用状态，且保留历史引用。"
                   onConfirm={() => void runAction(active, row, item.key)}
                 >
@@ -242,8 +257,14 @@ export function MasterDataPage() {
     );
   }
 
+  const identityOf = (row: Row): string => {
+    if (active.identityLabel) return active.identityLabel(row);
+    if (active.identity === 'product_id') return String(row.id ?? '');
+    return String(row.code ?? '');
+  };
+
   const detailFields = [
-    { label: '标识', value: String(active.identity === 'product_id' ? detail?.id : detail?.code) },
+    { label: '标识', value: identityOf(detail ?? {}) },
     ...active.columns.map((column) => ({
       label: column.title,
       value: cell(detail ?? {}, column),
@@ -280,7 +301,7 @@ export function MasterDataPage() {
           {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
           <Table
             size="small"
-            rowKey={(row) => String(row.code ?? row.id ?? '')}
+            rowKey={(row) => identityOf(row)}
             loading={loading}
             dataSource={filtered}
             columns={columns}
@@ -310,7 +331,7 @@ export function MasterDataPage() {
           <Form form={editForm} layout="vertical" onFinish={(values) => void saveEdit(values as Record<string, unknown>)}>
             <Descriptions size="small" column={1} style={{ marginBottom: 12 }}>
               <Descriptions.Item label="标识">
-                {String(active.identity === 'product_id' ? editing.id : editing.code)}
+                {identityOf(editing)}
               </Descriptions.Item>
               <Descriptions.Item label="说明">
                 标识不可修改：历史业务与库存身份都指向它。

@@ -49,7 +49,7 @@ FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory -
 
 ```bash
 bash web/e2e/prepare-db.sh          # 全新库 + 迁移 + 两个引导账号
-cd web && npx playwright test       # 8 个场景 A–H，报告写入 docs/evidence/p0006.1/
+cd web && npx playwright test       # 10 个场景 A–J，报告写入 docs/evidence/p0006.1/
 ```
 
 - `prepare-db.sh` 创建 `factoryflow_e2e`（可用 `FFWMS_E2E_DB` 覆盖），执行 `alembic upgrade head`，
@@ -72,6 +72,8 @@ cd web && npx playwright test       # 8 个场景 A–H，报告写入 docs/evid
 | F | 角色权限保存生效；服务凭证签发后轮换，新凭证能真实登录；委托建立 |
 | G | 响应丢失后服务端只有 1 条业务事实，查询命令可恢复，重试复用原 `command_ref` |
 | H | 同仓两货主分别计数、跨仓归零、受限账号越权参数被拒 |
+| I | 请求未到达 → 查询未找到（不推断未执行）→ 原引用合法重试 |
+| J | 单位换算新建并持久化；同单位/非正系数/重复关系被服务端拒绝 |
 
 ## 目录约定
 

@@ -50,7 +50,9 @@ export interface EntityDef {
   /** result key holding the rows */
   rowsKey: string;
   /** identifies a row for edit/action requests (code for structure, id for products) */
-  identity: 'code' | 'product_id';
+  identity: 'code' | 'product_id' | 'pair';
+  /** what the detail drawer shows as the identity; defaults to code/id/pair */
+  identityLabel?: (row: Record<string, unknown>) => string;
   columns: ColumnDef[];
   fields: FormField[];
   /** fields an existing row may change; absent means "create only" */
@@ -378,25 +380,34 @@ export function buildEntities(lookups: {
     },
     {
       key: 'conversion', title: '单位换算', group: '物料与包装', capability: 'CAP-MD-010',
-      identity: 'code',
+      identity: 'pair',
+      identityLabel: (row) => `${String(row.from_uom)} → ${String(row.to_uom)}`,
+      // The contract (CAP-MD-010) offers create + list only. A conversion that stock has been
+      // posted through must not be rewritten or deleted, so no edit/retire action is offered
+      // rather than advertising something the server would refuse.
       actions: [],
       list: { action: 'list' }, rowsKey: 'conversions',
       columns: [
         { key: 'from_uom', title: '从' },
         { key: 'to_uom', title: '到' },
         { key: 'factor', title: '系数', kind: 'dec' },
+        { key: 'exact', title: '精确', kind: 'flag' },
+        { key: 'active', title: '启用', kind: 'flag' },
       ],
       fields: [
         { name: 'from_uom', label: '从单位', kind: 'select', required: true,
           valueKind: 'code', options: lookups.uoms },
         { name: 'to_uom', label: '到单位', kind: 'select', required: true,
           valueKind: 'code', options: lookups.uoms },
-        { name: 'factor', label: '系数', kind: 'text', required: true, help: '1 从单位 = N 到单位' },
+        { name: 'factor', label: '系数', kind: 'text', required: true,
+          help: '1 从单位 = N 到单位；必须为正且精确，库存不接受四舍五入的换算' },
       ],
-      searchKeys: [],
+      searchKeys: ['from_uom', 'to_uom'],
+      note: '换算只允许新建：已被库存记过账的换算关系不允许改写或删除；'
+        + '非法换算（同单位、非正系数、重复）由服务端拒绝。',
     },
     {
-      key: 'hu_type', title: 'HU 类型', group: '物流单元', capability: 'CAP-HU-008',
+            key: 'hu_type', title: 'HU 类型', group: '物流单元', capability: 'CAP-HU-008',
       identity: 'code',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },

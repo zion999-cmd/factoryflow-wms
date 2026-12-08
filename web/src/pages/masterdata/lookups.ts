@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { callCapability, type CapabilityDescriptor } from '../../api/client';
+import type { CapabilityDescriptor } from '../../api/client';
+import { invokeRead } from '../../api/commands';
 import { useSession } from '../../app/session-context';
 
 export interface Option {
@@ -28,7 +29,7 @@ export function useLookups(enabled: boolean, refreshKey = 0) {
   const loadStructure = useCallback(
     async (entity: 'site' | 'warehouse' | 'zone' | 'location' | 'owner' | 'uom') => {
       if (!token) return [] as Option[];
-      const response = await callCapability<{ rows: StructureRow[] }>(token, 'CAP-MD-012', {
+      const response = await invokeRead<{ rows: StructureRow[] }>(token, 'CAP-MD-012', {
         action: 'list',
         entity,
       });
@@ -61,7 +62,7 @@ export function useLookups(enabled: boolean, refreshKey = 0) {
       setOwners(ownerRows);
       setUoms(uomRows);
       try {
-        const response = await callCapability<{ products: { id: number; sku: string; name: string }[] }>(
+        const response = await invokeRead<{ products: { id: number; sku: string; name: string }[] }>(
           token, 'CAP-MD-013', { action: 'list' });
         setProducts((response.result.products ?? []).map((row) => ({
           value: row.id, code: row.sku, label: `${row.sku} · ${row.name}`,

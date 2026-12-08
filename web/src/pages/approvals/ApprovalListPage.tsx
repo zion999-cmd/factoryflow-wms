@@ -40,6 +40,12 @@ export function ApprovalListPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const handler = () => void load();
+    window.addEventListener('ffwms:reload', handler);
+    return () => window.removeEventListener('ffwms:reload', handler);
+  }, [load]);
+
   async function open(approvalId: string) {
     if (!token) return;
     try {
@@ -49,28 +55,55 @@ export function ApprovalListPage() {
     }
   }
 
+  /**
+   * Re-read the object after a decision attempt.
+   *
+   * The approval REST endpoints have no `command_ref` query contract, so "did my decision land?"
+   * is answered by the object's real state - not by inventing a command lookup that the server
+   * does not offer, and not by claiming success we did not observe.
+   */
+  async function resync(approvalId: string, okText: string) {
+    if (!token) return;
+    const fresh = await getApproval(token, approvalId);
+    setDetail(fresh);
+    await load();
+    if (fresh.status === 'approved' || fresh.status === 'rejected') message.success(okText);
+    else message.warning(`服务端状态仍为「${fresh.status}」：决定尚未生效，请核对后重试。`);
+  }
+
   async function decide(approve: boolean) {
     if (!token || !detail) return;
+    const approvalId = detail.approval_id;
     try {
-      await decideApproval(token, detail.approval_id, approve, note || undefined);
-      message.success(approve ? '已批准' : '已拒绝');
+      await decideApproval(token, approvalId, approve, note || undefined);
       setNote('');
-      setDetail(await getApproval(token, detail.approval_id));
-      await load();
+      await resync(approvalId, approve ? '已批准' : '已拒绝');
     } catch (cause) {
       message.error(describeError(cause));
+      // Even a network failure leaves the object readable: show what the server actually says.
+      try {
+        setDetail(await getApproval(token, approvalId));
+        await load();
+      } catch {
+        /* the list stays as it was; the next refresh re-reads the facts */
+      }
     }
   }
 
   async function revoke() {
     if (!token || !detail) return;
+    const approvalId = detail.approval_id;
     try {
-      await revokeApproval(token, detail.approval_id);
-      message.success('已撤销');
-      setDetail(await getApproval(token, detail.approval_id));
-      await load();
+      await revokeApproval(token, approvalId);
+      await resync(approvalId, '已撤销');
     } catch (cause) {
       message.error(describeError(cause));
+      try {
+        setDetail(await getApproval(token, approvalId));
+        await load();
+      } catch {
+        /* unchanged: the approval still shows its previously read state */
+      }
     }
   }
 

@@ -1,31 +1,31 @@
 /**
- * One business submission, one command reference (P0006.1 §5).
+ * One business submission, one command reference (P0006.1 §2).
  *
  * Rules this module enforces:
  * - a **write** keeps the same `command_ref` for its whole lifecycle, so a retry after an
  *   unknown outcome cannot create a second business fact;
  * - a second click while one submission is in flight is ignored, not turned into a new command;
- * - when the outcome is unknown the reference stays *pending* (scoped to the principal) and the
- *   UI asks `/v1/commands/{ref}` before anything else;
+ * - when the outcome is unknown (network loss, 5xx) the reference stays *pending* and the UI asks
+ *   `/v1/commands/{ref}` before anything else;
  * - a definitive refusal (400/409/422) clears the pending entry - it is answered, not unknown;
- * - only a network failure/5xx keeps it pending;
- * - the pending list is per principal, so the next user on the same browser cannot resume
- *   somebody else's write.
+ * - the pending list is **per principal and per exact payload**, so the next user on the same
+ *   browser cannot resume somebody else's write, and two submissions never merge;
+ * - reads never register anything: `readCapability` goes through `invokeRead`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, describeError } from './errors';
 import {
-  digestPayload, invoke, lookupCommand, newCommandRef, pendingCommands, pendingRefFor,
-  rememberPending, forgetPending,
+  canonicalPayload, forgetPending, forgetSubmission, invoke, invokeRead, newCommandRef,
+  pendingCommands, pendingRefFor, queryCommand, rememberPending,
 } from './commands';
 import { useSession } from '../app/session-context';
 
-const PENDING_KEY = 'ffwms.pending_by_principal';
 const PENDING_EVENT = 'ffwms:pending-changed';
 
-/** Notify the shell so the "unknown outcome" bar follows the storage, not a local copy. */
-function announce(): void {
+/** Tell the shell to re-read the pending list and to refresh data after a settlement. */
+function announce(settled = false): void {
   window.dispatchEvent(new Event(PENDING_EVENT));
+  if (settled) window.dispatchEvent(new Event('ffwms:reload'));
 }
 
 export function onPendingChanged(handler: () => void): () => void {
@@ -43,48 +43,6 @@ export interface SubmissionRecord {
   message?: string;
 }
 
-function readPendingMap(): Record<string, string[]> {
-  try {
-    return JSON.parse(localStorage.getItem(PENDING_KEY) ?? '{}') as Record<string, string[]>;
-  } catch {
-    return {};
-  }
-}
-
-function writePendingMap(map: Record<string, string[]>): void {
-  try {
-    localStorage.setItem(PENDING_KEY, JSON.stringify(map));
-  } catch {
-    /* storage is optional: the in-memory record still protects this tab */
-  }
-}
-
-/** Remember, per principal, which references are still unknown. */
-export function markPendingForPrincipal(principal: string, commandRef: string): void {
-  const map = readPendingMap();
-  const rows = new Set(map[principal] ?? []);
-  rows.add(commandRef);
-  map[principal] = [...rows];
-  writePendingMap(map);
-  announce();
-}
-
-export function clearPendingForPrincipal(principal: string, commandRef: string): void {
-  const map = readPendingMap();
-  map[principal] = (map[principal] ?? []).filter((ref) => ref !== commandRef);
-  writePendingMap(map);
-  announce();
-}
-
-/** Forget a reference the operator has decided to abandon (it was never answered). */
-export function dropPendingForPrincipal(principal: string, commandRef: string): void {
-  clearPendingForPrincipal(principal, commandRef);
-}
-
-export function pendingForPrincipal(principal: string): string[] {
-  return readPendingMap()[principal] ?? [];
-}
-
 /**
  * What a caller may safely tell the operator after a submission.
  *
@@ -97,17 +55,41 @@ export type SubmissionOutcome =
   | { kind: 'duplicate'; record: SubmissionRecord }
   | { kind: 'refused'; record: SubmissionRecord; error: unknown };
 
+/** The result of asking the server about one reference, in the operator's language. */
+export type Settlement =
+  | { kind: 'executed'; commandRef: string; result: unknown }
+  | { kind: 'not_found'; commandRef: string }
+  | { kind: 'denied'; commandRef: string; error: ApiError }
+  | { kind: 'failed'; commandRef: string; error: unknown };
+
+export function describeSettlement(settlement: Settlement): string {
+  switch (settlement.kind) {
+    case 'executed':
+      return '服务端已执行该命令：结果已恢复，页面数据可刷新确认。';
+    case 'not_found':
+      // 404 is "this query found nothing", not proof that the request never ran: it may still
+      // be in flight. The reference is kept so a retry stays idempotent.
+      return '服务端未找到该命令：原请求可能尚未到达。可安全地用同一引用重试。';
+    case 'denied':
+      return settlement.error.status === 401
+        ? '查询被拒绝：会话已失效，请重新登录后再次查询。'
+        : '查询被拒绝：当前账号无权查看该命令结果，提交状态仍为未知。';
+    case 'failed':
+      return `查询失败（${describeError(settlement.error)}）：提交状态仍为未知，请稍后重试查询。`;
+  }
+}
+
 export interface UseSubmission {
   run: (capabilityId: string, payload: Record<string, unknown>,
         options?: { approvalToken?: string }) => Promise<SubmissionRecord>;
-  busy: boolean;
-  last: SubmissionRecord | null;
-  /** re-ask the server about an unknown reference; returns true when it is settled */
-  reconcile: (commandRef: string) => Promise<boolean>;
-  pending: string[];
   /** A write, reported as an outcome a page can branch on without guessing. */
   write: (capabilityId: string, payload: Record<string, unknown>,
           options?: { approvalToken?: string }) => Promise<SubmissionOutcome>;
+  busy: boolean;
+  last: SubmissionRecord | null;
+  /** Ask the server about an unknown reference; settles and clears it when executed. */
+  reconcile: (commandRef: string) => Promise<Settlement>;
+  pending: string[];
 }
 
 export function useSubmission(): UseSubmission {
@@ -117,23 +99,50 @@ export function useSubmission(): UseSubmission {
   const inFlight = useRef<Map<string, string>>(new Map());
   const principal = session?.principal_id ?? 'anonymous';
 
-  // Scope switching or a lost session invalidates outstanding references: they belong to a
-  // request the user can no longer see the context of.
-  const [pending, setPending] = useState<string[]>(() => pendingForPrincipal(principal));
+  const [pending, setPending] = useState<string[]>(() =>
+    pendingCommands(principal).map((row) => row.commandRef));
+
+  const refreshPending = useCallback(() => {
+    setPending(pendingCommands(principal).map((row) => row.commandRef));
+  }, [principal]);
 
   useEffect(() => {
-    setPending(pendingForPrincipal(principal));
-  }, [principal, token]);
+    refreshPending();
+    return onPendingChanged(refreshPending);
+  }, [refreshPending, token]);
 
-  const reconcile = useCallback(async (commandRef: string): Promise<boolean> => {
-    const lookup = await lookupCommand(token, commandRef);
-    if (!lookup) return false;
-    clearPendingForPrincipal(principal, commandRef);
-    setPending(pendingForPrincipal(principal));
-    setLast({ commandRef, capabilityId: lookup.capability_id, state: 'done',
-              result: lookup.result, message: '服务器已执行该命令（结果已恢复）' });
-    return true;
-  }, [token, principal]);
+  const reconcile = useCallback(async (commandRef: string): Promise<Settlement> => {
+    const query = await queryCommand(token, commandRef);
+    if (query.state === 'executed') {
+      // Settled: clear this reference *and* any other unresolved attempt for the same
+      // submission, then let the pages refresh their real facts.
+      const settled = pendingCommands(principal).find((row) => row.commandRef === commandRef);
+      forgetPending(commandRef);
+      if (settled) {
+        forgetSubmission(settled.principal, settled.capabilityId,
+          JSON.parse(settled.payload) as Record<string, unknown>);
+      }
+      setLast({ commandRef, capabilityId: query.lookup.capability_id, state: 'done',
+                result: query.lookup.result, message: '服务器已执行该命令（结果已恢复）' });
+      refreshPending();
+      announce(true);
+      return { kind: 'executed', commandRef, result: query.lookup.result };
+    }
+    if (query.state === 'denied') {
+      // The reference stays pending: a permission problem is not an answer about the write.
+      setLast({ commandRef, capabilityId: '', state: 'unknown',
+                message: describeSettlement({ kind: 'denied', commandRef, error: query.error }) });
+      return { kind: 'denied', commandRef, error: query.error };
+    }
+    if (query.state === 'not_found') {
+      setLast({ commandRef, capabilityId: '', state: 'unknown',
+                message: describeSettlement({ kind: 'not_found', commandRef }) });
+      return { kind: 'not_found', commandRef };
+    }
+    setLast({ commandRef, capabilityId: '', state: 'unknown',
+              message: describeSettlement({ kind: 'failed', commandRef, error: query.error }) });
+    return { kind: 'failed', commandRef, error: query.error };
+  }, [token, principal, refreshPending]);
 
   const run = useCallback(async (
     capabilityId: string,
@@ -141,7 +150,7 @@ export function useSubmission(): UseSubmission {
     options: { approvalToken?: string } = {},
   ): Promise<SubmissionRecord> => {
     if (!token) throw new ApiError('会话已失效', { kind: 'auth', status: 401 });
-    const key = `${capabilityId}:${JSON.stringify(payload)}`;
+    const key = `${capabilityId}:${canonicalPayload(payload)}`;
     const existing = inFlight.current.get(key);
     if (existing) {
       // Same submission already on the wire: reuse its reference instead of doubling the write.
@@ -149,30 +158,40 @@ export function useSubmission(): UseSubmission {
     }
     // A legal retry reuses the reference of the unanswered attempt for the same submission,
     // so the server replays its original result instead of creating a second business fact.
-    const commandRef = pendingRefFor(capabilityId, payload) ?? newCommandRef('web');
+    const commandRef = pendingRefFor(principal, capabilityId, payload) ?? newCommandRef('web');
     inFlight.current.set(key, commandRef);
     setBusy(true);
     rememberPending({
       commandRef,
       capabilityId,
+      principal,
+      payload: canonicalPayload(payload),
       createdAt: new Date().toISOString(),
-      payloadDigest: digestPayload(payload),
     });
+    refreshPending();
     try {
       const response = await invoke(token, capabilityId, payload, {
         commandRef,
         approvalToken: options.approvalToken,
+        principal,
       });
-      forgetPending(commandRef);
+      // The server answered: nothing about this submission is unknown any more.
+      forgetSubmission(principal, capabilityId, payload);
+      refreshPending();
+      announce();
       const record: SubmissionRecord = {
         commandRef, capabilityId, state: 'done', result: response.result,
       };
       setLast(record);
       return record;
     } catch (error) {
-      if (error instanceof ApiError && error.outcomeUnknown) {
-        markPendingForPrincipal(principal, commandRef);
-        setPending(pendingForPrincipal(principal));
+      const unknown = !(error instanceof ApiError) || error.kind === 'network'
+        || error.kind === 'server';
+      if (unknown) {
+        refreshPending();
+        // Tell the shell: the pending bar owns "we do not know", so it must appear now rather
+        // than after the next navigation.
+        announce();
         const record: SubmissionRecord = {
           commandRef, capabilityId, state: 'unknown',
           message: '结果未知：已保留命令引用，先查询再决定是否重试。',
@@ -182,8 +201,9 @@ export function useSubmission(): UseSubmission {
       }
       // A definitive answer: the server refused it, so nothing is pending any more.
       forgetPending(commandRef);
+      refreshPending();
+      announce();
       if (error instanceof ApiError && error.kind === 'auth') {
-        // Session expired: the shell signs out; the message is already user-facing.
         setLast({ commandRef, capabilityId, state: 'refused',
                   message: '会话已失效，请重新登录' });
       } else {
@@ -195,7 +215,7 @@ export function useSubmission(): UseSubmission {
       inFlight.current.delete(key);
       setBusy(false);
     }
-  }, [token, principal]);
+  }, [token, principal, refreshPending]);
 
   const write = useCallback(async (
     capabilityId: string,
@@ -220,11 +240,10 @@ export function useSubmission(): UseSubmission {
     [run, write, busy, last, reconcile, pending]);
 }
 
-/** Read helper: reads are not commands and must not create a reference. */
+/** Read helper: reads are not commands and must not create or register a reference. */
 export async function readCapability(token: string | null, capabilityId: string,
                                      payload: Record<string, unknown>) {
-  const { callCapability } = await import('./client');
-  return callCapability(token, capabilityId, payload);
+  return invokeRead(token, capabilityId, payload);
 }
 
 export { pendingCommands };
