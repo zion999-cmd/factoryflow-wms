@@ -2,9 +2,10 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（产品交互层：P0006.1 DONE / PENDING REVIEW）
+## 当前阶段（产品交互层：P0006.1 CLOSED / PASS；下一阶段 P0006.2 未启动）
 
-- **P0006.1 Web 产品基础及共享交互架构：DONE / PENDING REVIEW**（分支 `p0006.1`，基线 `7743a39`）。
+- **P0006.1 Web 产品基础及共享交互架构：CLOSED / PASS**（批准 SHA `388968f`，已 fast-forward 合并 `main`；
+  基线 `7743a39`）。
   交付可运行 Web 管理端：真实身份/会话/作用域、运营工作台（`CAP-RPT-001`）、主数据**完整生命周期**、
   系统管理（主体/角色/权限/授权/凭证/会话/委托）、真实审批闭环（分页与可见性正确）、
   **统一写提交生命周期**（稳定 `command_ref`、未知结果保留并先行查询、按主体隔离）、Copilot 交互架构前置。
@@ -169,6 +170,22 @@ Warehouse Designer、PDA 现场作业、AI Copilot 产品化。
 - **验证**：backend **899 passed**；contract **83 passed**；`make lint`/`docs-check`/`capabilities` 通过；
   `ADMITTED_CAPABILITIES` 保持 **39**。
 
+
+## 正式产品基线（P0006.1 结案，CLOSED / PASS）
+
+| 项 | 值 | 对应提交 |
+|---|---|---|
+| Standard WMS Core | **75/75 = 100.0%** IMPLEMENTED | `595cef5`（P0005.5 结案） |
+| 可信契约 | **76/76**（新增只读 `CAP-RPT-001`） | `388968f` |
+| Alembic head | **0042**（P0006.1 无迁移） | `0042` |
+| 后端全量 CI | **1523 passed** + contract **83 passed** | `1fe55b2` |
+| 后端增量回归 | **90 passed** | `388968f` |
+| 前端单元/集成 | **25 passed** | `388968f` |
+| 浏览器 E2E（真实 FastAPI + PostgreSQL） | **10 passed（A–J）** | `388968f` |
+| TypeScript / ESLint / 生产构建 | PASS / PASS（0 warning）/ PASS | `388968f` |
+| main | `388968f2bc3e4db1bb6690d82aff5e8b390b495f` | 结案 |
+
+全量与增量验证分别记录其对应提交，不混用。
 
 ## 项目概览
 

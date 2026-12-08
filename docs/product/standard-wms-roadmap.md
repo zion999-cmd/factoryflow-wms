@@ -27,14 +27,14 @@
 |---|---|---|
 | 标准业务能力（STANDARD） | **75/75 = 100.0%** | 权威来源 `docs/domain/wms-capability-coverage.md` §0.4 / §七 |
 | Standard WMS Core 阶段 | **CLOSED / PASS**（P0005.5，main `595cef5`，迁移 head `0042`） | `docs/proposals/P0005.5.md` §结案记录 |
-| **P0006.1 Web 产品基础** | **DONE / PENDING REVIEW**（分支 `p0006.1`）：可运行 Web 管理端、运营工作台、主数据、系统管理、审批闭环、Copilot 交互架构 | `docs/proposals/P0006.1.md`、`docs/handoffs/P0006.1.md` |
-| P0006.2 Warehouse Designer | 未启动 | — |
+| **P0006.1 Web 产品基础** | **CLOSED / PASS**（main `388968f`，fast-forward 合并）：可运行 Web 管理端（React 18 + TS + Vite + AntD 5）、运营工作台 `CAP-RPT-001`、主数据完整生命周期、系统管理（主体/角色/权限/凭证/会话/委托）、真实审批闭环、统一写提交生命周期、Copilot 交互架构前置。验证：backend 全量 1523（`1fe55b2`）、增量回归 90、contract 83、前端 25、E2E 10（A–J） | `docs/proposals/P0006.1.md` §18、`docs/handoffs/P0006.1.md` §8 |
+| **P0006.2 Warehouse Designer** | **下一阶段**（未启动，需单独授权）：仓库建模与实施工具；后端已具备 `CAP-RES-008/012` 等资源能力 | `docs/proposals/P0006.md` §2 |
 | P0006.3 Web 完整业务工作台 | 未启动 | — |
 | P0006.4 PDA 现场作业 | 未启动 | — |
 | P0006.5 AI Copilot 产品化 | 未启动（P0006.1 仅交付交互架构与上下文契约） | `web/src/copilot/context.ts` |
 | 其中 PARTIAL | 17 | 已有原语/部分实现，缺业务编排或验收 |
 | 其中 DESIGNED | 9 | 仅设计依据 |
-| 可执行契约准入 | **45/45** | 与注册表完全一致，但契约 ≠ 标准能力（见差距矩阵 §2.1） |
+| 可信契约准入 | **76/76** | `ADMITTED_CAPABILITIES = 76`，与注册表一致（含只读 `CAP-RPT-001`）；45/45 为 RP-01 时点值 |
 | 标准 REST API | **未建设** | 仅 `/v1/health` + `/v1/stock/balances`（只读、已授权） |
 | 生产身份与审批平台 | **未建设** | 见差距矩阵 §2.5 |
 | Web / PDA / AI Copilot 运行时 | **未建设** | 仅架构与准入设计 |
