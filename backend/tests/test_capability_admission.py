@@ -112,7 +112,9 @@ def _facts(db):
 # ---------------------------------------------------------------- the gate
 def test_allowlist_is_the_13_wired_plus_the_6_reads_plus_the_3_writes():
     """W3 delivered 13; W4-1A-ADMIT added 6 reads; W4-2A-ADMIT added 3 writes."""
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}
     registry = build_registry()
     assert {c.capability_id for c in registry.all()} >= ADMITTED_CAPABILITIES
     # W4-5-ADMIT-3 admitted the last two: the registry and the allowlist now agree.

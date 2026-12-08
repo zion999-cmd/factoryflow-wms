@@ -28,7 +28,7 @@
 | 标准业务能力（STANDARD） | **75/75 = 100.0%** | 权威来源 `docs/domain/wms-capability-coverage.md` §0.4 / §七 |
 | Standard WMS Core 阶段 | **CLOSED / PASS**（P0005.5，main `595cef5`，迁移 head `0042`） | `docs/proposals/P0005.5.md` §结案记录 |
 | **P0006.1 Web 产品基础** | **CLOSED / PASS**（main `388968f`，fast-forward 合并）：可运行 Web 管理端（React 18 + TS + Vite + AntD 5）、运营工作台 `CAP-RPT-001`、主数据完整生命周期、系统管理（主体/角色/权限/凭证/会话/委托）、真实审批闭环、统一写提交生命周期、Copilot 交互架构前置。验证：backend 全量 1523（`1fe55b2`）、增量回归 90、contract 83、前端 25、E2E 10（A–J） | `docs/proposals/P0006.1.md` §18、`docs/handoffs/P0006.1.md` §8 |
-| **P0006.2 Warehouse Designer** | **下一阶段**（未启动，需单独授权）：仓库建模与实施工具；后端已具备 `CAP-RES-008/012` 等资源能力 | `docs/proposals/P0006.md` §2 |
+| **P0006.2 Warehouse Designer** | **DONE / PENDING REVIEW**（`p0006.2`）：结构树 + 二维画布 + 属性面板、参数化批量建模（2400 库位验收）、地堆/双层堆叠、Excel 交换、DXF 辅助、运营占用、Code 128 标签；新增 `CAP-DSN-001..008`、迁移 `0043` | `docs/proposals/P0006.2.md`、`docs/handoffs/P0006.2.md` |
 | P0006.3 Web 完整业务工作台 | 未启动 | — |
 | P0006.4 PDA 现场作业 | 未启动 | — |
 | P0006.5 AI Copilot 产品化 | 未启动（P0006.1 仅交付交互架构与上下文契约） | `web/src/copilot/context.ts` |

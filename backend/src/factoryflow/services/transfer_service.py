@@ -3219,13 +3219,22 @@ def report_position_mismatch(
 # ---------------------------------------------------------------------------
 
 
-def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
-    """In-transit invariants (I-C1..I-C5). Empty list = healthy."""
+def transit_invariant_violations(session: Session, *,
+                                 warehouse_id: int | None = None
+                                 ) -> list[dict[str, Any]]:
+    """In-transit invariants (I-C1..I-C6). Empty list = healthy.
+
+    `warehouse_id` narrows the diagnostic to one warehouse's transits. Production callers use
+    the whole set; a test that creates its own warehouse uses the filter so it reports on *its*
+    facts instead of on rows another test left behind in a shared database.
+    """
     problems: list[dict[str, Any]] = []
 
-    pending = session.scalars(
-        select(TaskTransit).where(TaskTransit.state == "PENDING")
-    ).all()
+    stmt = select(TaskTransit).where(TaskTransit.state == "PENDING")
+    if warehouse_id is not None:
+        stmt = stmt.where(TaskTransit.from_location_id.in_(
+            select(Location.id).where(Location.warehouse_id == warehouse_id)))
+    pending = session.scalars(stmt).all()
 
     for transit in pending:
         # I-C1: an internal movement's stock must still be at the source, and the
@@ -3269,11 +3278,15 @@ def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
     # free part never exceeds the *unreserved* stock. This is the aggregate view
     # of F01: two tasks could each be individually plausible and still promise
     # 160 units out of a 100-unit balance.
-    for location_id, identity_id in session.execute(
+    pair_stmt = (
         select(TaskTransit.from_location_id, TaskTransit.identity_id)
         .where(TaskTransit.state == "PENDING", TaskTransit.quantity_source != "IN_TRANSIT")
         .distinct()
-    ).all():
+    )
+    if warehouse_id is not None:
+        pair_stmt = pair_stmt.where(TaskTransit.from_location_id.in_(
+            select(Location.id).where(Location.warehouse_id == warehouse_id)))
+    for location_id, identity_id in session.execute(pair_stmt).all():
         rows = session.scalars(
             select(TaskTransit).where(
                 TaskTransit.from_location_id == location_id,
@@ -3339,11 +3352,15 @@ def transit_invariant_violations(session: Session) -> list[dict[str, Any]]:
 
     # I-C3: free-stock protection must never coexist with an equal reserved
     # deduction on the same key (that is the double-deduction defect).
-    for key in session.execute(
+    free_stmt = (
         select(TaskTransit.from_location_id, TaskTransit.identity_id).where(
             TaskTransit.state == "PENDING", TaskTransit.quantity_source == "FREE"
         ).distinct()
-    ).all():
+    )
+    if warehouse_id is not None:
+        free_stmt = free_stmt.where(TaskTransit.from_location_id.in_(
+            select(Location.id).where(Location.warehouse_id == warehouse_id)))
+    for key in session.execute(free_stmt).all():
         location_id, identity_id = key
         balance = session.scalar(
             select(StockBalance).where(

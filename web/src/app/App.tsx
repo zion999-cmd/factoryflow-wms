@@ -12,6 +12,7 @@ import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
 import { CopilotPanel } from '../pages/copilot/CopilotPanel';
 import { NotDelivered } from '../components/NotDelivered';
+import { DesignerPage } from '../pages/designer/DesignerPage';
 
 /** A stale link must explain itself instead of rendering a half console. */
 function RequireSession({ children }: { children: React.ReactNode }) {
@@ -39,7 +40,7 @@ export function App() {
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/account/password" element={<PasswordPage />} />
               <Route path="/copilot" element={<CopilotPanel />} />
-              <Route path="/designer" element={<NotDelivered module="仓库设计器" stage="P0006.2" />} />
+              <Route path="/designer" element={<DesignerPage />} />
               <Route path="/inbound" element={<NotDelivered module="入库管理" stage="P0006.3" />} />
               <Route path="/inventory" element={<NotDelivered module="库存管理" stage="P0006.3" />} />
               <Route path="/outbound" element={<NotDelivered module="出库管理" stage="P0006.3" />} />

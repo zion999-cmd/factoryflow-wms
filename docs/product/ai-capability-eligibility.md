@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 76 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **84** 项，含 P0006.2 Designer 契约 8 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -69,6 +69,14 @@
 | `CAP-TASK-002` | CAP-TASK-002 | Task and document lifecycle | read | task.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读生命周期与一致性视图 | `tests/test_p00055_cross_warehouse.py` |
 | `CAP-TASK-005` | CAP-TASK-005 | Execution evidence, takeovers and loss handling | high_risk | task.execute | **是**（mark_lost / write_off_loss） | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 库存核销必须人工审批；AI 不得判定丢失或核销 | `tests/test_p00055_cross_warehouse.py` |
 | `CAP-RPT-001` | CAP-RPT-001 | Operations overview | read | stock.read, task.read, inbound.read, outbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读概览，符合 AI 只读准入；运行时未接入 | `tests/test_p0006_1_web.py` |
+| `CAP-DSN-001` | CAP-DSN-001 | Warehouse structure read | read | designer.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 结构读取，只读；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-002` | CAP-DSN-002 | Design preview | read | designer.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 预览只读，不写库；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-003` | CAP-DSN-003 | Design apply | write | designer.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 写资源，禁止 AI 自行应用；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-004` | CAP-DSN-004 | Design drafts | write | designer.read | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 设计元数据；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-005` | CAP-DSN-005 | Spreadsheet exchange | write | designer.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 批量写，禁止 AI 应用；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-006` | CAP-DSN-006 | DXF parsing | read | designer.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读解析；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-007` | CAP-DSN-007 | Occupancy view | read | designer.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读占用；运行时未接入 | `tests/test_p00062_designer.py` |
+| `CAP-DSN-008` | CAP-DSN-008 | Location labels | read | designer.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读标签；运行时未接入 | `tests/test_p00062_designer.py` |
 | `CAP-IN-005` | CAP-IN-001 | Query inbound documents | read | inbound.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |
 | `CAP-IN-006` | CAP-IN-001 | Create inbound order (demand) | write | inbound.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-IN-007` | CAP-IN-001 | Register arrival | write | inbound.receive | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
@@ -111,18 +119,18 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 19 |
+| `READ_ONLY_ELIGIBLE` | 24 |
 | `APPROVAL_REQUIRED` | 19 |
-| `HUMAN_ONLY` | 38 |
+| `HUMAN_ONLY` | 41 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
-| **合计** | **76** |
+| **合计** | **84** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 76 |
+| NOT_READY | 84 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -134,7 +142,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 45 项均未同时满足 → `READY = 0`。
+当前 84 项均未同时满足 → `READY = 0`（Designer 契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

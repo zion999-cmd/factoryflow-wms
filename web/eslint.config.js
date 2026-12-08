@@ -15,6 +15,8 @@ export default [
         URLSearchParams: 'readonly', AbortController: 'readonly', AbortSignal: 'readonly',
         Response: 'readonly', React: 'readonly', require: 'readonly', globalThis: 'readonly',
         Event: 'readonly', CustomEvent: 'readonly', KeyboardEvent: 'readonly',
+        File: 'readonly', Blob: 'readonly', atob: 'readonly', btoa: 'readonly',
+        navigator: 'readonly',
       },
     },
     plugins: {

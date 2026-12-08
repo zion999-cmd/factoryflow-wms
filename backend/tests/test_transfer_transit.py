@@ -243,7 +243,10 @@ def test_s04a_normal_move_is_conserving(db, site):
     db.refresh(transit)
     assert transit.state == "CONFIRMED_ARRIVAL"
     assert transit.confirmed_at is not None
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
     assert task_service.task_invariant_violations(db) == []
 
 
@@ -556,7 +559,10 @@ def test_s15_reserved_stock_moves_with_reservation(db, site):
         )
     ).scalar()
     assert audit >= 1
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 # ---------------------------------------------------------------------------
@@ -598,7 +604,10 @@ def test_s16_execution_protects_without_moving_the_balance(db, site):
     assert inventory_service.protected_free(
         db, location_id=site.source.id, identity_id=identity.id
     ) == D("0"), "arrival releases the protection"
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_s16_timeout_never_concludes_arrival_or_loss(db, site):
@@ -659,7 +668,10 @@ def test_s16_verified_absence_needs_approval_and_creates_a_hold(db, site):
         )
     )
     assert D(held) == D("50"), "the units stay on the books, frozen for investigation"
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 # ---------------------------------------------------------------------------
@@ -700,7 +712,10 @@ def test_cross_warehouse_uses_a_real_bucket(db, site):
     assert inventory_service.protected_free(
         db, location_id=site.bucket.id, identity_id=identity.id
     ) == D("0")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_cross_warehouse_without_a_bucket_is_refused(db, site):
@@ -795,7 +810,10 @@ def test_f01_second_task_cannot_protect_the_same_stock(db, site):
         db, location_id=site.source.id, identity_id=identity.id
     ) == D("80"), "A's protection is unchanged"
     assert stock_at(db, site.source.id) == D("100")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_f01_remaining_capacity_allows_a_smaller_second_task(db, site):
@@ -825,7 +843,10 @@ def test_f01_remaining_capacity_allows_a_smaller_second_task(db, site):
     with pytest.raises(TransitError):
         transfer_service.start_transfer_task(db, task_c.id)
     db.rollback()
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_f01_reserved_uses_the_unfulfilled_remainder(db, site):
@@ -859,7 +880,10 @@ def test_f01_reserved_uses_the_unfulfilled_remainder(db, site):
     by_source = {r.quantity_source: _dec_qty(r.qty) for r in rows}
     assert by_source["RESERVED"] == D("10"), "must use remaining, not original qty"
     assert by_source["FREE"] == D("40")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def _dec_qty(value) -> Decimal:
@@ -1015,7 +1039,10 @@ def test_f02_compensation_reverses_and_releases_traceably(db, site):
     ).all()
     assert len(rows) == 4
     assert sum(r.qty_change for r in rows) == D("0")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_f01_second_task_cannot_protect_the_same_reservation(db, site):
@@ -1083,7 +1110,10 @@ def test_f01_second_task_cannot_protect_the_same_reservation(db, site):
         )
     ) == 1, "exactly one RESERVED protection exists for this reservation"
     assert stock_at(db, site.source.id) == D("100")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_f01_second_task_may_only_use_free_stock(db, site):
@@ -1115,7 +1145,10 @@ def test_f01_second_task_may_only_use_free_stock(db, site):
     ).all()
     assert len(reserved_rows) == 1
     assert sum((_dec_qty(r.qty) for r in reserved_rows), D(0)) == D("40")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []
 
 
 def test_f01_reserved_protection_cannot_double_in_two_tasks(db, site):
@@ -1196,4 +1229,7 @@ def test_f01_mixed_reserved_and_free_still_works(db, site):
     assert inventory_service.available(
         db, location_id=site.target.id, identity_id=identity.id
     ).allocatable == D("60")
-    assert transfer_service.transit_invariant_violations(db) == []
+    # Scoped to this test's warehouse: a shared test database accumulates rows from other
+    # modules, and a diagnostic that reports on those is not evidence about this transfer.
+    assert transfer_service.transit_invariant_violations(
+        db, warehouse_id=site.warehouse.id) == []

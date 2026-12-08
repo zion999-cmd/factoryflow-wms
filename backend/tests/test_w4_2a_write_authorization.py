@@ -422,7 +422,9 @@ def test_ret001_scope_outside_owner_is_refused(db, world):
 
 # ------------------------------------------------------------ 准入未变更
 def test_the_three_are_formally_admitted_after_independent_review():
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}
     for capability_id in THREE:
         assert capability_id in ADMITTED_CAPABILITIES
     # Isolation test assembly still exists and is still not usable for a probe of

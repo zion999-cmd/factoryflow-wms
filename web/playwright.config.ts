@@ -19,8 +19,12 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   retries: 0,
   workers: 1,
-  reporter: [['list'], ['html', { outputFolder: '../docs/evidence/p0006.1/playwright-report', open: 'never' }]],
-  outputDir: '../docs/evidence/p0006.1/test-results',
+  // Each stage keeps its own evidence folder; FFWMS_EVIDENCE selects it (default P0006.1).
+  reporter: [['list'], ['html', {
+    outputFolder: `../docs/evidence/${process.env.FFWMS_EVIDENCE ?? 'p0006.1'}/playwright-report`,
+    open: 'never',
+  }]],
+  outputDir: `../docs/evidence/${process.env.FFWMS_EVIDENCE ?? 'p0006.1'}/test-results`,
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     locale: 'zh-CN',

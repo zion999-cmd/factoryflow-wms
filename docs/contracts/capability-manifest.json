@@ -794,6 +794,940 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-DSN-001",
+    "name": "Warehouse structure read",
+    "description": "The real structure of one warehouse (zones, aisles, racks, levels) plus a paged slice of locations with coordinates, dimensions and physical attributes. Scope-filtered in SQL; counts come from the same predicate.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "aisle_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rack_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "level_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "counts",
+        "locations"
+      ]
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-dsn-001-structure.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-002",
+    "name": "Design preview",
+    "description": "Server-side design preview and validation: parametric rack grids, floor areas with stacking and lanes, bulk edits and area copies. Returns the exact objects that would be written, the counts and every conflict against existing facts. Writes nothing.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rack_grid",
+            "floor_area",
+            "bulk_edit",
+            "duplicate_area"
+          ]
+        },
+        "zone_code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "zone_name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "zone_kind": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "location_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "storage_mode": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "random",
+            "mixed"
+          ]
+        },
+        "location_kind": {
+          "type": "string",
+          "enum": [
+            "bulk",
+            "shelf",
+            "pickface"
+          ]
+        },
+        "mixing": {
+          "type": "string",
+          "enum": [
+            "mixed",
+            "single_sku",
+            "single_batch"
+          ]
+        },
+        "capacity": {
+          "type": "string"
+        },
+        "capacity_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "max_weight": {
+          "type": "string"
+        },
+        "location_type_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "physical": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "length_cm": {
+              "type": "string"
+            },
+            "width_cm": {
+              "type": "string"
+            },
+            "height_cm": {
+              "type": "string"
+            },
+            "max_volume_l": {
+              "type": "string"
+            }
+          }
+        },
+        "aisles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "racks_per_aisle": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "levels_per_rack": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "slots_per_level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "start_x_m": {
+          "type": "string"
+        },
+        "start_y_m": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "x",
+            "y"
+          ]
+        },
+        "aisle_width_m": {
+          "type": "string"
+        },
+        "rack_spacing_m": {
+          "type": "string"
+        },
+        "rack_length_m": {
+          "type": "string"
+        },
+        "rack_depth_m": {
+          "type": "string"
+        },
+        "slot_length_m": {
+          "type": "string"
+        },
+        "level_height_m": {
+          "type": "string"
+        },
+        "aisle_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "rack_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "start_index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "boundary": {
+          "type": "array",
+          "items": {
+            "type": "array"
+          }
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "pallet_length_m": {
+          "type": "string"
+        },
+        "pallet_width_m": {
+          "type": "string"
+        },
+        "gap_m": {
+          "type": "string"
+        },
+        "max_layers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "stack_max_weight": {
+          "type": "string"
+        },
+        "layer_weight_limit": {
+          "type": "string"
+        },
+        "codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changes": {
+          "type": "object"
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "target_zone_code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "offset_x_m": {
+          "type": "string"
+        },
+        "offset_y_m": {
+          "type": "string"
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "objects",
+        "conflicts",
+        "counts"
+      ]
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope and enabled"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-dsn-002-preview.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-003",
+    "name": "Design apply",
+    "description": "Apply a previewed design in one transaction: creates the real zone, aisle, rack and location rows (coordinates, dimensions, physical limits, stack positions), or performs the bulk edit / area copy / spreadsheet batch. Re-validates against the database first; any conflict aborts the whole application.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rack_grid",
+            "floor_area",
+            "bulk_edit",
+            "duplicate_area",
+            "excel"
+          ]
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "zone_code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "zone_name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "zone_kind": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "location_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "storage_mode": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "random",
+            "mixed"
+          ]
+        },
+        "location_kind": {
+          "type": "string",
+          "enum": [
+            "bulk",
+            "shelf",
+            "pickface"
+          ]
+        },
+        "mixing": {
+          "type": "string",
+          "enum": [
+            "mixed",
+            "single_sku",
+            "single_batch"
+          ]
+        },
+        "capacity": {
+          "type": "string"
+        },
+        "capacity_uom": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "max_weight": {
+          "type": "string"
+        },
+        "location_type_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "physical": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "length_cm": {
+              "type": "string"
+            },
+            "width_cm": {
+              "type": "string"
+            },
+            "height_cm": {
+              "type": "string"
+            },
+            "max_volume_l": {
+              "type": "string"
+            }
+          }
+        },
+        "aisles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "racks_per_aisle": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "levels_per_rack": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "slots_per_level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "start_x_m": {
+          "type": "string"
+        },
+        "start_y_m": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "x",
+            "y"
+          ]
+        },
+        "aisle_width_m": {
+          "type": "string"
+        },
+        "rack_spacing_m": {
+          "type": "string"
+        },
+        "rack_length_m": {
+          "type": "string"
+        },
+        "rack_depth_m": {
+          "type": "string"
+        },
+        "slot_length_m": {
+          "type": "string"
+        },
+        "level_height_m": {
+          "type": "string"
+        },
+        "aisle_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "rack_code_template": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "start_index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "boundary": {
+          "type": "array",
+          "items": {
+            "type": "array"
+          }
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "pallet_length_m": {
+          "type": "string"
+        },
+        "pallet_width_m": {
+          "type": "string"
+        },
+        "gap_m": {
+          "type": "string"
+        },
+        "max_layers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "stack_max_weight": {
+          "type": "string"
+        },
+        "layer_weight_limit": {
+          "type": "string"
+        },
+        "codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changes": {
+          "type": "object"
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "target_zone_code": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "offset_x_m": {
+          "type": "string"
+        },
+        "offset_y_m": {
+          "type": "string"
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "created",
+        "counts"
+      ]
+    },
+    "preconditions": [
+      "a fresh preview of the same facts reports no conflict"
+    ],
+    "permissions": [
+      "designer.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by command_ref",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "designer.applied",
+      "designer.excel_applied"
+    ],
+    "documentation_ref": "help/capabilities/cap-dsn-003-apply.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-004",
+    "name": "Design drafts and underlays",
+    "description": "Save, list, read and discard canvas drafts and DXF underlays. These are working material: they are never a location, a capacity or an availability fact, and no business read consults them.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "save",
+            "list",
+            "get",
+            "discard",
+            "save_background",
+            "list_backgrounds"
+          ]
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rack_grid",
+            "floor_area",
+            "bulk_edit",
+            "excel",
+            "dxf"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "payload": {
+          "type": "object"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by payload",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "designer.draft_saved"
+    ],
+    "documentation_ref": "help/capabilities/cap-dsn-004-drafts.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-005",
+    "name": "Designer spreadsheet exchange",
+    "description": "Download a real .xlsx template, export the current configuration, preview an import row by row (create/update plus blocking errors with their spreadsheet row number) and apply it atomically. A batch with any blocking error writes nothing. Stock, holds and task state are never importable.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "template",
+            "export",
+            "import_preview",
+            "import_apply"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "content_base64": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope; a batch is atomic"
+    ],
+    "permissions": [
+      "designer.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by command_ref for apply; read-only otherwise",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "designer.excel_applied",
+      "designer.excel_exported"
+    ],
+    "documentation_ref": "help/capabilities/cap-dsn-005-excel.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-006",
+    "name": "DXF underlay parsing",
+    "description": "Parse a DXF into normalised 2D geometry in metres with its layers, detected unit and bounds, so an operator can calibrate a scale and trace business zones over it. Only a bounded set of geometry types is read; nothing in the file is executed.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "content_base64"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "content_base64": {
+          "type": "string"
+        },
+        "unit_override": {
+          "type": "string",
+          "enum": [
+            "mm",
+            "cm",
+            "m",
+            "in",
+            "ft",
+            "unitless"
+          ]
+        },
+        "scale": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "save": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "layers",
+        "entities",
+        "bounds"
+      ]
+    },
+    "preconditions": [
+      "the uploaded DXF is bounded in size and contains 2D geometry"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-dsn-006-dxf.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-007",
+    "name": "Designer occupancy view",
+    "description": "What is really in each location: on-hand per unit, reserved and held quantity, HU codes, quality state, stack layers and capacity usage. Reads existing stock/HU/hold facts inside the caller's warehouse and owner authority; unknown capacity stays unknown.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a scoped caller holds both warehouse and owner authority"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-dsn-007-occupancy.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-008",
+    "name": "Location labels",
+    "description": "Code 128 labels for real location codes: the encoded value is the location code itself, so a scanned label identifies the same object the API does. Returns printable SVG for one code or a batch.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "codes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "codes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "copies": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "labels"
+      ]
+    },
+    "preconditions": [
+      "every code names a real location in this warehouse"
+    ],
+    "permissions": [
+      "designer.read"
+    ],
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-dsn-008-labels.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-HU-007",
     "name": "Query HU contents",
     "description": "Return what a handling unit currently carries, derived from the stock ledger. Optionally includes nested HUs. Read-only.",

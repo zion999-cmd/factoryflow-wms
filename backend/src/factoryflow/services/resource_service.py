@@ -38,6 +38,7 @@ from factoryflow.domain.masterdata import (
 )
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance
 from factoryflow.services import masterdata_service
+from factoryflow.services.masterdata_service import ACCESS_MODES, MIXING_POLICIES
 from factoryflow.errors import EquipmentError
 
 STORAGE_MODES = ("fixed", "random", "mixed")
@@ -118,8 +119,18 @@ def set_location_physical(
     length_cm: Decimal | str | None = None,
     width_cm: Decimal | str | None = None,
     height_cm: Decimal | str | None = None,
+    mixing: str | None = None,
+    access: str | None = None,
+    pick_sequence: int | None = None,
+    location_type_id: int | None = None,
 ) -> Location:
-    """Configure what a location can physically take. Unset values stay unknown."""
+    """Configure what a location can physically take. Unset values stay unknown.
+
+    `mixing`, `access`, `pick_sequence` and `location_type_id` were added in P0006.2: the
+    already-existing columns are exactly what an implementation engineer configures when a
+    block of locations is generated, so the Designer reuses this service instead of writing
+    those columns itself.
+    """
     location = _location(session, location_id)
     if storage_mode is not None:
         if storage_mode not in STORAGE_MODES:
@@ -139,6 +150,26 @@ def set_location_physical(
                 f"{field} of zero is not a limit; leave it unset to mean 'no limit'"
             )
         setattr(location, field, number)
+    if mixing is not None:
+        if mixing not in MIXING_POLICIES:
+            raise ValidationError(f"unknown mixing policy {mixing!r}",
+                                  details={"allowed": list(MIXING_POLICIES)})
+        location.mixing = mixing
+    if access is not None:
+        if access not in ACCESS_MODES:
+            raise ValidationError(f"unknown access {access!r}",
+                                  details={"allowed": list(ACCESS_MODES)})
+        location.access = access
+    if pick_sequence is not None:
+        if int(pick_sequence) < 0:
+            raise ValidationError("pick_sequence cannot be negative")
+        location.pick_sequence = int(pick_sequence)
+    if location_type_id is not None:
+        from factoryflow.domain.masterdata import LocationType
+
+        if session.get(LocationType, int(location_type_id)) is None:
+            raise ValidationError(f"unknown location type {location_type_id}")
+        location.location_type_id = int(location_type_id)
     if capacity_uom is not None:
         location.capacity_uom = capacity_uom
     if location.capacity is not None and location.capacity_uom is None:

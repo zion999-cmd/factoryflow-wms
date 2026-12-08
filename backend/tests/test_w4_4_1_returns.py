@@ -353,7 +353,9 @@ def test_f05_non_quarantine_identity_is_refused(db, world):
 
 
 def test_pair_is_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}
     for capability_id in PAIR:
         assert capability_id in ADMITTED_CAPABILITIES
 

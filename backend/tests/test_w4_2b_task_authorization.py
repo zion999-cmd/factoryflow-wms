@@ -368,7 +368,9 @@ def test_recover_takeover_of_another_owner_task_is_refused(db, world):
 
 
 def test_the_four_are_formally_admitted(db, world):
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}
     for capability_id in FOUR:
         assert capability_id in ADMITTED_CAPABILITIES
     registry = {c.capability_id: c for c in build_registry().all()}

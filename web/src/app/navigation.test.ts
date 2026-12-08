@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { NAV_ITEMS } from './navigation';
+import { DELIVERED_STAGES, NAV_ITEMS } from './navigation';
 
 describe('navigation model', () => {
-  it('only marks P0006.1 modules as delivered in this stage', () => {
+  it('marks exactly the delivered stages', () => {
     const delivered = NAV_ITEMS.filter((item) => item.stage === 'P0006.1').map((item) => item.key);
     expect(delivered).toEqual(['dashboard', 'masterdata', 'approvals', 'admin']);
+    // P0006.2 delivers the Warehouse Designer; nothing else moves.
+    const designer = NAV_ITEMS.filter((item) => item.stage === 'P0006.2').map((item) => item.key);
+    expect(designer).toEqual(['designer']);
+    expect(DELIVERED_STAGES).toEqual(['P0006.1', 'P0006.2']);
   });
 
   it('gives every planned module an explicit later stage', () => {

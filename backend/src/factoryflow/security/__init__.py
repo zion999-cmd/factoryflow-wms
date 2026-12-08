@@ -420,6 +420,17 @@ def audit_refusal_separately(
 #: and an independent review; clients, payloads and callers cannot extend it.
 ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
     {
+        # Warehouse Designer product surface (P0006.2). These are implementation-tool
+        # contracts, not standard business capabilities: they are counted separately from the
+        # 75-item denominator and carry their own permissions (designer.read/write).
+        "CAP-DSN-001",
+        "CAP-DSN-002",
+        "CAP-DSN-003",
+        "CAP-DSN-004",
+        "CAP-DSN-005",
+        "CAP-DSN-006",
+        "CAP-DSN-007",
+        "CAP-DSN-008",
         # W3 wired and reviewed
         "CAP-MD-001",
         "CAP-INV-014",

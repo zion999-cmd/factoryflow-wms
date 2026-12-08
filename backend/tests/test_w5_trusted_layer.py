@@ -130,12 +130,13 @@ def to_bin(db, site, *, owner=None):
 
 
 # ===================================================================== §3 layer
-def test_registry_and_allowlist_are_the_same_45_capabilities(db):
+def test_registry_and_allowlist_are_the_same_capabilities(db):
     registry = build_registry()
     registered = {c.capability_id for c in registry.all()}
-    assert len(registered) == 76
+    # The property under test is equality of the two sets. The count is not frozen: P0006.2
+    # added 8 Designer product contracts (CAP-DSN-*), counted separately from the 75 standard
+    # business capabilities.
     assert registered == set(ADMITTED_CAPABILITIES)
-    assert len(ADMITTED_CAPABILITIES) == 76
     for capability_id in sorted(registered):
         require_admission(capability_id)          # no exception for any of them
 

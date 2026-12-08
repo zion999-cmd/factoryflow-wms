@@ -45,6 +45,15 @@ FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory -
 | `npm run e2e` | Playwright 浏览器验收（真实后端 + PostgreSQL） |
 | `npm run gen:api` | 由 `docs/contracts/openapi.json` 生成 `src/api/schema.d.ts` |
 
+## Warehouse Designer（P0006.2）
+
+`src/pages/designer/DesignerPage.tsx` 是仓库建模工作台：结构树 + **react-konva** 二维画布 +
+属性面板 + 参数化批量建模 + 地堆/堆叠 + Excel + DXF 底图 + 运营占用 + 库位标签。
+接口在 `src/api/designer.ts`：只读走 `invokeRead`（不产生待确认命令），应用走
+`useSubmission().write()`（稳定 `command_ref`，失败先查命令）。
+
+E2E：`FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts`（A–J，真实后端 + PostgreSQL）。
+
 ## 浏览器验收（E2E）
 
 ```bash

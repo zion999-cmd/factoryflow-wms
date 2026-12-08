@@ -91,8 +91,12 @@ web-check:
 	cd web && npx vitest run
 
 web-e2e:
+	# Each suite documents its own precondition (a fresh database), so they run in sequence
+	# with a clean database each time rather than sharing accumulated state.
 	bash web/e2e/prepare-db.sh
-	cd web && npx playwright test
+	cd web && npx playwright test e2e/web-console.spec.ts
+	bash web/e2e/prepare-db.sh
+	cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +

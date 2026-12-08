@@ -493,7 +493,9 @@ def test_the_six_are_formally_admitted_after_independent_review():
     """W4-1A-ADMIT: admitted only after ChatGPT's PASS on W4-1A.2."""
     for capability_id in SIX:
         assert capability_id in ADMITTED_CAPABILITIES
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}
 
 
 def test_schemas_are_unchanged_for_the_six():
@@ -590,8 +592,10 @@ def test_f01_no_global_override_survives_in_the_security_module():
     import factoryflow.security as security
 
     assert not hasattr(security, "_TEST_ADMISSION"), "no process-global admission switch"
-    assert len(security.ADMITTED_CAPABILITIES) == 76, (
-        "63 historical + 12 admitted by P0005.2–P0005.5")
+    assert set(security.ADMITTED_CAPABILITIES) == {
+        c.capability_id for c in build_registry().all()}, (
+        "the allowlist is exactly the registered contracts "
+        "(historical batch + P0006.1/P0006.2 additions)")
     for capability_id in SIX:
         assert capability_id in security.ADMITTED_CAPABILITIES
 
@@ -1100,4 +1104,6 @@ def test_admit_the_remaining_remain_unadmitted(db, world):
     assert len(unadmitted) == 0, f"unexpected: {unadmitted}"
     with pytest.raises(CapabilityNotAdmitted):
         require_admission("CAP-TST-999")
-    assert len(ADMITTED_CAPABILITIES) == 76
+    # P0006.2 added 8 Designer product contracts (CAP-DSN-*), counted separately from the
+    # 75 standard business capabilities: the invariant is 'allowlist == registry'.
+    assert set(ADMITTED_CAPABILITIES) == {c.capability_id for c in build_registry().all()}

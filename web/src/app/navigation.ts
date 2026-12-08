@@ -24,7 +24,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: 'masterdata', path: '/masterdata', label: t('nav.masterdata'), stage: 'P0006.1',
     permission: 'masterdata.write', group: 'masterdata' },
   { key: 'designer', path: '/designer', label: t('nav.designer'), stage: 'P0006.2',
-    group: 'masterdata' },
+    permission: 'designer.read', group: 'masterdata' },
   { key: 'inbound', path: '/inbound', label: t('nav.inbound'), stage: 'P0006.3',
     group: 'operations' },
   { key: 'inventory', path: '/inventory', label: t('nav.inventory'), stage: 'P0006.3',
@@ -58,5 +58,5 @@ export const NAV_GROUPS: { key: NavItem['group']; label: string }[] = [
   { key: 'intelligence', label: '分析与智能' },
 ];
 
-/** Modules this stage actually delivers (used by tests and the sidebar legend). */
-export const DELIVERED_IN_THIS_STAGE: ModuleStage = 'P0006.1';
+/** Stages whose modules are actually delivered (the sidebar labels the rest). */
+export const DELIVERED_STAGES: ModuleStage[] = ['P0006.1', 'P0006.2'];

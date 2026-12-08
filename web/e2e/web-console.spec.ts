@@ -42,10 +42,13 @@ async function pick(page: import('@playwright/test').Page, field: string, text: 
 
 test('A. 登录、导航与"未交付"标注', async ({ page }) => {
   await login(page, ADMIN);
-  // Planned modules are labelled, not faked: the designer route says so explicitly.
+  // P0006.2 delivers the Designer: it is a real workspace now, and the modules still to come
+  // keep their explicit "not delivered" label.
   await page.getByRole('menuitem', { name: '仓库设计器' }).click();
+  await expect(page.getByRole('heading', { name: '仓库设计器' })).toBeVisible();
+  await page.getByRole('menuitem', { name: '入库管理' }).click();
   await expect(page.getByText('本阶段未交付')).toBeVisible();
-  await expect(page.getByText('该模块属于 P0006.2')).toBeVisible();
+  await expect(page.getByText('该模块属于 P0006.3')).toBeVisible();
   // Delivered-in-this-stage modules are real pages.
   await page.getByRole('menuitem', { name: '系统管理' }).click();
   await expect(page.getByRole('heading', { name: '系统管理' })).toBeVisible();

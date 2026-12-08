@@ -37,9 +37,10 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：76 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；本轮新增
-`CAP-MD-006`、`CAP-INV-001`、`CAP-INV-012`、`CAP-AUD-003`、`CAP-AUD-004`）（`make capabilities` 输出，另见
-`docs/contracts/capability-manifest.json`）。
+**当前可执行契约：84 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
+P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP-DSN-001..008`**
+——Designer 是实施工具，其契约**独立计数**，不并入 75 项标准业务能力分母）
+（`make capabilities` 输出，另见 `docs/contracts/capability-manifest.json`）。
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
 |----------|--------------------|----------------|
@@ -79,6 +80,14 @@
 | 任务与单据生命周期（P0005.5） | `CAP-TASK-002` | CAP-TASK-002 |
 | 执行证据、接管与丢失处置（P0005.5） | `CAP-TASK-005` | CAP-TASK-005 |
 | 运营概览（P0006.1） | `CAP-RPT-001` | CAP-AUD-001（运营只读视图，不计入 75 项） |
+| 仓库结构读取（P0006.2 Designer） | `CAP-DSN-001` | CAP-RES-001（设计器产品契约，独立计数） |
+| 设计预览与校验（P0006.2） | `CAP-DSN-002` | CAP-RES-001（独立计数） |
+| 设计应用（P0006.2） | `CAP-DSN-003` | CAP-RES-001（独立计数） |
+| 画布草稿与底图（P0006.2） | `CAP-DSN-004` | CAP-RES-001（独立计数） |
+| Excel 模板/导出/导入（P0006.2） | `CAP-DSN-005` | CAP-RES-001（独立计数） |
+| DXF 底图解析（P0006.2） | `CAP-DSN-006` | CAP-RES-001（独立计数） |
+| 运营占用视图（P0006.2） | `CAP-DSN-007` | CAP-RES-001（独立计数） |
+| 库位条码标签（P0006.2） | `CAP-DSN-008` | CAP-RES-001（独立计数） |
 | 创建库区 | `CAP-MD-008` | CAP-MD-008 |
 | 预占重建（dry-run） | `CAP-INV-015` | CAP-INV-015 |
 | 预占重建（授权 apply，high_risk） | `CAP-INV-016` | CAP-INV-016 |

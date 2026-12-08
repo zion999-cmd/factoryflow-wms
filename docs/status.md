@@ -2,7 +2,7 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（产品交互层：P0006.1 CLOSED / PASS；下一阶段 P0006.2 未启动）
+## 当前阶段（产品交互层：P0006.2 DONE / PENDING REVIEW；P0006.1 CLOSED / PASS）
 
 - **P0006.1 Web 产品基础及共享交互架构：CLOSED / PASS**（批准 SHA `388968f`，已 fast-forward 合并 `main`；
   基线 `7743a39`）。
@@ -25,10 +25,17 @@
   非全局主体**任一**授权维度为空即 fail-closed；`_task_authority` 补齐 `authorize_hu` 语义（HU 货主/
   仓库/与行一致性，只收窄）；`useSubmission.run` 命中已有 pendingRef 时**先查询再决定是否重发**。
   增量验证：后端专项 **17 passed**、直接相关回归 **90 passed**、前端 **25 passed**、E2E **10 passed**。
+- **P0006.2 Warehouse Designer：DONE / PENDING REVIEW**（分支 `p0006.2`，基线 `8dc1327`）。
+  交付可运行的仓库建模工作台：结构树 + react-konva 二维画布 + 属性面板；参数化批量建模
+  （10 巷道 × 20 货架 × 4 层 × 3 位 = **2400 真实库位**）；地堆/双层堆叠（真实
+  `StorageStack`/`StackPosition`）；Excel 模板/导出/导入预览与原子应用；DXF 底图解析与比例校准；
+  运营占用视图（未知容量显示未知）；Code 128 库位标签（zxing 解码验证）。
+  新增 Designer 契约 **8 项**（`CAP-DSN-001..008`，独立分母）、迁移 **`0043`**（仅设计元数据表）。
+  验证：后端专项 **19 passed**、浏览器 E2E **A–J 10 passed**、P0006.1 回归 10 passed。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
   （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
 - **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。
-- **P0006.2–P0006.5 未启动**：Designer、完整业务操作页、PDA、Copilot 运行时。
+- **P0006.3–P0006.5 未启动**：完整业务操作页、PDA、Copilot 运行时。
 
 - **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。
   它完成的是**可信执行基础**，不是产品完成。

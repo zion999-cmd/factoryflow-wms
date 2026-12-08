@@ -89,6 +89,16 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-INV-011": (),
     "CAP-TASK-002": (),
     "CAP-TASK-005": ("write:stock", "write:task_execution"),
+    # Warehouse Designer (P0006.2): reads are side-effect free; apply/drafts/excel write the
+    # same master-data facts the resource services write.
+    "CAP-DSN-001": (),
+    "CAP-DSN-002": (),
+    "CAP-DSN-003": ("write:masterdata",),
+    "CAP-DSN-004": ("write:masterdata",),
+    "CAP-DSN-005": ("write:masterdata",),
+    "CAP-DSN-006": (),
+    "CAP-DSN-007": (),
+    "CAP-DSN-008": (),
     "CAP-RPT-001": (),
     "CAP-AUD-003": (),
     "CAP-AUD-004": (),

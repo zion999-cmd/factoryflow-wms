@@ -96,3 +96,29 @@ licence file is added and the third-party notices above must be preserved.
 
 完整依赖树与许可证以 `web/package-lock.json` 与各包 `LICENSE` 为准；均为宽松许可证，
 未引入 GPL/AGPL 类传染性许可证。构建产物不包含第三方源码的修改版本。
+
+## 前端（P0006.1 / P0006.2）
+
+| 依赖 | 版本 | 许可证 | 用途 |
+|---|---|---|---|
+| react / react-dom | 18 | MIT | UI 运行时 |
+| react-router-dom | 6 | MIT | 路由 |
+| antd | 5 | MIT | 组件库 |
+| vite | 6 | MIT | 构建 |
+| typescript | 5 | Apache-2.0 | 类型 |
+| **react-konva / konva** | 18 / 9 | **MIT** | Warehouse Designer 二维画布（P0006.2） |
+| vitest / @testing-library/react | - | MIT | 单元/组件测试 |
+| @playwright/test | - | Apache-2.0 | 浏览器验收 |
+
+## 后端（P0006.2 新增）
+
+| 依赖 | 版本 | 许可证 | 用途 |
+|---|---|---|---|
+| **ezdxf** | 1.4 | **MIT** | DXF 底图解析（只读有限二维实体） |
+| **openpyxl** | 3.1 | **MIT** | Excel 模板/导出/导入 |
+| **python-barcode** | 0.16 | **MIT** | Code 128 标签编码 |
+| **zxing-cpp** | 3.2 | **Apache-2.0** | 条码标准解码（仅测试与标签验证工具） |
+| **pillow** | 11 | **MIT**（HPND） | 条码验证时的图像处理 |
+
+以上依赖均通过 `pip`/`npm` 安装，不复制其源码到本仓库核心；许可证允许商业使用与再分发，
+保留其许可证声明义务由依赖包自身携带。

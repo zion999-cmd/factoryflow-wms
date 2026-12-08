@@ -1,0 +1,193 @@
+"""Warehouse Designer capability handlers (P0006.2).
+
+Kept in their own module because the Designer is a **product surface** on top of the existing
+services, not another business capability of the WMS core. `contracts.make_handlers` merges
+these into its dispatch table, and the Designer contracts are counted separately from the 75
+standard business capabilities.
+
+Everything here delegates to `designer_service`; the handler layer only deals with the wire
+format (base64 payloads, action dispatch) and with audit attribution.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.security import audit_business
+from factoryflow.errors import ValidationError
+from factoryflow.services import designer_service
+
+
+def build_handlers(session: Session, *, scope, actor: Callable[[], str],
+                   ) -> dict[str, Callable[[dict], dict]]:
+    """Designer handlers bound to one session and one verified data scope."""
+
+    def _plan(payload: dict):
+        kind = payload["kind"]
+        if kind == "rack_grid":
+            return designer_service.plan_rack_grid(session, scope=scope, payload=payload)
+        if kind == "floor_area":
+            return designer_service.plan_floor_area(session, scope=scope, payload=payload)
+        if kind == "bulk_edit":
+            return designer_service.plan_bulk_edit(session, scope=scope, payload=payload)
+        if kind == "duplicate_area":
+            return designer_service.plan_duplicate_area(session, scope=scope, payload=payload)
+        raise ValidationError(f"unknown design kind {kind!r}")
+
+    def structure(payload: dict) -> dict:
+        return designer_service.structure(
+            session, scope=scope, warehouse_id=payload["warehouse_id"],
+            zone_id=payload.get("zone_id"), aisle_id=payload.get("aisle_id"),
+            rack_id=payload.get("rack_id"), level_no=payload.get("level_no"),
+            offset=int(payload.get("offset", 0)), limit=int(payload.get("limit", 500)))
+
+    def preview(payload: dict) -> dict:
+        plan = _plan(payload)
+        body = plan.as_dict()
+        if plan.counts.get("locations", 0) > 500:
+            # Bounded response: a 2400-location plan is described by counts plus a sample, and
+            # the canvas draws from the structure tree rather than from this list.
+            for key in ("locations", "racks", "aisles"):
+                block = body["objects"].get(key)
+                if block:
+                    body["objects"][key] = block[:200]
+                    body["objects"][f"{key}_truncated"] = len(block) > 200
+        return body
+
+    def apply(payload: dict) -> dict:
+        kind = payload["kind"]
+        if kind == "excel":
+            plan = designer_service.plan_excel_import(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                rows=payload.get("rows") or [])
+            result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
+            audit_business(session, action="designer.excel_applied", entity="warehouse",
+                           entity_id=str(payload["warehouse_id"]), actor=actor(),
+                           metadata={"created": result["created"],
+                                     "updated": result["updated"]})
+            return {"kind": kind, "created": result, "counts": plan.counts}
+        plan = _plan(payload)
+        result = designer_service.apply_plan(session, scope=scope, plan=plan, actor=actor())
+        audit_business(session, action="designer.applied", entity="warehouse",
+                       entity_id=str(payload["warehouse_id"]), actor=actor(),
+                       metadata={"kind": kind, "locations": result["locations"],
+                                 "stacks": result["stacks"]})
+        if payload.get("draft_id"):
+            designer_service.mark_draft_applied(
+                session, draft_id=int(payload["draft_id"]),
+                command_ref=str(payload.get("command_ref") or ""))
+        return {"kind": kind, "created": result, "counts": plan.counts}
+
+    def drafts(payload: dict) -> dict:
+        action = payload["action"]
+        if action == "save":
+            row = designer_service.save_draft(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                kind=payload.get("kind", "rack_grid"), name=payload.get("name", ""),
+                payload=payload.get("payload") or {}, actor=actor())
+            audit_business(session, action="designer.draft_saved", entity="design_draft",
+                           entity_id=str(row.id), actor=actor(), metadata={"kind": row.kind})
+            return {"action": action, "id": row.id, "status": row.status}
+        if action == "list":
+            return {"action": action, "drafts": designer_service.list_drafts(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                kind=payload.get("kind"))}
+        if action == "get":
+            return {"action": action, "draft": designer_service.get_draft(
+                session, scope=scope, draft_id=payload["draft_id"])}
+        if action == "discard":
+            return {"action": action, "draft": designer_service.discard_draft(
+                session, scope=scope, draft_id=payload["draft_id"])}
+        if action == "save_background":
+            row = designer_service.save_background(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                name=payload.get("name", ""), parsed=payload.get("payload") or {},
+                actor=actor())
+            return {"action": action, "id": row.id}
+        return {"action": action, "backgrounds": designer_service.list_backgrounds(
+            session, scope=scope, warehouse_id=payload["warehouse_id"])}
+
+    def _xlsx_rows(data: bytes) -> list[dict[str, Any]]:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        values = list(workbook.active.iter_rows(values_only=True))
+        if not values:
+            return []
+        headers = [str(cell).strip() if cell is not None else "" for cell in values[0]]
+        rows: list[dict[str, Any]] = []
+        for raw in values[1:]:
+            if raw is None or all(cell is None or str(cell).strip() == "" for cell in raw):
+                continue
+            rows.append({headers[index]: value
+                         for index, value in enumerate(raw) if index < len(headers)})
+        return rows
+
+    def excel(payload: dict) -> dict:
+        action = payload["action"]
+        if action == "template":
+            data = designer_service.excel_template()
+            return {"action": action, "filename": "warehouse-designer-template.xlsx",
+                    "content_base64": base64.b64encode(data).decode("ascii")}
+        if action == "export":
+            data = designer_service.excel_export(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                zone_id=payload.get("zone_id"))
+            audit_business(session, action="designer.excel_exported", entity="warehouse",
+                           entity_id=str(payload["warehouse_id"]), actor=actor(),
+                           metadata={"bytes": len(data)})
+            return {"action": action, "filename": f"warehouse-{payload['warehouse_id']}.xlsx",
+                    "content_base64": base64.b64encode(data).decode("ascii")}
+        rows = payload.get("rows")
+        if rows is None and payload.get("content_base64"):
+            rows = _xlsx_rows(base64.b64decode(payload["content_base64"]))
+        plan = designer_service.plan_excel_import(
+            session, scope=scope, warehouse_id=payload["warehouse_id"], rows=rows or [])
+        if action == "import_preview":
+            return {"action": action, "counts": plan.counts, "conflicts": plan.conflicts,
+                    "applicable": plan.applicable,
+                    "creates": plan.objects.get("creates", [])[:200],
+                    "updates": plan.objects.get("updates", [])[:200]}
+        result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
+        audit_business(session, action="designer.excel_applied", entity="warehouse",
+                       entity_id=str(payload["warehouse_id"]), actor=actor(),
+                       metadata={"created": result["created"], "updated": result["updated"]})
+        return {"action": action, "created": result, "counts": plan.counts}
+
+    def dxf(payload: dict) -> dict:
+        parsed = designer_service.parse_dxf(
+            base64.b64decode(payload["content_base64"]),
+            name=payload.get("name", "underlay"),
+            unit_override=payload.get("unit_override"), scale=payload.get("scale"))
+        if payload.get("save"):
+            row = designer_service.save_background(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                name=payload.get("name", "underlay"), parsed=parsed, actor=actor())
+            parsed["background_id"] = row.id
+        return parsed
+
+    def occupancy(payload: dict) -> dict:
+        return designer_service.occupancy(
+            session, scope=scope, warehouse_id=payload["warehouse_id"],
+            zone_id=payload.get("zone_id"), owner_id=payload.get("owner_id"),
+            offset=int(payload.get("offset", 0)), limit=int(payload.get("limit", 1000)))
+
+    def labels(payload: dict) -> dict:
+        return designer_service.labels(
+            session, scope=scope, warehouse_id=payload["warehouse_id"],
+            codes=list(payload["codes"]), copies=int(payload.get("copies", 1)))
+
+    return {
+        "CAP-DSN-001": structure,
+        "CAP-DSN-002": preview,
+        "CAP-DSN-003": apply,
+        "CAP-DSN-004": drafts,
+        "CAP-DSN-005": excel,
+        "CAP-DSN-006": dxf,
+        "CAP-DSN-007": occupancy,
+        "CAP-DSN-008": labels,
+    }
