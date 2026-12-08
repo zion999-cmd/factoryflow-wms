@@ -14,6 +14,7 @@ export default [
         clearTimeout: 'readonly', crypto: 'readonly', process: 'readonly', URL: 'readonly',
         URLSearchParams: 'readonly', AbortController: 'readonly', AbortSignal: 'readonly',
         Response: 'readonly', React: 'readonly', require: 'readonly', globalThis: 'readonly',
+        Event: 'readonly', CustomEvent: 'readonly', KeyboardEvent: 'readonly',
       },
     },
     plugins: {

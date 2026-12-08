@@ -734,6 +734,53 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "Admin List Roles",
+        "description": "Roles with the permissions they actually carry (management view, not discovery).",
+        "operationId": "admin_list_roles_v1_admin_roles_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin List Roles V1 Admin Roles Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/admin/principals/{code}/roles": {
@@ -996,7 +1043,7 @@
     "/v1/approvals": {
       "get": {
         "summary": "List Approvals",
-        "description": "Approvals the caller may actually see, filtered by the same rule as the detail.\n\nThe list is not \"everything in the table\": each row still has to pass\n`_may_view_approval`, so a warehouse-scoped approver never sees another warehouse's\nrequest, and an identity administrator without data authority sees nothing new.",
+        "description": "Approvals the caller may actually see, paginated **after** the authorisation filter.\n\nThe previous version fetched the newest N rows and then dropped what the caller may not see,\nwhich both under-reported the total and could hide older approvals entirely. The visibility\nrule (`_may_view_approval`: participant or platform admin, always inside the data scope) is\nnow a SQL predicate, so `total` is the real number of visible records and a line-skip in SQL\ncan never step over an authorised row.",
         "operationId": "list_approvals_v1_approvals_get",
         "parameters": [
           {

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { useSession } from '../app/session-context';
 import { NAV_GROUPS, NAV_ITEMS } from '../app/navigation';
 import { t } from '../i18n';
+import { PendingCommandsBar } from '../components/PendingCommandsBar';
 
 const STAGE_LABEL: Record<string, string> = {
   'P0006.1': '本阶段',
@@ -143,7 +144,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         </Layout.Header>
         <Layout.Content>
-          <div style={{ maxWidth: 1440, margin: '0 auto' }}>{children}</div>
+          <div style={{ maxWidth: 1440, margin: '0 auto' }}>
+            <PendingCommandsBar />
+            {children}
+          </div>
           <div style={{ padding: '0 20px 24px', color: '#8c8c8c', fontSize: 12 }}>
             {t('app.tagline')} · P0006.1 产品基础 ·{' '}
             <Link to="/copilot">AI Copilot 交互架构</Link>

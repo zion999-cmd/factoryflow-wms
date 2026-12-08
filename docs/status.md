@@ -5,12 +5,19 @@
 ## 当前阶段（产品交互层：P0006.1 DONE / PENDING REVIEW）
 
 - **P0006.1 Web 产品基础及共享交互架构：DONE / PENDING REVIEW**（分支 `p0006.1`，基线 `7743a39`）。
-  交付可运行 Web 管理端：真实身份/会话/作用域、运营工作台（`CAP-RPT-001`）、主数据闭环、
-  系统管理与真实审批闭环、统一 API Client、Copilot 交互架构前置。
+  交付可运行 Web 管理端：真实身份/会话/作用域、运营工作台（`CAP-RPT-001`）、主数据**完整生命周期**、
+  系统管理（主体/角色/权限/授权/凭证/会话/委托）、真实审批闭环（分页与可见性正确）、
+  **统一写提交生命周期**（稳定 `command_ref`、未知结果保留并先行查询、按主体隔离）、Copilot 交互架构前置。
   前端 React 18 + TypeScript + Vite + Ant Design 5（D0015）；生产为静态资源 + FastAPI。
-  验证：tsc / eslint / Vitest 11 / 生产构建 / Playwright 5 场景（真实后端 + PostgreSQL）。
+  验证：tsc / eslint / Vitest 11 / 生产构建 / Playwright **8 场景 A–H**（真实后端 + PostgreSQL）。
+  **验收整改（本轮）**：主数据新建+编辑+启停按实体真实契约（不再统一发 `disable/entity/code`）；
+  工作台指标按主体授权 + 选定仓库/货主 + 真实归属统一过滤，任务经 `TaskLine → InventoryIdentity` 归属，
+  冻结量按计量单位分组、身份数用 `distinct identity_id`、越权参数改为拒绝而非清零；
+  审批列表改为**先过滤后分页**（`total` = 真实可见数，过期状态在列表/详情/执行一致）；
+  新增 `GET /v1/admin/roles`；前端写提交统一走 `useSubmission().write()`，未知结果**不得**显示成功。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
   （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
+- **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。
 - **P0006.2–P0006.5 未启动**：Designer、完整业务操作页、PDA、Copilot 运行时。
 
 - **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。

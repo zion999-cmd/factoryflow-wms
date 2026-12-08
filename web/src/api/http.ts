@@ -51,6 +51,10 @@ export async function request<T>(path: string, options: HttpOptions = {}): Promi
   }
 
   const text = await response.text();
+  if (response.status === 401) {
+    // The verified session is gone; the shell listens for this and returns to login.
+    window.dispatchEvent(new Event('ffwms:session-expired'));
+  }
   if (!response.ok) {
     const payload = parseBody(text);
     const detail = typeof payload.detail === 'string' ? payload.detail : undefined;

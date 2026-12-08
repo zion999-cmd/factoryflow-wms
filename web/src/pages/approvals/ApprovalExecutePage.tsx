@@ -2,9 +2,10 @@ import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Select, Sp
 import { useCallback, useEffect, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { callCapability, getApproval, requestApproval, listApprovals } from '../../api/client';
-import { lookupCommand, newCommandRef } from '../../api/commands';
+import { newCommandRef } from '../../api/commands';
+import { useSubmission } from '../../api/submission';
 import type { ApprovalSummary } from '../../api/types';
-import { describeError, ApiError } from '../../api/errors';
+import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { Quantity } from '../../components/Quantity';
 import { StatusTag } from '../../components/StatusTag';
@@ -37,6 +38,7 @@ export function ApprovalExecutePage() {
   const [executed, setExecuted] = useState<{ commandRef: string; result: unknown } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [form] = Form.useForm();
+  const submit = useSubmission();
 
   const loadStock = useCallback(async () => {
     if (!token || scope.warehouseId === null) return;
@@ -109,32 +111,35 @@ export function ApprovalExecutePage() {
       setError('审批缺少可执行事实（subject 为空），拒绝盲目执行');
       return;
     }
-    const commandRef = newCommandRef('scrap');
-    try {
-      const response = await callCapability(token, 'CAP-RET-004', {
+    setError(null);
+    const outcome = await submit.write('CAP-RET-004', {
         doc_no: facts.doc_no,
         warehouse_id: scope.warehouseId,
         reason: facts.reason ?? 'approved scrap',
-        lines: facts.lines.map((line) => ({
-          identity_id: line.identity_id,
-          location_id: line.location_id,
-          qty: line.qty,
-        })),
-      }, { approvalToken: approvalId, commandRef });
-      setExecuted({ commandRef, result: response.result });
-      message.success('执行完成：库存已按审批事实过账');
-      await loadStock();
-      await loadApprovals();
-    } catch (cause) {
-      if (cause instanceof ApiError && cause.outcomeUnknown) {
-        // Unknown outcome: ask the server what happened to this reference first.
-        const lookup = await lookupCommand(token, commandRef);
-        setExecuted({ commandRef, result: lookup?.result ?? { unknown: true } });
-        setError('网络中断：已查询命令结果。若命令未执行，可用同一 command_ref 重试（服务端幂等）。');
-        return;
-      }
-      setError(describeError(cause));
+      lines: facts.lines.map((line) => ({
+        identity_id: line.identity_id,
+        location_id: line.location_id,
+        qty: line.qty,
+      })),
+    }, { approvalToken: approvalId });
+
+    if (outcome.kind === 'unknown') {
+      // The reference is kept; ask the server what happened before touching the facts locally.
+      const settled = await submit.reconcile(outcome.record.commandRef);
+      setError(settled
+        ? '网络中断：已从服务器恢复该命令的真实结果，未产生重复业务事实。'
+        : '网络中断且服务器尚无该命令：可用同一 command_ref 重试（服务端幂等）。');
+      return;
     }
+    if (outcome.kind === 'duplicate') return;
+    if (outcome.kind === 'refused') {
+      setError(describeError(outcome.error));
+      return;
+    }
+    setExecuted({ commandRef: outcome.record.commandRef, result: outcome.record.result ?? {} });
+    message.success('执行完成：库存已按审批事实过账');
+    await loadStock();
+    await loadApprovals();
   }
 
   if (!can('return.scrap')) {

@@ -57,13 +57,13 @@ interface Overview {
     sample: Sample[];
   };
   approvals: { pending: number; sample: Sample[] };
-  protected: { held_total: string };
+  protected: { by_uom: { uom: string; qty: string }[]; total: string };
 }
 
 type KpiKey = 'stock' | 'receipts' | 'putaway' | 'pick' | 'transit' | 'exceptions' | 'approvals' | 'held';
 
 export function DashboardPage() {
-  const { token, scope, can } = useSession();
+  const { token, scope, can, scopeGeneration } = useSession();
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,7 +82,10 @@ export function DashboardPage() {
     try {
       const payload: Record<string, unknown> = { warehouse_id: scope.warehouseId, limit: 20 };
       if (scope.ownerId !== null) payload.owner_id = scope.ownerId;
+      const generation = scopeGeneration;
       const response = await callCapability<{ result: Overview }>(token, 'CAP-RPT-001', payload);
+      // A reply that arrives after the user switched warehouse/owner describes the old scope.
+      if (generation !== scopeGeneration) return;
       setData(response.result.result);
     } catch (cause) {
       setError(describeError(cause));
@@ -90,7 +93,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, scope.warehouseId, scope.ownerId]);
+  }, [token, scope.warehouseId, scope.ownerId, scopeGeneration]);
 
   useEffect(() => {
     void load();
@@ -114,8 +117,9 @@ export function DashboardPage() {
         hint: `位置异常 ${data.exceptions.position_mismatches} · 停滞 ${data.tasks.exception}` },
       { key: 'approvals' as KpiKey, label: '待审批', value: String(data.approvals.pending),
         hint: 'requested 状态' },
-      { key: 'held' as KpiKey, label: '保护数量合计', value: data.protected.held_total,
-        hint: '冻结/占用，不参与分配' },
+      { key: 'held' as KpiKey, label: '保护数量（按单位）',
+        value: data.protected.by_uom.map((item) => `${item.qty} ${item.uom}`).join(' / ') || '0',
+        hint: '冻结/占用，不参与分配；不同单位不相加' },
     ];
   }, [data]);
 
@@ -173,8 +177,11 @@ export function DashboardPage() {
     if (openKpi === 'held') {
       return (
         <Typography.Paragraph>
-          当前作用域内的保护数量合计为 <strong>{data.protected.held_total}</strong>。冻结明细页属
-          P0006.3；本阶段只给出合计，不用假列表替代真实查询。
+          当前作用域内的保护数量按计量单位分别为：
+          {data.protected.by_uom.length === 0 ? '（无）' : data.protected.by_uom.map((item) => (
+            <div key={item.uom}>{item.qty} {item.uom}</div>
+          ))}
+          冻结明细页属 P0006.3；此处只按单位汇总，不把不同单位相加。
         </Typography.Paragraph>
       );
     }

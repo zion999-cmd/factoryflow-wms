@@ -193,6 +193,21 @@ export async function grantRole(
   });
 }
 
+export interface PrincipalDetail extends PrincipalRow {
+  roles: string[];
+  permissions: string[];
+  locked_until?: string | null;
+  delegator_code?: string | null;
+}
+
+export async function getPrincipal(
+  token: string | null,
+  code: string,
+): Promise<PrincipalDetail> {
+  const { data } = await request<PrincipalDetail>(`/v1/admin/principals/${code}`, { token });
+  return data;
+}
+
 export async function listSessions(
   token: string | null,
 ): Promise<{ sessions: { session_id: string; principal: string; created_at?: string }[] }> {
@@ -201,6 +216,100 @@ export async function listSessions(
     { token },
   );
   return data;
+}
+
+export interface RoleRow {
+  code: string;
+  name: string;
+  is_admin: boolean;
+  permissions: string[];
+  principal_count: number;
+}
+
+export async function listRoles(token: string | null): Promise<RoleRow[]> {
+  const { data } = await request<{ roles: RoleRow[] }>('/v1/admin/roles', { token });
+  return data.roles;
+}
+
+export async function updateRole(
+  token: string | null,
+  code: string,
+  permissions: string[],
+  name?: string,
+): Promise<void> {
+  await request('/v1/admin/roles', {
+    method: 'POST',
+    body: { code, name: name ?? code, permissions },
+    token,
+  });
+}
+
+export async function revokeRole(
+  token: string | null,
+  principalCode: string,
+  roleCode: string,
+): Promise<void> {
+  await request(`/v1/admin/principals/${principalCode}/roles/${roleCode}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function createServicePrincipal(
+  token: string | null,
+  body: { code: string; kind: string; display_name?: string },
+): Promise<{ code: string; kind: string; secret: string }> {
+  const { data } = await request<{ code: string; kind: string; secret: string }>(
+    '/v1/admin/service-principals',
+    { method: 'POST', body, token },
+  );
+  return data;
+}
+
+export async function rotateCredential(
+  token: string | null,
+  code: string,
+): Promise<{ secret: string }> {
+  const { data } = await request<{ secret: string }>(
+    `/v1/admin/principals/${code}/rotate`,
+    { method: 'POST', token },
+  );
+  return data;
+}
+
+export interface DelegationRow {
+  agent_code: string;
+  delegator_code: string;
+  purpose?: string;
+  status: string;
+  valid_until?: string | null;
+}
+
+export async function listDelegations(token: string | null): Promise<DelegationRow[]> {
+  const { data } = await request<{ delegations: DelegationRow[] }>(
+    '/v1/admin/delegations',
+    { token },
+  );
+  return data.delegations;
+}
+
+export async function createDelegation(
+  token: string | null,
+  body: { agent_code: string; delegator_code: string; purpose?: string },
+): Promise<void> {
+  await request('/v1/admin/delegations', { method: 'POST', body, token });
+}
+
+export async function revokeDelegation(
+  token: string | null,
+  agentCode: string,
+  delegatorCode: string,
+): Promise<void> {
+  await request(
+    `/v1/admin/delegations?agent_code=${encodeURIComponent(agentCode)}`
+      + `&delegator_code=${encodeURIComponent(delegatorCode)}`,
+    { method: 'DELETE', token },
+  );
 }
 
 export async function revokeSession(token: string | null, sessionId: string): Promise<void> {

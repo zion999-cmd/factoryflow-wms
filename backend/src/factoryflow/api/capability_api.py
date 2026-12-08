@@ -12,12 +12,12 @@ message here, so no internal detail (SQL, ids, scope contents) leaks.
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -526,6 +526,33 @@ def admin_create_role(
     return {"code": role.code, "permissions": body.permissions}
 
 
+@router.get("/v1/admin/roles")
+def admin_list_roles(
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """Roles with the permissions they actually carry (management view, not discovery)."""
+    _require_admin(context)
+    from factoryflow.identity import AppRole, AppRolePermission
+
+    rows = db.scalars(select(AppRole).order_by(AppRole.code)).all()
+    out = []
+    for role in rows:
+        permissions = db.scalars(select(AppRolePermission.permission).where(
+            AppRolePermission.role_id == role.id).order_by(
+                AppRolePermission.permission)).all()
+        out.append({"code": role.code, "name": role.name, "is_admin": role.is_admin,
+                    "permissions": list(permissions),
+                    "principal_count": db.scalar(
+                        select(func.count()).select_from(
+                            __import__("factoryflow.identity", fromlist=["AppPrincipalRole"])
+                            .AppPrincipalRole).where(
+                                __import__("factoryflow.identity",
+                                           fromlist=["AppPrincipalRole"]).AppPrincipalRole
+                                .role_id == role.id)) or 0})
+    return {"count": len(out), "roles": out}
+
+
 @router.post("/v1/admin/principals/{code}/roles")
 def admin_grant_role(
     code: str,
@@ -584,14 +611,24 @@ def admin_describe_principal(
     principal = db.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
     if principal is None:
         raise HTTPException(status_code=404, detail="not found")
+    from factoryflow.identity import AppPrincipalRole, AppRole
+
     warehouses, owners = principal_scopes(db, principal)
+    roles = db.scalars(select(AppRole.code).join(
+        AppPrincipalRole, AppPrincipalRole.role_id == AppRole.id).where(
+        AppPrincipalRole.principal_id == principal.id).order_by(AppRole.code)).all()
     return {
         "code": principal.code,
         "kind": principal.kind,
         "status": principal.status,
+        "display_name": principal.display_name,
+        "roles": list(roles),
         "permissions": sorted(principal_permissions(db, principal)),
         "warehouse_ids": sorted(warehouses),
         "owner_ids": sorted(owners),
+        "locked_until": None if principal.locked_until is None
+        else principal.locked_until.isoformat(),
+        "delegator_code": principal.delegator_code,
     }
 
 
@@ -617,38 +654,58 @@ def list_approvals(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0, le=10_000),
 ) -> dict:
-    """Approvals the caller may actually see, filtered by the same rule as the detail.
+    """Approvals the caller may actually see, paginated **after** the authorisation filter.
 
-    The list is not "everything in the table": each row still has to pass
-    `_may_view_approval`, so a warehouse-scoped approver never sees another warehouse's
-    request, and an identity administrator without data authority sees nothing new.
+    The previous version fetched the newest N rows and then dropped what the caller may not see,
+    which both under-reported the total and could hide older approvals entirely. The visibility
+    rule (`_may_view_approval`: participant or platform admin, always inside the data scope) is
+    now a SQL predicate, so `total` is the real number of visible records and a line-skip in SQL
+    can never step over an authorised row.
     """
     principal = context.principal.principal_id
-    stmt = select(ApprovalRequestRow).order_by(ApprovalRequestRow.id.desc())
-    if status:
-        stmt = stmt.where(ApprovalRequestRow.status == status)
-    if capability_id:
-        stmt = stmt.where(ApprovalRequestRow.capability_id == capability_id)
+    is_admin = ADMIN_PERMISSION in set(context.permissions)
+    scope = DataScope.from_context(context)
+
+    stmt = select(ApprovalRequestRow)
+    participant = or_(
+        ApprovalRequestRow.requested_by == principal,
+        ApprovalRequestRow.decided_by == principal,
+        ApprovalRequestRow.approved_for == principal,
+        ApprovalRequestRow.requester_delegator == principal,
+    )
+    if not is_admin:
+        stmt = stmt.where(participant)
+    if not scope.is_global:
+        # Same scope semantics as the detail endpoint, applied in SQL.
+        stmt = stmt.where(
+            ApprovalRequestRow.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]),
+            ApprovalRequestRow.owner_id.in_(sorted(scope.owner_ids) or [-1]),
+        )
     if view == "mine":
         stmt = stmt.where(ApprovalRequestRow.requested_by == principal)
     elif view == "pending":
         stmt = stmt.where(ApprovalRequestRow.status.in_(("requested", "approved")))
+    if capability_id:
+        stmt = stmt.where(ApprovalRequestRow.capability_id == capability_id)
 
-    rows = db.scalars(stmt.limit(min(limit * 4, 800))).all()
-    visible = [row for row in rows if _may_view_approval(row, context)]
+    # Status is a *presented* fact: an elapsed approval is not "approved" for the caller. The
+    # filter is applied after resolving it so the list and the detail agree.
+    now = datetime.now(timezone.utc)
+    pending_only = status is None and view == "pending"
+    rows = db.scalars(stmt.order_by(ApprovalRequestRow.id.desc())).all()
+    visible = []
+    for row in rows:
+        presented = _present_approval(row, now)
+        if status is not None and presented["status"] != status:
+            continue
+        if pending_only and presented["status"] in ("expired", "consumed", "revoked", "rejected"):
+            continue
+        visible.append(presented)
+
     total = len(visible)
     page = visible[offset:offset + limit]
-    return {
-        "count": len(page), "total": total, "limit": limit, "offset": offset,
-        "approvals": [
-            {**approval_describe(db, row.approval_id),
-             "requested_at": None if row.requested_at is None
-             else row.requested_at.isoformat(),
-             "decided_at": None if row.decided_at is None else row.decided_at.isoformat(),
-             "warehouse_id": row.warehouse_id, "owner_id": row.owner_id}
-            for row in page
-        ],
-    }
+    return {"count": len(page), "total": total, "limit": limit, "offset": offset,
+            "approvals": page}
 
 
 @router.post("/v1/approvals")
@@ -810,6 +867,38 @@ def revoke_approval(
     return {"approval_id": revoked.approval_id, "status": revoked.status}
 
 
+def _present_approval(row: ApprovalRequestRow, now: datetime) -> dict:
+    """The approval as the caller may rely on it: expiry is a state, not a decoration.
+
+    An approval whose window has passed is presented as `expired` and not executable, so a list,
+    a detail view and an execution attempt all tell the same story.
+    """
+    presented = {
+        "approval_id": row.approval_id,
+        "capability_id": row.capability_id,
+        "status": row.status,
+        "requested_by": row.requested_by,
+        "decided_by": row.decided_by,
+        "requested_at": None if row.requested_at is None else row.requested_at.isoformat(),
+        "decided_at": None if row.decided_at is None else row.decided_at.isoformat(),
+        "expires_at": None if row.expires_at is None else row.expires_at.isoformat(),
+        "consumed_at": None if row.consumed_at is None else row.consumed_at.isoformat(),
+        "consumed_by": row.consumed_by,
+        "warehouse_id": row.warehouse_id,
+        "owner_id": row.owner_id,
+        "approved_for": row.approved_for,
+        "decision_note": row.decision_note,
+        "scope_digest": row.scope_digest,
+        "subject": row.subject_facts or {},
+    }
+    if row.status == "approved" and row.expires_at is not None and row.expires_at <= now:
+        presented["status"] = "expired"
+        presented["executable"] = False
+    else:
+        presented["executable"] = row.status == "approved"
+    return presented
+
+
 @router.get("/v1/approvals/{approval_id}")
 def get_approval(
     approval_id: str,
@@ -819,18 +908,9 @@ def get_approval(
     row = approval_request_row(db, approval_id)
     if not _may_view_approval(row, context):
         raise HTTPException(status_code=404, detail="not found")
-    described = approval_describe(db, approval_id)
-    # Expiry is presented consistently with execution: an elapsed approval is not shown
-    # as executable, even though the row still says approved.
-    from datetime import datetime, timezone
-
-    expires_at = row.expires_at
-    if described["status"] == "approved" and expires_at is not None \
-            and expires_at <= datetime.now(timezone.utc):
-        described["status"] = "expired"
-        described["executable"] = False
-    else:
-        described["executable"] = described["status"] == "approved"
+    # `_present_approval` already resolves expiry into a state, so the list, this detail and
+    # the execution attempt cannot disagree about whether a grant is still usable.
+    described = _present_approval(row, datetime.now(timezone.utc))
     # 审批依据: the facts the grant binds, so an approver decides on evidence rather than on
     # a label. They are shown only to a caller that may view this approval at all.
     described["subject"] = row.subject_facts or {}
@@ -967,7 +1047,21 @@ def admin_list_principals(
         "count": len(rows),
         "principals": [
             {"code": row.code, "kind": row.kind, "status": row.status,
-             "display_name": row.display_name}
+             "display_name": row.display_name,
+             "warehouse_ids": sorted(principal_scopes(db, row)[0]),
+             "owner_ids": sorted(principal_scopes(db, row)[1],
+             ),
+             "roles": sorted(db.scalars(select(
+                 __import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code)
+                 .join(__import__("factoryflow.identity",
+                                 fromlist=["AppPrincipalRole"]).AppPrincipalRole,
+                       __import__("factoryflow.identity",
+                                  fromlist=["AppPrincipalRole"]).AppPrincipalRole.role_id
+                       == __import__("factoryflow.identity",
+                                     fromlist=["AppRole"]).AppRole.id)
+                 .where(__import__("factoryflow.identity",
+                                  fromlist=["AppPrincipalRole"]).AppPrincipalRole
+                        .principal_id == row.id)).all())}
             for row in rows
         ],
     }

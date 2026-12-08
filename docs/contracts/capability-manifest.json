@@ -860,6 +860,7 @@
           "enum": [
             "create",
             "list",
+            "update",
             "disable",
             "enable"
           ]
@@ -976,8 +977,9 @@
             "bind",
             "unbind",
             "retire",
+            "recover",
             "list",
-            "recover"
+            "update"
           ]
         },
         "carrier_code": {
@@ -2977,6 +2979,7 @@
             "create",
             "list",
             "retire",
+            "enable",
             "convert"
           ]
         },
@@ -3224,7 +3227,9 @@
           "enum": [
             "create",
             "list",
-            "disable"
+            "update",
+            "disable",
+            "enable"
           ]
         },
         "entity": {
@@ -3358,6 +3363,7 @@
           "enum": [
             "create",
             "list",
+            "update",
             "disable",
             "set_flags"
           ]

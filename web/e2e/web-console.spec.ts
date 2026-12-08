@@ -16,6 +16,18 @@ async function login(page: import('@playwright/test').Page, code: string) {
   await expect(page.getByRole('heading', { name: '运营工作台' })).toBeVisible({ timeout: 20_000 });
 }
 
+/** Open a master-data entity and wait until the menu itself confirms the switch. */
+async function openEntity(page: import('@playwright/test').Page, name: string) {
+  const menu = page.locator('#masterdata-menu');
+  await expect(menu).toBeVisible();
+  const item = menu.getByRole('menuitem', { name, exact: true });
+  await item.click();
+  // The selected state is the product's own signal that the entity switched; asserting it
+  // prevents a click that lands before the menu is interactive from being mistaken for a
+  // data defect.
+  await expect(item).toHaveClass(/ant-menu-item-selected/);
+}
+
 async function pick(page: import('@playwright/test').Page, field: string, text: string) {
   // The select is searchable: typing the code narrows the list and Enter takes the first
   // match. This is also how an operator uses it, and it avoids depending on portal DOM.
@@ -53,21 +65,21 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'E2E-OWNER' })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '计量单位', exact: true }).click();
+  await openEntity(page, '计量单位');
   await page.getByRole('button', { name: '新建计量单位' }).click();
   await page.getByLabel('代码').fill('EA');
   await page.getByLabel('名称').fill('件');
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'EA', exact: true })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '站点', exact: true }).click();
+  await openEntity(page, '站点');
   await page.getByRole('button', { name: '新建站点' }).click();
   await page.getByLabel('代码').fill('E2E-SITE');
   await page.getByLabel('名称').fill('E2E 站点');
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'E2E-SITE' })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '仓库', exact: true }).click();
+  await openEntity(page, '仓库');
   await page.getByRole('button', { name: '新建仓库' }).click();
   await page.getByLabel('代码').fill('E2E-WH');
   await page.getByLabel('名称').fill('E2E 仓库');
@@ -75,7 +87,7 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'E2E-WH' })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '库区', exact: true }).click();
+  await openEntity(page, '库区');
   await page.getByRole('button', { name: '新建库区' }).click();
   await pick(page, 'warehouse_id', 'E2E-WH');
   await page.getByLabel('代码').fill('E2E-ZONE');
@@ -83,7 +95,7 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'E2E-ZONE' })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '库位', exact: true }).click();
+  await openEntity(page, '库位');
   await page.getByRole('button', { name: '新建库位' }).click();
   await pick(page, 'warehouse_id', 'E2E-WH');
   await page.getByLabel('代码').fill('E2E-BIN');
@@ -91,7 +103,7 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
   await page.getByRole('button', { name: /创\s*建/ }).click();
   await expect(page.getByRole('cell', { name: 'E2E-BIN' })).toBeVisible();
 
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '物料', exact: true }).click();
+  await openEntity(page, '物料');
   await page.getByRole('button', { name: '新建物料' }).click();
   await page.getByLabel('SKU').fill('E2E-SKU');
   await page.getByLabel('名称').fill('E2E 物料');
@@ -102,7 +114,7 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
 
   // Illegal configuration is refused by the real business rule (empty can_hold is allowed,
   // a duplicate code is not).
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '货主', exact: true }).click();
+  await openEntity(page, '货主');
   await page.getByRole('button', { name: '新建货主' }).click();
   await page.getByLabel('代码').fill('E2E-OWNER');
   await page.getByLabel('名称').fill('重复货主');
@@ -111,11 +123,39 @@ test('B. 界面维护主数据（刷新与重新登录后仍在）', async ({ pa
   // The form stays open on a refusal (the operator must fix it, not lose the input).
   await page.locator('.ant-drawer').getByRole('button', { name: /关\s*闭/ }).click();
 
+  // Edit the owner through its own update action, then stop and re-enable it.
+  await openEntity(page, '货主');
+  const ownerRow = page.getByRole('row', { name: /E2E-OWNER/ });
+  await ownerRow.getByRole('button', { name: /编\s*辑/ }).click();
+  await page.locator('.ant-drawer').getByLabel('名称').fill('E2E 货主（改）');
+  await page.locator('.ant-drawer').getByRole('button', { name: /保\s*存/ }).click();
+  await expect(page.getByRole('cell', { name: 'E2E 货主（改）' })).toBeVisible();
+  await ownerRow.getByRole('button', { name: /停\s*用/ }).click();
+  await page.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await expect(ownerRow).toContainText('否');
+  await ownerRow.getByRole('button', { name: /启\s*用/ }).click();
+  await expect(ownerRow).toContainText('是');
+
+  // A different entity exercises a different lifecycle: a packaging spec is retired and
+  // re-enabled through the spec contract, not through the owner "disable" request.
+  await openEntity(page, '包装规格');
+  await page.getByRole('button', { name: '新建包装规格' }).click();
+  await page.locator('.ant-form-item', { hasText: '物料' }).first().locator('.ant-select-selector').click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').first().click();
+  await page.getByLabel('代码').fill('E2E-BOX');
+  await page.getByLabel('每包数量').fill('10');
+  await pick(page, 'uom', 'EA');
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect(page.getByRole('cell', { name: 'E2E-BOX' })).toBeVisible();
+  await page.getByRole('row', { name: /E2E-BOX/ }).getByRole('button', { name: '停用规格' }).click();
+  await page.getByRole('button', { name: /确\s*定|OK/ }).click();
+  await page.getByRole('row', { name: /E2E-BOX/ }).getByRole('button', { name: '启用规格' }).click();
+
   await page.locator('.ant-layout-header').getByRole('button', { name: new RegExp(ADMIN) }).click();
   await page.getByText(/退\s*出\s*登\s*录/).click();
   await login(page, ADMIN);
   await page.getByRole('menuitem', { name: '主数据' }).click();
-  await page.locator('#masterdata-menu').getByRole('menuitem', { name: '仓库', exact: true }).click();
+  await openEntity(page, '仓库');
   await expect(page.getByRole('cell', { name: 'E2E-WH' })).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/screenshots/02-masterdata.png`, fullPage: true });
 });
@@ -160,7 +200,8 @@ test('D. 审批闭环：申请 → 独立审批 → 执行 → 核销', async ({
   await approverPage.getByRole('button', { name: /批\s*准/ }).click();
   // The state the server reports is the evidence: the grant becomes executable for the
   // requester, and the row is no longer "requested".
-  await expect(approverPage.getByRole('row', { name: /可执行/ })).toContainText('是');
+  await expect(approverPage.locator('.ant-drawer').getByText('可执行')).toBeVisible();
+  await expect(approverPage.locator('.ant-drawer')).toContainText('是');
   await approverPage.screenshot({ path: `${EVIDENCE}/screenshots/05-approve.png`, fullPage: true });
 
   await requestPage.getByRole('button', { name: '批准后执行' }).click();
@@ -231,4 +272,226 @@ test('E. 权限与作用域隔离：受限账号看不到、也调不动', async
   await expect(page.locator('.ant-select-dropdown:visible')).not.toContainText('E2E-OTHER-WH');
   await page.keyboard.press('Escape');
   await page.screenshot({ path: `${EVIDENCE}/screenshots/07-limited-scope.png`, fullPage: true });
+});
+
+test('F. 系统管理：角色、凭证、委托与主体', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const adminLogin = await request.post('/v1/auth/login', {
+    data: { code: ADMIN, password: PASSWORD },
+  });
+  const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+  const auth = { Authorization: `Bearer ${token}` };
+
+  await login(page, ADMIN);
+  await page.getByRole('menuitem', { name: '系统管理' }).click();
+
+  // Roles: list with real permissions, then add one permission through the UI.
+  await page.locator('.ant-segmented').getByText('角色', { exact: true }).click();
+  await expect(page.getByRole('row', { name: /platform-admin/ })).toBeVisible();
+  await page.getByRole('row', { name: /platform-approver/ }).getByRole('button', { name: '维护权限' }).click();
+  await page.locator('.ant-modal').getByRole('textbox').fill('approval.decide\nstock.read');
+  await page.locator('.ant-modal-content').getByRole('button', { name: '保存权限' }).click();
+  await expect(page.getByText('角色权限已更新')).toBeVisible();
+
+  // Service credential: issued once, never recoverable afterwards.
+  await page.locator('.ant-segmented').getByText('主体与权限', { exact: true }).click();
+  await page.getByRole('button', { name: '签发服务/设备凭证' }).click();
+  await page.locator('.ant-modal').getByLabel('账号').fill('e2e-forklift');
+  await page.locator('.ant-modal-content').getByRole('button', { name: /签\s*发/ }).click();
+  await expect(page.getByText('关闭后将无法再次查看')).toBeVisible();
+  await page.getByRole('button', { name: '我已保存' }).click();
+  await expect(page.getByRole('row', { name: /e2e-forklift/ })).toBeVisible();
+
+  // The credential really works against the API (rotation invalidates the old one).
+  const rotated = await request.post('/v1/admin/principals/e2e-forklift/rotate', { headers: auth });
+  expect(rotated.ok()).toBeTruthy();
+  const secret = ((await rotated.json()) as { secret: string }).secret;
+  const session = await request.post('/v1/auth/login', {
+    data: { code: 'e2e-forklift', password: secret },
+  });
+  expect(session.ok()).toBeTruthy();
+
+  // Delegation: an agent may only act through its delegator, so creating one requires both.
+  await request.post('/v1/admin/principals', {
+    headers: auth,
+    data: { code: 'e2e-agent', kind: 'agent', delegator_code: ADMIN, display_name: 'E2E Agent' },
+  });
+  await page.locator('.ant-segmented').getByText('委托', { exact: true }).click();
+  await page.getByPlaceholder('Agent 账号').fill('e2e-agent');
+  await page.getByPlaceholder('委托人账号').fill(ADMIN);
+  await page.locator('.ant-form').getByRole('button', { name: '建立委托' }).click();
+  await expect(page.getByRole('row', { name: /e2e-agent/ })).toBeVisible();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/08-admin.png`, fullPage: true });
+});
+
+test('G. 写入响应丢失：命令查询恢复结果，不产生重复业务事实', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const adminLogin = await request.post('/v1/auth/login', {
+    data: { code: ADMIN, password: PASSWORD },
+  });
+  const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+
+  await login(page, ADMIN);
+  await page.getByRole('menuitem', { name: '主数据' }).click();
+  await openEntity(page, '货主');
+  await page.getByRole('button', { name: '新建货主' }).click();
+  await page.getByLabel('代码').fill('E2E-LOST');
+  await page.getByLabel('名称').fill('响应丢失货主');
+
+  // The request reaches the server, but the response never reaches the browser.
+  const dropped: string[] = [];
+  await page.route('**/v1/capabilities/CAP-MD-012', async (route) => {
+    const post = route.request().postDataJSON() as { payload?: { action?: string } };
+    if (post.payload?.action === 'create') {
+      // Forward it, then destroy the connection so the client sees "unknown".
+      await route.fetch();
+      dropped.push(JSON.stringify(post));
+      await route.abort('failed');
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect(page.locator('.ant-alert-error').first()).toContainText('提交结果未知',
+    { timeout: 20_000 });
+  await expect(page.locator('.ant-alert-warning').first()).toContainText('结果未知');
+
+  // The business fact exists exactly once on the server.
+  const list = await request.post('/v1/capabilities/CAP-MD-012', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { payload: { action: 'list', entity: 'owner' } },
+  });
+  const rows = ((await list.json()) as { result: { rows: { code: string }[] } }).result.rows;
+  expect(rows.filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
+
+  // The console did not silently retry: the form is still there with the same input, and a
+  // deliberate retry with the *same* command_ref replays instead of creating a second owner.
+  const pending = await page.evaluate(() => sessionStorage.getItem('ffwms.pending_commands'));
+  expect(pending).toBeTruthy();
+  const originalRef = (JSON.parse(pending ?? '[]') as { commandRef: string }[])[0].commandRef;
+  await page.unroute('**/v1/capabilities/CAP-MD-012');
+  // Retry reuses the original reference: the server replays rather than duplicates.
+  let retriedRef: string | null = null;
+  page.on('request', (request) => {
+    if (!request.url().includes('CAP-MD-012')) return;
+    const body = request.postDataJSON() as { command_ref?: string; payload?: { action?: string } };
+    if (body?.payload?.action === 'create' && body.command_ref) retriedRef = body.command_ref;
+  });
+  await page.getByRole('button', { name: /创\s*建/ }).click();
+  await expect.poll(() => retriedRef).toBe(originalRef);
+  await page.getByRole('button', { name: /关\s*闭/ }).click();
+  const after = await request.post('/v1/capabilities/CAP-MD-012', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { payload: { action: 'list', entity: 'owner' } },
+  });
+  const rowsAfter = ((await after.json()) as { result: { rows: { code: string }[] } }).result.rows;
+  expect(rowsAfter.filter((row) => row.code === 'E2E-LOST')).toHaveLength(1);
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/09-unknown-outcome.png`, fullPage: true });
+});
+
+test('H. 作用域切换与跨仓/跨货主隔离', async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const adminLogin = await request.post('/v1/auth/login', {
+    data: { code: ADMIN, password: PASSWORD },
+  });
+  const token = ((await adminLogin.json()) as { access_token: string }).access_token;
+  const auth = { Authorization: `Bearer ${token}` };
+  const capability = async (id: string, payload: Record<string, unknown>) => {
+    const response = await request.post(`/v1/capabilities/${id}`, {
+      headers: auth,
+      data: { payload, command_ref: `e2e-${id}-${Date.now()}-${Math.random().toString(36).slice(2)}` },
+    });
+    return { status: response.status(), body: await response.json() as { result?: Record<string, unknown> } };
+  };
+
+  // Arrange: a second owner with its *own* product and stock in the *same* warehouse, plus a
+  // second (empty) warehouse. Isolation then proves it filters by owner and by warehouse.
+  await capability('CAP-MD-012', { action: 'create', entity: 'owner', code: 'E2E-O2', name: '第二货主' });
+  const ownerList = await capability('CAP-MD-012', { action: 'list', entity: 'owner' });
+  const ownerId = (ownerList.body.result as { rows: { id: number; code: string }[] }).rows
+    .find((row) => row.code === 'E2E-O2')?.id;
+  expect(ownerId).toBeTruthy();
+  await capability('CAP-MD-013', {
+    action: 'create', sku: 'E2E-SKU2', name: '第二货主物料', owner_id: ownerId, uom: 'EA',
+  });
+  execFileSync('bash', ['e2e/seed-stock.sh', 'E2E-WH', 'E2E-SKU2', 'E2E-BIN', '7'],
+    { stdio: 'inherit' });
+  // Scenario D scrapped the earlier batch, so the first owner gets fresh stock as well.
+  execFileSync('bash', ['e2e/seed-stock.sh', 'E2E-WH', 'E2E-SKU', 'E2E-BIN', '5'],
+    { stdio: 'inherit' });
+
+  const siteList = await capability('CAP-MD-012', { action: 'list', entity: 'site' });
+  const siteId = (siteList.body.result as { rows: { id: number }[] }).rows[0].id;
+  await capability('CAP-MD-012', {
+    action: 'create', entity: 'warehouse', code: 'E2E-WH2', name: '第二仓库', site_id: siteId,
+  });
+
+  await login(page, ADMIN);
+  const warehouseSelect = page.locator('.ant-layout-header .ant-select').first();
+  const ownerSelect = page.locator('.ant-layout-header .ant-select').nth(1);
+  const identities = page.getByRole('button', { name: /库存身份/ });
+
+  // Warehouse E2E-WH, all authorised owners: both identities are counted, once each.
+  await warehouseSelect.click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: 'E2E-WH' }).first().click();
+  await expect(identities).toContainText('2');
+
+  // The same warehouse, narrowed to the first owner: only its own stock.
+  await ownerSelect.click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: 'E2E-OWNER' }).first().click();
+  await expect(identities).toContainText('1');
+
+  await ownerSelect.click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: 'E2E-O2' }).first().click();
+  await expect(identities).toContainText('1');
+
+  // A different warehouse really changes every metric, not just the label.
+  await warehouseSelect.click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: 'E2E-WH2' }).first().click();
+  await expect(identities).toContainText('0');
+
+  // A *restricted* principal cannot widen its scope through request parameters: the server
+  // refuses the id instead of answering "nothing here" (which would leak that the id exists).
+  // The viewer gets the workbench permissions (read-only) but only one warehouse.
+  await request.post('/v1/admin/roles', {
+    headers: auth,
+    data: { code: 'e2e-overview-role', permissions:
+      ['stock.read', 'task.read', 'inbound.read', 'outbound.read'] },
+  });
+  await request.post('/v1/admin/principals/e2e-viewer/roles', {
+    headers: auth,
+    data: { role_code: 'e2e-overview-role' },
+  });
+  const restricted = await request.post('/v1/auth/login', {
+    data: { code: 'e2e-viewer', password: PASSWORD },
+  });
+  const restrictedToken = ((await restricted.json()) as { access_token: string }).access_token;
+  const warehouseRows = (siteList.body.result as { rows: { id: number; code: string }[] });
+  expect(warehouseRows).toBeTruthy();
+  const otherWarehouse = await request.post('/v1/capabilities/CAP-MD-012', {
+    headers: auth,
+    data: { payload: { action: 'list', entity: 'warehouse' } },
+  });
+  const secondWarehouseId = ((await otherWarehouse.json()) as {
+    result: { rows: { id: number; code: string }[] };
+  }).result.rows.find((row) => row.code === 'E2E-WH2')!.id;
+  const widened = await request.post('/v1/capabilities/CAP-RPT-001', {
+    headers: { Authorization: `Bearer ${restrictedToken}` },
+    data: { payload: { warehouse_id: secondWarehouseId } },
+  });
+  expect([400, 403, 404, 422]).toContain(widened.status());
+  const firstWarehouseId = ((await otherWarehouse.json()) as {
+    result: { rows: { id: number; code: string }[] };
+  }).result.rows.find((row) => row.code === 'E2E-WH')?.id;
+  const allowed = await request.post('/v1/capabilities/CAP-RPT-001', {
+    headers: { Authorization: `Bearer ${restrictedToken}` },
+    data: { payload: { warehouse_id: firstWarehouseId } },
+  });
+  expect(allowed.ok()).toBeTruthy();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/10-scope-switch.png`, fullPage: true });
 });

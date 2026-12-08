@@ -13,7 +13,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.audit.security import audit_business
@@ -211,7 +211,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create", "list", "disable", "enable"]},
+                               "enum": ["create", "list", "update", "disable", "enable"]},
                     "code": {"type": "string", "maxLength": 32},
                     "name": {"type": "string", "maxLength": 120},
                     "mixing_policy": {"type": "string",
@@ -263,7 +263,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["register", "bind", "unbind", "retire", "list", "recover"]},
+                               "enum": ["register", "bind", "unbind", "retire", "recover",
+                                        "list", "update"]},
                     "carrier_code": {"type": "string", "maxLength": 64},
                     "carrier_type": {"type": "string", "maxLength": 16},
                     "owner_id": {"type": "integer"},
@@ -310,7 +311,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create", "list", "retire", "convert"]},
+                               "enum": ["create", "list", "retire", "enable", "convert"]},
                     "product_id": {"type": "integer"},
                     "code": {"type": "string", "maxLength": 32},
                     "qty_per": {"type": "string"},
@@ -496,7 +497,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create", "list", "disable"]},
+                               "enum": ["create", "list", "update", "disable", "enable"]},
                     "entity": {"type": "string",
                                "enum": ["site", "warehouse", "zone", "location",
                                         "location_type", "owner", "uom"]},
@@ -552,7 +553,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["create", "list", "disable", "set_flags"]},
+                               "enum": ["create", "list", "update", "disable", "set_flags"]},
                     "sku": {"type": "string", "maxLength": 64},
                     "product_id": {"type": "integer"},
                     "name": {"type": "string", "maxLength": 128},
@@ -3812,6 +3813,55 @@ def _authorize_owner_or_warehouse(session, scope, order) -> None:
             scope.assert_owner(identity.owner_id)
 
 
+#: Fields an operator may change, per entity. Codes and parents are identity: they stay.
+_EDITABLE = {
+    "site": ("name", "timezone"),
+    "warehouse": ("name",),
+    "zone": ("name", "kind"),
+    "location": ("name", "kind", "access", "mixing", "capacity", "capacity_uom",
+                 "pick_sequence", "zone_id", "location_type_id"),
+    "location_type": ("name", "kind", "allocatable"),
+    "owner": ("name",),
+    "uom": ("name", "decimals_allowed"),
+}
+
+
+def _apply_structure_update(session, entity: str, row, payload: dict) -> None:
+    """Apply only the fields that entity may change, with its own business checks.
+
+    Refusing unknown fields is deliberate: a silent `setattr` loop would let a caller move a
+    warehouse to another site or rename a code, which would rewrite history's meaning.
+    """
+    allowed = _EDITABLE[entity]
+    unknown = {key for key in payload
+               if key not in allowed and key not in ("action", "entity", "code")}
+    if unknown:
+        raise ValidationError(
+            f"{entity} cannot be edited in fields {sorted(unknown)}",
+            details={"editable": list(allowed)})
+    if entity == "uom" and "decimals_allowed" in payload:
+        # Turning decimals on for a unit already used by exact integer stock is a data change
+        # disguised as configuration; refuse instead of silently reinterpreting quantities.
+        used = session.scalar(select(func.count()).select_from(StockBalance).where(
+            StockBalance.uom == row.code))
+        if used and bool(payload["decimals_allowed"]) != bool(row.decimals_allowed):
+            raise ValidationError(
+                f"unit {row.code} is already used by stock; decimals_allowed is frozen")
+    for field_name in allowed:
+        if field_name not in payload:
+            continue
+        value = payload[field_name]
+        if field_name == "capacity" and value is not None:
+            from decimal import Decimal
+
+            value = Decimal(str(value))
+        if field_name == "kind" and entity == "zone":
+            pass  # zone kind is a classification, not a state machine
+        setattr(row, field_name, value)
+    row.name = (row.name or "").strip() or row.name
+    session.flush()
+
+
 def _structure_row(session, entity: str, row) -> dict:
     """One master-data row, shaped for a real product table (never ids only).
 
@@ -3872,7 +3922,9 @@ def _parse_moment(value):
 
 
 # ------------------------------------------------------------------ handlers
-def make_handlers(session: Session, *, scope=None, principal: str | None = None) -> dict[str, callable]:
+def make_handlers(session: Session, *, scope=None, principal: str | None = None,
+                  permissions: frozenset[str] | set[str] | None = None
+                  ) -> dict[str, callable]:
     """Deterministic handlers used by the test client (no LLM involved).
 
     `scope` is the verified data scope (RP-01 W3). Handlers wired for object
@@ -3904,6 +3956,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
 
             raise PermissionDenied("capability requires a verified data scope")
         return scope
+
+    def _caller_permissions() -> set[str]:
+        """Permissions the verifier granted this caller (never the request body)."""
+        return set(permissions or ())
 
     def _authorize(obj) -> None:
         authorize_object(session, _require_scope(), obj)
@@ -4459,7 +4515,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             scope.assert_owner(owner_id)
         result = overview_service.overview(
             session, scope=scope, warehouse_id=payload["warehouse_id"],
-            owner_id=owner_id, limit=payload.get("limit", 20))
+            owner_id=owner_id, limit=payload.get("limit", 20),
+            # The approval tile must obey the *same* visibility rule as the approval centre,
+            # so the principal and its permissions travel with the request.
+            principal=_actor(),
+            # The data scope carries the authoritative warehouse/owner sets; permissions come
+            # from the verified context (a request can never add one).
+            permissions=_caller_permissions())
         return {"action": "overview", "result": result, "rows": result["tasks"]["sample"]}
 
     def audit_history(payload: dict) -> dict:
@@ -5308,77 +5370,94 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                          "state": task.state}}
 
     def warehouse_structure_admin(payload: dict) -> dict:
-        """Site / warehouse / zone / location maintenance (P0005.2 §3.1)."""
-        from factoryflow.domain.masterdata import LocationType, Site, Zone
+        """Site / warehouse / zone / location / owner / unit maintenance.
+
+        Each entity has its own lifecycle. They are dispatched explicitly rather than through
+        one shared `setattr` loop: a warehouse's parent site and a unit's decimal flag are not
+        the same kind of fact, and a browser must not be able to change either by accident.
+        """
+        from factoryflow.domain.masterdata import LocationType, Owner, Site, Uom, Zone
         from factoryflow.domain.models import Location as _Location
         from factoryflow.domain.models import Warehouse
-
-        from factoryflow.domain.masterdata import Owner, Uom
 
         action, entity = payload["action"], payload["entity"]
         model = {"site": Site, "warehouse": Warehouse, "zone": Zone,
                  "location": _Location, "location_type": LocationType,
                  "owner": Owner, "uom": Uom}[entity]
+
         if action == "list":
             rows = session.scalars(select(model).order_by(model.id)).all()
             return {"action": action, "entity": entity,
                     "rows": [_structure_row(session, entity, row) for row in rows]}
-        if entity in ("owner", "uom"):
+
+        if action == "create":
             if entity == "owner":
                 row = masterdata_service.create_owner(
                     session, code=payload["code"], name=payload["name"])
-            else:
+            elif entity == "uom":
                 row = masterdata_service.create_uom(
                     session, code=payload["code"], name=payload["name"],
                     decimals_allowed=bool(payload.get("decimals_allowed", False)))
+            elif entity == "site":
+                row = masterdata_service.create_site(
+                    session, code=payload["code"], name=payload["name"],
+                    timezone=payload.get("timezone", "Asia/Shanghai"))
+            elif entity == "warehouse":
+                row = masterdata_service.create_warehouse(
+                    session, code=payload["code"], name=payload["name"],
+                    site_id=payload.get("site_id"))
+            elif entity == "zone":
+                row = masterdata_service.create_zone(
+                    session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                    name=payload["name"], kind=payload.get("kind", "bulk"))
+            elif entity == "location_type":
+                row = masterdata_service.create_location_type(
+                    session, code=payload["code"], name=payload["name"],
+                    kind=payload.get("kind", "shelf"),
+                    allocatable=payload.get("allocatable", True))
+            else:
+                row = masterdata_service.create_location(
+                    session, warehouse_id=payload["warehouse_id"], code=payload["code"],
+                    name=payload["name"], zone_id=payload.get("zone_id"),
+                    location_type_id=payload.get("location_type_id"),
+                    kind=payload.get("kind", "bulk"),
+                    access=payload.get("access", "ground"),
+                    mixing=payload.get("mixing", "mixed"),
+                    capacity=payload.get("capacity"),
+                    capacity_uom=payload.get("capacity_uom"),
+                    max_weight=payload.get("max_weight"),
+                    pick_sequence=payload.get("pick_sequence", 0))
             audit_business(session, action="masterdata.created", entity=entity,
                            entity_id=row.id, actor=_actor(), metadata={"code": row.code})
             session.flush()
             return {"action": action, "entity": entity, "id": row.id,
                     "row": _structure_row(session, entity, row)}
-        if action == "disable":
-            row = session.scalar(select(model).where(model.code == payload["code"]))
-            if row is None:
-                raise ValidationError(f"unknown {entity} {payload['code']!r}")
-            masterdata_service.deactivate(session, row)
-            audit_business(session, action="masterdata.disabled", entity=entity,
-                           entity_id=payload["code"], actor=_actor())
+
+        row = session.scalar(select(model).where(model.code == payload["code"]))
+        if row is None:
+            raise ValidationError(f"unknown {entity} {payload['code']!r}")
+
+        if action in ("disable", "enable"):
+            masterdata_service.deactivate(session, row) if action == "disable" \
+                else masterdata_service.activate(session, row)
+            audit_business(session, action=f"masterdata.{action}d", entity=entity,
+                           entity_id=row.code, actor=_actor())
             session.flush()
-            return {"action": action, "entity": entity, "id": row.id}
-        if entity == "site":
-            row = masterdata_service.create_site(
-                session, code=payload["code"], name=payload["name"],
-                timezone=payload.get("timezone", "Asia/Shanghai"))
-        elif entity == "warehouse":
-            row = masterdata_service.create_warehouse(
-                session, code=payload["code"], name=payload["name"],
-                site_id=payload.get("site_id"))
-        elif entity == "zone":
-            row = masterdata_service.create_zone(
-                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
-                name=payload["name"], kind=payload.get("kind", "bulk"))
-        elif entity == "location_type":
-            row = masterdata_service.create_location_type(
-                session, code=payload["code"], name=payload["name"],
-                kind=payload.get("kind", "shelf"),
-                allocatable=payload.get("allocatable", True))
-        else:
-            row = masterdata_service.create_location(
-                session, warehouse_id=payload["warehouse_id"], code=payload["code"],
-                name=payload["name"], zone_id=payload.get("zone_id"),
-                location_type_id=payload.get("location_type_id"),
-                kind=payload.get("kind", "bulk"),
-                access=payload.get("access", "ground"),
-                mixing=payload.get("mixing", "mixed"),
-                capacity=payload.get("capacity"),
-                capacity_uom=payload.get("capacity_uom"),
-                max_weight=payload.get("max_weight"),
-                pick_sequence=payload.get("pick_sequence", 0))
-        audit_business(session, action="masterdata.created", entity=entity,
-                       entity_id=row.id, actor=_actor(),
-                       metadata={"code": row.code})
-        session.flush()
-        return {"action": action, "entity": entity, "id": row.id}
+            return {"action": action, "entity": entity, "id": row.id,
+                    "row": _structure_row(session, entity, row)}
+
+        if action == "update":
+            _apply_structure_update(session, entity, row, payload)
+            audit_business(session, action="masterdata.updated", entity=entity,
+                           entity_id=row.code, actor=_actor(),
+                           metadata={"fields": sorted(
+                               key for key in payload
+                               if key not in ("action", "entity", "code"))})
+            session.flush()
+            return {"action": action, "entity": entity, "id": row.id,
+                    "row": _structure_row(session, entity, row)}
+
+        raise ValidationError(f"unknown action {action!r} for {entity}")
 
     def product_admin(payload: dict) -> dict:
         """Product master data (P0005.2 §3.1)."""
@@ -5422,6 +5501,29 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
         product = session.get(Product, payload["product_id"])
         if product is None:
             raise ValidationError(f"unknown product {payload['product_id']}")
+        if action == "update":
+            # Name and category are the editable facts. The base unit and the owner are part
+            # of the inventory identity: changing them would rewrite what existing stock is.
+            if "uom" in payload and payload["uom"] != product.uom:
+                raise ValidationError(
+                    f"product {product.sku}: the base unit is part of the stock identity "
+                    "and cannot be changed")
+            if "owner_id" in payload and payload["owner_id"] not in (None, product.owner_id):
+                raise ValidationError(
+                    f"product {product.sku}: the owner is part of the stock identity "
+                    "and cannot be changed")
+            if payload.get("name") is not None:
+                product.name = str(payload["name"]).strip() or product.name
+            if payload.get("category") is not None:
+                product.category = payload["category"]
+            audit_business(session, action="product.updated", entity="product",
+                           entity_id=product.id, actor=_actor(),
+                           metadata={"fields": sorted(
+                               key for key in ("name", "category") if key in payload)})
+            session.flush()
+            return {"action": action, "product": {
+                "id": product.id, "sku": product.sku, "name": product.name,
+                "category": getattr(product, "category", None)}}
         if action == "disable":
             if payload.get("sku") is not None:
                 raise ValidationError("disable identifies the product by product_id only")
@@ -5639,6 +5741,21 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
             return {"action": action,
                     "spec": {"id": spec.id, "code": spec.code,
                              "qty_per": str(spec.qty_per), "uom": spec.uom}}
+        if action == "enable":
+            from factoryflow.domain.masterdata import PackagingSpec
+
+            spec = session.scalar(select(PackagingSpec).where(
+                PackagingSpec.product_id == payload["product_id"],
+                PackagingSpec.code == payload["code"]))
+            if spec is None:
+                raise ValidationError(f"unknown packaging spec {payload['code']!r}")
+            spec.active = True
+            audit_business(session, action="packaging_spec.enabled", entity="packaging_spec",
+                           entity_id=f"{spec.product_id}:{spec.code}", actor=_actor())
+            session.flush()
+            return {"action": action, "spec": {"id": spec.id, "code": spec.code,
+                                               "qty_per": str(spec.qty_per),
+                                               "uom": spec.uom, "active": spec.active}}
         if action == "retire":
             spec = packaging_service.retire_spec(
                 session, code=payload["code"], product_id=payload["product_id"])
@@ -5736,6 +5853,40 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                     for row in rows
                 ],
             }
+        if action == "update":
+            from factoryflow.domain.hu import HandlingUnit, HuType
+            from factoryflow.domain.models import StockBalance
+
+            row = session.scalar(select(HuType).where(HuType.code == payload["code"]))
+            if row is None:
+                raise ValidationError(f"unknown HU type {payload['code']!r}")
+            editing_mixing = ("mixing_policy" in payload
+                              and payload["mixing_policy"] != row.mixing_policy)
+            if editing_mixing:
+                loaded = session.scalar(
+                    select(func.count()).select_from(StockBalance)
+                    .join(HandlingUnit, HandlingUnit.id == StockBalance.identity_id)
+                    .where(HandlingUnit.hu_type_code == row.code,
+                           StockBalance.on_hand > 0))
+                if loaded:
+                    raise ValidationError(
+                        f"HU type {row.code} has loaded containers; its mixing policy is frozen")
+            for field_name in ("name", "mixing_policy", "can_hold",
+                               "allowed_carrier_types", "max_weight_kg", "capacity_l"):
+                if field_name in payload:
+                    value = payload[field_name]
+                    if field_name in ("max_weight_kg", "capacity_l") and value is not None:
+                        from decimal import Decimal as _D
+
+                        value = _D(str(value))
+                    setattr(row, field_name, value)
+            audit_business(session, action="hu_type.updated", entity="hu_type",
+                           entity_id=row.code, actor=_actor(),
+                           metadata={"fields": sorted(payload)})
+            session.flush()
+            return {"action": action, "hu_type": {"code": row.code, "name": row.name,
+                                                  "mixing_policy": row.mixing_policy,
+                                                  "status": row.status}}
         if action == "create":
             row = equipment_service.create_hu_type(
                 session, code=payload["code"], name=payload.get("name", ""),
@@ -5858,6 +6009,34 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None)
                            metadata={"carrier_type": row.carrier_type})
             session.flush()
             return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_status": row.carrier_status}}
+        if action == "update":
+            row = _carrier(payload["carrier_code"])
+            if row.carrier_status == "departed":
+                raise ValidationError(
+                    f"carrier {row.code} has left the site; recover it before editing")
+            if "carrier_type" in payload and payload["carrier_type"] != row.carrier_type \
+                    and row.current_hu_id is not None:
+                raise ValidationError(
+                    f"carrier {row.code} is carrying a load; its type cannot change now")
+            for field_name in ("carrier_type", "model", "tare_weight_kg", "max_weight_kg",
+                               "max_capacity_l", "max_bearing_weight_kg"):
+                if field_name not in payload:
+                    continue
+                value = payload[field_name]
+                if field_name in ("tare_weight_kg", "max_weight_kg", "max_capacity_l",
+                                  "max_bearing_weight_kg") and value is not None:
+                    value = Decimal(str(value))
+                    if value < 0:
+                        raise ValidationError(f"{field_name} cannot be negative")
+                setattr(row, field_name, value)
+            audit_business(session, action="carrier.updated", entity="carrier",
+                           entity_id=row.code, actor=_actor(),
+                           metadata={"fields": sorted(payload)})
+            session.flush()
+            return {"action": action, "carrier": {"code": row.code,
+                                                  "carrier_type": row.carrier_type,
+                                                  "model": row.model,
                                                   "carrier_status": row.carrier_status}}
         if action == "retire":
             row = _carrier(payload["carrier_code"])

@@ -29,6 +29,18 @@ export interface ColumnDef {
   kind?: 'text' | 'code' | 'flag' | 'state' | 'dec';
 }
 
+/** One lifecycle operation, expressed in the entity's *own* capability vocabulary. */
+export interface EntityAction {
+  key: string;
+  label: string;
+  /** how to build the request payload from the row */
+  payload: (row: Record<string, unknown>) => Record<string, unknown>;
+  /** hide the action for rows in states it cannot apply to */
+  visible?: (row: Record<string, unknown>) => boolean;
+  danger?: boolean;
+  confirm?: string;
+}
+
 export interface EntityDef {
   key: string;
   title: string;
@@ -37,8 +49,13 @@ export interface EntityDef {
   list: Record<string, unknown>;
   /** result key holding the rows */
   rowsKey: string;
+  /** identifies a row for edit/action requests (code for structure, id for products) */
+  identity: 'code' | 'product_id';
   columns: ColumnDef[];
   fields: FormField[];
+  /** fields an existing row may change; absent means "create only" */
+  editFields?: FormField[];
+  actions: EntityAction[];
   searchKeys: string[];
   note?: string;
 }
@@ -55,6 +72,20 @@ export function buildEntities(lookups: {
   return [
     {
       key: 'owner', title: '货主', group: '业务主体', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'owner', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'owner', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'owner', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'owner' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -70,6 +101,22 @@ export function buildEntities(lookups: {
     },
     {
       key: 'uom', title: '计量单位', group: '业务主体', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'decimals_allowed', label: '允许小数', kind: 'flag',
+          help: '已被库存使用的单位不可切换该标志' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'uom', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'uom', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'uom', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'uom' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -86,6 +133,21 @@ export function buildEntities(lookups: {
     },
     {
       key: 'site', title: '站点', group: '仓储结构', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'timezone', label: '时区', kind: 'text' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'site', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'site', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'site', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'site' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -102,6 +164,20 @@ export function buildEntities(lookups: {
     },
     {
       key: 'warehouse', title: '仓库', group: '仓储结构', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'warehouse', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'warehouse', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'warehouse', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'warehouse' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -119,6 +195,21 @@ export function buildEntities(lookups: {
     },
     {
       key: 'zone', title: '库区', group: '仓储结构', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'kind', label: '类型', kind: 'text' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'zone', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'zone', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'zone', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'zone' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -137,6 +228,24 @@ export function buildEntities(lookups: {
     },
     {
       key: 'location', title: '库位', group: '仓储结构', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'mixing', label: '混放策略', kind: 'text' },
+        { name: 'capacity', label: '容量', kind: 'text' },
+        { name: 'capacity_uom', label: '容量单位', kind: 'text' },
+        { name: 'pick_sequence', label: '拣货顺序', kind: 'number' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'location', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'location', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'location', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'location' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -163,6 +272,22 @@ export function buildEntities(lookups: {
     },
     {
       key: 'location_type', title: '库位类型', group: '仓储结构', capability: 'CAP-MD-012',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'kind', label: '类型', kind: 'text' },
+        { name: 'allocatable', label: '可分配', kind: 'flag' },
+      ],
+      identity: 'code',
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', entity: 'location_type', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', entity: 'location_type', code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', entity: 'location_type', code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list', entity: 'location_type' }, rowsKey: 'rows',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -180,6 +305,21 @@ export function buildEntities(lookups: {
     },
     {
       key: 'product', title: '物料', group: '物料与包装', capability: 'CAP-MD-013',
+      identity: 'product_id',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'category', label: '类别', kind: 'text' },
+      ],
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', product_id: row.id }) },
+        { key: 'flags', label: '维护追踪标志',
+          payload: (row) => ({ action: 'set_flags', product_id: row.id }),
+          visible: () => true },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', product_id: row.id }),
+          visible: (row) => row.active !== false },
+      ],
       list: { action: 'list' }, rowsKey: 'products',
       columns: [
         { key: 'sku', title: 'SKU', kind: 'code' },
@@ -209,6 +349,15 @@ export function buildEntities(lookups: {
     },
     {
       key: 'packaging', title: '包装规格', group: '物料与包装', capability: 'CAP-MD-009',
+      identity: 'code',
+      actions: [
+        { key: 'retire', label: '停用规格', danger: true,
+          payload: (row) => ({ action: 'retire', product_id: row.product_id, code: row.code }),
+          visible: (row) => row.active !== false },
+        { key: 'enable', label: '启用规格',
+          payload: (row) => ({ action: 'enable', product_id: row.product_id, code: row.code }),
+          visible: (row) => row.active === false },
+      ],
       list: { action: 'list' }, rowsKey: 'specs',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -229,6 +378,8 @@ export function buildEntities(lookups: {
     },
     {
       key: 'conversion', title: '单位换算', group: '物料与包装', capability: 'CAP-MD-010',
+      identity: 'code',
+      actions: [],
       list: { action: 'list' }, rowsKey: 'conversions',
       columns: [
         { key: 'from_uom', title: '从' },
@@ -246,6 +397,24 @@ export function buildEntities(lookups: {
     },
     {
       key: 'hu_type', title: 'HU 类型', group: '物流单元', capability: 'CAP-HU-008',
+      identity: 'code',
+      editFields: [
+        { name: 'name', label: '名称', kind: 'text' },
+        { name: 'mixing_policy', label: '混装策略', kind: 'text',
+          help: 'SINGLE_IDENTITY / SINGLE_PRODUCT / MIXED_PRODUCT' },
+        { name: 'max_weight_kg', label: '最大承重(kg)', kind: 'text' },
+        { name: 'capacity_l', label: '容积(L)', kind: 'text' },
+        { name: 'can_hold', label: '可容纳类型', kind: 'text', help: '逗号分隔；留空=禁止嵌套' },
+      ],
+      actions: [
+        { key: 'update', label: '保存修改', payload: (row) => ({ action: 'update', code: row.code }) },
+        { key: 'disable', label: '停用', danger: true,
+          payload: (row) => ({ action: 'disable', code: row.code }),
+          visible: (row) => row.status !== 'disabled' },
+        { key: 'enable', label: '启用',
+          payload: (row) => ({ action: 'enable', code: row.code }),
+          visible: (row) => row.status === 'disabled' },
+      ],
       list: { action: 'list' }, rowsKey: 'hu_types',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },
@@ -269,6 +438,22 @@ export function buildEntities(lookups: {
     },
     {
       key: 'carrier', title: '载具', group: '物流单元', capability: 'CAP-HU-009',
+      identity: 'code',
+      editFields: [
+        { name: 'model', label: '型号', kind: 'text' },
+        { name: 'tare_weight_kg', label: '自重(kg)', kind: 'text' },
+        { name: 'max_weight_kg', label: '额定载重(kg)', kind: 'text' },
+      ],
+      actions: [
+        { key: 'update', label: '保存修改',
+          payload: (row) => ({ action: 'update', carrier_code: row.code }) },
+        { key: 'retire', label: '报废', danger: true,
+          payload: (row) => ({ action: 'retire', carrier_code: row.code }),
+          visible: (row) => row.carrier_status === 'available' },
+        { key: 'recover', label: '回收',
+          payload: (row) => ({ action: 'recover', carrier_code: row.code }),
+          visible: (row) => row.carrier_status === 'departed' },
+      ],
       list: { action: 'list' }, rowsKey: 'carriers',
       columns: [
         { key: 'code', title: '代码', kind: 'code' },

@@ -94,7 +94,7 @@ export function ApprovalListPage() {
             { label: '全部可见', value: 'all' },
           ]}
         />
-        <Tag>{rows.length} 条</Tag>
+        <Tag>{rows.length} 条（服务端已按可见性过滤）</Tag>
       </div>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Table size="small" rowKey="approval_id" loading={loading} dataSource={rows}
@@ -111,6 +111,10 @@ export function ApprovalListPage() {
           },
           { title: '能力', dataIndex: 'capability_id' },
           { title: '状态', render: (_, row) => <StatusTag state={row.status} /> },
+          {
+            title: '可执行',
+            render: (_, row) => (row.executable ? <Tag color="green">是</Tag> : <Tag>否</Tag>),
+          },
           { title: '申请人', dataIndex: 'requested_by' },
           {
             title: '业务范围',

@@ -224,6 +224,7 @@ class CapabilityClient:
             session, scope=data_scope,
             principal=(self.context.principal.principal_id
                        if self.context is not None else None),
+            permissions=(self.context.permissions if self.context is not None else None),
         )
         self.caller = caller or CallContext(
             user_id="anonymous", service_id="capability-client", session_id="local"

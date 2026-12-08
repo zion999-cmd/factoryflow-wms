@@ -49,7 +49,7 @@ FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory -
 
 ```bash
 bash web/e2e/prepare-db.sh          # 全新库 + 迁移 + 两个引导账号
-cd web && npx playwright test       # 5 个场景，报告写入 docs/evidence/p0006.1/
+cd web && npx playwright test       # 8 个场景 A–H，报告写入 docs/evidence/p0006.1/
 ```
 
 - `prepare-db.sh` 创建 `factoryflow_e2e`（可用 `FFWMS_E2E_DB` 覆盖），执行 `alembic upgrade head`，
@@ -58,6 +58,20 @@ cd web && npx playwright test       # 5 个场景，报告写入 docs/evidence/p
 - E2E 自身通过界面创建业务主数据；库存通过 `web/e2e/seed-stock.sh` 调用真实 Core 服务生成
   （入库操作页属 P0006.3）。
 - 每次重跑前必须重建库：场景假设初始库为空（重复代码会被真实业务规则拒绝）。
+- 场景顺序有意义（`workers: 1`）：B 创建主数据、C/D 产生真实库存与审批、E 建立受限账号、
+  F 维护角色/凭证/委托、G 验证响应丢失后的命令恢复、H 复用一个已存在的仓库做跨仓/跨货主隔离。
+  单独运行 H 需要先跑 B/C。
+
+| 场景 | 断言的核心事实 |
+|---|---|
+| A | 登录 → 工作台；未交付模块带阶段标注 |
+| B | 主数据 新建 → 编辑 → 刷新 → 重登 → 停用/启用；包装规格走自身 retire/enable；重复代码被拒 |
+| C | 真实收货+上架后工作台指标与样本同步（服务端事实驱动） |
+| D | 申请 → 独立审批 → 执行 → 核销；审批列表显示可执行标记 |
+| E | 受限账号看不到页面、调不动接口、只见授权仓库 |
+| F | 角色权限保存生效；服务凭证签发后轮换，新凭证能真实登录；委托建立 |
+| G | 响应丢失后服务端只有 1 条业务事实，查询命令可恢复，重试复用原 `command_ref` |
+| H | 同仓两货主分别计数、跨仓归零、受限账号越权参数被拒 |
 
 ## 目录约定
 
@@ -69,5 +83,7 @@ cd web && npx playwright test       # 5 个场景，报告写入 docs/evidence/p
 
 - 前端隐藏按钮不是安全边界：所有调用由服务端重新授权（含对象级授权）。
 - 十进制数量/金额以字符串传输与比较，禁止 `Number` 参与业务计算。
-- 网络失败代表**结果未知**：先 `/v1/commands/{ref}` 查询，不盲目重发。
+- 网络失败代表**结果未知**：`useSubmission().write()` 返回 `unknown` 时保留引用，
+  顶部提示条先 `/v1/commands/{ref}` 查询；只有 `done` 才刷新数据并提示成功。
+- 服务/设备凭证只在一次性弹窗展示，不写入 `localStorage`/`sessionStorage`。
 - 不把凭据写入代码或构建产物；token 只保存在 `sessionStorage`。

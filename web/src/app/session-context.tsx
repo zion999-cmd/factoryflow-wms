@@ -22,6 +22,8 @@ interface SessionContextValue {
   owners: ScopeOwner[];
   scope: ActiveScope;
   setScope: (next: ActiveScope) => void;
+  /** increments on every scope switch; pages use it to drop stale responses */
+  scopeGeneration: number;
   can: (permission: string) => boolean;
   canAny: (permissions: string[]) => boolean;
   canAll: (permissions: string[]) => boolean;
@@ -35,6 +37,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(false);
   const [restoring, setRestoring] = useState<boolean>(getToken() !== null);
   const [scope, setScopeState] = useState<ActiveScope>({ warehouseId: null, ownerId: null });
+  const [scopeGeneration, setScopeGeneration] = useState(0);
+
+  const setScope = useCallback((next: ActiveScope) => {
+    setScopeState(next);
+    // A response that arrives after the switch describes the old scope and must not paint.
+    setScopeGeneration((value) => value + 1);
+  }, []);
 
   const applySession = useCallback((info: SessionInfo | null) => {
     setSession(info);
@@ -108,6 +117,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     applySession(null);
   }, [applySession]);
 
+  // Any 401 from the API means the verified session is gone: the shell must return to the
+  // login screen instead of leaving half-loaded pages behind.
+  useEffect(() => {
+    const handler = () => {
+      setToken(null);
+      setTokenState(null);
+      applySession(null);
+    };
+    window.addEventListener('ffwms:session-expired', handler);
+    return () => window.removeEventListener('ffwms:session-expired', handler);
+  }, [applySession]);
+
   const reload = useCallback(async () => {
     const current = getToken();
     if (!current) return;
@@ -128,12 +149,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       warehouses: session?.warehouses ?? [],
       owners: session?.owners ?? [],
       scope,
-      setScope: (next) => setScopeState(next),
+      scopeGeneration,
+      setScope,
       can: (permission) => can(permissions, permission),
       canAny: (required) => canAny(permissions, required),
       canAll: (required) => canAll(permissions, required),
     };
-  }, [session, token, loading, restoring, signIn, signOut, reload, scope]);
+  }, [session, token, loading, restoring, signIn, signOut, reload, scope, scopeGeneration,
+      setScope]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

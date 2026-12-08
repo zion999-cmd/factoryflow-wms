@@ -236,7 +236,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Admin List Roles
+         * @description Roles with the permissions they actually carry (management view, not discovery).
+         */
+        get: operations["admin_list_roles_v1_admin_roles_get"];
         put?: never;
         /** Admin Create Role */
         post: operations["admin_create_role_v1_admin_roles_post"];
@@ -323,11 +327,13 @@ export interface paths {
         };
         /**
          * List Approvals
-         * @description Approvals the caller may actually see, filtered by the same rule as the detail.
+         * @description Approvals the caller may actually see, paginated **after** the authorisation filter.
          *
-         *     The list is not "everything in the table": each row still has to pass
-         *     `_may_view_approval`, so a warehouse-scoped approver never sees another warehouse's
-         *     request, and an identity administrator without data authority sees nothing new.
+         *     The previous version fetched the newest N rows and then dropped what the caller may not see,
+         *     which both under-reported the total and could hide older approvals entirely. The visibility
+         *     rule (`_may_view_approval`: participant or platform admin, always inside the data scope) is
+         *     now a SQL predicate, so `total` is the real number of visible records and a line-skip in SQL
+         *     can never step over an authorised row.
          */
         get: operations["list_approvals_v1_approvals_get"];
         put?: never;
@@ -1100,6 +1106,39 @@ export interface operations {
                 "application/json": components["schemas"]["StatusRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_list_roles_v1_admin_roles_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

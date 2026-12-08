@@ -343,6 +343,39 @@ def create_lot(
 
 
 # ------------------------------------------------------------ deactivation
+def activate(session: Session, entity) -> None:
+    """Re-enable master data without resurrecting anything it changed.
+
+    Stopping a row never deletes it, so re-enabling is the inverse operation on the same row:
+    history keeps its reference either way. A child whose parent is still inactive is refused -
+    activating a location under a retired zone would create an unusable hierarchy.
+    """
+    active = getattr(entity, "active", None)
+    if active is None:
+        raise ValidationError(f"{type(entity).__name__} has no active flag")
+    if active:
+        return
+    for attribute in ("site_id", "warehouse_id", "zone_id"):
+        parent_id = getattr(entity, attribute, None)
+        if parent_id is None:
+            continue
+        model = {"site_id": "Site", "warehouse_id": "Warehouse",
+                 "zone_id": "Zone"}.get(attribute)
+        if model is None:
+            continue
+        from factoryflow.domain import masterdata as _md
+        from factoryflow.domain.models import Warehouse as _Warehouse
+
+        cls = _Warehouse if model == "Warehouse" else getattr(_md, model)
+        parent = session.get(cls, parent_id)
+        if parent is not None and getattr(parent, "active", True) is False:
+            raise ValidationError(
+                f"cannot activate {getattr(entity, 'code', entity)} while its parent "
+                f"{getattr(parent, 'code', parent_id)} is inactive")
+    entity.active = True
+    session.flush()
+
+
 def deactivate(session: Session, entity) -> None:
     """Mark an entity inactive. Never deletes: history must stay resolvable."""
     if not hasattr(entity, "active"):

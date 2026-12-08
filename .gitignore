@@ -61,3 +61,8 @@ db.sqlite3
 web/node_modules/
 web/dist/
 *.tsbuildinfo
+# 依赖锁文件必须入库（P0006.1 §6）：可重复安装是交付的一部分。
+!web/package-lock.json
+# 前端测试产物（保留报告与截图，不提交运行期临时目录）
+web/test-results/
+web/playwright-report/
