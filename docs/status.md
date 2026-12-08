@@ -20,6 +20,10 @@
   非全局空授权 fail-closed；命令生命周期只读不登记、按主体隔离、逐字匹配、五态区分、结算后清理并刷新；
   恢复 `CAP-MD-010` 单位换算列表/详情/创建。增量验证：后端专项 **14** + 直接相关回归 **71 passed**、
   前端 **23 passed**、E2E **10 passed**（`1fe55b2` 的 1523 backend + 83 contract 全量记录保留）。
+  **结案前定点修复**：任务过滤恢复 `OPEN_TASK_STATES`（已完成/已取消任务不计入活动指标）；
+  非全局主体**任一**授权维度为空即 fail-closed；`_task_authority` 补齐 `authorize_hu` 语义（HU 货主/
+  仓库/与行一致性，只收窄）；`useSubmission.run` 命中已有 pendingRef 时**先查询再决定是否重发**。
+  增量验证：后端专项 **17 passed**、直接相关回归 **90 passed**、前端 **25 passed**、E2E **10 passed**。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
   （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
 - **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。

@@ -60,7 +60,8 @@ describe('submission lifecycle', () => {
     expect(pendingCommands('alice')).toEqual([]);
   });
 
-  it('reuses the earlier reference on a legal retry', async () => {
+  it('asks the server about the earlier attempt before re-sending (GET → POST)', async () => {
+    // The first attempt lost its response.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
     const { result } = renderHook(() => useSubmission());
     await act(async () => {
@@ -69,14 +70,78 @@ describe('submission lifecycle', () => {
     const first = pendingCommands('alice')[0]?.commandRef;
     expect(first).toBeTruthy();
 
-    const fetchMock = respondOnce(200, { result: { ok: true } });
+    // The retry must look the reference up first; 404 says "found nothing", so the send follows.
+    const calls: { method?: string; url: string; body?: unknown }[] = [];
+    const fetchMock = vi.fn(async (url: string, init: { method?: string; body?: string }) => {
+      calls.push({ method: init?.method, url: String(url), body: init?.body });
+      if (String(url).startsWith('/v1/commands/')) {
+        return { ok: false, status: 404, text: async () => JSON.stringify({ detail: 'not found' }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ result: { ok: true } }) };
+    });
     vi.stubGlobal('fetch', fetchMock);
     await act(async () => {
       await result.current.write('CAP-IE-002', { qty: '2' });
     });
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.command_ref).toBe(first);
+
+    // Order matters: a query, then - only because it was not found - the send.
+    expect(calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual([
+      `GET /v1/commands/${first}`,
+      'POST /v1/capabilities/CAP-IE-002',
+    ]);
+    const send = JSON.parse(String(calls[1]?.body));
+    expect(send.command_ref).toBe(first);
     expect(pendingCommands('alice')).toEqual([]);
+  });
+
+  it('recovers an already executed submission without sending a write', async () => {
+    rememberPending({
+      commandRef: 'executed-ref', capabilityId: 'CAP-IE-002', principal: 'alice',
+      payload: canonicalPayload({ qty: '7' }), createdAt: '2000-01-01T00:00:00.000Z',
+    });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: { method?: string }) => {
+      calls.push(`${init?.method} ${String(url)}`);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          command_ref: 'executed-ref', capability_id: 'CAP-IE-002', result: { ok: true },
+        }),
+      };
+    }));
+    const { result } = renderHook(() => useSubmission());
+    let outcome;
+    await act(async () => {
+      outcome = await result.current.write('CAP-IE-002', { qty: '7' });
+    });
+    // The write was already executed: the screen gets the real result and nothing is sent again.
+    expect(outcome).toMatchObject({ kind: 'done' });
+    expect(calls).toEqual(['GET /v1/commands/executed-ref']);
+    expect(pendingCommands('alice')).toEqual([]);
+  });
+
+  it('keeps an unknown outcome when the lookup is denied or fails, and sends nothing', async () => {
+    for (const status of [403, 500]) {
+      sessionStorage.clear();
+      rememberPending({
+        commandRef: `ref-${status}`, capabilityId: 'CAP-IE-002', principal: 'alice',
+        payload: canonicalPayload({ qty: '5' }), createdAt: '2000-01-01T00:00:00.000Z',
+      });
+      const calls: string[] = [];
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init: { method?: string }) => {
+        calls.push(`${init?.method} ${String(url)}`);
+        return { ok: false, status, text: async () => JSON.stringify({ detail: 'no' }) };
+      }));
+      const { result } = renderHook(() => useSubmission());
+      let outcome;
+      await act(async () => {
+        outcome = await result.current.write('CAP-IE-002', { qty: '5' });
+      });
+      expect(outcome).toMatchObject({ kind: 'unknown' });
+      // Only the query ran: a second write would risk a duplicate business fact.
+      expect(calls).toEqual([`GET /v1/commands/ref-${status}`]);
+      expect(pendingCommands('alice')).toHaveLength(1);
+    }
   });
 
   it('does not borrow another principal’s pending reference', async () => {

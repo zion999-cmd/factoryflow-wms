@@ -158,7 +158,34 @@ export function useSubmission(): UseSubmission {
     }
     // A legal retry reuses the reference of the unanswered attempt for the same submission,
     // so the server replays its original result instead of creating a second business fact.
-    const commandRef = pendingRefFor(principal, capabilityId, payload) ?? newCommandRef('web');
+    const earlierRef = pendingRefFor(principal, capabilityId, payload);
+    if (earlierRef) {
+      // Never re-send a write before asking what happened to the earlier attempt: the server may
+      // already have executed it. Only "not found" makes a send safe, and it must reuse the ref.
+      const settlement = await reconcile(earlierRef);
+      if (settlement.kind === 'executed') {
+        // Recovered: the business fact exists. Report it; the operator sees the real result and
+        // no second write leaves the browser.
+        const recovered: SubmissionRecord = {
+          commandRef: earlierRef, capabilityId, state: 'done', result: settlement.result,
+          message: '服务器已执行该提交（结果已恢复）',
+        };
+        setLast(recovered);
+        return recovered;
+      }
+      if (settlement.kind !== 'not_found') {
+        // Denied or the query itself failed: the outcome is still unknown, so keep the form and
+        // the reference rather than firing a second, possibly duplicate, write.
+        const blocked: SubmissionRecord = {
+          commandRef: earlierRef, capabilityId, state: 'unknown',
+          message: describeSettlement(settlement),
+        };
+        setLast(blocked);
+        return blocked;
+      }
+      // Not found: safe to retry below, with the original reference.
+    }
+    const commandRef = earlierRef ?? newCommandRef('web');
     inFlight.current.set(key, commandRef);
     setBusy(true);
     rememberPending({
@@ -215,7 +242,7 @@ export function useSubmission(): UseSubmission {
       inFlight.current.delete(key);
       setBusy(false);
     }
-  }, [token, principal, refreshPending]);
+  }, [token, principal, refreshPending, reconcile]);
 
   const write = useCallback(async (
     capabilityId: string,

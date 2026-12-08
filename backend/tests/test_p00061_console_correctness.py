@@ -522,3 +522,110 @@ def test_protected_quantity_is_the_remaining_freeze_not_the_original_request(db,
     after = _overview(db, context, warehouse_id=structure.warehouse.id)
     assert {row["uom"]: Decimal(row["qty"]) for row in after["protected"]["by_uom"]} \
         == {"EA": Decimal("6")}
+
+
+# ------------------------------------------------------------------ close-out follow-ups
+def test_finished_and_cancelled_tasks_are_not_open_work(db, structure):
+    """A verified/cancelled task is history: it must not inflate any active-task tile."""
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    from datetime import datetime, timezone
+
+    identity = _identity(db, structure)
+    stamp = datetime.now(timezone.utc)
+    # The fixture keeps the task-state invariants (I-B1/I-B2) true: a posted/closed task has
+    # timestamps, a cancelled one has a reason and never posted anything.
+    states = (
+        ("created", "T-OPEN", {}),
+        ("posted", "T-POSTED", {"confirmed_at": stamp, "posted_at": stamp}),
+        ("cancelled", "T-CANCELLED", {"cancelled_at": stamp, "cancel_reason": "p00061 test",
+                                      "cancelled_from_state": "created"}),
+        ("closed", "T-CLOSED", {"confirmed_at": stamp, "posted_at": stamp, "closed_at": stamp}),
+    )
+    for state, task_no, extra in states:
+        task = WarehouseTask(warehouse_id=structure.warehouse.id, kind="putaway",
+                             state=state, task_no=task_no, **extra)
+        db.add(task)
+        db.flush()
+        db.add(TaskLine(
+            task_id=task.id, line_no=1, identity_id=identity.id,
+            product_id=identity.product_id, uom=identity.uom, qty=Decimal("1"),
+            from_location_id=structure.loc_a.id, suggested_location_id=structure.loc_b.id))
+    db.commit()
+
+    payload = _overview(db, _context_for(structure, principal="alice",
+                                         permissions=("stock.read",)),
+                        warehouse_id=structure.warehouse.id)
+    assert payload["tasks"]["open"] == 1
+    assert payload["tasks"]["by_kind"].get("putaway") == 1
+    assert [row["task_no"] for row in payload["tasks"]["sample"]] == ["T-OPEN"]
+
+
+def test_a_scoped_principal_needs_both_authority_dimensions(db, structure):
+    """A missing dimension is a refusal, not "all owners" (or "all warehouses")."""
+    from factoryflow.security import ScopeViolation
+    from factoryflow.security.authorization import DataScope
+
+    cases = (
+        (frozenset({structure.warehouse.id}), frozenset()),      # warehouse only
+        (frozenset(), frozenset({structure.owner.id})),          # owner only
+    )
+    for warehouses, owners in cases:
+        context = build_authorization_context(
+            principal=TrustedPrincipal(principal_id="alice", principal_type=PrincipalType.USER),
+            permissions={"stock.read"},
+            warehouse_ids=warehouses,
+            owner_ids=owners,
+            session_id="test-session",
+        )
+        scope = DataScope(warehouse_ids=context.warehouse_ids,
+                          owner_ids=context.owner_ids,
+                          is_global=context.global_scope)
+        with pytest.raises(ScopeViolation):
+            overview_service.overview(
+                db, scope=scope,
+                warehouse_id=structure.warehouse.id, owner_id=None,
+                principal="alice", permissions={"stock.read"},
+            )
+
+
+def test_task_with_a_foreign_handling_unit_is_not_visible(db, structure):
+    """HU authorisation is part of `authorize_task`, so it decides task visibility too."""
+    from factoryflow.domain.hu import HandlingUnit, HuType
+    from factoryflow.domain.masterdata import Owner
+    from factoryflow.domain.task import TaskLine
+
+    other = Owner(code="OW-HU-P61", name="HU owner")
+    db.add(other)
+    db.flush()
+    db.add(HuType(code="PALLET-P61", name="Pallet", mixing_policy="MIXED_PRODUCT"))
+    db.flush()
+    identity = _identity(db, structure)
+
+    foreign_hu = HandlingUnit(code="HU-FOREIGN-P61", owner_id=other.id,
+                              warehouse_id=structure.warehouse.id, hu_type="pallet",
+                              hu_type_code="PALLET-P61", status="loaded")
+    # Same warehouse, same product, but the HU belongs to somebody outside the authority.
+    db.add(foreign_hu)
+    db.flush()
+    foreign_task = _task_with_lines(db, structure, [
+        (identity, structure.loc_a, structure.loc_b)])
+    line = db.scalars(select(TaskLine).where(TaskLine.task_id == foreign_task.id)).first()
+    line.hu_id = foreign_hu.id
+    db.commit()
+
+    context = _context_for(structure, principal="alice", permissions=("stock.read",))
+    payload = _overview(db, context, warehouse_id=structure.warehouse.id)
+    assert foreign_task.task_no not in [row["task_no"] for row in payload["tasks"]["sample"]]
+    assert payload["tasks"]["open"] == 0
+
+    # The same task with a HU inside the authority is visible: HU checks narrow nothing else.
+    own_hu = HandlingUnit(code="HU-OWN-P61", owner_id=structure.owner.id,
+                          warehouse_id=structure.warehouse.id, hu_type="pallet",
+                          hu_type_code="PALLET-P61", status="loaded")
+    db.add(own_hu)
+    db.flush()
+    line.hu_id = own_hu.id
+    db.commit()
+    payload = _overview(db, context, warehouse_id=structure.warehouse.id)
+    assert [row["task_no"] for row in payload["tasks"]["sample"]] == [foreign_task.task_no]

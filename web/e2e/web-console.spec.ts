@@ -245,9 +245,17 @@ test('E. 权限与作用域隔离：受限账号看不到、也调不动', async
     result: { rows: { id: number; code: string }[] };
   }).result.rows;
   const target = warehouseRows.find((row) => row.code === 'E2E-WH')!;
+  const owners = await request.post('/v1/capabilities/CAP-MD-012', {
+    headers: auth,
+    data: { payload: { action: 'list', entity: 'owner' } },
+  });
+  const ownerRows = ((await owners.json()) as {
+    result: { rows: { id: number; code: string }[] };
+  }).result.rows;
+  const ownerTarget = ownerRows.find((row) => row.code === 'E2E-OWNER')!;
   await request.post('/v1/admin/principals/e2e-viewer/scopes', {
     headers: auth,
-    data: { warehouse_ids: [target.id], owner_ids: [] },
+    data: { warehouse_ids: [target.id], owner_ids: [ownerTarget.id] },
   });
 
   await login(page, 'e2e-viewer');
@@ -616,5 +624,38 @@ test('H. 作用域切换与跨仓/跨货主隔离', async ({ page, request }) =>
     data: { payload: { warehouse_id: firstWarehouseId } },
   });
   expect(allowed.ok()).toBeTruthy();
+
+  // The viewer's granted owner is the one E granted it (E2E-OWNER), read from real master data.
+  const viewerOwner = (ownerList.body.result as { rows: { id: number; code: string }[] }).rows
+    .find((row) => row.code === 'E2E-OWNER')?.id;
+  expect(viewerOwner).toBeTruthy();
+
+  // An owner the caller does not hold is refused too: the page filter cannot grant an owner.
+  const ownerWidened = await request.post('/v1/capabilities/CAP-RPT-001', {
+    headers: { Authorization: `Bearer ${restrictedToken}` },
+    data: { payload: { warehouse_id: firstWarehouseId, owner_id: ownerId } },
+  });
+  expect([400, 403, 404, 422]).toContain(ownerWidened.status());
+
+  // A half-empty scope is not "all owners": the server refuses the query outright.
+  await request.post('/v1/admin/principals/e2e-viewer/scopes', {
+    headers: auth,
+    data: { warehouse_ids: [firstWarehouseId], owner_ids: [] },
+  });
+  const relogin = await request.post('/v1/auth/login', {
+    data: { code: 'e2e-viewer', password: PASSWORD },
+  });
+  const halfToken = ((await relogin.json()) as { access_token: string }).access_token;
+  const half = await request.post('/v1/capabilities/CAP-RPT-001', {
+    headers: { Authorization: `Bearer ${halfToken}` },
+    data: { payload: { warehouse_id: firstWarehouseId } },
+  });
+  // 404 is how a scope violation is reported (absent and out-of-scope deliberately look alike).
+  expect([400, 403, 404, 422]).toContain(half.status());
+  // Restore the complete scope for any later run in this database.
+  await request.post('/v1/admin/principals/e2e-viewer/scopes', {
+    headers: auth,
+    data: { warehouse_ids: [firstWarehouseId], owner_ids: [viewerOwner] },
+  });
   await page.screenshot({ path: `${EVIDENCE}/screenshots/10-scope-switch.png`, fullPage: true });
 });

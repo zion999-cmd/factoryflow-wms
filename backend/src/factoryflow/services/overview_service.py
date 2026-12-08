@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.hu import HandlingUnit
 from factoryflow.domain.inbound import Receipt
 from factoryflow.domain.masterdata import PositionMismatch
 from factoryflow.domain.models import (
@@ -112,22 +113,65 @@ def _lines_outside_warehouses(warehouses: list[int]):
     )
 
 
+def _lines_with_unauthorised_hu(warehouses: list[int], owners: list[int]):
+    """Lines whose handling unit is outside the authority (mirrors `authorize_hu`).
+
+    `authorize_hu` skips an empty reference (loose stock) but otherwise requires the HU to exist,
+    to sit inside the caller's warehouses, to belong to a caller's owner, and to agree with the
+    line's identity owner and the task's warehouse. A reference that does not resolve is refused:
+    "missing" is no evidence, not permission.
+    """
+    return (
+        select(TaskLine.id)
+        .where(
+            TaskLine.task_id == WarehouseTask.id,
+            TaskLine.hu_id.is_not(None),
+            or_(
+                # The HU must exist (a dangling reference is unprovable).
+                ~TaskLine.hu_id.in_(select(HandlingUnit.id)),
+                # ... and be inside the authority on both dimensions.
+                TaskLine.hu_id.in_(
+                    select(HandlingUnit.id).where(HandlingUnit.owner_id.not_in(owners))
+                ),
+                TaskLine.hu_id.in_(
+                    select(HandlingUnit.id).where(
+                        HandlingUnit.warehouse_id.not_in(warehouses))
+                ),
+                # ... and agree with the line's own identity owner and the task's warehouse.
+                TaskLine.hu_id.in_(
+                    select(HandlingUnit.id).join(
+                        InventoryIdentity, InventoryIdentity.id == TaskLine.identity_id
+                    ).where(HandlingUnit.owner_id != InventoryIdentity.owner_id)
+                ),
+                TaskLine.hu_id.in_(
+                    select(HandlingUnit.id)
+                    .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
+                    .where(HandlingUnit.warehouse_id != WarehouseTask.warehouse_id)
+                ),
+            ),
+        )
+    )
+
+
 def _task_authority(scope):
     """The SQL form of `authorize_task`: authorise through **all** referenced objects.
 
-    A task is visible only when every line resolves to an owner inside the authority and every
-    location it touches is inside it too. `TaskLine.identity_id IS NULL` is treated as unprovable
-    and denied, exactly like the service layer's "no evidence is not no restriction".
+    A task is visible only when its own warehouse, every line's inventory identity owner, every
+    location the lines touch **and every handling unit they reference** are inside the authority.
+    `TaskLine.identity_id IS NULL` is treated as unprovable and denied, exactly like the service
+    layer's "no evidence is not no restriction".
     """
     predicates = []
     if not scope.is_global:
-        predicates.append(WarehouseTask.warehouse_id.in_(
-            sorted(scope.warehouse_ids) or [-1]))
         warehouses = sorted(scope.warehouse_ids)
-        predicates.append(~_lines_outside_warehouses(warehouses).exists())
-    owners = sorted(scope.owner_ids)
-    if owners and not scope.is_global:
-        predicates.append(~_lines_with_unprovable_owner(owners).exists())
+        predicates.append(WarehouseTask.warehouse_id.in_(warehouses or [-1]))
+        predicates.append(~_lines_outside_warehouses(warehouses or [-1]).exists())
+        owners = sorted(scope.owner_ids)
+        predicates.append(~_lines_with_unprovable_owner(owners or [-1]).exists())
+        # HU authorisation is part of `authorize_task`, so it is part of what makes a task
+        # visible. It never widens: an empty `hu_id` is skipped by the predicate itself.
+        predicates.append(~_lines_with_unauthorised_hu(
+            warehouses or [-1], owners or [-1]).exists())
     # A task without lines has no evidence either - refuse rather than assume.
     predicates.append(
         select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id).exists())
@@ -168,10 +212,13 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
     """Counts and samples for the console's front page."""
     sample = max(1, min(int(limit), SAMPLE))
     permissions = set(permissions or ())
-    if not scope.is_global and not scope.warehouse_ids and not scope.owner_ids:
-        # Fail-closed: an empty scope is a refusal, never "unrestricted". Without this a
-        # revoked principal would be served every warehouse in the plant.
-        raise ScopeViolation("empty data scope is a refusal, not 'unrestricted'")
+    if not scope.is_global and not (scope.warehouse_ids and scope.owner_ids):
+        # Fail-closed on **either** dimension: a scoped principal needs both a warehouse and an
+        # owner authority for the workbench to mean anything. Treating a missing dimension as
+        # "all" would serve every warehouse (or every owner) to a principal that was granted
+        # neither, so an incomplete scope is a refusal.
+        raise ScopeViolation(
+            "a scoped overview needs both warehouse and owner authority")
     warehouses = _allowed(scope, warehouse_id, scope.warehouse_ids)
     owners = _allowed(scope, owner_id, scope.owner_ids)
     # ---------------------------------------------------------------- stock
@@ -210,7 +257,9 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
     #   authority - what the caller may see at all, mirroring `authorize_task`;
     #   filter    - what the page asked for (selected warehouse/owner), which only narrows.
     authority = _task_authority(scope)
-    task_filter = list(authority)
+    # Only work still in progress: a finished or cancelled task is history, not a pending task,
+    # and counting it would overstate every "open"/"putaway"/"pick"/"exception" tile.
+    task_filter = [WarehouseTask.state.in_(OPEN_TASK_STATES), *authority]
     if warehouses and not scope.is_global:
         # The selected warehouse is a display filter on the task's own warehouse; the authority
         # predicate above already checked every location the lines touch.
