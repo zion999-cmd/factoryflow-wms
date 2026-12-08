@@ -43,6 +43,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             session, scope=scope, warehouse_id=payload["warehouse_id"],
             zone_id=payload.get("zone_id"), aisle_id=payload.get("aisle_id"),
             rack_id=payload.get("rack_id"), level_no=payload.get("level_no"),
+            search=payload.get("search"),
             offset=int(payload.get("offset", 0)), limit=int(payload.get("limit", 500)))
 
     def preview(payload: dict) -> dict:
@@ -61,9 +62,21 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
     def apply(payload: dict) -> dict:
         kind = payload["kind"]
         if kind == "excel":
+            rows = payload.get("rows")
+            numbers = payload.get("row_numbers")
+            if rows is None and payload.get("content_base64"):
+                rows, numbers = _xlsx_rows(base64.b64decode(payload["content_base64"]))
             plan = designer_service.plan_excel_import(
                 session, scope=scope, warehouse_id=payload["warehouse_id"],
-                rows=payload.get("rows") or [])
+                rows=rows or [], row_numbers=numbers)
+            expected = payload.get("batch_digest")
+            actual = (plan.objects.get("batch") or {}).get("digest")
+            if expected is not None and expected != actual:
+                from factoryflow.errors import ConflictError
+
+                raise ConflictError(
+                    "the file does not match the previewed batch; preview it again",
+                    details={"expected": expected, "actual": actual})
             result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
             audit_business(session, action="designer.excel_applied", entity="warehouse",
                            entity_id=str(payload["warehouse_id"]), actor=actor(),
@@ -71,7 +84,10 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
                                      "updated": result["updated"]})
             return {"kind": kind, "created": result, "counts": plan.counts}
         plan = _plan(payload)
-        result = designer_service.apply_plan(session, scope=scope, plan=plan, actor=actor())
+        result = designer_service.apply_plan(
+            session, scope=scope, plan=plan, actor=actor(),
+            # Bound to the preview the operator confirmed; a stale digest is refused.
+            expected_digest=payload.get("plan_digest"))
         audit_business(session, action="designer.applied", entity="warehouse",
                        entity_id=str(payload["warehouse_id"]), actor=actor(),
                        metadata={"kind": kind, "locations": result["locations"],
@@ -83,6 +99,20 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         return {"kind": kind, "created": result, "counts": plan.counts}
 
     def drafts(payload: dict) -> dict:
+        """Read-only: listing and reading design working material (CAP-DSN-004)."""
+        action = payload["action"]
+        if action == "list":
+            return {"action": action, "drafts": designer_service.list_drafts(
+                session, scope=scope, warehouse_id=payload["warehouse_id"],
+                kind=payload.get("kind"))}
+        if action == "get":
+            return {"action": action, "draft": designer_service.get_draft(
+                session, scope=scope, draft_id=payload["draft_id"])}
+        return {"action": action, "backgrounds": designer_service.list_backgrounds(
+            session, scope=scope, warehouse_id=payload["warehouse_id"])}
+
+    def design_write(payload: dict) -> dict:
+        """Design working material and withdrawal (CAP-DSN-009, designer.write)."""
         action = payload["action"]
         if action == "save":
             row = designer_service.save_draft(
@@ -92,13 +122,6 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             audit_business(session, action="designer.draft_saved", entity="design_draft",
                            entity_id=str(row.id), actor=actor(), metadata={"kind": row.kind})
             return {"action": action, "id": row.id, "status": row.status}
-        if action == "list":
-            return {"action": action, "drafts": designer_service.list_drafts(
-                session, scope=scope, warehouse_id=payload["warehouse_id"],
-                kind=payload.get("kind"))}
-        if action == "get":
-            return {"action": action, "draft": designer_service.get_draft(
-                session, scope=scope, draft_id=payload["draft_id"])}
         if action == "discard":
             return {"action": action, "draft": designer_service.discard_draft(
                 session, scope=scope, draft_id=payload["draft_id"])}
@@ -108,24 +131,45 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
                 name=payload.get("name", ""), parsed=payload.get("payload") or {},
                 actor=actor())
             return {"action": action, "id": row.id}
-        return {"action": action, "backgrounds": designer_service.list_backgrounds(
-            session, scope=scope, warehouse_id=payload["warehouse_id"])}
+        result = designer_service.withdraw(
+            session, scope=scope, warehouse_id=payload["warehouse_id"],
+            codes=list(payload.get("codes") or []),
+            mode=payload.get("mode", "retire"), reason=payload.get("reason", ""),
+            actor=actor())
+        audit_business(session, action="designer.withdrawn", entity="warehouse",
+                       entity_id=str(payload["warehouse_id"]), actor=actor(),
+                       metadata={"codes": len(payload.get("codes") or []),
+                                 "mode": result["mode"], "withdrawn": result["withdrawn"]})
+        return {"action": action, **result}
 
-    def _xlsx_rows(data: bytes) -> list[dict[str, Any]]:
+    def _xlsx_rows(data: bytes) -> tuple[list[dict[str, Any]], list[int]]:
+        """Read a workbook into rows plus the *real* worksheet row each row came from."""
         from openpyxl import load_workbook
 
+        if len(data) > designer_service.EXCEL_MAX_BYTES:
+            raise ValidationError(
+                f"the workbook is larger than "
+                f"{designer_service.EXCEL_MAX_BYTES // (1024 * 1024)} MiB")
         workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        values = list(workbook.active.iter_rows(values_only=True))
+        sheet = workbook.active
+        values = []
+        for row_number, raw in enumerate(sheet.iter_rows(values_only=True), start=1):
+            values.append((row_number, raw))
+            if row_number > designer_service.EXCEL_MAX_ROWS + 1:
+                raise ValidationError(
+                    f"the sheet has more than {designer_service.EXCEL_MAX_ROWS} data rows")
         if not values:
-            return []
-        headers = [str(cell).strip() if cell is not None else "" for cell in values[0]]
+            return [], []
+        headers = [str(cell).strip() if cell is not None else "" for cell in values[0][1]]
         rows: list[dict[str, Any]] = []
-        for raw in values[1:]:
+        numbers: list[int] = []
+        for row_number, raw in values[1:]:
             if raw is None or all(cell is None or str(cell).strip() == "" for cell in raw):
                 continue
             rows.append({headers[index]: value
                          for index, value in enumerate(raw) if index < len(headers)})
-        return rows
+            numbers.append(row_number)
+        return rows, numbers
 
     def excel(payload: dict) -> dict:
         action = payload["action"]
@@ -143,15 +187,28 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             return {"action": action, "filename": f"warehouse-{payload['warehouse_id']}.xlsx",
                     "content_base64": base64.b64encode(data).decode("ascii")}
         rows = payload.get("rows")
+        numbers = payload.get("row_numbers")
         if rows is None and payload.get("content_base64"):
-            rows = _xlsx_rows(base64.b64decode(payload["content_base64"]))
+            rows, numbers = _xlsx_rows(base64.b64decode(payload["content_base64"]))
         plan = designer_service.plan_excel_import(
-            session, scope=scope, warehouse_id=payload["warehouse_id"], rows=rows or [])
+            session, scope=scope, warehouse_id=payload["warehouse_id"], rows=rows or [],
+            row_numbers=numbers)
         if action == "import_preview":
+            # The full batch digest binds a later apply to *this* file, so a truncated preview
+            # sample can never be the thing that gets written.
             return {"action": action, "counts": plan.counts, "conflicts": plan.conflicts,
                     "applicable": plan.applicable,
+                    "batch": plan.objects.get("batch", {}),
                     "creates": plan.objects.get("creates", [])[:200],
                     "updates": plan.objects.get("updates", [])[:200]}
+        expected = payload.get("batch_digest")
+        actual = (plan.objects.get("batch") or {}).get("digest")
+        if expected is not None and expected != actual:
+            from factoryflow.errors import ConflictError
+
+            raise ConflictError(
+                "the file does not match the previewed batch; preview it again",
+                details={"expected": expected, "actual": actual})
         result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
         audit_business(session, action="designer.excel_applied", entity="warehouse",
                        entity_id=str(payload["warehouse_id"]), actor=actor(),
@@ -159,16 +216,12 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         return {"action": action, "created": result, "counts": plan.counts}
 
     def dxf(payload: dict) -> dict:
-        parsed = designer_service.parse_dxf(
+        """Read-only parse (CAP-DSN-006). Persisting the underlay is CAP-DSN-009."""
+        designer_service.assert_warehouse_scope(scope, payload["warehouse_id"])
+        return designer_service.parse_dxf(
             base64.b64decode(payload["content_base64"]),
             name=payload.get("name", "underlay"),
             unit_override=payload.get("unit_override"), scale=payload.get("scale"))
-        if payload.get("save"):
-            row = designer_service.save_background(
-                session, scope=scope, warehouse_id=payload["warehouse_id"],
-                name=payload.get("name", "underlay"), parsed=parsed, actor=actor())
-            parsed["background_id"] = row.id
-        return parsed
 
     def occupancy(payload: dict) -> dict:
         return designer_service.occupancy(
@@ -177,15 +230,19 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             offset=int(payload.get("offset", 0)), limit=int(payload.get("limit", 1000)))
 
     def labels(payload: dict) -> dict:
+        codes = payload.get("codes")
         return designer_service.labels(
             session, scope=scope, warehouse_id=payload["warehouse_id"],
-            codes=list(payload["codes"]), copies=int(payload.get("copies", 1)))
+            codes=list(codes) if codes is not None else None,
+            copies=int(payload.get("copies", 1)),
+            zone_id=payload.get("zone_id"), rack_id=payload.get("rack_id"))
 
     return {
         "CAP-DSN-001": structure,
         "CAP-DSN-002": preview,
         "CAP-DSN-003": apply,
         "CAP-DSN-004": drafts,
+        "CAP-DSN-009": design_write,
         "CAP-DSN-005": excel,
         "CAP-DSN-006": dxf,
         "CAP-DSN-007": occupancy,

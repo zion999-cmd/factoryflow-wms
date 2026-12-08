@@ -119,6 +119,7 @@ licence file is added and the third-party notices above must be preserved.
 | **python-barcode** | 0.16 | **MIT** | Code 128 标签编码 |
 | **zxing-cpp** | 3.2 | **Apache-2.0** | 条码标准解码（仅测试与标签验证工具） |
 | **pillow** | 11 | **MIT**（HPND） | 条码验证时的图像处理 |
+| **shapely** | 2.2 | **BSD-3-Clause** | Designer 多边形包含与 footprint 相交判定（P0006.2 整改） |
 
 以上依赖均通过 `pip`/`npm` 安装，不复制其源码到本仓库核心；许可证允许商业使用与再分发，
 保留其许可证声明义务由依赖包自身携带。

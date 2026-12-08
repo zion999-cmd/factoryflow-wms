@@ -44,6 +44,11 @@ export interface DesignerLocation {
 
 export interface DesignerStructure {
   warehouse: { id: number; code: string; name: string };
+  /** whole warehouse / current filter / this page - three distinct facts */
+  warehouse_locations: number;
+  filtered: number;
+  loaded: number;
+  has_more: boolean;
   layout: null | { version: number; note: string | null };
   zones: { id: number; code: string; name: string; kind: string;
            x_m: string | null; y_m: string | null; boundary: number[][] | null;
@@ -65,6 +70,7 @@ export interface DesignerPlan {
   counts: Record<string, number>;
   conflicts: { kind: string; message: string; code?: string }[];
   applicable: boolean;
+  plan_digest?: string;
   objects: {
     locations?: Record<string, unknown>[];
     aisles?: Record<string, unknown>[];
@@ -91,8 +97,11 @@ export interface OccupancyRow extends DesignerLocation {
 export interface Occupancy {
   warehouse_id: number;
   total: number;
-  occupied: number;
-  free: number;
+  page: { size: number; occupied: number; free: number };
+  /** null when the whole range could not be read under the caller's authority */
+  occupied: number | null;
+  free: number | null;
+  occupancy_known: boolean;
   rows: OccupancyRow[];
 }
 
@@ -133,12 +142,16 @@ async function read<T>(token: string | null, capabilityId: string,
 }
 
 export function loadStructure(token: string | null, warehouseId: number,
-                              options: { zoneId?: number; levelNo?: number; offset?: number;
+                              options: { zoneId?: number; aisleId?: number; rackId?: number;
+                                         levelNo?: number; search?: string; offset?: number;
                                          limit?: number } = {}) {
   return read<DesignerStructure>(token, 'CAP-DSN-001', {
     warehouse_id: warehouseId,
     ...(options.zoneId ? { zone_id: options.zoneId } : {}),
+    ...(options.aisleId ? { aisle_id: options.aisleId } : {}),
+    ...(options.rackId ? { rack_id: options.rackId } : {}),
     ...(options.levelNo ? { level_no: options.levelNo } : {}),
+    ...(options.search ? { search: options.search } : {}),
     offset: options.offset ?? 0,
     limit: options.limit ?? 500,
   });
@@ -172,10 +185,15 @@ export function parseDxf(token: string | null, warehouseId: number, content: str
   });
 }
 
-export function loadLabels(token: string | null, warehouseId: number, codes: string[],
+export function loadLabels(token: string | null, warehouseId: number,
+                           selection: { codes?: string[]; zoneId?: number; rackId?: number },
                            copies = 1) {
   return read<{ count: number; labels: LabelRow[] }>(token, 'CAP-DSN-008', {
-    warehouse_id: warehouseId, codes, copies,
+    warehouse_id: warehouseId,
+    ...(selection.codes ? { codes: selection.codes } : {}),
+    ...(selection.zoneId ? { zone_id: selection.zoneId } : {}),
+    ...(selection.rackId ? { rack_id: selection.rackId } : {}),
+    copies,
   });
 }
 
@@ -186,24 +204,43 @@ export async function excelBytes(token: string | null, warehouseId: number,
   return { filename: data.filename, base64: data.content_base64 };
 }
 
-export function importPreview(token: string | null, warehouseId: number,
-                              rows: Record<string, unknown>[]) {
-  return read<{ counts: Record<string, number>; conflicts: DesignerPlan['conflicts'];
-                applicable: boolean;
-                creates: Record<string, unknown>[]; updates: Record<string, unknown>[] }>(
-    token, 'CAP-DSN-005', { action: 'import_preview', warehouse_id: warehouseId, rows });
-}
-
-export function saveDraft(token: string | null, warehouseId: number, kind: string,
-                         name: string, payload: Record<string, unknown>) {
-  return read<{ id: number; status: string }>(token, 'CAP-DSN-004', {
-    action: 'save', warehouse_id: warehouseId, kind, name, payload });
+export function previewWorkbook(token: string | null, warehouseId: number,
+                                contentBase64: string) {
+  return read<ImportPreview>(token, 'CAP-DSN-005', {
+    action: 'import_preview', warehouse_id: warehouseId, content_base64: contentBase64 });
 }
 
 export function listDrafts(token: string | null, warehouseId: number, kind?: string) {
-  return read<{ drafts: { id: number; kind: string; name: string; status: string }[] }>(
+  return read<{ drafts: { id: number; kind: string; name: string; status: string;
+                          created_at?: string }[] }>(
     token, 'CAP-DSN-004', { action: 'list', warehouse_id: warehouseId,
                             ...(kind ? { kind } : {}) });
+}
+
+export function getDraft(token: string | null, draftId: number) {
+  return read<{ draft: { id: number; warehouse_id: number; kind: string; name: string;
+                          status: string; payload: Record<string, unknown> } }>(
+    token, 'CAP-DSN-004', { action: 'get', draft_id: draftId });
+}
+
+export function listBackgrounds(token: string | null, warehouseId: number) {
+  return read<{ backgrounds: { id: number; name: string; payload: DxfParsed }[] }>(
+    token, 'CAP-DSN-004', { action: 'list_backgrounds', warehouse_id: warehouseId });
+}
+
+export interface ImportBatch {
+  warehouse_id: number;
+  rows: number;
+  digest: string;
+}
+
+export interface ImportPreview {
+  counts: Record<string, number>;
+  conflicts: DesignerPlan['conflicts'];
+  applicable: boolean;
+  batch: ImportBatch;
+  creates: Record<string, unknown>[];
+  updates: Record<string, unknown>[];
 }
 
 export type { CapabilityEnvelope };

@@ -68,3 +68,5 @@ web/test-results/
 web/playwright-report/
 # Playwright 运行期产物（报告与截图按阶段保留，临时目录不入库）
 docs/evidence/*/test-results/
+# 本地验收临时产物（Excel 批次、DXF 样例等），不入库
+tmp/

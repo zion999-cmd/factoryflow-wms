@@ -1,70 +1,73 @@
-# P0006.2 产品验收证据（Warehouse Designer）
+# P0006.2 产品验收证据（Warehouse Designer，整改后）
 
-真实 FastAPI + PostgreSQL + 浏览器。所有断言读取服务端业务事实，不以画布或 JSON 回显作为证据。
+真实 FastAPI + PostgreSQL + **浏览器交互**。所有断言读取服务端业务事实；交互本身（绘制、多选、
+上传、校准、批量、撤回）在浏览器中完成，不以 API 调用代替。
 
 ## 1. 运行方式
 
 ```bash
-bash web/e2e/prepare-db.sh                                  # 全新库 + 迁移 0043 + bootstrap
-cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts   # A–J
-cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/web-console.spec.ts # P0006.1 回归
+bash web/e2e/prepare-db.sh                                          # 全新库 + 迁移 0043 + bootstrap
+cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts   # A–J（A 需要新库）
+bash web/e2e/prepare-db.sh
+cd web && npx playwright test e2e/web-console.spec.ts               # P0006.1 回归
 ```
 
-- 后端：`FFWMS_DATABASE_URL=...factoryflow_e2e FFWMS_AUTH=database FFWMS_WEB_DIST=../web/dist`。
-- 库存通过 `web/e2e/seed-designer-stock.sh` → `tools/wms-ops/seed_location_stock.py` 走真实
-  Core 服务（建单 → 收货 → 上架 → 过账）进入 Designer 生成的库位。
-- 助手脚本：`tools/wms-ops/make_dxf_sample.py`（合成 DXF）、`decode_label.py`（zxing-cpp 解码）、
-  `occupancy_total.py`（经 `designer_service.occupancy` 统计）。
+辅助脚本：`web/e2e/make-excel-batch.sh`（640 行真实 xlsx）、`seed-designer-stock.sh`（真实入库）、
+`tools/wms-ops/make_dxf_sample.py`（合成 DXF）、`decode_label.py`（zxing 标准解码）、
+`occupancy_total.py`（经产品读路径统计）。
 
 ## 2. 截图
 
 | 文件 | 场景 | 内容 |
 |---|---|---|
-| `01-preview-2400.png` | A | 2400 库位参数 + 服务端预览通过（可应用） |
-| `02-canvas-2400.png` | A | 画布渲染真实库位网格（含库区边界） |
-| `03-floor-stack.png` | B | 地堆区域与双层堆叠 |
-| `04-excel.png` | C | Excel 模板/导出/导入面板 |
-| `05-cad.png` | D | DXF 底图与图层 |
-| `06-conflicts.png` | E | 冲突列表（重复编码/空间重叠） |
-| `07-occupancy.png` | F | 运营模式：真实占用 |
-| `08-permissions.png` | H | 权限与作用域 |
-| `09-labels.png` | I | 批量库位标签（Code 128） |
-| `10-workspace.png` | J | 结构树 + 画布 + 属性面板 |
+| `01-2400-paging.png` | A | 2400 库位分页/搜索/定位与最后库位的维护 |
+| `02-floor-stack.png` | B | 画布绘制地堆区域 + 通道 + 双层堆叠 |
+| `03-excel.png` | C | 浏览器上传 640 行工作簿并预览/应用 |
+| `04-cad.png` | D | DXF 校准、图层、区域描绘与生成 |
+| `05-batch-copy.png` | E | 多选/批量编辑/区域复制/草稿与撤销重做 |
+| `06-protection.png` | F | 资源保护与合法撤回 |
+| `07-occupancy.png` | G | 运营模式真实占用 |
+| `08-permissions.png` | H | 只读/写权限与作用域 |
+| `09-labels.png` | I | 货架整批标签 |
+| `10-workspace.png` | J | 完整工作区 |
 
 ## 3. 事实断言摘要
 
-| 场景 | 断言（服务端事实） |
+| 场景 | 断言 |
 |---|---|
-| A | `CAP-DSN-001` 返回 locations=**2400**、aisles=**10**、racks=**200**、levels=[1,2,3,4]；编码唯一；坐标/容量非空 |
-| B | 地堆库位均有 `StorageStack.max_layers=2` 且含两层 `StackPosition`；坐标在绘制边界内 |
-| C | 导出为真实 xlsx；非法行（未知库区）→ 409/422 且**零写入**；合法行按 code 更新成功 |
-| D | DXF 单位 mm、`metres_per_unit=0.001`、图层 `AREAS/WALLS`、包围盒 20 m；生成库位 x≥60 与校准一致 |
-| E | 重复设计 → `duplicate_code` 冲突且应用被拒；地堆与既有足迹重叠 → `space_conflict`；批量编辑未知编码 → 不可应用 |
-| F | 有库存的库位仍 `occupied=true` 且数量>0；复用其编码的设计被判定冲突 |
-| G | `CAP-RES-009` 候选包含 Designer 库位；占用统计 >0（经产品读路径） |
-| H | 越权仓库的 `CAP-DSN-001` 被拒绝（4xx） |
-| I | 标签 `code128`，`zxing-cpp` 解码结果 = 库位编码 |
-| J | 结构树含真实计数、画布可交互、批量面板为参数表单且预览按钮存在 |
+| A | 全仓 2400 / 已加载 500 分页 5 页；服务端搜索命中最后库位；批量编辑后容量=77（服务端回读） |
+| B | 地堆库位均有 `StorageStack.max_layers=2` 且两层 `StackPosition`；无位置落入声明通道 |
+| C | 320 新增全部落库；BIG-A 更新后容量=88；非法行 → 应用按钮禁用且 `BAD-*` 零写入 |
+| D | DXF 单位 mm/包围盒 20×8 m；生成 4 个库位，坐标在米制范围内且以绘制区域为起点 |
+| E | 复制 2400 库位（偏移 ≥30）；堆叠区复制保留 `max_layers=2`；草稿保存/恢复/丢弃；预览撤销/重做 |
+| F | 容量降至 1（在手 4）被 409 拒绝；空闲配置可撤回（1 个）；使用中撤回被拒；过期摘要被拒 |
+| G | 候选包含 Designer 库位；占用显示在手 4；运营模式刷新可见 |
+| H | 只读主体保存草稿 403/404；跨仓库结构读取 4xx |
+| I | 货架整批标签，`barcode == code`，`zxing-cpp` 解码一致 |
+| J | 结构树 + 全部页签 + 预览按钮可用 |
 
-## 4. 后端专项证据
+## 4. 后端专项
 
-`backend/tests/test_p00062_designer.py`（19 项）覆盖：层级生成、2400 规模、重复编码冲突、
-失败零写入、地堆双层真实堆叠、通道排除、多层承重必填、预览不写库、Excel 往返与错误行、
-DXF 解析（含非法输入）、占用与未知容量、标签与未知编码拒绝、越权拒绝、批量编辑白名单、
-区域复制只带配置、已应用草稿不可丢弃。
+`backend/tests/test_p00062_designer.py` — **40 项**：层级生成、2400 规模、重复编码、失败零写入、
+地堆双层堆叠、通道排除、多层承重必填、预览不写库（含边界）、几何（槽位/方向/层位/多边形/步长/
+规模/跨库区）、预览摘要与并发变化、占用保护（容量/承重/模式/位置/停用）、批量回滚、撤回、
+Excel（摘要/真实行号/超限/零写入）、区域复制（结构/堆叠/边界）、只读契约无副作用、
+只读主体不能写草稿、DXF、占用剩余冻结与页面口径、标签、越权拒绝。
 
 ## 5. 性能实测（本机）
 
 | 操作 | 规模 | 耗时 |
 |---|---|---|
-| 应用参数化生成 | 2400 库位 | 约 1–2 s（含 10 巷道 / 200 货架 / 800 层位） |
-| 结构读取 | 2000 行 | 约 0.2 s（0.9 MB 响应） |
-| 占用读取 | 2000 行 | 约 0.35 s（1.3 MB 响应） |
-| 画布渲染 | 2400 矩形（单 Canvas） | 浏览器首屏同量级 |
+| 应用参数化生成 | 2400 库位 | 1–2 s |
+| 结构读取（一页） | 500 行 | ~0.07 s；2000 行 ~0.2 s |
+| 占用读取 | 2000 行 | ~0.35 s |
+| 区域复制 | 2400 库位 | ~2–3 s（含结构与堆叠） |
+| Excel 640 行预览/应用 | 320+320 | 预览 <1 s；应用 1–2 s |
 
 ## 6. 限制
 
-- 单层画布：超过 2000 行需按库区/层位收窄（验收规模 2400 已可查看，但一次渲染上限受浏览器影响）。
-- DXF 仅支持二维有限实体，不解析 DWG、不执行文件内容；不做自动语义识别。
-- 区域复制只复制配置，不复制库存/任务/冻结事实。
-- 已应用设计不可"撤销"：只能通过配置变更处理（不建通用版本控制）。
+- 画布单层渲染，按页/库区/层位收窄；2400 可整块适配显示，更大规模建议按库区浏览。
+- DXF 仅二维有限实体；不支持 DWG；不做图纸语义自动识别。
+- 区域复制生成**新的**巷道/货架编码（≤32 字符），不复用源结构身份。
+- 已应用设计只能通过配置撤回（空闲）或配置变更处理；无通用版本控制。
+- Excel 可维护字段为白名单，禁止导入库存/任务状态。

@@ -31,7 +31,7 @@ PostgreSQL（site/warehouse/zone/aisle/rack/location + storage_stack/position）
 | 巷道 / 货架 / 层位 | `aisle`、`rack`、`location.level_no` | 应用时创建；货架足迹由库位坐标包围盒体现 |
 | 库位 | `location`（坐标、尺寸、容量、承重、混放、可达性） | 应用时创建并按真实规则校验 |
 | 堆叠 | `storage_stack`、`stack_position` | 地堆多层时创建真实层位 |
-| 设计草稿 / DXF 底图 | `design_draft`、`design_background` | 仅工作物料，业务读**永不**引用 |
+| 设计草稿 / DXF 底图 | `design_draft`、`design_background` | 仅工作物料，业务读**永不**引用；写入属 `CAP-DSN-009` |
 
 因此不存在"设计器库位 → 业务库位"的映射表：画布上的每个图元就是一个 `location` 行。
 
@@ -103,3 +103,44 @@ PostgreSQL（site/warehouse/zone/aisle/rack/location + storage_stack/position）
   占用读取（2000 行）约 0.35 s；浏览器首屏画布渲染在同一量级（单 Canvas 节点）。
 - 单画布 `konva` 场景图，不为每个库位创建 DOM 节点；超过 2000 行用分页/按库区收窄。
 - 不做：三维数字孪生、通用 CAD 编辑、原生 DWG、AGV 路径规划、RCS 地图。
+
+## 11. 交互完整性（整改后）
+
+| 能力 | 实现 |
+|---|---|
+| 全仓访问 | `CAP-DSN-001` 服务端 `search` + `offset/limit`；界面三口径（全仓/筛选/已加载）+ 分页 |
+| 定位 | 匹配结果列表（前 20）点击选中；画布按已加载库位包围盒自动适配 |
+| 绘制 | 画布矩形/多边形，0.1 m 吸附；矩形拖拽或点击-移动-点击 |
+| 选择 | 单选、Shift/⌘ 多选（画布与列表一致） |
+| 批量 | 批量属性编辑（预览→应用）；区域复制（结构/属性/坐标/堆叠/边界） |
+| 草稿 | 保存、列表、恢复、丢弃；预览撤销/重做/取消（跨页签保留） |
+
+## 12. 空间校验（shapely）
+
+| 规则 | 位置 |
+|---|---|
+| 槽位占地不超货架、方向决定朝向、层高/间距合法 | `plan_rack_grid` |
+| 同层冲突（跨库区、含地堆）、同架多层共享足迹 | `_conflicts_with` |
+| 真实多边形包含（L 形不填缺口）、通道/排除区、正步长、规划中限流 | `plan_floor_area` |
+| 区域复制保留巷道/货架/层位（新编码 ≤32 字符） | `plan_duplicate_area` |
+| 坐标更新与 Excel 空间更新复用同一约束 | `_apply_changes` / `plan_excel_import` |
+
+## 13. 应用绑定、保护与撤回
+
+```
+预览（只读）→ plan_digest
+        ↓ 应用：作用域锁 → 从请求重算 → 摘要比对 → 空间/物理重校验 → 单事务写入
+        ↓ 失败：整批拒绝（无半套仓库）
+撤回（CAP-DSN-009 withdraw）：空闲 → 停用（保留身份）/ 从未使用 → 删除；有业务引用 → 整批拒绝
+```
+
+保护规则（`_assert_change_is_safe`）：容量 ≥ 在手、承重 ≥ 实际载荷（未知即拒绝）、
+尺寸 ≥ 现有 HU、占用中不得改存储模式/混放/坐标/层位/停用。
+
+## 14. 契约副作用分类（整改后）
+
+| 契约 | 权限 | 副作用 |
+|---|---|---|
+| `CAP-DSN-001/002/004/006/007/008` | `designer.read` | 只读（`effects=[]`） |
+| `CAP-DSN-003/005` | `designer.write` | `write:masterdata` |
+| `CAP-DSN-009` | `designer.write` | `write:masterdata`（草稿/底图/撤回） |

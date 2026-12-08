@@ -16,6 +16,7 @@ export default [
         Response: 'readonly', React: 'readonly', require: 'readonly', globalThis: 'readonly',
         Event: 'readonly', CustomEvent: 'readonly', KeyboardEvent: 'readonly',
         File: 'readonly', Blob: 'readonly', atob: 'readonly', btoa: 'readonly',
+        Buffer: 'readonly',
         navigator: 'readonly',
       },
     },

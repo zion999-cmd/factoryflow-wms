@@ -824,6 +824,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "search": {
+          "type": "string",
+          "maxLength": 64
+        },
         "offset": {
           "type": "integer",
           "minimum": 0,
@@ -840,7 +844,9 @@
       "type": "object",
       "required": [
         "counts",
-        "locations"
+        "locations",
+        "filtered",
+        "loaded"
       ]
     },
     "preconditions": [
@@ -927,6 +933,24 @@
             "single_sku",
             "single_batch"
           ]
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "ground",
+            "step",
+            "forklift"
+          ]
+        },
+        "pick_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         },
         "capacity": {
           "type": "string"
@@ -1149,6 +1173,25 @@
           "type": "string",
           "maxLength": 64
         },
+        "plan_digest": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "content_base64": {
+          "type": "string"
+        },
+        "row_numbers": {
+          "type": "array",
+          "maxItems": 20000,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "batch_digest": {
+          "type": "string",
+          "maxLength": 64
+        },
         "zone_code": {
           "type": "string",
           "maxLength": 32
@@ -1188,6 +1231,24 @@
             "single_sku",
             "single_batch"
           ]
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "ground",
+            "step",
+            "forklift"
+          ]
+        },
+        "pick_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         },
         "capacity": {
           "type": "string"
@@ -1387,8 +1448,8 @@
   },
   {
     "capability_id": "CAP-DSN-004",
-    "name": "Design drafts and underlays",
-    "description": "Save, list, read and discard canvas drafts and DXF underlays. These are working material: they are never a location, a capacity or an availability fact, and no business read consults them.",
+    "name": "Design drafts and underlays (read)",
+    "description": "List and read saved canvas drafts and DXF underlays. Read-only: saving, discarding and persisting an underlay are CAP-DSN-009. Drafts are working material - never a location, a capacity or an availability fact.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1399,11 +1460,8 @@
         "action": {
           "type": "string",
           "enum": [
-            "save",
             "list",
             "get",
-            "discard",
-            "save_background",
             "list_backgrounds"
           ]
         },
@@ -1424,13 +1482,6 @@
             "excel",
             "dxf"
           ]
-        },
-        "name": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "payload": {
-          "type": "object"
         }
       }
     },
@@ -1446,20 +1497,16 @@
     "permissions": [
       "designer.read"
     ],
-    "effects": [
-      "write:masterdata"
-    ],
-    "side_effect_level": "write",
-    "idempotency": "by payload",
+    "effects": [],
+    "side_effect_level": "read",
+    "idempotency": "read-only",
     "completion_semantics": "sync",
     "error_codes": [
       "VALIDATION_ERROR",
       "CONFLICT",
       "SCOPE_VIOLATION"
     ],
-    "audit_events": [
-      "designer.draft_saved"
-    ],
+    "audit_events": [],
     "documentation_ref": "help/capabilities/cap-dsn-004-drafts.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
@@ -1496,9 +1543,22 @@
         },
         "rows": {
           "type": "array",
+          "maxItems": 20000,
           "items": {
             "type": "object"
           }
+        },
+        "row_numbers": {
+          "type": "array",
+          "maxItems": 20000,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "batch_digest": {
+          "type": "string",
+          "maxLength": 64
         },
         "content_base64": {
           "type": "string"
@@ -1573,9 +1633,6 @@
         "name": {
           "type": "string",
           "maxLength": 120
-        },
-        "save": {
-          "type": "boolean"
         }
       }
     },
@@ -1646,7 +1703,8 @@
       "type": "object",
       "required": [
         "rows",
-        "total"
+        "total",
+        "page"
       ]
     },
     "preconditions": [
@@ -1672,12 +1730,11 @@
   {
     "capability_id": "CAP-DSN-008",
     "name": "Location labels",
-    "description": "Code 128 labels for real location codes: the encoded value is the location code itself, so a scanned label identifies the same object the API does. Returns printable SVG for one code or a batch.",
+    "description": "Code 128 labels for real location codes: the encoded value is the location code itself, so a scanned label identifies the same object the API does. Select by explicit codes, or by zone/rack to label a whole shelf in one batch.",
     "input_schema": {
       "type": "object",
       "required": [
-        "warehouse_id",
-        "codes"
+        "warehouse_id"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1687,12 +1744,19 @@
         },
         "codes": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 500,
           "items": {
             "type": "string",
             "maxLength": 64
           }
+        },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rack_id": {
+          "type": "integer",
+          "minimum": 1
         },
         "copies": {
           "type": "integer",
@@ -1723,6 +1787,105 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-dsn-008-labels.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DSN-009",
+    "name": "Design drafts, underlays and withdrawal (write)",
+    "description": "Persist design working material and withdraw configurations: save/discard canvas drafts, store a parsed DXF underlay, and retire (or delete, when provably empty) resources a design created. Drafts are working material; withdrawal only touches resources with no stock, no holds and no task history.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "save",
+            "discard",
+            "save_background",
+            "withdraw"
+          ]
+        },
+        "draft_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "rack_grid",
+            "floor_area",
+            "bulk_edit",
+            "excel",
+            "dxf"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "payload": {
+          "type": "object"
+        },
+        "codes": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "retire",
+            "delete"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the warehouse is inside the caller's scope",
+      "withdrawal refuses resources with stock, holds or history"
+    ],
+    "permissions": [
+      "designer.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by command_ref for withdraw; by payload for drafts",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "designer.draft_saved",
+      "designer.withdrawn"
+    ],
+    "documentation_ref": "help/capabilities/cap-dsn-009-design-write.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

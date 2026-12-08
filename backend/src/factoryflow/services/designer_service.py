@@ -23,13 +23,15 @@ material: no business read ever derives a location, a capacity or an availabilit
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.designer import DesignBackground, DesignDraft
@@ -49,6 +51,7 @@ from factoryflow.domain.models import (
     StockBalance,
     Warehouse,
 )
+from factoryflow.domain.task import TaskLine
 from factoryflow.domain.reservation import StockHold, StockHoldAllocation
 from factoryflow.errors import ConflictError, ValidationError
 from factoryflow.services import masterdata_service, resource_service, space_service, stack_service
@@ -104,6 +107,14 @@ def _code(template: str, *, zone: str | None = None, aisle: int | None = None,
         raise ValidationError(f"invalid code template {template!r}: {exc}") from None
 
 
+def assert_warehouse_scope(scope, warehouse_id: int) -> None:
+    """Authorise the *warehouse* alone (used by reads that touch no business table)."""
+    if not scope.is_global and int(warehouse_id) not in scope.warehouse_ids:
+        from factoryflow.security import ScopeViolation
+
+        raise ScopeViolation("warehouse is not available")
+
+
 def _require_active_warehouse(session: Session, warehouse_id: int, scope) -> Warehouse:
     warehouse = session.get(Warehouse, warehouse_id)
     if warehouse is None:
@@ -138,11 +149,18 @@ def _require_zone_code(payload: dict) -> str:
 # ------------------------------------------------------------------ structure read
 def structure(session: Session, *, scope, warehouse_id: int, zone_id: int | None = None,
               aisle_id: int | None = None, rack_id: int | None = None,
-              level_no: int | None = None, offset: int = 0, limit: int = 500) -> dict[str, Any]:
+              level_no: int | None = None, search: str | None = None,
+              offset: int = 0, limit: int = 500) -> dict[str, Any]:
     """The real structure of one warehouse: counts for the tree, a page of locations for canvas.
 
     Reading is scope-filtered in SQL. Counts come from the same predicate as the page, so the
     tree cannot claim a resource the caller may not open.
+
+    Three numbers are reported separately and must never be conflated:
+    `counts.locations` (the whole warehouse), `filtered` (what the current zone/level/search
+    selects) and `loaded` (this page). A search runs in the database, so it reaches the last
+    location of a 2400-location warehouse instead of searching the rows the canvas happens to
+    hold.
     """
     warehouse = _require_active_warehouse(session, warehouse_id, scope)
 
@@ -186,7 +204,14 @@ def structure(session: Session, *, scope, warehouse_id: int, zone_id: int | None
         location_filters.append(Location.rack_id == rack_id)
     if level_no is not None:
         location_filters.append(Location.level_no == level_no)
+    if search:
+        needle = f"%{search.strip().lower()}%"
+        location_filters.append(or_(func.lower(Location.code).like(needle),
+                                    func.lower(Location.name).like(needle)))
 
+    warehouse_total = session.scalar(
+        select(func.count()).select_from(Location).where(
+            Location.warehouse_id == warehouse_id)) or 0
     total = session.scalar(
         select(func.count()).select_from(Location).where(*location_filters)) or 0
     rows = session.scalars(
@@ -217,7 +242,12 @@ def structure(session: Session, *, scope, warehouse_id: int, zone_id: int | None
                    "levels": row.levels, "active": row.active} for row in racks],
         "levels": levels,
         "counts": {"zones": len(zones), "aisles": len(aisles), "racks": len(racks),
-                   "locations": int(total)},
+                   "locations": int(total), "warehouse_locations": int(warehouse_total)},
+        # Whole warehouse / current filter / this page - three different facts.
+        "warehouse_locations": int(warehouse_total),
+        "filtered": int(total),
+        "loaded": len(rows),
+        "has_more": (offset + len(rows)) < int(total),
         "offset": offset, "limit": limit,
         "locations": [_location_fact(row, stacks.get(row.id)) for row in rows],
     }
@@ -265,11 +295,31 @@ class Plan:
     def applicable(self) -> bool:
         return not self.conflicts
 
+    def digest(self) -> str:
+        """Fingerprint of the confirmed plan: what the operator actually approved.
+
+        Apply re-plans from the *request*, then refuses unless the fresh plan's digest equals the
+        one the preview reported. So a changed parameter, a changed warehouse or a resource that
+        appeared in between invalidates the old preview instead of silently applying something
+        else.
+        """
+        # Control fields are not part of what was approved: the digest is sent back with the
+        # apply request, so including it would make every apply mismatch itself.
+        request = {key: value for key, value in self.request.items()
+                   if key not in ("plan_digest", "command_ref", "draft_id")}
+        payload = json.dumps(
+            {"kind": self.kind, "warehouse_id": self.warehouse_id,
+             "request": request,
+             "counts": self.counts,
+             "objects": {key: value for key, value in self.objects.items()}},
+            sort_keys=True, default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
     def as_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "warehouse_id": self.warehouse_id,
                 "objects": self.objects, "conflicts": self.conflicts,
                 "counts": self.counts, "applicable": not self.conflicts,
-                "request": self.request}
+                "request": self.request, "plan_digest": self.digest()}
 
 
 def _conflict(kind: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -336,6 +386,22 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
     rack_template = payload.get("rack_code_template") or "R{rack:02}"
     start_index = _int(payload.get("start_index", 1), "start_index", maximum=100_000)
 
+    # Slot geometry must fit inside its own rack: a slot longer than the rack (or deeper than it)
+    # would describe a location that physically cannot exist.
+    if slot_length * slots_n > rack_length + D("0.0001"):
+        raise ValidationError(
+            f"{slots_n} slots of {slot_length} m do not fit in a {rack_length} m rack")
+    if slot_length <= 0:
+        raise ValidationError("a slot needs a positive length")
+    if rack_spacing < 0:
+        raise ValidationError("rack spacing cannot be negative")
+    # Footprint orientation follows `direction`: along x the rack is rack_length wide and
+    # rack_depth deep; along y it is rack_depth wide and rack_length deep.
+    rack_width, rack_height = ((rack_length, rack_depth) if direction == "x"
+                               else (rack_depth, rack_length))
+    slot_width, slot_height = ((slot_length, rack_depth) if direction == "x"
+                               else (rack_depth, slot_length))
+
     planned_locations = aisles_n * racks_n * levels_n * slots_n
     if planned_locations > MAX_GENERATED_LOCATIONS:
         raise ValidationError(
@@ -352,6 +418,9 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
     existing_racks = {(row.aisle_id, row.code) for row in session.scalars(
         select(Rack).where(Rack.aisle_id.in_(
             select(Aisle.id).where(Aisle.warehouse_id == warehouse_id)))).all()}
+    existing = existing_footprints(session, warehouse_id)
+    boundary = payload.get("boundary")
+    region = _region(boundary) if boundary else None
 
     plans_aisles: list[dict[str, Any]] = []
     plans_racks: list[dict[str, Any]] = []
@@ -382,10 +451,15 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
             else:
                 rack_x = start_x + aisle_offset
                 rack_y = start_y + along
+            rack_footprint = _footprint(rack_x, rack_y, rack_width, rack_height)
+            if region is not None and not region.covers(rack_footprint):
+                plan.conflicts.append(_conflict(
+                    "outside_boundary",
+                    f"rack {rack_code} extends outside the declared area", code=rack_code))
             plans_racks.append({
                 "code": rack_code, "aisle_code": aisle_code, "levels": levels_n,
                 "x_m": str(rack_x), "y_m": str(rack_y),
-                "length_m": str(rack_length), "depth_m": str(rack_depth),
+                "length_m": str(rack_width), "depth_m": str(rack_height),
             })
             for level in range(1, levels_n + 1):
                 for slot in range(1, slots_n + 1):
@@ -402,6 +476,16 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
                     else:
                         x = rack_x
                         y = rack_y + (slot - 1) * slot_length
+                    # Every slot's own footprint is checked against the warehouse's existing
+                    # locations *on its level*: two levels of one rack may share a footprint,
+                    # two different racks may not.
+                    slot_footprint = _footprint(x, y, slot_width, slot_height)
+                    clashes = _conflicts_with(slot_footprint, level, existing)
+                    if clashes:
+                        plan.conflicts.append(_conflict(
+                            "space_conflict",
+                            f"location {code} overlaps existing location id(s) {clashes[:5]}",
+                            code=code))
                     plans_locations.append({
                         # A rack slot is a `shelf` location: that is the kind the existing
                         # putaway rules accept, so a generated location can take stock at once.
@@ -411,8 +495,8 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
                         "aisle_code": aisle_code, "rack_code": rack_code,
                         "level_no": level,
                         "x_m": str(x), "y_m": str(y),
-                        "length_cm": str(slot_length * 100),
-                        "width_cm": str(rack_depth * 100),
+                        "length_cm": str(slot_width * 100),
+                        "width_cm": str(slot_height * 100),
                         "height_cm": str(level_height * 100),
                         "storage_mode": storage_mode, "mixing": mixing,
                         "capacity": None if capacity is None else str(capacity),
@@ -438,28 +522,33 @@ def plan_rack_grid(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
 
 
 def plan_floor_area(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
-    """Ground (bulk) positions inside a drawn rectangle, with lanes and stacking.
+    """Ground (bulk) positions inside a drawn region, with lanes and stacking.
 
-    A floor block is a real region: positions are laid out inside its boundary, never crossing it
-    and never entering a declared lane. Vertical stacking is configured as
-    `StorageStack` + `StackPosition` rows, because two pallets on top of each other are a real
+    The region is a **polygon**, not a bounding box: a position is only legal when its whole
+    footprint lies inside the drawn area, so an L-shaped block leaves the notch empty. Lanes and
+    excluded areas never receive a position, and clashes are checked against every existing
+    location in the warehouse (any zone) on the same floor level. Vertical stacking is configured
+    as `StorageStack` + `StackPosition`, because two pallets on top of each other are a real
     physical fact the business must know about.
     """
     warehouse_id = int(payload["warehouse_id"])
     _require_active_warehouse(session, warehouse_id, scope)
 
-    boundary = payload.get("boundary")
-    if not isinstance(boundary, list) or len(boundary) < 4:
-        raise ValidationError("a floor area needs a rectangle boundary ([x,y] x 4)")
-    points = [(D(str(p[0])), D(str(p[1]))) for p in boundary]
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+    region = _region(payload.get("boundary"))
+    min_x, min_y, max_x, max_y = (D(str(value)) for value in region.bounds)
 
     pallet_x = _dec(payload.get("pallet_length_m", 1.2), "pallet_length_m")
     pallet_y = _dec(payload.get("pallet_width_m", 1.0), "pallet_width_m")
     gap = _dec(payload.get("gap_m", 0.1), "gap_m", positive=False)
+    step_x = pallet_x + gap
+    step_y = pallet_y + gap
+    if step_x <= 0 or step_y <= 0:
+        # A zero or negative step would loop forever; the pallet size is what makes it positive.
+        raise ValidationError("the pallet footprint and gap must leave a positive step")
     lanes = payload.get("lanes") or []
+    lane_area = _lane_union(lanes)
+    excluded = payload.get("exclusions") or []
+    excluded_area = _lane_union(excluded)
     max_layers = _int(payload.get("max_layers", 1), "max_layers", maximum=20)
     stack_weight = payload.get("stack_max_weight")
     if max_layers > 1 and stack_weight is None:
@@ -480,19 +569,14 @@ def plan_floor_area(session: Session, *, scope, payload: dict[str, Any]) -> Plan
     capacity_uom = payload.get("capacity_uom")
     max_weight = payload.get("max_weight")
 
-    existing = session.scalars(select(Location).where(
-        Location.warehouse_id == warehouse_id,
-        *( [] if zone is None else [Location.zone_id == zone.id] ))).all()
-    occupied_footprints = [
-        (D(str(row.x_m or 0)), D(str(row.y_m or 0)),
-         D(str(row.length_cm or 0)) / 100, D(str(row.width_cm or 0)) / 100)
-        for row in existing if row.x_m is not None and row.y_m is not None
-    ]
+    existing = existing_footprints(session, warehouse_id)
     existing_codes = set(session.scalars(
         select(Location.code).where(Location.warehouse_id == warehouse_id)).all())
 
     plan = Plan(kind="floor_area", warehouse_id=warehouse_id,
-                request={**payload, "zone_code": zone_code})
+                request={**payload, "zone_code": zone_code,
+                         "boundary": [[str(p[0]), str(p[1])] for p in
+                                      payload.get("boundary")]})
     positions: list[dict[str, Any]] = []
     seen: set[str] = set()
     row_index = 0
@@ -503,16 +587,22 @@ def plan_floor_area(session: Session, *, scope, payload: dict[str, Any]) -> Plan
         x = min_x
         while x + pallet_x <= max_x:
             column_index += 1
-            if not _in_lane(lanes, x, y, pallet_x, pallet_y):
+            footprint = _footprint(x, y, pallet_x, pallet_y)
+            inside = region.contains(footprint) or region.covers(footprint)
+            in_lane = lane_area is not None and lane_area.intersects(footprint)
+            in_excluded = (excluded_area is not None and excluded_area.intersects(footprint))
+            if inside and not in_lane and not in_excluded:
                 code = _code(template, zone=zone_code, row=row_index, col=column_index)
                 if code in existing_codes or code in seen:
                     plan.conflicts.append(_conflict(
                         "duplicate_code", f"location code {code} already exists", code=code))
                 seen.add(code)
-                if _overlaps(occupied_footprints, x, y, pallet_x, pallet_y):
+                clashes = _conflicts_with(footprint, None, existing)
+                if clashes:
                     plan.conflicts.append(_conflict(
                         "space_conflict",
-                        f"position {code} overlaps an existing location footprint", code=code))
+                        f"position {code} overlaps existing location id(s) "
+                        f"{clashes[:5]}", code=code))
                 positions.append({
                     "code": code, "name": code, "zone_code": zone_code,
                     "zone_id": None if zone is None else zone.id,
@@ -529,24 +619,114 @@ def plan_floor_area(session: Session, *, scope, payload: dict[str, Any]) -> Plan
                                                   or stack_weight),
                     },
                 })
-            x += pallet_x + gap
-        y += pallet_y + gap
+                if len(positions) > MAX_GENERATED_LOCATIONS:
+                    # Enforced while planning: an oversized area is refused before it can build
+                    # a list of a million rows.
+                    raise ValidationError(
+                        f"this area would create more than {MAX_GENERATED_LOCATIONS} "
+                        f"locations; draw a smaller region or declare lanes")
+            x += step_x
+        y += step_y
 
     if not positions:
         plan.conflicts.append(_conflict(
-            "empty_area", "the drawn area is too small for even one position"))
-    if len(positions) > MAX_GENERATED_LOCATIONS:
-        raise ValidationError(
-            f"this area would create {len(positions)} locations; the limit is "
-            f"{MAX_GENERATED_LOCATIONS}")
+            "empty_area", "the drawn area is too small for even one position, "
+                          "or every position falls inside a lane"))
 
     plan.objects = {"zones": [{"code": zone_code, "name": payload.get("zone_name"),
                                "kind": payload.get("zone_kind", "bulk"),
-                               "boundary": [[str(p[0]), str(p[1])] for p in points]}],
+                               "boundary": [[str(p[0]), str(p[1])] for p in
+                                            payload.get("boundary")]}],
                     "aisles": [], "racks": [], "locations": positions}
     plan.counts = {"zones": 1, "aisles": 0, "racks": 0, "locations": len(positions),
                    "stacks": sum(1 for row in positions if row["stack"] is not None)}
     return plan
+
+
+# ------------------------------------------------------------------ geometry
+# Spatial checks use `shapely` (mature computational geometry) instead of hand-written
+# point-in-polygon arithmetic. Three predicates matter, and all of them are "complete
+# footprint", not "centre point":
+#
+#   * a position is legal when its whole rectangle is inside the real region (a polygon may be
+#     L-shaped, and the bounding box of an L is not the L);
+#   * two footprints conflict when their areas overlap - on the *same* floor level. Different
+#     vertical levels of the same rack legitimately share one footprint;
+#   * lanes and explicitly excluded areas never receive a storage position.
+#
+# Nothing here decides stock: geometry only decides whether a location may exist.
+
+from shapely.geometry import Polygon, box as _shapely_box  # noqa: E402
+from shapely.ops import unary_union  # noqa: E402
+
+
+def _footprint(x: Decimal, y: Decimal, dx: Decimal, dy: Decimal) -> Polygon:
+    return _shapely_box(float(x), float(y), float(x + dx), float(y + dy))
+
+
+def _region(boundary: list) -> Polygon:
+    if not isinstance(boundary, list) or len(boundary) < 3:
+        raise ValidationError("a boundary needs at least three points")
+    try:
+        polygon = Polygon([(float(D(str(point[0]))), float(D(str(point[1]))))
+                           for point in boundary])
+    except (InvalidOperation, TypeError, ValueError, IndexError):
+        raise ValidationError("boundary points must be [x, y] numbers") from None
+    if not polygon.is_valid or polygon.area <= 0:
+        raise ValidationError("the boundary is not a valid polygon (self-intersecting?)")
+    return polygon
+
+
+def _lane_union(lanes: list) -> Polygon | None:
+    shapes = []
+    for lane in lanes or []:
+        try:
+            shapes.append(_shapely_box(
+                float(D(str(lane["x_m"]))), float(D(str(lane["y_m"]))),
+                float(D(str(lane["x_m"])) + D(str(lane["length_m"]))),
+                float(D(str(lane["y_m"])) + D(str(lane["width_m"])))))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            raise ValidationError(
+                "a lane needs x_m, y_m, length_m and width_m") from None
+    return unary_union(shapes) if shapes else None
+
+
+def existing_footprints(session: Session, warehouse_id: int, *,
+                        exclude_location_ids: Iterable[int] = ()
+                        ) -> list[tuple[int, int | None, Polygon]]:
+    """Every existing location footprint in the warehouse, with its level.
+
+    Cross-zone by design: a floor block must not be drawn on top of a rack in another zone.
+    The level travels with the footprint so two levels of one rack are not treated as a clash.
+    """
+    stmt = select(Location).where(
+        Location.warehouse_id == warehouse_id,
+        Location.x_m.is_not(None), Location.y_m.is_not(None))
+    excluded = {int(value) for value in exclude_location_ids}
+    out = []
+    for row in session.scalars(stmt).all():
+        if row.id in excluded:
+            continue
+        width = D(str(row.length_cm)) / 100 if row.length_cm else D("0")
+        depth = D(str(row.width_cm)) / 100 if row.width_cm else D("0")
+        if width <= 0 or depth <= 0:
+            # A footprint that was never declared cannot be proven to clash; it is skipped
+            # rather than assumed to occupy the whole floor.
+            continue
+        out.append((row.id, row.level_no, _footprint(D(str(row.x_m)), D(str(row.y_m)),
+                                                    width, depth)))
+    return out
+
+
+def _conflicts_with(footprint: Polygon, level: int | None, existing, *, tol: float = 1e-6
+                    ) -> list[int]:
+    hits = []
+    for location_id, other_level, other in existing:
+        if level is not None and other_level is not None and level != other_level:
+            continue
+        if footprint.intersection(other).area > tol:
+            hits.append(location_id)
+    return hits
 
 
 def _in_lane(lanes: list, x: Decimal, y: Decimal, dx: Decimal, dy: Decimal) -> bool:
@@ -570,18 +750,42 @@ def _overlaps(footprints: list, x: Decimal, y: Decimal, dx: Decimal, dy: Decimal
 
 
 # ------------------------------------------------------------------ applying
-def apply_plan(session: Session, *, scope, plan: Plan, actor: str = "") -> dict[str, Any]:
+def apply_plan(session: Session, *, scope, plan: Plan, actor: str = "",
+               expected_digest: str | None = None) -> dict[str, Any]:
     """Write the plan in the caller's transaction, re-validating every row first.
 
-    The plan object is never trusted blindly: a preview may be minutes old, so the codes and the
-    footprint are checked again against the database. Any conflict aborts the whole application -
-    a failed design must not leave half a warehouse behind (the capability layer commits once).
+    Three things happen before a single row is written:
+
+    1. **The warehouse is locked** (advisory, exclusive). Configuration changes in one warehouse
+       serialise against each other and against stock writers, so the facts re-read below cannot
+       change under the transaction.
+    2. **The plan is bound to what the operator confirmed.** `expected_digest` is the digest the
+       preview returned; a fresh plan is computed from the same request and must match it.
+    3. **Validation runs again against the refreshed database**: conflicts, geometry, and the
+       protection rules for resources that already exist.
+
+    Any failure aborts the whole application, so a rejected design leaves nothing behind.
     """
+    from factoryflow.services.locks import acquire_scope_lock
+
     _require_active_warehouse(session, plan.warehouse_id, scope)
+    acquire_scope_lock(session, plan.warehouse_id)
+
     if plan.conflicts:
         raise ConflictError(
             f"the design has {len(plan.conflicts)} conflict(s); nothing was applied",
             details={"conflicts": plan.conflicts[:20]})
+
+    if expected_digest is not None:
+        fresh = _replan(session, scope=scope, plan=plan)
+        if fresh.conflicts:
+            raise ConflictError(
+                "the design is no longer applicable: resources changed since the preview",
+                details={"conflicts": fresh.conflicts[:20]})
+        if fresh.digest() != expected_digest:
+            raise ConflictError(
+                "the confirmed preview does not match the current facts; preview again",
+                details={"expected": expected_digest, "actual": fresh.digest()})
 
     if plan.kind == "bulk_edit":
         # A bulk edit writes nothing new: it applies the checked changes through the same
@@ -739,11 +943,15 @@ def plan_bulk_edit(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
 
 
 def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> Plan:
-    """Copy a zone's *configuration* into a new zone at an offset - never its business facts.
+    """Copy one zone's *configuration* into a new zone - never its business facts.
 
-    Stock, holds and task history stay with the original locations; the copy carries only the
-    physical configuration and the code scheme. That is why this is a design operation and not a
-    stock move.
+    What travels: the aisle/rack/level structure (as new rows named after the target zone, so the
+    copy is a separate physical block), every physical and business attribute of the locations,
+    their relative coordinates (shifted by the offset) and their stack configuration
+    (`StorageStack` + per-layer `StackPosition` limits). The zone boundary travels too.
+
+    What does not travel: stock, holds, HU occupancy, reservations and task history. Those belong
+    to the original resources; copying them would invent business facts.
     """
     warehouse_id = int(payload["warehouse_id"])
     _require_active_warehouse(session, warehouse_id, scope)
@@ -766,6 +974,40 @@ def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> 
     if not source_locations:
         raise ValidationError("the source zone has no locations to copy")
 
+    # Source structure: aisle/rack codes and the stacks standing on the source locations.
+    aisle_codes: dict[int, str] = {}
+    rack_codes: dict[int, tuple[int, str]] = {}
+    for row in source_locations:
+        if row.aisle_id and row.aisle_id not in aisle_codes:
+            aisle = session.get(Aisle, row.aisle_id)
+            if aisle is not None:
+                aisle_codes[row.aisle_id] = aisle.code
+        if row.rack_id and row.rack_id not in rack_codes:
+            rack = session.get(Rack, row.rack_id)
+            if rack is not None:
+                rack_codes[row.rack_id] = (rack.aisle_id, rack.code)
+    source_stacks = {row.location_id: row for row in session.scalars(select(StorageStack).where(
+        StorageStack.location_id.in_([row.id for row in source_locations]))).all()}
+    stack_positions: dict[int, list[StackPosition]] = {}
+    for stack_id in [stack.id for stack in source_stacks.values()]:
+        stack_positions[stack_id] = session.scalars(select(StackPosition).where(
+            StackPosition.stack_id == stack_id).order_by(StackPosition.layer_no)).all()
+
+    # Core codes are limited to 32 characters, so the copy numbers its structure instead of
+    # concatenating the (possibly long) source names. The mapping stays stable per source row.
+    prefix = target_code[:10]
+    copied_aisles: dict[str, str] = {}
+    for index, (aisle_id, code) in enumerate(sorted(aisle_codes.items()), start=1):
+        copied_aisles[code] = f"{prefix}-A{index:02d}"
+    copied_racks: dict[tuple[str, str], str] = {}
+    for index, (rack_id, (aisle_id, code)) in enumerate(sorted(rack_codes.items()), start=1):
+        source_aisle = aisle_codes.get(aisle_id, "A")
+        copied_racks[(source_aisle, code)] = f"{prefix}-R{index:03d}"
+    for code in list(copied_aisles.values()) + list(copied_racks.values()):
+        if len(code) > 32:
+            raise ValidationError(
+                f"copied structure code {code!r} would exceed the 32-character limit")
+
     existing_codes = set(session.scalars(
         select(Location.code).where(Location.warehouse_id == warehouse_id)).all())
     plan = Plan(kind="duplicate_area", warehouse_id=warehouse_id, request=payload)
@@ -775,9 +1017,26 @@ def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> 
         if code in existing_codes:
             plan.conflicts.append(_conflict("duplicate_code",
                                             f"location code {code} already exists", code=code))
+        stack = source_stacks.get(row.id)
+        stack_plan = None
+        if stack is not None:
+            positions = stack_positions.get(stack.id, [])
+            stack_plan = {
+                "code": f"{target_code}-STACK-{index:04}",
+                "max_layers": stack.max_layers,
+                "max_total_weight": _str(stack.max_total_weight),
+                "allowed_hu_types": stack.allowed_hu_types or [],
+                # Per-layer limits are part of the configuration: copy the first layer's value,
+                # which is what the generator writes for generated stacks.
+                "layer_weight_limit": _str(positions[0].weight_limit) if positions else None,
+            }
         planned.append({
             "code": code, "name": code, "kind": row.kind,
             "zone_code": target_code,
+            "aisle_code": copied_aisles.get(aisle_codes.get(row.aisle_id, "")),
+            "rack_code": copied_racks.get(
+                (aisle_codes.get(row.aisle_id, ""), rack_codes.get(row.rack_id, (0, ""))[1])),
+            "level_no": row.level_no,
             "x_m": None if row.x_m is None else str(D(str(row.x_m)) + offset_x),
             "y_m": None if row.y_m is None else str(D(str(row.y_m)) + offset_y),
             "length_cm": _str(row.length_cm), "width_cm": _str(row.width_cm),
@@ -786,10 +1045,25 @@ def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> 
             "max_volume_l": _str(row.max_volume_l), "storage_mode": row.storage_mode,
             "mixing": row.mixing, "access": row.access, "pick_sequence": 0,
             "location_type_id": row.location_type_id,
+            **({"stack": stack_plan} if stack_plan else {}),
         })
-    plan.objects = {"zones": [{"code": target_code}], "aisles": [], "racks": [],
-                    "locations": planned}
-    plan.counts = {"zones": 1, "locations": len(planned)}
+
+    boundary = None
+    if source_zone.boundary:
+        boundary = [[str(D(str(point[0])) + offset_x), str(D(str(point[1])) + offset_y)]
+                    for point in source_zone.boundary]
+    plan.objects = {
+        "zones": [{"code": target_code, "name": target_code, "kind": source_zone.kind,
+                   "boundary": boundary}],
+        "aisles": [{"code": code, "name": code} for code in copied_aisles.values()],
+        "racks": [{"code": code, "aisle_code": copied_aisles.get(aisle_code, ""),
+                   "levels": None}
+                  for (aisle_code, _source), code in copied_racks.items()],
+        "locations": planned,
+    }
+    plan.counts = {"zones": 1, "aisles": len(copied_aisles), "racks": len(copied_racks),
+                   "locations": len(planned),
+                   "stacks": sum(1 for row in planned if row.get("stack"))}
     return plan
 
 
@@ -834,15 +1108,25 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
     for row in session.scalars(select(StockBalance).where(*balance_filters)).all():
         balances.setdefault(row.location_id, []).append(row)
 
+    # Remaining frozen quantity comes from the materialised allocation slices, not from the
+    # original request: a partial release must show what is frozen *now*.
     hold_filters = [StockHold.location_id.in_(ids), StockHold.state != "released"]
     if owners:
         hold_filters.append(StockHold.id.in_(
             select(StockHoldAllocation.hold_id).where(
                 StockHoldAllocation.identity_id.in_(owner_identities))))
-    holds: dict[int, list[StockHold]] = {}
-    for row in session.scalars(select(StockHold).where(*hold_filters)).all():
-        holds.setdefault(row.location_id, []).append(row)
+    holds: dict[int, list[dict[str, Any]]] = {}
+    hold_rows = session.execute(
+        select(StockHold, func.coalesce(func.sum(StockHoldAllocation.qty), 0))
+        .outerjoin(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
+        .where(*hold_filters)
+        .group_by(StockHold.id)).all()
+    for hold, remaining in hold_rows:
+        holds.setdefault(hold.location_id, []).append(
+            {"uom": hold.uom, "remaining": D(str(remaining or 0))})
 
+    # A handling unit is only reported when its own owner is inside the caller's authority:
+    # seeing "a pallet is here" is stock attribution, not just floor geometry.
     hu_filters = [HandlingUnit.location_id.in_(ids)]
     if owners:
         hu_filters.append(HandlingUnit.owner_id.in_(owners))
@@ -876,7 +1160,7 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             if D(balance.reserved or 0) > 0:
                 reserved[balance.uom] = reserved.get(balance.uom, ZERO) + D(balance.reserved)
         for hold in holds.get(location.id, []):
-            held[hold.uom] = held.get(hold.uom, ZERO) + D(hold.qty or 0)
+            held[hold["uom"]] = held.get(hold["uom"], ZERO) + hold["remaining"]
 
         capacity = None if location.capacity is None else D(location.capacity)
         usage = None
@@ -910,9 +1194,19 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             "stack_max_layers": None if stack is None else stack.max_layers,
         })
 
-    used = sum(1 for row in rows_out if row["occupied"])
+    used_on_page = sum(1 for row in rows_out if row["occupied"])
+    # Page and whole-range counts are reported separately: a restricted caller must not read
+    # "free" as "this warehouse has that many empty slots".
+    scope_full = scope.is_global or bool(owners)
     return {"warehouse_id": warehouse_id, "offset": offset, "limit": limit,
-            "total": int(total), "occupied": used, "free": len(rows_out) - used,
+            "total": int(total),
+            "page": {"size": len(rows_out), "occupied": used_on_page,
+                     "free": len(rows_out) - used_on_page},
+            # Occupancy over the whole range is only claimed when every location in it could be
+            # read; otherwise it stays unknown instead of being reported as "all free".
+            "occupied": used_on_page if scope_full else None,
+            "free": (int(total) - used_on_page) if scope_full else None,
+            "occupancy_known": bool(scope_full),
             "rows": rows_out}
 
 
@@ -1085,12 +1379,28 @@ def _cell(row: dict[str, Any], key: str) -> str:
     return str(value).strip()
 
 
+EXCEL_MAX_BYTES = 16 * 1024 * 1024
+#: A printable batch stays small enough to render and print in one go.
+LABEL_MAX_CODES = 500
+EXCEL_MAX_ROWS = 20_000
+
+
 def plan_excel_import(session: Session, *, scope, warehouse_id: int,
-                      rows: list[dict[str, Any]]) -> Plan:
-    """Validate every row before anything is written; blocking errors refuse the whole batch."""
+                      rows: list[dict[str, Any]],
+                      row_numbers: list[int] | None = None) -> Plan:
+    """Validate every row before anything is written; blocking errors refuse the whole batch.
+
+    `row_numbers` are the *real* worksheet rows the values came from, so an error points at the
+    line the operator sees in Excel even when the sheet contains blank rows in between. The plan
+    also carries a digest of the whole batch, so an apply can be bound to the exact file that was
+    previewed rather than to a truncated sample.
+    """
     _require_active_warehouse(session, warehouse_id, scope)
     if not rows:
         raise ValidationError("the file has no data rows")
+    if len(rows) > EXCEL_MAX_ROWS:
+        raise ValidationError(
+            f"the file has {len(rows)} data rows; the limit for one import is {EXCEL_MAX_ROWS}")
     zones = {row.code: row for row in session.scalars(
         select(Zone).where(Zone.warehouse_id == warehouse_id)).all()}
     aisles = {row.code: row for row in session.scalars(
@@ -1105,7 +1415,11 @@ def plan_excel_import(session: Session, *, scope, warehouse_id: int,
     updates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    for index, raw in enumerate(rows, start=2):   # row 1 is the header in the file
+    for position, raw in enumerate(rows):
+        # The spreadsheet row, not the position in the parsed list: blank lines in the file do
+        # not renumber the errors the operator has to fix.
+        index = (row_numbers[position] if row_numbers and position < len(row_numbers)
+                 else position + 2)
         code = _cell(raw, "code")
         if not code:
             plan.conflicts.append(_conflict("missing_code", "code is required", row=index))
@@ -1180,11 +1494,19 @@ def plan_excel_import(session: Session, *, scope, warehouse_id: int,
             updates.append({**entry, "changed": diff, "before": {
                 key: _str(getattr(current, key)) for key in changes}})
 
-    plan.objects = {"creates": creates, "updates": updates}
+    plan.objects = {"creates": creates, "updates": updates,
+                    "batch": {"warehouse_id": warehouse_id, "rows": len(rows),
+                              "digest": excel_batch_digest(rows)}}
     plan.counts = {"creates": len(creates), "updates": len(updates),
                    "unchanged": sum(1 for row in updates if not row["changed"]),
                    "errors": len(plan.conflicts)}
     return plan
+
+
+def excel_batch_digest(rows: list[dict[str, Any]]) -> str:
+    """Fingerprint of the whole imported batch (not of a preview page)."""
+    payload = json.dumps(rows, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def apply_excel_plan(session: Session, *, scope, plan: Plan) -> dict[str, Any]:
@@ -1230,8 +1552,122 @@ def apply_excel_plan(session: Session, *, scope, plan: Plan) -> dict[str, Any]:
             "unchanged": plan.counts.get("unchanged", 0)}
 
 
+def _replan(session: Session, *, scope, plan: Plan):
+    """Recompute the plan from its own request against the current database."""
+    request = dict(plan.request)
+    request.setdefault("kind", plan.kind)
+    request["warehouse_id"] = plan.warehouse_id
+    if plan.kind == "rack_grid":
+        return plan_rack_grid(session, scope=scope, payload=request)
+    if plan.kind == "floor_area":
+        return plan_floor_area(session, scope=scope, payload=request)
+    if plan.kind == "bulk_edit":
+        return plan_bulk_edit(session, scope=scope, payload=request)
+    if plan.kind == "duplicate_area":
+        return plan_duplicate_area(session, scope=scope, payload=request)
+    raise ValidationError(f"unknown design kind {plan.kind!r}")
+
+
+def _occupancy(session: Session, location_id: int) -> dict[str, Any]:
+    """What really sits in a location: stock, reservations, holds and HU presence."""
+    balances = session.scalars(select(StockBalance).where(
+        StockBalance.location_id == location_id)).all()
+    on_hand = sum((D(row.on_hand) for row in balances), ZERO)
+    reserved = sum((D(row.reserved or 0) for row in balances), ZERO)
+    held = sum((D(row.held or 0) for row in balances), ZERO)
+    holds = session.scalars(select(StockHold).where(
+        StockHold.location_id == location_id, StockHold.state != "released")).all()
+    held += sum((D(row.qty or 0) for row in holds), ZERO)
+    hus = session.scalars(select(HandlingUnit).where(
+        HandlingUnit.location_id == location_id)).all()
+    stacks = session.scalars(select(StorageStack).where(
+        StorageStack.location_id == location_id)).all()
+    occupied_positions = 0
+    for stack in stacks:
+        occupied_positions += sum(
+            1 for row in session.scalars(select(StackPosition).where(
+                StackPosition.stack_id == stack.id)).all() if row.occupied_by_hu_id)
+    tasks = session.scalar(select(func.count()).select_from(TaskLine).where(
+        TaskLine.from_location_id == location_id,
+        TaskLine.state.in_(("pending", "in_progress", "confirmed")))) or 0
+    return {"on_hand": on_hand, "reserved": reserved, "held": held,
+            "hus": [hu.code for hu in hus], "occupied_positions": occupied_positions,
+            "open_task_lines": int(tasks)}
+
+
+def _assert_change_is_safe(session: Session, location: Location,
+                           changes: dict[str, Any]) -> None:
+    """A configuration change may not undercut the stock that already sits there.
+
+    `resource_service.set_location_physical` validates *inputs*; it does not know whether the
+    location is in use. These rules close that gap, using the existing facts (and without
+    inventing a second capacity model):
+
+    * capacity may not drop below what is on hand in its own unit;
+    * weight may not drop below the current load (refused when the load's weight is unknown);
+    * dimensions may not shrink below the footprint of the HUs standing there;
+    * storage mode / mixing may not be changed while the location holds stock or an HU, because
+      that would retroactively make the current content illegal;
+    * coordinates may not move a location that holds stock or an HU (that is a move, and a move
+      is a task, not a configuration edit).
+    """
+    facts = _occupancy(session, location.id)
+    has_content = facts["on_hand"] > 0 or bool(facts["hus"]) or facts["held"] > 0
+
+    if "capacity" in changes and changes["capacity"] is not None:
+        if location.capacity_uom and facts["on_hand"] > 0:
+            on_hand_same_unit = session.scalar(
+                select(func.coalesce(func.sum(StockBalance.on_hand), 0)).where(
+                    StockBalance.location_id == location.id,
+                    StockBalance.uom == location.capacity_uom)) or 0
+            if D(str(changes["capacity"])) < D(str(on_hand_same_unit)):
+                raise ConflictError(
+                    f"location {location.code} holds {on_hand_same_unit} "
+                    f"{location.capacity_uom}; capacity cannot drop below that")
+
+    if "max_weight" in changes and changes["max_weight"] is not None and has_content:
+        from factoryflow.services import resource_service as _res
+
+        physical = _res.location_occupancy(session, location)
+        used = physical.get("occupied_weight_kg")
+        if used is None:
+            raise ConflictError(
+                f"location {location.code} holds stock of unknown weight; a weight limit "
+                "cannot be lowered on an unprovable load")
+        if D(str(changes["max_weight"])) < D(str(used)):
+            raise ConflictError(
+                f"location {location.code} already carries {used} kg; the weight limit "
+                "cannot drop below that")
+
+    for axis in ("length_cm", "width_cm", "height_cm"):
+        if axis in changes and changes[axis] is not None and facts["hus"]:
+            current = getattr(location, axis)
+            if current is not None and D(str(changes[axis])) < D(str(current)):
+                raise ConflictError(
+                    f"location {location.code} holds a handling unit; {axis} cannot shrink")
+
+    for field in ("storage_mode", "mixing"):
+        if field in changes and changes[field] is not None and has_content:
+            if str(getattr(location, field)) != str(changes[field]):
+                raise ConflictError(
+                    f"location {location.code} is occupied; {field} cannot be changed while "
+                    "stock or a handling unit is there")
+
+    for field in ("x_m", "y_m", "level_no"):
+        if field in changes and changes[field] is not None and has_content:
+            if str(getattr(location, field)) != str(changes[field]):
+                raise ConflictError(
+                    f"location {location.code} is occupied; moving it is a warehouse task, "
+                    "not a configuration change")
+
+    if changes.get("active") is False and has_content:
+        raise ConflictError(
+            f"location {location.code} holds stock or a handling unit; it cannot be disabled")
+
+
 def _apply_changes(session: Session, location: Location, changes: dict[str, Any]) -> None:
     """Send an Excel row through the same service calls the UI uses (no direct column writes)."""
+    _assert_change_is_safe(session, location, changes)
     physical = {key: changes[key] for key in
                 ("storage_mode", "capacity", "capacity_uom", "max_weight", "length_cm",
                  "width_cm", "height_cm", "mixing", "access", "pick_sequence")
@@ -1367,8 +1803,8 @@ def _bounds(entities: list[dict[str, Any]]) -> dict[str, float]:
 
 
 # ------------------------------------------------------------------ labels
-def labels(session: Session, *, scope, warehouse_id: int, codes: list[str],
-           copies: int = 1) -> dict[str, Any]:
+def labels(session: Session, *, scope, warehouse_id: int, codes: list[str] | None = None,
+           copies: int = 1, zone_id: int | None = None, rack_id: int | None = None) -> dict[str, Any]:
     """Code 128 labels for real location codes (encoded, never retyped by hand).
 
     The barcode value *is* the location code, so a scanned label identifies the same business
@@ -1378,8 +1814,20 @@ def labels(session: Session, *, scope, warehouse_id: int, codes: list[str],
     from barcode.writer import SVGWriter
 
     _require_active_warehouse(session, warehouse_id, scope)
+    if codes is None:
+        # Batch by region or rack: the operator selects a shelf and prints everything on it.
+        filters = [Location.warehouse_id == warehouse_id]
+        if zone_id is not None:
+            filters.append(Location.zone_id == zone_id)
+        if rack_id is not None:
+            filters.append(Location.rack_id == rack_id)
+        codes = list(session.scalars(
+            select(Location.code).where(*filters).order_by(Location.code)).all())
     if not codes:
         raise ValidationError("at least one location code is required")
+    if len(codes) > LABEL_MAX_CODES:
+        raise ValidationError(
+            f"at most {LABEL_MAX_CODES} labels per batch; narrow the selection")
     if copies < 1 or copies > 50:
         raise ValidationError("copies must be between 1 and 50")
     locations = {row.code: row for row in session.scalars(select(Location).where(
@@ -1400,3 +1848,81 @@ def labels(session: Session, *, scope, warehouse_id: int, codes: list[str],
             "copies": copies,
         })
     return {"warehouse_id": warehouse_id, "count": len(out), "labels": out}
+
+
+# ------------------------------------------------------------------ withdrawal
+def withdraw(session: Session, *, scope, warehouse_id: int, codes: list[str],
+             mode: str = "retire", reason: str = "", actor: str = "") -> dict[str, Any]:
+    """Withdraw a configuration that was applied but never used.
+
+    Distinguishes the two situations the operator actually faces:
+
+    * **retire** - the resources exist but nothing references them (no stock, no reservations,
+      no holds, no handling unit, no open task line): they are deactivated, keeping their
+      identity, code and audit trail so history stays resolvable.
+    * **delete** - only when the row is provably unused *and* has no history at all; the row is
+      removed. A location that ever held anything is never deleted.
+
+    Anything that has been used is refused: a design withdrawal must not erase business facts.
+    """
+    _require_active_warehouse(session, warehouse_id, scope)
+    from factoryflow.services.locks import acquire_scope_lock
+
+    acquire_scope_lock(session, warehouse_id)
+
+    if not codes:
+        raise ValidationError("withdrawal needs at least one location code")
+    if mode not in ("retire", "delete"):
+        raise ValidationError("mode must be 'retire' or 'delete'")
+
+    rows = session.scalars(select(Location).where(
+        Location.warehouse_id == warehouse_id, Location.code.in_(codes))).all()
+    found = {row.code for row in rows}
+    missing = [code for code in codes if code not in found]
+    if missing:
+        raise ValidationError(f"unknown location code(s): {missing[:10]}")
+
+    retired: list[str] = []
+    deleted: list[str] = []
+    refused: list[dict[str, Any]] = []
+    for location in rows:
+        facts = _occupancy(session, location.id)
+        used = (facts["on_hand"] > 0 or facts["reserved"] > 0 or facts["held"] > 0
+                or bool(facts["hus"]) or facts["occupied_positions"] > 0
+                or facts["open_task_lines"] > 0)
+        if used:
+            refused.append({"code": location.code, "reason": "in_use", **{
+                key: str(value) if isinstance(value, Decimal) else value
+                for key, value in facts.items()}})
+            continue
+        if mode == "retire":
+            masterdata_service.deactivate(session, location)
+            retired.append(location.code)
+            continue
+        # `delete` additionally requires that no history ever pointed at this row.
+        from factoryflow.domain.models import StockLedger
+        from factoryflow.domain.task import TaskLine as _Line
+
+        ever = session.scalar(select(func.count()).select_from(StockLedger).where(
+            StockLedger.location_id == location.id)) or 0
+        mentions = session.scalar(select(func.count()).select_from(_Line).where(
+            or_(_Line.from_location_id == location.id,
+                _Line.suggested_location_id == location.id,
+                _Line.actual_to_location_id == location.id))) or 0
+        if ever or mentions:
+            refused.append({"code": location.code, "reason": "has_history",
+                            "ledger_rows": int(ever), "task_lines": int(mentions)})
+            continue
+        for stack in session.scalars(select(StorageStack).where(
+                StorageStack.location_id == location.id)).all():
+            session.delete(stack)
+        session.delete(location)
+        deleted.append(location.code)
+
+    if refused:
+        raise ConflictError(
+            f"{len(refused)} location(s) cannot be withdrawn; nothing was changed",
+            details={"refused": refused[:20]})
+    session.flush()
+    return {"mode": mode, "withdrawn": len(retired) + len(deleted),
+            "retired": retired, "deleted": deleted, "reason": reason, "actor": actor}

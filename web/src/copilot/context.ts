@@ -11,9 +11,26 @@ export interface CopilotContext {
   module: string;
   /** the object the page is about, when it has one */
   subject?: {
-    kind: 'product' | 'owner' | 'warehouse' | 'task' | 'receipt' | 'order' | 'approval';
+    kind: 'product' | 'owner' | 'warehouse' | 'task' | 'receipt' | 'order' | 'approval'
+      | 'location' | 'rack' | 'zone';
     id: string | number;
     label: string;
+  };
+  /**
+   * Designer state (P0006.2): which warehouse/zone/rack/location the operator is looking at,
+   * so a later copilot can explain layout constraints or suggest configuration in context.
+   * Bounded identifiers only - no stock figures, no credentials.
+   */
+  designer?: {
+    warehouseId: number | null;
+    warehouseCode?: string;
+    zoneId?: number | null;
+    zoneCode?: string;
+    rackId?: number | null;
+    rackCode?: string;
+    levelNo?: number | null;
+    selectedCodes: string[];
+    mode: 'design' | 'operations';
   };
   /** verified scope, copied from /v1/auth/me - never invented */
   scope: { warehouseId: number | null; ownerId: number | null };

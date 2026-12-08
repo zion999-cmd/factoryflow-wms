@@ -431,6 +431,7 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-DSN-006",
         "CAP-DSN-007",
         "CAP-DSN-008",
+        "CAP-DSN-009",
         # W3 wired and reviewed
         "CAP-MD-001",
         "CAP-INV-014",

@@ -3795,6 +3795,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         "storage_mode": {"type": "string", "enum": ["fixed", "random", "mixed"]},
         "location_kind": {"type": "string", "enum": ["bulk", "shelf", "pickface"]},
         "mixing": {"type": "string", "enum": ["mixed", "single_sku", "single_batch"]},
+        "access": {"type": "string", "enum": ["ground", "step", "forklift"]},
+        "pick_sequence": {"type": "integer", "minimum": 0},
+        "exclusions": {"type": "array", "items": {"type": "object"}},
         "capacity": {"type": "string"},
         "capacity_uom": {"type": "string", "maxLength": 16},
         "max_weight": {"type": "string"},
@@ -3818,6 +3821,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         "start_index": {"type": "integer", "minimum": 1, "maximum": 100000},
         "boundary": {"type": "array", "items": {"type": "array"}},
         "lanes": {"type": "array", "items": {"type": "object"}},
+        "exclusions": {"type": "array", "items": {"type": "object"}},
         "pallet_length_m": {"type": "string"},
         "pallet_width_m": {"type": "string"},
         "gap_m": {"type": "string"},
@@ -3852,11 +3856,13 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "aisle_id": {"type": "integer", "minimum": 1},
                     "rack_id": {"type": "integer", "minimum": 1},
                     "level_no": {"type": "integer", "minimum": 1},
+                    "search": {"type": "string", "maxLength": 64},
                     "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 2000},
                 },
             },
-            output_schema={"type": "object", "required": ["counts", "locations"]},
+            output_schema={"type": "object",
+                           "required": ["counts", "locations", "filtered", "loaded"]},
             preconditions=("the warehouse is inside the caller's scope",),
             permissions=("designer.read",),
             effects=[],
@@ -3921,6 +3927,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                              "enum": ["rack_grid", "floor_area", "bulk_edit", "duplicate_area",
                                       "excel"]},
                     "command_ref": {"type": "string", "maxLength": 64},
+                    "plan_digest": {"type": "string", "maxLength": 64},
+                    "content_base64": {"type": "string"},
+                    "row_numbers": {"type": "array", "maxItems": 20000,
+                                    "items": {"type": "integer", "minimum": 1}},
+                    "batch_digest": {"type": "string", "maxLength": 64},
                     **_DSN_COMMON,
                 },
             },
@@ -3939,37 +3950,33 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     registry.register(
         CapabilityContract(
             capability_id="CAP-DSN-004",
-            name="Design drafts and underlays",
+            name="Design drafts and underlays (read)",
             description=(
-                "Save, list, read and discard canvas drafts and DXF underlays. These are working "
-                "material: they are never a location, a capacity or an availability fact, and no "
-                "business read consults them."
+                "List and read saved canvas drafts and DXF underlays. Read-only: saving, "
+                "discarding and persisting an underlay are CAP-DSN-009. Drafts are working "
+                "material - never a location, a capacity or an availability fact."
             ),
             input_schema={
                 "type": "object",
                 "required": ["action"],
                 "additionalProperties": False,
                 "properties": {
-                    "action": {"type": "string",
-                               "enum": ["save", "list", "get", "discard",
-                                        "save_background", "list_backgrounds"]},
+                    "action": {"type": "string", "enum": ["list", "get", "list_backgrounds"]},
                     "draft_id": {"type": "integer", "minimum": 1},
                     "warehouse_id": {"type": "integer", "minimum": 1},
                     "kind": {"type": "string",
                              "enum": ["rack_grid", "floor_area", "bulk_edit", "excel", "dxf"]},
-                    "name": {"type": "string", "maxLength": 120},
-                    "payload": {"type": "object"},
                 },
             },
             output_schema={"type": "object", "required": ["action"]},
             preconditions=("the warehouse is inside the caller's scope",),
             permissions=("designer.read",),
-            effects=("write:masterdata",),
-            side_effect_level=SideEffect.WRITE,
-            idempotency="by payload",
+            effects=[],
+            side_effect_level=SideEffect.READ,
+            idempotency="read-only",
             completion_semantics=Completion.SYNC,
             error_codes=["VALIDATION_ERROR", "CONFLICT", "SCOPE_VIOLATION"],
-            audit_events=("designer.draft_saved",),
+            audit_events=[],
             documentation_ref="help/capabilities/cap-dsn-004-drafts.md",
         )
     )
@@ -3992,7 +3999,12 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                "enum": ["template", "export", "import_preview", "import_apply"]},
                     "warehouse_id": {"type": "integer", "minimum": 1},
                     "zone_id": {"type": "integer", "minimum": 1},
-                    "rows": {"type": "array", "items": {"type": "object"}},
+                    "rows": {"type": "array", "maxItems": 20000,
+                             "items": {"type": "object"}},
+                    "row_numbers": {"type": "array", "maxItems": 20000,
+                                    "items": {"type": "integer", "minimum": 1}},
+                    "batch_digest": {"type": "string", "maxLength": 64},
+                    "content_base64": {"type": "string"},
                     "content_base64": {"type": "string"},
                 },
             },
@@ -4029,7 +4041,6 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                       "enum": ["mm", "cm", "m", "in", "ft", "unitless"]},
                     "scale": {"type": "string"},
                     "name": {"type": "string", "maxLength": 120},
-                    "save": {"type": "boolean"},
                 },
             },
             output_schema={"type": "object", "required": ["layers", "entities", "bounds"]},
@@ -4066,7 +4077,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "limit": {"type": "integer", "minimum": 1, "maximum": 2000},
                 },
             },
-            output_schema={"type": "object", "required": ["rows", "total"]},
+            output_schema={"type": "object", "required": ["rows", "total", "page"]},
             preconditions=("a scoped caller holds both warehouse and owner authority",),
             permissions=("designer.read",),
             effects=[],
@@ -4084,17 +4095,19 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             name="Location labels",
             description=(
                 "Code 128 labels for real location codes: the encoded value is the location code "
-                "itself, so a scanned label identifies the same object the API does. Returns "
-                "printable SVG for one code or a batch."
+                "itself, so a scanned label identifies the same object the API does. Select by "
+                "explicit codes, or by zone/rack to label a whole shelf in one batch."
             ),
             input_schema={
                 "type": "object",
-                "required": ["warehouse_id", "codes"],
+                "required": ["warehouse_id"],
                 "additionalProperties": False,
                 "properties": {
                     "warehouse_id": {"type": "integer", "minimum": 1},
-                    "codes": {"type": "array", "minItems": 1, "maxItems": 500,
+                    "codes": {"type": "array", "maxItems": 500,
                               "items": {"type": "string", "maxLength": 64}},
+                    "zone_id": {"type": "integer", "minimum": 1},
+                    "rack_id": {"type": "integer", "minimum": 1},
                     "copies": {"type": "integer", "minimum": 1, "maximum": 50},
                 },
             },
@@ -4108,6 +4121,48 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=["VALIDATION_ERROR", "SCOPE_VIOLATION"],
             audit_events=[],
             documentation_ref="help/capabilities/cap-dsn-008-labels.md",
+        )
+    )
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-DSN-009",
+            name="Design drafts, underlays and withdrawal (write)",
+            description=(
+                "Persist design working material and withdraw configurations: save/discard canvas "
+                "drafts, store a parsed DXF underlay, and retire (or delete, when provably empty) "
+                "resources a design created. Drafts are working material; withdrawal only touches "
+                "resources with no stock, no holds and no task history."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["action"],
+                "additionalProperties": False,
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["save", "discard", "save_background", "withdraw"]},
+                    "draft_id": {"type": "integer", "minimum": 1},
+                    "warehouse_id": {"type": "integer", "minimum": 1},
+                    "kind": {"type": "string",
+                             "enum": ["rack_grid", "floor_area", "bulk_edit", "excel", "dxf"]},
+                    "name": {"type": "string", "maxLength": 120},
+                    "payload": {"type": "object"},
+                    "codes": {"type": "array", "maxItems": 5000,
+                              "items": {"type": "string", "maxLength": 64}},
+                    "mode": {"type": "string", "enum": ["retire", "delete"]},
+                    "reason": {"type": "string", "maxLength": 255},
+                },
+            },
+            output_schema={"type": "object", "required": ["action"]},
+            preconditions=("the warehouse is inside the caller's scope",
+                           "withdrawal refuses resources with stock, holds or history"),
+            permissions=("designer.write",),
+            effects=("write:masterdata",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="by command_ref for withdraw; by payload for drafts",
+            completion_semantics=Completion.SYNC,
+            error_codes=["VALIDATION_ERROR", "CONFLICT", "SCOPE_VIOLATION"],
+            audit_events=("designer.draft_saved", "designer.withdrawn"),
+            documentation_ref="help/capabilities/cap-dsn-009-design-write.md",
         )
     )
     return registry

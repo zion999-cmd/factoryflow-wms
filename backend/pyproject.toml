@@ -25,6 +25,9 @@ dependencies = [
     "ezdxf>=1.4,<2",
     "openpyxl>=3.1,<4",
     "python-barcode>=0.16,<1",
+    # Geometry for the Designer's spatial checks (polygon containment, footprint overlap).
+    # A mature computational-geometry library instead of hand-written point-in-polygon code.
+    "shapely>=2.1,<3",
     # Verification only (tests + the label decoder tool): a *standard* barcode reader is used
     # to prove a generated label scans back to the same location code. No encoder/decoder of
     # our own, and nothing in the request path depends on it.
