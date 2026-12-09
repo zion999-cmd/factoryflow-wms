@@ -84,7 +84,10 @@ export interface OccupancyRow extends DesignerLocation {
   on_hand_by_uom: { uom: string; qty: string }[];
   reserved_by_uom: { uom: string; qty: string }[];
   held_by_uom: { uom: string; qty: string }[];
+  /** what this caller can see */
   occupied: boolean;
+  /** what is really there: occupied / free / unknown (no authority to prove it) */
+  physical_occupancy: 'occupied' | 'free' | 'unknown';
   hu_codes: string[];
   quality: string[];
   capacity_usage_pct: string | null;
@@ -98,10 +101,13 @@ export interface Occupancy {
   warehouse_id: number;
   total: number;
   page: { size: number; occupied: number; free: number };
-  /** null when the whole range could not be read under the caller's authority */
+  /** null when the caller cannot see every owner, so whole-range occupancy is unknowable */
   occupied: number | null;
   free: number | null;
   occupancy_known: boolean;
+  /** false for any scoped caller: "no visible stock" is not "physically empty" */
+  physical_known: boolean;
+  scope: { global: boolean; owner_ids: number[]; owner_filter: number | null };
   rows: OccupancyRow[];
 }
 
@@ -231,7 +237,9 @@ export function listBackgrounds(token: string | null, warehouseId: number) {
 export interface ImportBatch {
   warehouse_id: number;
   rows: number;
-  digest: string;
+  rows_digest: string;
+  /** fingerprint of the whole plan (warehouse + data + objects + before-facts) */
+  plan_digest: string;
 }
 
 export interface ImportPreview {

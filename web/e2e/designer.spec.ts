@@ -274,6 +274,31 @@ test('C. Excel 完整上传、预览与原子应用（含 >200 条）', async ({
     .map((row) => Number(row.capacity));
   expect(capacities.every((value) => value === 88)).toBe(true);
 
+  // Coordinates in the file are applied through the space service, not silently ignored.
+  const moved = await api(page).call(authToken, 'CAP-DSN-005', {
+    action: 'import_preview', warehouse_id: warehouseId,
+    rows: [{ code: createdRows[0].code, x_m: '810', y_m: '905' }] });
+  const movedPlan = moved.body.result as { applicable: boolean;
+    batch: { plan_digest: string } };
+  expect(movedPlan.applicable).toBe(true);
+  const appliedMove = await api(page).call(authToken, 'CAP-DSN-005', {
+    action: 'import_apply', warehouse_id: warehouseId,
+    rows: [{ code: createdRows[0].code, x_m: '810', y_m: '905' }],
+    batch_digest: movedPlan.batch.plan_digest });
+  expect(appliedMove.status).toBe(200);
+  const movedRow = await api(page).call(authToken, 'CAP-DSN-001',
+    { warehouse_id: warehouseId, search: createdRows[0].code, limit: 5 });
+  const placed = (movedRow.body.result as {
+    locations: { x_m: string; y_m: string }[] }).locations[0];
+  expect(Number(placed.x_m)).toBe(810);
+  expect(Number(placed.y_m)).toBe(905);
+
+  // Applying the same file without its confirmed digest is refused.
+  const noDigest = await api(page).call(authToken, 'CAP-DSN-005', {
+    action: 'import_apply', warehouse_id: warehouseId,
+    rows: [{ code: createdRows[0].code, capacity: '5' }] });
+  expect(noDigest.status).toBe(422);
+
   // A file with one illegal row writes nothing.
   execFileSync('bash', ['e2e/make-excel-batch.sh', 'DSN-WH', '--bad'], { stdio: 'inherit' });
   await fileInput.setInputFiles('../tmp/designer-batch-bad.xlsx');
@@ -547,7 +572,10 @@ test('G. Designer 库位进入真实业务与占用刷新', async ({ page }) => 
   await openDesigner(page);
   await pickWarehouse(page, 'DSN-WH', 'BIG-A');
   await page.locator('.ant-segmented').getByText('运营模式', { exact: true }).click();
-  await expect(page.getByText(/本页占用/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/本页可见占用/)).toBeVisible({ timeout: 60_000 });
+  // Whole-range occupancy comes from the range itself: a global caller gets the real count, and
+  // a scoped caller would get "unknown" instead of a false "free".
+  await expect(page.getByText(/全范围空闲 \d+|全范围物理占用未知/)).toBeVisible();
   await page.getByRole('button', { name: /刷\s*新/ }).click();
   await page.screenshot({ path: `${EVIDENCE}/screenshots/07-occupancy.png`, fullPage: true });
 });

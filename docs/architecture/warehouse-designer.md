@@ -125,6 +125,23 @@ PostgreSQL（site/warehouse/zone/aisle/rack/location + storage_stack/position）
 | 区域复制保留巷道/货架/层位（新编码 ≤32 字符） | `plan_duplicate_area` |
 | 坐标更新与 Excel 空间更新复用同一约束 | `_apply_changes` / `plan_excel_import` |
 
+## 12.1 事务与摘要（最终定点）
+
+| 环节 | 规则 |
+|---|---|
+| 普通设计应用 | `plan_digest` 必填；锁 → `expire_all()` → 锁内重查权限/仓库 → 重算比对 → 写 fresh plan；已有库位不复用 |
+| Excel 应用 | `excel_plan_digest`（仓库+行数据+新增+更新含 before+计数）；`CAP-DSN-003`/`005` 共用；无摘要拒绝；锁内重算比对 |
+| 草稿标记 | 存在/仓库/作用域/状态/类型/payload 摘要全匹配，否则抛错并回滚整个应用 |
+| 坐标变更 | 经 `space_service`，区域边界 + 同层冲突 + 占用保护，回读断言持久化值 |
+| xlsx | 压缩包 16 MiB、解压后 100 MiB、20 000 行 |
+
+## 12.2 占用口径
+
+- `physical_known`：仅全局主体为 true（可声明仓库物理占用）。
+- 受限主体：`free=null`、`occupancy_known=false`，每库位 `physical_occupancy ∈ {occupied, free, unknown}`。
+- 冻结只聚合授权货主的 `StockHoldAllocation`；堆叠占用在 HU 不可见时为未知。
+- 范围聚合在 SQL 中完成，不使用页面行数推算。
+
 ## 13. 应用绑定、保护与撤回
 
 ```

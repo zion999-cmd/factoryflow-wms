@@ -638,10 +638,14 @@ export function DesignerPage() {
                   const fact = occupancyByCode.get(row.code);
                   const isSelected = selected?.id === row.id
                     || multi.some((item) => item.id === row.id);
+                  const physical = fact?.physical_occupancy;
                   const fill = mode === 'operations'
-                    ? (fact?.capacity_known
-                      ? (Number(fact.capacity_usage_pct ?? 0) > 80 ? '#ffa39e' : '#b7eb8f')
-                      : (fact?.occupied ? '#91caff' : '#f0f0f0'))
+                    ? (physical === 'unknown'
+                      // Visible-empty but unprovable: neither green (free) nor blue (ours).
+                      ? '#fadb14'
+                      : (fact?.capacity_known
+                        ? (Number(fact.capacity_usage_pct ?? 0) > 80 ? '#ffa39e' : '#b7eb8f')
+                        : (fact?.occupied ? '#91caff' : '#f0f0f0')))
                     : (row.active ? '#d9f7be' : '#f5f5f5');
                   return (
                     <Group key={row.id} x={x} y={y}
@@ -675,12 +679,15 @@ export function DesignerPage() {
               <Tag>本页 {locations.length}</Tag>
               {mode === 'operations' && occupancy && (
                 <>
-                  <Tag color="green">本页占用 {occupancy.page.occupied}</Tag>
+                  <Tag color="green">本页可见占用 {occupancy.page.occupied}</Tag>
                   <Tag>
                     {occupancy.occupancy_known
                       ? `全范围空闲 ${occupancy.free}`
-                      : '全范围占用未知（授权范围内不可见）'}
+                      : '全范围物理占用未知（仅能看到授权货主）'}
                   </Tag>
+                  {!occupancy.physical_known && (
+                    <Tag color="orange">未占用 ≠ 空库位：他人库存在此不可见</Tag>
+                  )}
                 </>
               )}
               {multi.length > 0 && <Tag color="blue">已选 {multi.length}</Tag>}
@@ -724,6 +731,21 @@ export function DesignerPage() {
                     <Typography.Text style={{ fontSize: 12 }}>
                       冻结：{occupancyByCode.get(selected.code)!.held_by_uom
                         .map((row) => `${row.qty} ${row.uom}`).join('、') || '无'}
+                    </Typography.Text>
+                    <Typography.Text style={{ fontSize: 12 }}>
+                      堆叠层占用：
+                      {occupancyByCode.get(selected.code)!.stack_max_layers === null
+                        ? '无堆叠'
+                        : (occupancyByCode.get(selected.code)!.stack_layers_occupied === null
+                          ? '未知（部分 HU 不可见）'
+                          : `${occupancyByCode.get(selected.code)!.stack_layers_occupied} / ${occupancyByCode.get(selected.code)!.stack_max_layers}`)}
+                    </Typography.Text>
+                    <Typography.Text style={{ fontSize: 12 }}>
+                      物理占用：
+                      {occupancyByCode.get(selected.code)!.physical_occupancy === 'unknown'
+                        ? '未知（授权范围内无法证明）'
+                        : occupancyByCode.get(selected.code)!.physical_occupancy === 'occupied'
+                          ? '已占用' : '空闲'}
                     </Typography.Text>
                     <Typography.Text style={{ fontSize: 12 }}>
                       容量使用：{occupancyByCode.get(selected.code)!.capacity_known
@@ -1007,7 +1029,7 @@ export function DesignerPage() {
                   onClick={() => {
                     if (!excelPreview || !excelBase64) return;
                     void runApply({ kind: 'excel', content_base64: excelBase64,
-                                    batch_digest: excelPreview.batch.digest },
+                                    batch_digest: excelPreview.batch.plan_digest },
                                   '导入已应用', undefined);
                   }}>
                   应用到系统
@@ -1022,7 +1044,7 @@ export function DesignerPage() {
                     <Tag color={excelPreview.conflicts.length ? 'red' : 'default'}>
                       阻断错误 {excelPreview.conflicts.length}
                     </Tag>
-                    <Tag>批次 {excelPreview.batch.digest.slice(0, 8)}（
+                    <Tag>计划 {excelPreview.batch.plan_digest.slice(0, 8)}（
                       {excelPreview.batch.rows} 行）</Tag>
                   </Space>
                   <Table size="small" style={{ marginTop: 8 }} rowKey="row"

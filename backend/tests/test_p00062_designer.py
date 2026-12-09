@@ -15,9 +15,15 @@ import pytest
 from sqlalchemy import func, select
 
 from factoryflow.domain.masterdata import Aisle, Rack, StackPosition, StorageStack, Zone
-from factoryflow.domain.models import Location
+from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
 from factoryflow.errors import AppError, ConflictError, ValidationError
-from factoryflow.services import designer_service
+from factoryflow.security.authorization import DataScope
+from factoryflow.services import (
+    designer_service,
+    masterdata_service,
+    resource_service,
+    space_service,
+)
 
 from test_p00051_capability_http_matrix import (  # shared fixtures
     call,
@@ -28,6 +34,7 @@ from test_p00051_capability_http_matrix import (  # shared fixtures
 )
 
 D = Decimal
+ZERO = D(0)
 DESIGNER_PERMISSIONS = ("designer.read", "designer.write", "masterdata.write", "stock.read")
 
 
@@ -55,7 +62,7 @@ def test_parameterised_grid_creates_real_hierarchy(db, scene):
     assert plan.conflicts == []
     assert plan.counts == {"zones": 1, "aisles": 2, "racks": 4, "levels": 8, "locations": 16}
 
-    result = designer_service.apply_plan(db, scope=scope, plan=plan)
+    result = designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     assert result["locations"] == 16 and result["stacks"] == 0
 
@@ -96,7 +103,7 @@ def test_acceptance_scale_generates_2400_locations(db, scene):
     import time
 
     started = time.perf_counter()
-    result = designer_service.apply_plan(db, scope=scope, plan=plan)
+    result = designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     elapsed = time.perf_counter() - started
     assert result["total_locations"] == 2400
@@ -124,7 +131,7 @@ def test_duplicate_codes_are_a_conflict_and_write_nothing(db, scene):
     scope = _operator_scope(db, scene)
     payload = _grid(scene["wh"].id, zone_code="DUP")
     first = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
-    designer_service.apply_plan(db, scope=scope, plan=first)
+    designer_service.apply_plan(db, scope=scope, plan=first, allow_unconfirmed=True)
     db.commit()
 
     before = db.scalar(select(func.count()).select_from(Location))
@@ -132,7 +139,7 @@ def test_duplicate_codes_are_a_conflict_and_write_nothing(db, scene):
     assert second.conflicts
     assert any(row["kind"] == "duplicate_code" for row in second.conflicts)
     with pytest.raises(ConflictError):
-        designer_service.apply_plan(db, scope=scope, plan=second)
+        designer_service.apply_plan(db, scope=scope, plan=second, allow_unconfirmed=True)
     db.rollback()
     assert db.scalar(select(func.count()).select_from(Location)) == before
 
@@ -145,7 +152,7 @@ def test_only_one_zone_aisle_rack_set_is_created_per_apply(db, scene):
     plan.conflicts.append({"kind": "injected", "message": "forced conflict"})
     aisles_before = db.scalar(select(func.count()).select_from(Aisle))
     with pytest.raises(ConflictError):
-        designer_service.apply_plan(db, scope=scope, plan=plan)
+        designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.rollback()
     assert db.scalar(select(func.count()).select_from(Aisle)) == aisles_before
 
@@ -166,7 +173,7 @@ def test_floor_area_with_two_layers_creates_real_stack_positions(db, scene):
     assert plan.conflicts == []
     assert plan.counts["locations"] > 0 and plan.counts["stacks"] == plan.counts["locations"]
 
-    result = designer_service.apply_plan(db, scope=scope, plan=plan)
+    result = designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     assert result["stacks"] == plan.counts["locations"]
 
@@ -223,15 +230,18 @@ def test_preview_reports_the_same_conflicts_apply_refuses(db, scene):
     scope = _operator_scope(db, scene)
     client, headers = http(db), operator(db, scene, permissions=DESIGNER_PERMISSIONS)
     payload = _grid(scene["wh"].id, zone_code=uniq("PV"))
-    first = call(client, headers, "CAP-DSN-003", payload)
+    preview = call(client, headers, "CAP-DSN-002", payload)
+    digest = preview.json()["result"]["plan_digest"]
+    first = call(client, headers, "CAP-DSN-003", {**payload, "plan_digest": digest})
     assert first.status_code == 200, first.text
     assert first.json()["result"]["counts"]["locations"] == 16
 
-    preview = call(client, headers, "CAP-DSN-002", payload)
-    body = preview.json()["result"]
+    # Same request again: the confirmed preview no longer matches the facts.
+    preview2 = call(client, headers, "CAP-DSN-002", payload)
+    body = preview2.json()["result"]
     assert body["applicable"] is False
     assert any(row["kind"] == "duplicate_code" for row in body["conflicts"])
-    again = call(client, headers, "CAP-DSN-003", payload)
+    again = call(client, headers, "CAP-DSN-003", {**payload, "plan_digest": digest})
     assert again.status_code in (409, 422), again.text
 
 
@@ -242,7 +252,7 @@ def test_excel_round_trip_updates_by_code_and_reports_errors(db, scene):
         db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("XL"),
                                         aisles=1, racks_per_aisle=1,
                                         levels_per_rack=1, slots_per_level=2))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
 
@@ -264,7 +274,8 @@ def test_excel_round_trip_updates_by_code_and_reports_errors(db, scene):
     kinds = {row["kind"] for row in preview.conflicts}
     assert "invalid_number" in kinds and "unknown_parent" in kinds
     with pytest.raises(ConflictError):
-        designer_service.apply_excel_plan(db, scope=scope, plan=preview)
+        designer_service.apply_excel_plan(db, scope=scope, plan=preview,
+                                             allow_unconfirmed=True)
     db.rollback()
     # Blocking errors mean zero writes.
     assert db.scalar(select(Location.capacity).where(Location.code == codes[0])) != D("42")
@@ -273,7 +284,8 @@ def test_excel_round_trip_updates_by_code_and_reports_errors(db, scene):
         db, scope=scope, warehouse_id=scene["wh"].id,
         rows=[{"code": codes[0], "capacity": "42", "name": "改过的库位"}])
     assert good.conflicts == [] and good.counts["updates"] == 1
-    result = designer_service.apply_excel_plan(db, scope=scope, plan=good)
+    result = designer_service.apply_excel_plan(db, scope=scope, plan=good,
+                                             allow_unconfirmed=True)
     db.commit()
     assert result["updated"] == 1
     row = db.scalar(select(Location).where(Location.code == codes[0]))
@@ -332,7 +344,7 @@ def test_occupancy_reports_real_stock_and_unknown_capacity(db, scene):
     # exercises.
     payload.pop("max_weight", None)
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
 
@@ -402,7 +414,7 @@ def test_labels_encode_the_real_location_code(db, scene):
         db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("LBL"),
                                         aisles=1, racks_per_aisle=1,
                                         levels_per_rack=1, slots_per_level=1))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     code = plan.objects["locations"][0]["code"]
 
@@ -451,7 +463,7 @@ def test_bulk_edit_changes_only_allowed_fields(db, scene):
         db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("BE"),
                                         aisles=1, racks_per_aisle=1,
                                         levels_per_rack=1, slots_per_level=2))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
 
@@ -459,7 +471,7 @@ def test_bulk_edit_changes_only_allowed_fields(db, scene):
         db, scope=scope, payload={"warehouse_id": scene["wh"].id, "codes": codes,
                                    "changes": {"max_weight": "900", "storage_mode": "fixed"}})
     assert edit.conflicts == [] and edit.counts["locations"] == 2
-    designer_service.apply_plan(db, scope=scope, plan=edit)
+    designer_service.apply_plan(db, scope=scope, plan=edit, allow_unconfirmed=True)
     db.commit()
     for code in codes:
         row = db.scalar(select(Location).where(Location.code == code))
@@ -479,7 +491,7 @@ def test_area_copy_carries_configuration_not_business_facts(db, scene):
         db, scope=scope, payload=_grid(scene["wh"].id, zone_code=zone_code,
                                         aisles=1, racks_per_aisle=1,
                                         levels_per_rack=1, slots_per_level=2))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     zone = db.scalar(select(Location.zone_id).where(
         Location.code == plan.objects["locations"][0]["code"]))
@@ -490,7 +502,7 @@ def test_area_copy_carries_configuration_not_business_facts(db, scene):
                                    "target_zone_code": uniq("COPY"),
                                    "offset_x_m": "10", "offset_y_m": "5"})
     assert copy_plan.conflicts == []
-    designer_service.apply_plan(db, scope=scope, plan=copy_plan)
+    designer_service.apply_plan(db, scope=scope, plan=copy_plan, allow_unconfirmed=True)
     db.commit()
     copied = db.scalars(select(Location).where(
         Location.code.in_([row["code"] for row in copy_plan.objects["locations"]]))).all()
@@ -500,12 +512,16 @@ def test_area_copy_carries_configuration_not_business_facts(db, scene):
 
 def test_applied_resources_cannot_be_discarded_as_drafts(db, scene):
     scope = _operator_scope(db, scene)
+    payload = _grid(scene["wh"].id, zone_code=uniq("DRF"))
     draft = designer_service.save_draft(
         db, scope=scope, warehouse_id=scene["wh"].id, kind="rack_grid", name="草稿",
-        payload={"nodes": []}, actor="tester")
+        payload=payload, actor="tester")
     db.commit()
     assert draft.status == "draft"
-    designer_service.mark_draft_applied(db, draft_id=draft.id, command_ref="cmd-1")
+    plan = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
+    designer_service.mark_draft_applied(
+        db, draft_id=draft.id, command_ref="cmd-1", scope=scope,
+        warehouse_id=scene["wh"].id, plan=plan)
     db.commit()
     with pytest.raises(ConflictError):
         designer_service.discard_draft(db, scope=scope, draft_id=draft.id)
@@ -556,7 +572,7 @@ def test_preview_writes_nothing(db, scene):
     # Applying the same plan does create them - once.
     plan = designer_service.plan_rack_grid(
         db, scope=scope, payload=_grid(scene["wh"].id, zone_code=zone_code))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     assert db.scalar(select(Zone).where(Zone.code == zone_code)) is not None
     assert db.scalar(select(func.count()).select_from(Location)) == before_locations + 16
@@ -576,7 +592,7 @@ def test_floor_area_preview_leaves_no_boundary(db, scene):
     db.commit()
     assert db.scalar(select(Zone).where(Zone.code == payload["zone_code"])) is None
 
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     zone = db.scalar(select(Zone).where(Zone.code == payload["zone_code"]))
     assert zone is not None and zone.boundary is not None
@@ -626,7 +642,7 @@ def test_levels_share_a_footprint_but_racks_may_not(db, scene):
     assert {level for _, _, level in footprints} == {1, 2, 3}
 
     # A second, *different* rack drawn on the same ground must clash.
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     clash = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("LVL2"), aisles=1, racks_per_aisle=1,
@@ -679,7 +695,7 @@ def test_floor_area_conflicts_across_zones(db, scene):
     rack = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("RACK-Z"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=1, start_x_m="400", start_y_m="400"))
-    designer_service.apply_plan(db, scope=scope, plan=rack)
+    designer_service.apply_plan(db, scope=scope, plan=rack, allow_unconfirmed=True)
     db.commit()
     floor = designer_service.plan_floor_area(db, scope=scope, payload={
         "warehouse_id": scene["wh"].id, "kind": "floor_area", "zone_code": uniq("FLOOR-Z"),
@@ -750,7 +766,7 @@ def test_capacity_cannot_drop_below_the_stock_on_hand(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("CAP"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=2, capacity="10", capacity_uom="EA"))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     code = plan.objects["locations"][0]["code"]
     target = db.scalar(select(Location).where(Location.code == code))
@@ -760,7 +776,7 @@ def test_capacity_cannot_drop_below_the_stock_on_hand(db, scene):
         db, scope=scope, payload={"warehouse_id": scene["wh"].id, "codes": [code],
                                    "changes": {"capacity": "1"}, "no_weight": True})
     with pytest.raises(ConflictError):
-        designer_service.apply_plan(db, scope=scope, plan=edit)
+        designer_service.apply_plan(db, scope=scope, plan=edit, allow_unconfirmed=True)
     db.rollback()
     target = db.scalar(select(Location).where(Location.code == code))
     assert target.capacity == D("10")
@@ -769,7 +785,7 @@ def test_capacity_cannot_drop_below_the_stock_on_hand(db, scene):
     ok = designer_service.plan_bulk_edit(
         db, scope=scope, payload={"warehouse_id": scene["wh"].id, "codes": [code],
                                    "changes": {"capacity": "40"}})
-    designer_service.apply_plan(db, scope=scope, plan=ok)
+    designer_service.apply_plan(db, scope=scope, plan=ok, allow_unconfirmed=True)
     db.commit()
     assert db.scalar(select(Location.capacity).where(Location.code == code)) == D("40")
 
@@ -781,7 +797,7 @@ def test_occupied_location_cannot_change_mode_mixing_or_position(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("OCC2"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=2, capacity="100", capacity_uom="EA"))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     code = plan.objects["locations"][0]["code"]
     target = db.scalar(select(Location).where(Location.code == code))
@@ -802,7 +818,7 @@ def test_occupied_location_cannot_change_mode_mixing_or_position(db, scene):
             db, scope=scope, payload={"warehouse_id": scene["wh"].id, "codes": [code],
                                        "changes": changes})
         with pytest.raises(ConflictError):
-            designer_service.apply_plan(db, scope=scope, plan=plan_edit)
+            designer_service.apply_plan(db, scope=scope, plan=plan_edit, allow_unconfirmed=True)
         db.rollback()
 
 
@@ -811,7 +827,7 @@ def test_one_bad_row_rolls_back_the_whole_batch(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("BATCH"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=3, capacity="10", capacity_uom="EA"))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
     occupied = db.scalar(select(Location).where(Location.code == codes[0]))
@@ -821,7 +837,7 @@ def test_one_bad_row_rolls_back_the_whole_batch(db, scene):
         db, scope=scope, payload={"warehouse_id": scene["wh"].id, "codes": codes,
                                    "changes": {"capacity": "2"}})
     with pytest.raises(ConflictError):
-        designer_service.apply_plan(db, scope=scope, plan=edit)
+        designer_service.apply_plan(db, scope=scope, plan=edit, allow_unconfirmed=True)
     db.rollback()
     # Nothing changed anywhere: the legal rows were not written either.
     for code in codes[1:]:
@@ -834,7 +850,7 @@ def test_empty_configuration_can_be_withdrawn(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("WD"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=2))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
 
@@ -852,7 +868,7 @@ def test_used_configuration_cannot_be_withdrawn(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("WD2"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=2))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     codes = [row["code"] for row in plan.objects["locations"]]
     target = db.scalar(select(Location).where(Location.code == codes[0]))
@@ -915,7 +931,7 @@ def test_occupancy_reports_remaining_freeze_and_page_counts(db, scene):
     plan = designer_service.plan_rack_grid(db, scope=scope, payload=_grid(
         scene["wh"].id, zone_code=uniq("OCC3"), aisles=1, racks_per_aisle=1,
         levels_per_rack=1, slots_per_level=2, capacity="100", capacity_uom="EA"))
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     code = plan.objects["locations"][0]["code"]
     target = db.scalar(select(Location).where(Location.code == code))
@@ -941,8 +957,21 @@ def test_occupancy_reports_remaining_freeze_and_page_counts(db, scene):
     assert held == {"EA": D("6")}          # 10 requested, 4 released
     assert data["page"]["size"] == len(data["rows"])
     assert data["page"]["occupied"] >= 1
-    assert data["occupancy_known"] is True
+    # A scoped principal sees its own owners only, so whole-warehouse occupancy stays unknown
+    # while the page-level numbers are real.
+    assert data["occupancy_known"] is False
+    assert data["physical_known"] is False
+    assert data["occupied"] is None and data["free"] is None
     _ = balance
+
+
+def _ensure_unit(db, code: str, name: str) -> None:
+    """Create the unit once; an existing one is fine."""
+    from factoryflow.domain.masterdata import Uom
+
+    if db.scalar(select(Uom).where(Uom.code == code)) is None:
+        masterdata_service.create_uom(db, code=code, name=name)
+        db.flush()
 
 
 def _stock_into(db, scene, location, qty: str) -> None:
@@ -1005,13 +1034,16 @@ def test_excel_batch_digest_binds_the_whole_file(db, scene):
     rows = [{"code": uniq("XL"), "zone_code": "BULK", "capacity": "5"}]
     plan = designer_service.plan_excel_import(
         db, scope=scope, warehouse_id=scene["wh"].id, rows=rows)
-    digest = plan.objects["batch"]["digest"]
-    assert digest == designer_service.excel_batch_digest(rows)
-    # A different batch has a different digest: a stale preview cannot be applied to it.
+    batch = plan.objects["batch"]
+    assert batch["rows_digest"] == designer_service.excel_batch_digest(rows)
+    # The plan digest covers the whole plan, not just the file bytes: a different target state
+    # produces a different digest even for the same file.
+    digest = batch["plan_digest"]
+    assert digest == designer_service.excel_plan_digest(plan)
     other = designer_service.plan_excel_import(
         db, scope=scope, warehouse_id=scene["wh"].id,
         rows=[{**rows[0], "capacity": "6"}])
-    assert other.objects["batch"]["digest"] != digest
+    assert other.objects["batch"]["plan_digest"] != digest
 
 
 def test_excel_rows_keep_real_sheet_numbers(db, scene):
@@ -1045,7 +1077,7 @@ def test_area_copy_preserves_structure_and_stacks(db, scene):
         "boundary": [["700", "0"], ["706", "0"], ["706", "4"], ["700", "4"]],
         "pallet_length_m": "2", "pallet_width_m": "2", "max_layers": 2,
         "stack_max_weight": "900", "capacity": "30", "capacity_uom": "EA"})
-    designer_service.apply_plan(db, scope=scope, plan=plan)
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
     db.commit()
     source_zone = db.scalar(select(Zone).where(Zone.code == zone_code))
 
@@ -1056,7 +1088,7 @@ def test_area_copy_preserves_structure_and_stacks(db, scene):
                                    "offset_x_m": "20", "offset_y_m": "0"})
     assert copy_plan.conflicts == []
     assert copy_plan.counts["stacks"] == plan.counts["stacks"]
-    designer_service.apply_plan(db, scope=scope, plan=copy_plan)
+    designer_service.apply_plan(db, scope=scope, plan=copy_plan, allow_unconfirmed=True)
     db.commit()
 
     copied = db.scalars(select(Location).where(
@@ -1071,3 +1103,401 @@ def test_area_copy_preserves_structure_and_stacks(db, scene):
         assert D(str(row.x_m)) >= D("720")
     zone = db.scalar(select(Zone).where(Zone.code == copy_plan.objects["zones"][0]["code"]))
     assert zone.boundary is not None
+
+
+# ================================================================ final targeted review
+# §1 unified preview/apply transaction
+def test_apply_without_a_confirmed_digest_is_refused(db, scene):
+    """The trusted entry point cannot apply an unconfirmed plan."""
+    client, headers = http(db), operator(db, scene, permissions=DESIGNER_PERMISSIONS)
+    payload = _grid(scene["wh"].id, zone_code=uniq("NODIG"))
+    refused = call(client, headers, "CAP-DSN-003", payload)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["details"]["reason"] == "confirmation_required"
+    # Nothing was written.
+    assert db.scalar(select(func.count()).select_from(Location).where(
+        Location.code.startswith(payload["zone_code"]))) == 0
+
+
+def test_apply_after_a_configuration_change_is_refused(db, scene):
+    scope = _operator_scope(db, scene)
+    payload = _grid(scene["wh"].id, zone_code=uniq("CHG"), aisles=1, racks_per_aisle=1,
+                    levels_per_rack=1, slots_per_level=2)
+    preview = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
+    digest = preview.digest()
+    # Something in the same footprint appears between preview and apply.
+    from factoryflow.services import masterdata_service
+
+    intruder = masterdata_service.create_location(
+        db, warehouse_id=scene["wh"].id,
+        code=f"{payload['zone_code']}-intruder", name="intruder",
+        zone_id=None, kind="bulk")
+    # Give it the footprint of the first generated slot: a real collision, not a code clash.
+    first = preview.objects["locations"][0]
+    resource_service.set_location_physical(
+        db, location_id=intruder.id, length_cm=first["length_cm"],
+        width_cm=first["width_cm"])
+    space_service.set_coordinates(db, location_id=intruder.id,
+                                  x_m=first["x_m"], y_m=first["y_m"])
+    db.commit()
+    with pytest.raises(ConflictError):
+        designer_service.apply_plan(db, scope=scope, plan=preview, expected_digest=digest)
+    db.rollback()
+
+
+def test_apply_uses_the_fresh_plan_not_the_stale_one(db, scene):
+    """The written rows come from the locked re-plan, so they match the confirmed digest."""
+    scope = _operator_scope(db, scene)
+    payload = _grid(scene["wh"].id, zone_code=uniq("FRESH"), aisles=1, racks_per_aisle=1,
+                    levels_per_rack=1, slots_per_level=1)
+    preview = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
+    digest = preview.digest()
+    # Sabotage the caller's copy after taking the digest: apply must write the *fresh* plan.
+    preview.objects["locations"][0]["capacity"] = "1"
+    result = designer_service.apply_plan(db, scope=scope, plan=preview,
+                                         expected_digest=digest)
+    db.commit()
+    stored = db.get(Location, result["location_ids"][0])
+    assert stored.capacity == D(payload["capacity"])
+
+
+def test_existing_location_is_never_silently_reused(db, scene):
+    scope = _operator_scope(db, scene)
+    payload = _grid(scene["wh"].id, zone_code=uniq("REUSE"), aisles=1, racks_per_aisle=1,
+                    levels_per_rack=1, slots_per_level=1)
+    preview = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
+    code = preview.objects["locations"][0]["code"]
+    from factoryflow.services import masterdata_service
+
+    # The row appears *after* the preview, so the fresh plan reports it as a conflict.
+    masterdata_service.create_location(db, warehouse_id=scene["wh"].id, code=code,
+                                       name="抢注", kind="shelf")
+    db.commit()
+    with pytest.raises(ConflictError):
+        designer_service.apply_plan(db, scope=scope, plan=preview,
+                                    expected_digest=preview.digest())
+    db.rollback()
+    kept = db.scalar(select(Location).where(Location.code == code))
+    assert kept.name == "抢注"          # not overwritten by the design
+
+
+def test_idempotent_replay_keeps_working(db, scene):
+    """The same command reference replays instead of creating a second warehouse block."""
+    client, headers = http(db), operator(db, scene, permissions=DESIGNER_PERMISSIONS)
+    payload = _grid(scene["wh"].id, zone_code=uniq("REPLAY"), aisles=1, racks_per_aisle=1,
+                    levels_per_rack=1, slots_per_level=1)
+    preview = call(client, headers, "CAP-DSN-002", payload)
+    digest = preview.json()["result"]["plan_digest"]
+    body = {"payload": {**payload, "plan_digest": digest}, "command_ref": "dsn-replay-1"}
+    first = client.post("/v1/capabilities/CAP-DSN-003", headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    second = client.post("/v1/capabilities/CAP-DSN-003", headers=headers, json=body)
+    assert second.status_code == 200, second.text
+    assert second.json().get("replayed") is True
+    assert db.scalar(select(func.count()).select_from(Location).where(
+        Location.code.startswith(payload["zone_code"]))) == 1
+
+
+# §2 Excel plan binding
+def test_excel_plan_is_bound_to_its_warehouse(db, scene):
+    from factoryflow.domain.models import Warehouse
+
+    scope = _operator_scope(db, scene)
+    other = Warehouse(code=uniq("WHB"), name="Other", site_id=None)
+    db.add(other)
+    db.commit()
+    other_scope = _operator_scope(db, scene, warehouse_ids={other.id},
+                                  owner_ids={scene["ox"].id})
+    rows = [{"code": uniq("XW"), "zone_code": "BULK", "capacity": "5"}]
+    plan_a = designer_service.plan_excel_import(
+        db, scope=scope, warehouse_id=scene["wh"].id, rows=rows)
+    digest_a = plan_a.objects["batch"]["plan_digest"]
+    plan_b = designer_service.plan_excel_import(
+        db, scope=other_scope, warehouse_id=other.id, rows=rows)
+    assert plan_b.objects["batch"]["plan_digest"] != digest_a
+    # Applying A's digest to B's plan is refused.
+    with pytest.raises((ConflictError, ValidationError)):
+        designer_service.apply_excel_plan(db, scope=other_scope, plan=plan_b,
+                                          expected_digest=digest_a)
+
+
+def test_excel_apply_without_digest_is_refused(db, scene):
+    client, headers = http(db), operator(db, scene, permissions=DESIGNER_PERMISSIONS)
+    refused = call(client, headers, "CAP-DSN-005", {
+        "action": "import_apply", "warehouse_id": scene["wh"].id,
+        "rows": [{"code": uniq("ND"), "zone_code": "BULK"}]})
+    assert refused.status_code == 422
+    assert refused.json()["error"]["details"]["reason"] == "confirmation_required"
+
+
+def test_excel_apply_refuses_a_changed_target(db, scene):
+    scope = _operator_scope(db, scene)
+    code = uniq("XT")
+    from factoryflow.services import masterdata_service
+
+    masterdata_service.create_location(db, warehouse_id=scene["wh"].id, code=code,
+                                       name="target", kind="bulk")
+    db.commit()
+    rows = [{"code": code, "capacity": "10"}]
+    plan = designer_service.plan_excel_import(
+        db, scope=scope, warehouse_id=scene["wh"].id, rows=rows)
+    digest = plan.objects["batch"]["plan_digest"]
+    # The target changes between preview and apply.
+    location = db.scalar(select(Location).where(Location.code == code))
+    location.capacity = D("99")
+    db.commit()
+    with pytest.raises(ConflictError):
+        designer_service.apply_excel_plan(db, scope=scope, plan=plan,
+                                          expected_digest=digest)
+    db.rollback()
+    assert db.scalar(select(Location.capacity).where(Location.code == code)) == D("99")
+
+
+# §3 draft authorisation
+def test_draft_cannot_be_marked_from_another_warehouse(db, scene):
+    """A principal with warehouse A rights cannot use them to bless warehouse B's draft."""
+    from factoryflow.domain.models import Warehouse
+
+    scope_a = _operator_scope(db, scene)
+    other = Warehouse(code=uniq("WHC"), name="Other", site_id=None)
+    db.add(other)
+    db.commit()
+    other_scope = _operator_scope(db, scene, warehouse_ids={other.id},
+                                  owner_ids={scene["ox"].id})
+    payload_b = _grid(other.id, zone_code=uniq("DRB"), aisles=1, racks_per_aisle=1,
+                      levels_per_rack=1, slots_per_level=1)
+    draft_b = designer_service.save_draft(
+        db, scope=other_scope, warehouse_id=other.id, kind="rack_grid", name="B 草稿",
+        payload=payload_b, actor="tester")
+    db.commit()
+
+    plan_a = designer_service.plan_rack_grid(
+        db, scope=scope_a, payload=_grid(scene["wh"].id, zone_code=uniq("DRA"),
+                                          aisles=1, racks_per_aisle=1,
+                                          levels_per_rack=1, slots_per_level=1))
+    from factoryflow.security import ScopeViolation
+
+    with pytest.raises((ConflictError, ValidationError, ScopeViolation)):
+        designer_service.mark_draft_applied(
+            db, draft_id=draft_b.id, command_ref="cmd-x", scope=scope_a,
+            warehouse_id=scene["wh"].id, plan=plan_a)
+    db.rollback()
+    fresh = designer_service.get_draft(db, scope=other_scope, draft_id=draft_b.id)
+    assert fresh["status"] == "draft"
+
+
+def test_unknown_draft_is_refused_and_rolls_back(db, scene):
+    scope = _operator_scope(db, scene)
+    plan = designer_service.plan_rack_grid(
+        db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("DRU"),
+                                        aisles=1, racks_per_aisle=1,
+                                        levels_per_rack=1, slots_per_level=1))
+    designer_service.apply_plan(db, scope=scope, plan=plan,
+                                expected_digest=plan.digest())
+    with pytest.raises(ValidationError):
+        designer_service.mark_draft_applied(
+            db, draft_id=999_999, command_ref="cmd-y", scope=scope,
+            warehouse_id=scene["wh"].id, plan=plan)
+    db.rollback()
+
+
+def test_draft_payload_must_match_the_applied_design(db, scene):
+    scope = _operator_scope(db, scene)
+    payload = _grid(scene["wh"].id, zone_code=uniq("DRM"), aisles=1, racks_per_aisle=1,
+                    levels_per_rack=1, slots_per_level=1)
+    draft = designer_service.save_draft(
+        db, scope=scope, warehouse_id=scene["wh"].id, kind="rack_grid", name="草稿",
+        payload={**payload, "aisles": 9}, actor="tester")
+    db.commit()
+    plan = designer_service.plan_rack_grid(db, scope=scope, payload=payload)
+    with pytest.raises(ConflictError):
+        designer_service.mark_draft_applied(
+            db, draft_id=draft.id, command_ref="cmd-z", scope=scope,
+            warehouse_id=scene["wh"].id, plan=plan)
+    db.rollback()
+
+
+# §4 occupancy: authority vs physical truth
+def test_scoped_occupancy_cannot_claim_physical_free(db, scene):
+    """Another owner's stock exists but is invisible: the location is not "free"."""
+    from factoryflow.services import masterdata_service
+
+    other = masterdata_service.create_owner(db, code=uniq("OW2"), name="Other owner")
+    scope = _operator_scope(db, scene)
+    plan = designer_service.plan_rack_grid(
+        db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("OCC4"),
+                                        aisles=1, racks_per_aisle=1,
+                                        levels_per_rack=1, slots_per_level=2,
+                                        capacity="100", capacity_uom="EA"))
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    codes = [row["code"] for row in plan.objects["locations"]]
+    hidden = db.scalar(select(Location).where(Location.code == codes[1]))
+    _ensure_unit(db, "EA", "件")
+    product = masterdata_service.create_product(
+        db, sku=uniq("SKU2"), name="Other owner product", uom="EA", owner_id=other.id)
+    db.flush()
+    # Stock of the *other* owner, arranged directly at the balance level for this scenario.
+    identity = InventoryIdentity(product_id=product.id, owner_id=other.id,
+                                 quality_status="AVAILABLE", uom="EA")
+    db.add(identity)
+    db.flush()
+    db.add(StockBalance(identity_id=identity.id, location_id=hidden.id,
+                        warehouse_id=scene["wh"].id, product_id=product.id, uom="EA",
+                        on_hand=D("5"), reserved=ZERO, held=ZERO))
+    db.commit()
+
+    data = designer_service.occupancy(db, scope=scope, warehouse_id=scene["wh"].id,
+                                      limit=2000)
+    row = next(item for item in data["rows"] if item["code"] == codes[1])
+    assert row["on_hand_by_uom"] == []            # the visible stock is empty ...
+    assert row["physical_occupancy"] == "unknown"  # ... but the location is not "free"
+    assert data["physical_known"] is False
+    assert data["free"] is None                    # no whole-range claim either
+
+
+def test_global_occupancy_reports_the_whole_range(db, scene):
+    from factoryflow.security import PrincipalType, TrustedPrincipal, build_authorization_context
+
+    global_scope = DataScope.from_context(build_authorization_context(
+        principal=TrustedPrincipal(principal_id="admin", principal_type=PrincipalType.USER),
+        permissions={"designer.read", "designer.write", "masterdata.write", "stock.read"},
+        warehouse_ids=frozenset({scene["wh"].id}), owner_ids=frozenset({scene["ox"].id}),
+        session_id="admin-session", global_scope=True))
+    plan = designer_service.plan_rack_grid(
+        db, scope=global_scope, payload=_grid(scene["wh"].id, zone_code=uniq("OCC5"),
+                                               aisles=1, racks_per_aisle=1,
+                                               levels_per_rack=1, slots_per_level=3,
+                                               capacity="10", capacity_uom="EA"))
+    designer_service.apply_plan(db, scope=global_scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    target = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+    _stock_into(db, scene, target, "1")
+
+    zone_id = db.scalar(select(Location.zone_id).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+    data = designer_service.occupancy(db, scope=global_scope,
+                                      warehouse_id=scene["wh"].id, zone_id=zone_id,
+                                      limit=1)
+    assert data["physical_known"] is True
+    # Whole-range occupancy is computed from the range, not from the single page row.
+    assert data["total"] == 3
+    assert data["occupied"] == 1
+    assert data["free"] == 2
+    assert data["page"]["size"] == 1
+
+
+def test_freeze_is_aggregated_from_the_authorized_slices_only(db, scene):
+    from factoryflow.services import freeze_service, masterdata_service
+
+    other = masterdata_service.create_owner(db, code=uniq("OW3"), name="Other owner")
+    scope = _operator_scope(db, scene)
+    plan = designer_service.plan_rack_grid(
+        db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("OCC6"),
+                                        aisles=1, racks_per_aisle=1,
+                                        levels_per_rack=1, slots_per_level=1,
+                                        capacity="100", capacity_uom="EA"))
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    target = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+    _stock_into(db, scene, target, "10")
+    identity = db.scalar(select(StockBalance.identity_id).where(
+        StockBalance.location_id == target.id))
+    frozen = freeze_service.create_freeze(
+        db, identity_id=identity, location_id=target.id, qty="10",
+        reason_code="QUALITY_HOLD", responsible="tester")
+    db.commit()
+
+    # Another owner's stock and freeze at the same location must not be counted for us.
+    _ensure_unit(db, "EA", "件")
+    product = masterdata_service.create_product(
+        db, sku=uniq("SKU3"), name="Other product", uom="EA", owner_id=other.id)
+    db.flush()
+    other_identity = InventoryIdentity(product_id=product.id, owner_id=other.id,
+                                       quality_status="AVAILABLE", uom="EA")
+    db.add(other_identity)
+    db.flush()
+    db.add(StockBalance(identity_id=other_identity.id, location_id=target.id,
+                        warehouse_id=scene["wh"].id, product_id=product.id, uom="EA",
+                        on_hand=D("7"), reserved=ZERO, held=ZERO))
+    db.flush()
+    freeze_service.create_freeze(
+        db, identity_id=other_identity.id, location_id=target.id, qty="7",
+        reason_code="QUALITY_HOLD", responsible="other")
+    db.commit()
+
+    data = designer_service.occupancy(db, scope=scope, warehouse_id=scene["wh"].id,
+                                      limit=2000)
+    row = next(item for item in data["rows"] if item["code"] == target.code)
+    held = {item["uom"]: D(item["qty"]) for item in row["held_by_uom"]}
+    assert held == {"EA": D("10")}       # our freeze only
+    _ = frozen
+
+
+# §5 Excel coordinates
+def test_excel_coordinate_update_is_persisted(db, scene):
+    scope = _operator_scope(db, scene)
+    plan = designer_service.plan_rack_grid(
+        db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("XY"),
+                                        aisles=1, racks_per_aisle=1,
+                                        levels_per_rack=1, slots_per_level=2))
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    code = plan.objects["locations"][0]["code"]
+    xl = designer_service.plan_excel_import(
+        db, scope=scope, warehouse_id=scene["wh"].id,
+        rows=[{"code": code, "x_m": "500", "y_m": "600"}])
+    assert xl.conflicts == []
+    designer_service.apply_excel_plan(db, scope=scope, plan=xl, allow_unconfirmed=True)
+    db.commit()
+    location = db.scalar(select(Location).where(Location.code == code))
+    assert D(str(location.x_m)) == D("500") and D(str(location.y_m)) == D("600")
+
+
+def test_excel_coordinate_update_respects_geometry(db, scene):
+    scope = _operator_scope(db, scene)
+    plan = designer_service.plan_rack_grid(
+        db, scope=scope, payload=_grid(scene["wh"].id, zone_code=uniq("XY2"),
+                                        aisles=1, racks_per_aisle=1,
+                                        levels_per_rack=1, slots_per_level=2))
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    first, second = [row["code"] for row in plan.objects["locations"]]
+
+    # Overlapping another location on the same level is refused.
+    overlap = designer_service.plan_excel_import(
+        db, scope=scope, warehouse_id=scene["wh"].id,
+        rows=[{"code": second, "x_m": plan.objects["locations"][0]["x_m"],
+               "y_m": plan.objects["locations"][0]["y_m"]}])
+    with pytest.raises(ConflictError):
+        designer_service.apply_excel_plan(db, scope=scope, plan=overlap,
+                                          allow_unconfirmed=True)
+    db.rollback()
+
+    # Moving a location that holds stock is refused.
+    target = db.scalar(select(Location).where(Location.code == first))
+    _stock_into(db, scene, target, "1")
+    occupied = designer_service.plan_excel_import(
+        db, scope=scope, warehouse_id=scene["wh"].id,
+        rows=[{"code": first, "x_m": "700", "y_m": "700"}])
+    with pytest.raises(ConflictError):
+        designer_service.apply_excel_plan(db, scope=scope, plan=occupied,
+                                          allow_unconfirmed=True)
+    db.rollback()
+
+
+def test_xlsx_archive_expansion_is_bounded():
+    import io as _io
+    import zipfile
+    from factoryflow.capabilities.designer_handlers import build_handlers
+
+    handlers = build_handlers(None, scope=None, actor=lambda: "tester")
+    xlsx = handlers["CAP-DSN-005"]
+    buffer = _io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("big.xml", b"0" * (designer_service.EXCEL_MAX_UNCOMPRESSED_BYTES + 1))
+    with pytest.raises(ValidationError):
+        xlsx({"action": "import_preview", "warehouse_id": 1,
+              "content_base64": __import__("base64").b64encode(buffer.getvalue()).decode()})

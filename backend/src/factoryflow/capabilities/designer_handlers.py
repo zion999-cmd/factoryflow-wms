@@ -69,33 +69,31 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             plan = designer_service.plan_excel_import(
                 session, scope=scope, warehouse_id=payload["warehouse_id"],
                 rows=rows or [], row_numbers=numbers)
-            expected = payload.get("batch_digest")
-            actual = (plan.objects.get("batch") or {}).get("digest")
-            if expected is not None and expected != actual:
-                from factoryflow.errors import ConflictError
-
-                raise ConflictError(
-                    "the file does not match the previewed batch; preview it again",
-                    details={"expected": expected, "actual": actual})
-            result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
+            # `apply_excel_plan` requires the confirmation digest, locks the warehouse, re-reads
+            # the facts and re-plans; both HTTP entry points go through it.
+            result = designer_service.apply_excel_plan(
+                session, scope=scope, plan=plan,
+                expected_digest=payload.get("batch_digest"))
             audit_business(session, action="designer.excel_applied", entity="warehouse",
                            entity_id=str(payload["warehouse_id"]), actor=actor(),
                            metadata={"created": result["created"],
                                      "updated": result["updated"]})
             return {"kind": kind, "created": result, "counts": plan.counts}
         plan = _plan(payload)
+        # Bound to the preview the operator confirmed; a missing or stale digest is refused.
         result = designer_service.apply_plan(
             session, scope=scope, plan=plan, actor=actor(),
-            # Bound to the preview the operator confirmed; a stale digest is refused.
             expected_digest=payload.get("plan_digest"))
+        if payload.get("draft_id"):
+            # Throws (and so rolls the whole application back) when the draft is not this design.
+            designer_service.mark_draft_applied(
+                session, draft_id=int(payload["draft_id"]),
+                command_ref=str(payload.get("command_ref") or ""),
+                scope=scope, warehouse_id=plan.warehouse_id, plan=plan)
         audit_business(session, action="designer.applied", entity="warehouse",
                        entity_id=str(payload["warehouse_id"]), actor=actor(),
                        metadata={"kind": kind, "locations": result["locations"],
                                  "stacks": result["stacks"]})
-        if payload.get("draft_id"):
-            designer_service.mark_draft_applied(
-                session, draft_id=int(payload["draft_id"]),
-                command_ref=str(payload.get("command_ref") or ""))
         return {"kind": kind, "created": result, "counts": plan.counts}
 
     def drafts(payload: dict) -> dict:
@@ -142,6 +140,20 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
                                  "mode": result["mode"], "withdrawn": result["withdrawn"]})
         return {"action": action, **result}
 
+    def _assert_archive_is_small_enough(data: bytes) -> None:
+        """Bound the *expanded* size as well: a small zip can inflate to gigabytes."""
+        import zipfile
+
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                total = sum(info.file_size for info in archive.infolist())
+        except zipfile.BadZipFile:
+            raise ValidationError("the file is not a readable .xlsx workbook") from None
+        if total > designer_service.EXCEL_MAX_UNCOMPRESSED_BYTES:
+            raise ValidationError(
+                "the workbook expands to more than "
+                f"{designer_service.EXCEL_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MiB")
+
     def _xlsx_rows(data: bytes) -> tuple[list[dict[str, Any]], list[int]]:
         """Read a workbook into rows plus the *real* worksheet row each row came from."""
         from openpyxl import load_workbook
@@ -150,6 +162,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ValidationError(
                 f"the workbook is larger than "
                 f"{designer_service.EXCEL_MAX_BYTES // (1024 * 1024)} MiB")
+        _assert_archive_is_small_enough(data)
         workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         sheet = workbook.active
         values = []
@@ -201,15 +214,9 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
                     "batch": plan.objects.get("batch", {}),
                     "creates": plan.objects.get("creates", [])[:200],
                     "updates": plan.objects.get("updates", [])[:200]}
-        expected = payload.get("batch_digest")
-        actual = (plan.objects.get("batch") or {}).get("digest")
-        if expected is not None and expected != actual:
-            from factoryflow.errors import ConflictError
-
-            raise ConflictError(
-                "the file does not match the previewed batch; preview it again",
-                details={"expected": expected, "actual": actual})
-        result = designer_service.apply_excel_plan(session, scope=scope, plan=plan)
+        result = designer_service.apply_excel_plan(
+            session, scope=scope, plan=plan,
+            expected_digest=payload.get("batch_digest"))
         audit_business(session, action="designer.excel_applied", entity="warehouse",
                        entity_id=str(payload["warehouse_id"]), actor=actor(),
                        metadata={"created": result["created"], "updated": result["updated"]})

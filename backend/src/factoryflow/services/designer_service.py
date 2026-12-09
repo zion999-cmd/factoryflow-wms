@@ -316,10 +316,14 @@ class Plan:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
     def as_dict(self) -> dict[str, Any]:
+        # The echoed request never contains the source rows of an Excel batch: the preview
+        # response stays bounded, and the rows only exist so the apply can re-validate them.
+        request = {key: value for key, value in self.request.items()
+                   if key not in ("rows_data", "row_numbers")}
         return {"kind": self.kind, "warehouse_id": self.warehouse_id,
                 "objects": self.objects, "conflicts": self.conflicts,
                 "counts": self.counts, "applicable": not self.conflicts,
-                "request": self.request, "plan_digest": self.digest()}
+                "request": request, "plan_digest": self.digest()}
 
 
 def _conflict(kind: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -751,30 +755,39 @@ def _overlaps(footprints: list, x: Decimal, y: Decimal, dx: Decimal, dy: Decimal
 
 # ------------------------------------------------------------------ applying
 def apply_plan(session: Session, *, scope, plan: Plan, actor: str = "",
-               expected_digest: str | None = None) -> dict[str, Any]:
+               expected_digest: str | None = None,
+               allow_unconfirmed: bool = False) -> dict[str, Any]:
     """Write the plan in the caller's transaction, re-validating every row first.
 
-    Three things happen before a single row is written:
+    A trusted write is **bound to a preview**. In order:
 
-    1. **The warehouse is locked** (advisory, exclusive). Configuration changes in one warehouse
-       serialise against each other and against stock writers, so the facts re-read below cannot
-       change under the transaction.
-    2. **The plan is bound to what the operator confirmed.** `expected_digest` is the digest the
-       preview returned; a fresh plan is computed from the same request and must match it.
-    3. **Validation runs again against the refreshed database**: conflicts, geometry, and the
-       protection rules for resources that already exist.
+    1. **The confirmation is required.** `expected_digest` is the digest the preview returned; a
+       caller that cannot present one is refused (`allow_unconfirmed` exists only for internal
+       fixtures and never for the HTTP entry point).
+    2. **The warehouse is locked** (advisory, exclusive) and the ORM state is refreshed, so the
+       facts re-read below cannot change under the transaction.
+    3. **Authority is re-checked inside the lock** - a warehouse disabled or a scope revoked
+       between preview and apply is refused here.
+    4. **The plan is recomputed from its own request** and compared with the confirmed digest,
+       including its conflicts. The **fresh** plan is what gets written; the caller's copy is
+       never trusted.
+    5. Resources created after the preview are refused instead of being silently reused.
 
     Any failure aborts the whole application, so a rejected design leaves nothing behind.
     """
     from factoryflow.services.locks import acquire_scope_lock
 
+    if expected_digest is None and not allow_unconfirmed:
+        raise ValidationError(
+            "a design must be applied with the digest of the preview it was confirmed from",
+            details={"reason": "confirmation_required"})
+
     _require_active_warehouse(session, plan.warehouse_id, scope)
     acquire_scope_lock(session, plan.warehouse_id)
-
-    if plan.conflicts:
-        raise ConflictError(
-            f"the design has {len(plan.conflicts)} conflict(s); nothing was applied",
-            details={"conflicts": plan.conflicts[:20]})
+    # Drop anything cached before the lock: another transaction may have changed it while we
+    # waited, and the checks below must see the facts as they are now.
+    session.expire_all()
+    _require_active_warehouse(session, plan.warehouse_id, scope)
 
     if expected_digest is not None:
         fresh = _replan(session, scope=scope, plan=plan)
@@ -786,6 +799,13 @@ def apply_plan(session: Session, *, scope, plan: Plan, actor: str = "",
             raise ConflictError(
                 "the confirmed preview does not match the current facts; preview again",
                 details={"expected": expected_digest, "actual": fresh.digest()})
+        # Write what was just validated under the lock, not the caller's older copy.
+        plan = fresh
+
+    if plan.conflicts:
+        raise ConflictError(
+            f"the design has {len(plan.conflicts)} conflict(s); nothing was applied",
+            details={"conflicts": plan.conflicts[:20]})
 
     if plan.kind == "bulk_edit":
         # A bulk edit writes nothing new: it applies the checked changes through the same
@@ -858,7 +878,12 @@ def apply_plan(session: Session, *, scope, plan: Plan, actor: str = "",
         location = session.scalar(select(Location).where(
             Location.warehouse_id == plan.warehouse_id, Location.code == row["code"]))
         if location is not None:
-            created["reused"] += 1
+            # A generated code must be new: an existing row means the plan and the database
+            # disagree (it appeared after the preview), and overwriting it silently would let a
+            # design change resources nobody approved.
+            raise ConflictError(
+                f"location {row['code']} already exists; it was not part of the confirmed plan",
+                details={"code": row["code"]})
         else:
             location = masterdata_service.create_location(
                 session, warehouse_id=plan.warehouse_id, code=row["code"],
@@ -1070,11 +1095,17 @@ def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> 
 # ------------------------------------------------------------------ occupancy
 def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None = None,
               owner_id: int | None = None, offset: int = 0, limit: int = 1000) -> dict[str, Any]:
-    """What is *really* in each location, read from stock/HU/hold facts inside the caller's scope.
+    """What is really in each location, read from stock/HU/hold facts inside the caller's scope.
 
-    Uses the same authority as the workbench: a restricted user cannot learn another owner's
-    stock through a colour, an occupancy count or a drill-down. Unknown capacity stays unknown -
-    a missing measurement is not 0% used, and a missing weight is not 0 kg.
+    Three different questions are kept apart, because conflating them produces false statements:
+
+    * **what this page shows** - the rows, with the stock the caller may see;
+    * **what the whole range holds for this caller** - aggregated in SQL over every location of the
+      range, never extrapolated from the page;
+    * **whether the physical occupancy of the warehouse is knowable at all** - only a global
+      principal can claim that. A scoped principal sees its own owners' stock, so "no stock here"
+      is not "this location is empty"; the response says `physical_known=false` instead of
+      colouring other owners' pallets as free space.
     """
     _require_active_warehouse(session, warehouse_id, scope)
     if not scope.is_global and not (scope.warehouse_ids and scope.owner_ids):
@@ -1082,6 +1113,7 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
 
         raise ScopeViolation("a scoped occupancy view needs both warehouse and owner authority")
     owners: list[int] = [] if scope.is_global else sorted(scope.owner_ids)
+    selected_owner = owner_id
     if owner_id is not None:
         if owners and owner_id not in owners:
             raise ValidationError("所选货主不在你的授权范围内")
@@ -1096,43 +1128,56 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
         select(Location).where(*location_filters).order_by(Location.code)
         .offset(max(0, offset)).limit(max(1, min(limit, 2000)))).all()
     ids = [row.id for row in locations] or [-1]
+    range_ids = select(Location.id).where(*location_filters)
 
-    owner_identities = select(InventoryIdentity.id)
-    if owners:
-        owner_identities = owner_identities.where(InventoryIdentity.owner_id.in_(owners))
+    # The authority the numbers are computed under. A global caller sees every owner; a scoped
+    # caller sees only its own owners, and the response must not pretend otherwise.
+    physical_known = scope.is_global
+    if scope.is_global:
+        visible_owner_ids: list[int] = []
+    else:
+        visible_owner_ids = owners
 
+    def _owner_identities_stmt():
+        stmt = select(InventoryIdentity.id)
+        if visible_owner_ids:
+            stmt = stmt.where(InventoryIdentity.owner_id.in_(visible_owner_ids))
+        return stmt
+
+    owner_identities = _owner_identities_stmt()
+
+    # ---------------------------------------------------------------- page facts
     balance_filters = [StockBalance.location_id.in_(ids), StockBalance.on_hand > 0]
-    if owners:
+    if visible_owner_ids:
         balance_filters.append(StockBalance.identity_id.in_(owner_identities))
     balances: dict[int, list[StockBalance]] = {}
     for row in session.scalars(select(StockBalance).where(*balance_filters)).all():
         balances.setdefault(row.location_id, []).append(row)
 
-    # Remaining frozen quantity comes from the materialised allocation slices, not from the
-    # original request: a partial release must show what is frozen *now*.
-    hold_filters = [StockHold.location_id.in_(ids), StockHold.state != "released"]
-    if owners:
-        hold_filters.append(StockHold.id.in_(
-            select(StockHoldAllocation.hold_id).where(
-                StockHoldAllocation.identity_id.in_(owner_identities))))
+    # Remaining frozen quantity is aggregated from the *allocation slices* that belong to the
+    # caller's owners. Summing the hold's other slices would report another owner's freeze.
+    hold_filters = [StockHold.location_id.in_(ids), StockHold.state != "released",
+                    StockHoldAllocation.identity_id.in_(owner_identities)]
     holds: dict[int, list[dict[str, Any]]] = {}
     hold_rows = session.execute(
         select(StockHold, func.coalesce(func.sum(StockHoldAllocation.qty), 0))
-        .outerjoin(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
+        .join(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
         .where(*hold_filters)
         .group_by(StockHold.id)).all()
     for hold, remaining in hold_rows:
+        if D(str(remaining or 0)) <= 0:
+            continue
         holds.setdefault(hold.location_id, []).append(
             {"uom": hold.uom, "remaining": D(str(remaining or 0))})
 
-    # A handling unit is only reported when its own owner is inside the caller's authority:
-    # seeing "a pallet is here" is stock attribution, not just floor geometry.
+    # A handling unit is only reported when its own owner is inside the caller's authority.
     hu_filters = [HandlingUnit.location_id.in_(ids)]
-    if owners:
-        hu_filters.append(HandlingUnit.owner_id.in_(owners))
+    if visible_owner_ids:
+        hu_filters.append(HandlingUnit.owner_id.in_(visible_owner_ids))
     hus: dict[int, list[HandlingUnit]] = {}
     for row in session.scalars(select(HandlingUnit).where(*hu_filters)).all():
         hus.setdefault(row.location_id, []).append(row)
+    visible_hu_ids = {row.id for rows in hus.values() for row in rows}
 
     stacks = {row.location_id: row for row in session.scalars(
         select(StorageStack).where(StorageStack.location_id.in_(ids))).all()}
@@ -1170,10 +1215,18 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
                 usage = str((on_hand / capacity * 100).quantize(D("0.01")))
 
         stack = stacks.get(location.id)
-        occupied_layers = None
+        stack_layers_occupied = None
         if stack is not None:
-            occupied_layers = sum(1 for row in positions.get(stack.id, [])
-                                  if row.occupied_by_hu_id is not None)
+            occupied = [row for row in positions.get(stack.id, [])
+                        if row.occupied_by_hu_id is not None]
+            if physical_known or not occupied:
+                # Either we can see every HU, or no position is claimed occupied at all.
+                stack_layers_occupied = len(occupied)
+            elif all(row.occupied_by_hu_id in visible_hu_ids for row in occupied):
+                stack_layers_occupied = len(occupied)
+            # else: positions are occupied by handling units we may not see -> unknown.
+
+        occupied = bool(location_balances) or bool(hus.get(location.id))
         rows_out.append({
             **_location_fact(location, stack),
             "on_hand_by_uom": [{"uom": uom, "qty": str(qty)}
@@ -1181,7 +1234,11 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             "reserved_by_uom": [{"uom": uom, "qty": str(qty)}
                                 for uom, qty in sorted(reserved.items())],
             "held_by_uom": [{"uom": uom, "qty": str(qty)} for uom, qty in sorted(held.items())],
-            "occupied": bool(location_balances) or bool(hus.get(location.id)),
+            # `occupied` is about what *we can see*; `physical_occupancy` says whether that is the
+            # whole truth for this location.
+            "occupied": occupied,
+            "physical_occupancy": "occupied" if occupied else (
+                "unknown" if not physical_known else "free"),
             "hu_codes": [row.code for row in hus.get(location.id, [])],
             "quality": sorted({quality_by_identity[b.identity_id]
                                for b in location_balances
@@ -1190,24 +1247,43 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             # A location without a declared capacity is *unknown*, not empty: the view says so.
             "capacity_known": capacity is not None and bool(location.capacity_uom),
             "weight_used_kg": None,
-            "stack_layers_occupied": occupied_layers,
+            "stack_layers_occupied": stack_layers_occupied,
             "stack_max_layers": None if stack is None else stack.max_layers,
         })
 
-    used_on_page = sum(1 for row in rows_out if row["occupied"])
-    # Page and whole-range counts are reported separately: a restricted caller must not read
-    # "free" as "this warehouse has that many empty slots".
-    scope_full = scope.is_global or bool(owners)
-    return {"warehouse_id": warehouse_id, "offset": offset, "limit": limit,
-            "total": int(total),
-            "page": {"size": len(rows_out), "occupied": used_on_page,
-                     "free": len(rows_out) - used_on_page},
-            # Occupancy over the whole range is only claimed when every location in it could be
-            # read; otherwise it stays unknown instead of being reported as "all free".
-            "occupied": used_on_page if scope_full else None,
-            "free": (int(total) - used_on_page) if scope_full else None,
-            "occupancy_known": bool(scope_full),
-            "rows": rows_out}
+    # ---------------------------------------------------------------- range facts (SQL)
+    # Aggregated over the whole range, never extrapolated from the page. Without a complete view
+    # the numbers stay unknown rather than understating occupancy.
+    page_occupied = sum(1 for row in rows_out if row["occupied"])
+    if physical_known:
+        occupied_ids = select(StockBalance.location_id).where(
+            StockBalance.location_id.in_(range_ids), StockBalance.on_hand > 0)
+        hu_ids = select(HandlingUnit.location_id).where(
+            HandlingUnit.location_id.in_(range_ids))
+        occupied_in_range = session.scalar(
+            select(func.count()).select_from(
+                select(occupied_ids.union(hu_ids).subquery()).subquery())) or 0
+    else:
+        occupied_in_range = None
+
+    return {
+        "warehouse_id": warehouse_id,
+        "offset": offset, "limit": limit, "total": int(total),
+        "owner_id": selected_owner,
+        "page": {"size": len(rows_out), "occupied": page_occupied,
+                 "free": len(rows_out) - page_occupied},
+        # Whole-range occupancy of *everything physically there* is only claimed when the caller
+        # can see every owner. A filtered view reports its own range, never the warehouse's.
+        "physical_known": physical_known,
+        "occupied": (int(occupied_in_range) if physical_known else None),
+        "free": ((int(total) - int(occupied_in_range))
+                 if physical_known and occupied_in_range is not None else None),
+        "occupancy_known": physical_known,
+        "scope": {"global": scope.is_global,
+                  "owner_ids": sorted(owners) if not scope.is_global else [],
+                  "owner_filter": selected_owner},
+        "rows": rows_out,
+    }
 
 
 # ------------------------------------------------------------------ drafts & backgrounds
@@ -1260,12 +1336,52 @@ def discard_draft(session: Session, *, scope, draft_id: int) -> dict[str, Any]:
     return {"id": row.id, "status": row.status}
 
 
-def mark_draft_applied(session: Session, *, draft_id: int, command_ref: str) -> None:
+def mark_draft_applied(session: Session, *, draft_id: int, command_ref: str,
+                       scope, warehouse_id: int, plan: Plan) -> None:
+    """Mark the draft a design came from as applied - after proving it is that draft.
+
+    A `draft_id` is a claim, so every part of it is checked against facts:
+
+    * the draft exists (an unknown id is refused, never ignored);
+    * it belongs to the warehouse being applied to;
+    * the caller may write there (the scope is the verified one, not the request's);
+    * it is still a draft (`draft`), not already applied or discarded;
+    * its stored payload is the design being applied - the payload digest must match the plan's
+      request, so a draft cannot be used to bless a different design.
+
+    Any failure raises, which aborts the caller's transaction: the application rolls back too.
+    """
     from datetime import datetime, timezone
 
     row = session.get(DesignDraft, draft_id)
     if row is None:
-        return
+        raise ValidationError(f"unknown draft {draft_id}",
+                              details={"reason": "draft_not_found"})
+    _require_active_warehouse(session, row.warehouse_id, scope)
+    if int(row.warehouse_id) != int(warehouse_id):
+        raise ConflictError(
+            "the draft belongs to a different warehouse than the one being applied",
+            details={"draft_warehouse_id": row.warehouse_id,
+                     "warehouse_id": warehouse_id})
+    if row.status != "draft":
+        raise ConflictError(f"draft {draft_id} is {row.status}; it cannot be applied",
+                            details={"status": row.status})
+    if row.kind != plan.kind:
+        raise ConflictError(
+            f"draft {draft_id} is a {row.kind} design, not {plan.kind}",
+            details={"draft_kind": row.kind, "plan_kind": plan.kind})
+    stored = hashlib.sha256(
+        json.dumps(row.payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:32]
+    confirmed = hashlib.sha256(
+        json.dumps({key: value for key, value in plan.request.items()
+                    if key not in ("rows_data", "row_numbers", "plan_digest",
+                                   "command_ref", "draft_id")},
+                   sort_keys=True, default=str).encode("utf-8")).hexdigest()[:32]
+    if stored != confirmed:
+        raise ConflictError(
+            "the draft does not describe the design being applied",
+            details={"draft_digest": stored, "plan_digest": confirmed})
+
     row.status = "applied"
     row.applied_command_ref = command_ref
     row.applied_at = datetime.now(timezone.utc)
@@ -1380,6 +1496,9 @@ def _cell(row: dict[str, Any], key: str) -> str:
 
 
 EXCEL_MAX_BYTES = 16 * 1024 * 1024
+#: A zip bomb has a small compressed size and a huge expanded one, so the *uncompressed* total is
+#: bounded as well. 100 MiB of XML covers a 20k-row sheet with room for shared strings.
+EXCEL_MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 #: A printable batch stays small enough to render and print in one go.
 LABEL_MAX_CODES = 500
 EXCEL_MAX_ROWS = 20_000
@@ -1410,7 +1529,11 @@ def plan_excel_import(session: Session, *, scope, warehouse_id: int,
     existing = {row.code: row for row in session.scalars(
         select(Location).where(Location.warehouse_id == warehouse_id)).all()}
 
-    plan = Plan(kind="excel", warehouse_id=warehouse_id, request={"rows": len(rows)})
+    # The source rows travel with the plan so an apply can re-validate the *same* file against the
+    # locked database; they are stripped from the preview response (see `Plan.as_dict`).
+    plan = Plan(kind="excel", warehouse_id=warehouse_id,
+                request={"rows": len(rows), "rows_data": rows,
+                         "row_numbers": row_numbers or []})
     creates: list[dict[str, Any]] = []
     updates: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1494,22 +1617,90 @@ def plan_excel_import(session: Session, *, scope, warehouse_id: int,
             updates.append({**entry, "changed": diff, "before": {
                 key: _str(getattr(current, key)) for key in changes}})
 
-    plan.objects = {"creates": creates, "updates": updates,
-                    "batch": {"warehouse_id": warehouse_id, "rows": len(rows),
-                              "digest": excel_batch_digest(rows)}}
+    plan.objects = {"creates": creates, "updates": updates}
     plan.counts = {"creates": len(creates), "updates": len(updates),
                    "unchanged": sum(1 for row in updates if not row["changed"]),
                    "errors": len(plan.conflicts)}
+    # The batch facts are set first; the digest is then computed over them plus the plan itself.
+    plan.objects["batch"] = {
+        "warehouse_id": warehouse_id,
+        "rows": len(rows),
+        "rows_digest": excel_batch_digest(rows),
+    }
+    # What an apply is actually bound to: the whole plan, not just the file bytes.
+    plan.objects["batch"]["plan_digest"] = excel_plan_digest(plan)
     return plan
 
 
 def excel_batch_digest(rows: list[dict[str, Any]]) -> str:
-    """Fingerprint of the whole imported batch (not of a preview page)."""
+    """Fingerprint of the imported data (the file's content, not the plan)."""
     payload = json.dumps(rows, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-def apply_excel_plan(session: Session, *, scope, plan: Plan) -> dict[str, Any]:
+def excel_plan_digest(plan: Plan) -> str:
+    """Fingerprint of the *plan*: warehouse, data, objects and the facts they would change.
+
+    Proving the file is the same is not enough - the database may have moved underneath it. This
+    digest covers the warehouse, the row count and data digest, every creation, every update with
+    its `before` facts, and the counts, so a preview can only be applied to the state it described.
+    """
+    batch = plan.objects.get("batch") or {}
+    payload = json.dumps(
+        {"kind": "excel",
+         "warehouse_id": plan.warehouse_id,
+         "rows": batch.get("rows"),
+         "rows_digest": batch.get("rows_digest"),
+         "creates": plan.objects.get("creates", []),
+         "updates": plan.objects.get("updates", []),
+         "counts": plan.counts},
+        sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def apply_excel_plan(session: Session, *, scope, plan: Plan,
+                     expected_digest: str | None = None,
+                     allow_unconfirmed: bool = False) -> dict[str, Any]:
+    """Write an Excel batch, bound to the plan the operator confirmed.
+
+    Same rules as `apply_plan`: the confirmation digest is required, the warehouse is locked, the
+    facts are re-read, the plan is recomputed and compared, and only then is anything written. A
+    batch previewed in one warehouse can therefore never be applied to another, and a target whose
+    configuration changed since the preview is refused instead of overwritten.
+    """
+    from factoryflow.services.locks import acquire_scope_lock
+
+    if expected_digest is None and not allow_unconfirmed:
+        raise ValidationError(
+            "an Excel batch must be applied with the digest of the preview it was confirmed from",
+            details={"reason": "confirmation_required"})
+
+    _require_active_warehouse(session, plan.warehouse_id, scope)
+    acquire_scope_lock(session, plan.warehouse_id)
+    session.expire_all()
+    _require_active_warehouse(session, plan.warehouse_id, scope)
+
+    if expected_digest is not None:
+        request = dict(plan.request)
+        rows = request.get("rows_data")
+        numbers = request.get("row_numbers")
+        if rows is None:
+            raise ValidationError(
+                "the Excel plan cannot be re-validated: it carries no source rows",
+                details={"reason": "plan_without_rows"})
+        fresh = plan_excel_import(session, scope=scope, warehouse_id=plan.warehouse_id,
+                                  rows=rows, row_numbers=numbers)
+        if fresh.conflicts:
+            raise ConflictError(
+                "the file is no longer applicable: the warehouse changed since the preview",
+                details={"conflicts": fresh.conflicts[:50]})
+        actual = (fresh.objects.get("batch") or {}).get("plan_digest")
+        if actual != expected_digest:
+            raise ConflictError(
+                "the confirmed preview does not match the current facts; preview again",
+                details={"expected": expected_digest, "actual": actual})
+        plan = fresh
+
     if plan.conflicts:
         raise ConflictError(
             f"the file has {len(plan.conflicts)} blocking error(s); nothing was written",
@@ -1665,9 +1856,52 @@ def _assert_change_is_safe(session: Session, location: Location,
             f"location {location.code} holds stock or a handling unit; it cannot be disabled")
 
 
+def _assert_position_is_legal(session: Session, location: Location,
+                              x_m: Decimal, y_m: Decimal) -> None:
+    """A coordinate change obeys the same geometry as generation.
+
+    * the whole footprint must stay inside the zone's declared boundary, when it has one;
+    * it may not overlap another location of the same warehouse **on the same level**
+      (two levels of one rack legitimately share a footprint);
+    * a location that holds stock or a handling unit may not be moved at all - that is a
+      warehouse task, not a configuration edit (checked in `_assert_change_is_safe`).
+    """
+    width = D(str(location.length_cm)) / 100 if location.length_cm else D("0")
+    depth = D(str(location.width_cm)) / 100 if location.width_cm else D("0")
+    footprint = _footprint(x_m, y_m, width, depth)
+
+    zone = session.get(Zone, location.zone_id) if location.zone_id else None
+    if zone is not None and zone.boundary:
+        region = _region(zone.boundary)
+        if not (region.covers(footprint) or region.contains(footprint)):
+            raise ConflictError(
+                f"location {location.code} would lie outside the zone boundary")
+
+    others = existing_footprints(session, location.warehouse_id,
+                                 exclude_location_ids=[location.id])
+    clashes = _conflicts_with(footprint, location.level_no, others)
+    if clashes:
+        raise ConflictError(
+            f"location {location.code} would overlap existing location id(s) {clashes[:5]}")
+
+
 def _apply_changes(session: Session, location: Location, changes: dict[str, Any]) -> None:
     """Send an Excel row through the same service calls the UI uses (no direct column writes)."""
     _assert_change_is_safe(session, location, changes)
+    if "x_m" in changes or "y_m" in changes:
+        current_x = D(str(location.x_m)) if location.x_m is not None else ZERO
+        current_y = D(str(location.y_m)) if location.y_m is not None else ZERO
+        x_m = D(str(changes.get("x_m", current_x)))
+        y_m = D(str(changes.get("y_m", current_y)))
+        _assert_position_is_legal(session, location, x_m, y_m)
+        space_service.set_coordinates(session, location_id=location.id,
+                                      x_m=x_m, y_m=y_m)
+        session.flush()
+        # The confirmed value is what must be stored: never accept a silent no-op.
+        stored = session.get(Location, location.id)
+        if D(str(stored.x_m)) != x_m or D(str(stored.y_m)) != y_m:
+            raise ConflictError(
+                f"location {location.code} coordinates were not persisted as confirmed")
     physical = {key: changes[key] for key in
                 ("storage_mode", "capacity", "capacity_uom", "max_weight", "length_cm",
                  "width_cm", "height_cm", "mixing", "access", "pick_sequence")
