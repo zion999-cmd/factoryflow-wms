@@ -41,9 +41,11 @@
   作用域/状态/内容摘要，失败整体回滚；占用区分本页可见/范围聚合/物理可知（受限主体明确未知）、
   冻结按授权切片聚合、堆叠占用不可见即未知；Excel 坐标经 `space_service` 真实应用并回读校验，
   xlsx 增加解压规模上限。
-  验证：后端专项 **57 passed**、直接相关回归 **98 + 135 passed**、浏览器 E2E **A–J 10 passed**、
-  P0006.1 回归 10 passed、前端 25 passed；全量 `make ci` 记录保留在 `d633b0b`（backend **1597** +
-  contract **83**、契约 **85**）。
+  **结案前占用口径修复**：货主筛选作用于库存/冻结/预占/HU/质量全部明细；可见事实与物理事实分开
+  返回，任何货主筛选都使物理口径未知；`stack_layers_occupied` 与 `capacity_usage_pct` 在物理不可知时
+  对每行统一 `null`，授权范围内数值以 `visible_*` 独立字段给出，杜绝通过差异推断他人占用。
+  验证：后端专项 **60 passed**、OpenAPI 合同 6 passed、浏览器 E2E **A–J 10 passed**、前端 25 passed；
+  全量 `make ci` 记录保留在 `d633b0b`（backend **1597** + contract **83**、契约 **85**）。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
   （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
 - **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。
