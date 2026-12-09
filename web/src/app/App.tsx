@@ -11,8 +11,17 @@ import { PasswordPage } from '../pages/account/PasswordPage';
 import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
 import { CopilotPanel } from '../pages/copilot/CopilotPanel';
-import { NotDelivered } from '../components/NotDelivered';
 import { DesignerPage } from '../pages/designer/DesignerPage';
+import { InboundPage } from '../pages/inbound/InboundPage';
+import { PutawayPage } from '../pages/inbound/PutawayPage';
+import { InventoryPage } from '../pages/inventory/InventoryPage';
+import { OutboundPage } from '../pages/outbound/OutboundPage';
+import { OperationsPage } from '../pages/operations/OperationsPage';
+import { CountingPage } from '../pages/counting/CountingPage';
+import { ReversePage } from '../pages/reverse/ReversePage';
+import { TaskCenterPage } from '../pages/tasks/TaskCenterPage';
+import { StrategyPage } from '../pages/strategy/StrategyPage';
+import { ReportsPage } from '../pages/reports/ReportsPage';
 
 /** A stale link must explain itself instead of rendering a half console. */
 function RequireSession({ children }: { children: React.ReactNode }) {
@@ -41,15 +50,16 @@ export function App() {
               <Route path="/account/password" element={<PasswordPage />} />
               <Route path="/copilot" element={<CopilotPanel />} />
               <Route path="/designer" element={<DesignerPage />} />
-              <Route path="/inbound" element={<NotDelivered module="入库管理" stage="P0006.3" />} />
-              <Route path="/inventory" element={<NotDelivered module="库存管理" stage="P0006.3" />} />
-              <Route path="/outbound" element={<NotDelivered module="出库管理" stage="P0006.3" />} />
-              <Route path="/tasks" element={<NotDelivered module="任务中心" stage="P0006.3" />} />
-              <Route path="/operations" element={<NotDelivered module="库内作业" stage="P0006.3" />} />
-              <Route path="/counting" element={<NotDelivered module="盘点管理" stage="P0006.3" />} />
-              <Route path="/reverse" element={<NotDelivered module="逆向物流" stage="P0006.3" />} />
-              <Route path="/strategy" element={<NotDelivered module="策略与优化" stage="P0006.3" />} />
-              <Route path="/reports" element={<NotDelivered module="报表与追溯" stage="P0006.3" />} />
+              <Route path="/inbound" element={<InboundPage />} />
+              <Route path="/inbound/putaway" element={<PutawayPage />} />
+              <Route path="/inventory" element={<InventoryPage />} />
+              <Route path="/outbound" element={<OutboundPage />} />
+              <Route path="/tasks" element={<TaskCenterPage />} />
+              <Route path="/operations" element={<OperationsPage />} />
+              <Route path="/counting" element={<CountingPage />} />
+              <Route path="/reverse" element={<ReversePage />} />
+              <Route path="/strategy" element={<StrategyPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
               <Route path="*" element={
                 <RequireSession>
                   <Result status="404" title="页面不存在" extra={<Link to="/">返回工作台</Link>} />

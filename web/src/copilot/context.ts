@@ -32,6 +32,17 @@ export interface CopilotContext {
     selectedCodes: string[];
     mode: 'design' | 'operations';
   };
+  /**
+   * The screen's own business context (P0006.3): which document, task or stock row the operator is
+   * looking at. Ids and codes only - a copilot must re-read facts through the capability API, and
+   * being named here grants no authority.
+   */
+  console?: {
+    module: string;
+    document?: { kind: string; id: number | string; label: string; state?: string | null };
+    row?: { kind: string; label: string };
+    exception?: string | null;
+  };
   /** verified scope, copied from /v1/auth/me - never invented */
   scope: { warehouseId: number | null; ownerId: number | null };
   /** what this user may call (server-derived, used to bound suggestions) */

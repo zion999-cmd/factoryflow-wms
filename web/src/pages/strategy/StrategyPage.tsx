@@ -1,0 +1,301 @@
+/**
+ * Strategy and optimisation console (P0006.3 §12).
+ *
+ * Everything here is a *recommendation surface* over algorithms that already exist in the core:
+ * putaway scoring, ABC turnover, wave planning, layout optimisation. The console never re-implements
+ * one, never invents a chart from random data, and never applies a plan on the user's behalf - an
+ * apply is a separate, explicit, authorised step.
+ */
+import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { useState } from 'react';
+import { Page } from '../../components/Page';
+import { usePageBusinessContext } from '../../copilot/page-context';
+import { StatusTag } from '../../components/StatusTag';
+import { ObjectPicker } from '../../components/console/ObjectPicker';
+import { OperationForm } from '../../components/console/OperationForm';
+import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { useSession } from '../../app/session-context';
+
+export function StrategyPage() {
+  const { scope } = useSession();
+  usePageBusinessContext({ module: 'strategy', warehouseId: scope.warehouseId,
+    ownerId: scope.ownerId });
+  return (
+    <Page
+      title="策略与优化"
+      breadcrumb={['分析与智能', '策略']}
+      description="策略能力来自已结案的核心服务：推荐不等于执行，计划不等于任务，任务不等于过账。"
+    >
+      <Tabs
+        items={[
+          { key: 'slotting', label: '上架策略', children: <SlottingPanel /> },
+          { key: 'abc', label: 'ABC 与周转', children: <AbcPanel /> },
+          { key: 'wave', label: '波次与分区拣选', children: <WavePanel /> },
+          { key: 'layout', label: '布局优化', children: <LayoutPanel /> },
+        ]}
+      />
+    </Page>
+  );
+}
+
+function SlottingPanel() {
+  const { scope } = useSession();
+  const [productId, setProductId] = useState<number | null>(null);
+  const config = useCapabilityRead<Record<string, unknown>>(
+    'CAP-RES-013', { action: 'get_config', warehouse_id: scope.warehouseId ?? undefined });
+  const recommend = useCapabilityRead<{ candidates?: Candi[] } | Candi[]>(
+    'CAP-RES-013', productId ? { action: 'recommend', product_id: productId,
+      qty: '1', uom: 'EA' } : null);
+  const rows: Candi[] = Array.isArray(recommend.data) ? recommend.data
+    : (recommend.data?.candidates ?? []);
+
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Card size="small" title="上架策略配置"
+        extra={(
+          <OperationForm
+            capabilityId="CAP-RES-013"
+            title="更新上架策略"
+            buttonLabel="更新配置"
+            buttonProps={{ size: 'small' }}
+            base={{ action: 'set_config', warehouse_id: scope.warehouseId ?? undefined }}
+            description="策略参数由服务端保存并用于评分；不会自动执行任何上架。"
+            fields={[
+              { name: 'distance_weight', label: '距离权重', initialValue: '1' },
+              { name: 'capacity_weight', label: '容量权重', initialValue: '1' },
+              { name: 'pickface_weight', label: '拣选面权重', initialValue: '1' },
+            ]}
+            onDone={() => void config.reload()}
+          />
+        )}>
+        {config.error && <Alert type="warning" showIcon message={config.error} />}
+        {config.data && <pre style={{ fontSize: 12 }}>{JSON.stringify(config.data, null, 2)}</pre>}
+      </Card>
+
+      <Card size="small" title="库位推荐与评分解释"
+        extra={(
+          <Space>
+            <ObjectPicker kind="product" placeholder="物料" onChange={setProductId}
+              ownerId={scope.ownerId} />
+            <Button size="small" onClick={() => void recommend.reload()}>重新计算</Button>
+          </Space>
+        )}>
+        {recommend.error && <Alert type="warning" showIcon message={recommend.error} />}
+        <Table<Candi>
+          size="small"
+          rowKey={(row) => String(row.location_id ?? row.location_code)}
+          pagination={false}
+          dataSource={rows}
+          locale={{ emptyText: '选择物料后查看推荐' }}
+          columns={[
+            { title: '库位', dataIndex: 'location_code', width: 170 },
+            { title: '评分', dataIndex: 'score', width: 100,
+              render: (value?: string) => value ?? '—' },
+            { title: '依据', dataIndex: 'reasons',
+              render: (value?: string[]) => (value ?? []).join('；') || '—' },
+            { title: '不可用原因', dataIndex: 'reason',
+              render: (value?: string) => value ?? '—' },
+          ]}
+        />
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
+          推荐来自 CAP-RES-013 的确定性评分；本页面不会自动创建上架任务。
+        </Typography.Paragraph>
+      </Card>
+    </Space>
+  );
+}
+
+interface Candi {
+  location_id?: number;
+  location_code: string;
+  score?: string;
+  reasons?: string[];
+  reason?: string;
+}
+
+function AbcPanel() {
+  const { scope } = useSession();
+  const [period, setPeriod] = useState('');
+  const result = useCapabilityRead<{ items?: Record<string, unknown>[] } | Record<string, unknown>[]>(
+    'CAP-ANA-001', { action: 'list', warehouse_id: scope.warehouseId ?? undefined,
+      limit: 50 });
+  const rows = Array.isArray(result.data) ? result.data : (result.data?.items ?? []);
+
+  return (
+    <Card size="small" title="ABC 分类与周转分析"
+      extra={(
+        <Space>
+          <Input size="small" placeholder="期间（如 2026-01）" value={period}
+            onChange={(event) => setPeriod(event.target.value)} style={{ width: 160 }} />
+          <OperationForm
+            capabilityId="CAP-ANA-001"
+            title="计算 ABC 分类"
+            buttonLabel="计算"
+            buttonProps={{ size: 'small', type: 'primary' }}
+            base={{ action: 'compute', warehouse_id: scope.warehouseId ?? undefined }}
+            description="分类基于真实周转数据；没有历史时服务端给出 UNCLASSIFIED，不会伪造分类。"
+            fields={[
+              { name: 'period_start', label: '期间开始',
+                rules: [{ required: true, message: '需要开始时间' }] },
+              { name: 'period_end', label: '期间结束',
+                rules: [{ required: true, message: '需要结束时间' }] },
+              { name: 'basis', label: '依据', initialValue: 'outbound_qty',
+                render: () => (
+                  <select className="ant-input" defaultValue="outbound_qty">
+                    <option value="outbound_qty">出库数量</option>
+                    <option value="outbound_lines">出库次数</option>
+                  </select>
+                ) },
+            ]}
+            onDone={() => void result.reload()}
+          />
+        </Space>
+      )}>
+      {result.error && <Alert type="warning" showIcon message={result.error} />}
+      <Table
+        size="small"
+        rowKey={(row) => String(row.id ?? row.product_id)}
+        pagination={false}
+        dataSource={rows}
+        columns={[
+          { title: '物料', dataIndex: 'product_id', width: 120 },
+          { title: '期间', width: 190,
+            render: (_: unknown, row) => `${row.period_start ?? '—'} ~ ${row.period_end ?? '—'}` },
+          { title: '指标值', dataIndex: 'metric_value', width: 120 },
+          { title: '占比', dataIndex: 'share', width: 90 },
+          { title: '累计占比', dataIndex: 'cumulative_share', width: 110 },
+          { title: '自动分类', dataIndex: 'auto_class', width: 110,
+            render: (value?: string) => <Tag>{value ?? 'UNCLASSIFIED'}</Tag> },
+          { title: '人工分类', dataIndex: 'manual_class', width: 110,
+            render: (value?: string) => value ?? '—' },
+        ]}
+      />
+    </Card>
+  );
+}
+
+function WavePanel() {
+  const { scope } = useSession();
+  const [waveNo, setWaveNo] = useState('');
+  const zones = useCapabilityRead<Record<string, unknown>>(
+    'CAP-OUT-014', waveNo ? { action: 'zone_tasks', wave_no: waveNo } : null);
+  const progress = useCapabilityRead<Record<string, unknown>>(
+    'CAP-OUT-014', waveNo ? { action: 'progress', wave_no: waveNo } : null);
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Card size="small" title="波次生成与分区拣选"
+        extra={(
+          <OperationForm
+            capabilityId="CAP-OUT-014"
+            title="创建波次"
+            buttonLabel="创建波次"
+            buttonProps={{ size: 'small', type: 'primary' }}
+            base={{ action: 'create', warehouse_id: scope.warehouseId ?? undefined }}
+            description="波次是组织方式：它把需求单编组并生成分区任务，不会改动库存。"
+            fields={[
+              { name: 'wave_no', label: '波次号', rules: [{ required: true, message: '需要波次号' }] },
+              { name: 'owner_id', label: '货主',
+                render: () => <ObjectPicker kind="owner" /> },
+            ]}
+            onDone={() => undefined}
+          />
+        )}>
+        <Space wrap>
+          <Input size="small" placeholder="波次号" value={waveNo}
+            onChange={(event) => setWaveNo(event.target.value)} style={{ width: 180 }} />
+          <OperationForm
+            capabilityId="CAP-OUT-014"
+            title="自动分组"
+            buttonLabel="自动分组"
+            buttonProps={{ size: 'small' }}
+            base={{ action: 'auto_group', wave_no: waveNo }}
+            description="自动分组只在同仓同货主且未发货的需求单内进行，有数量上限。"
+            fields={[]}
+            onDone={() => void progress.reload()}
+          />
+          <OperationForm
+            capabilityId="CAP-OUT-014"
+            title="生成分区任务"
+            buttonLabel="生成分区任务"
+            buttonProps={{ size: 'small' }}
+            base={{ action: 'generate_zone_tasks', wave_no: waveNo }}
+            fields={[]}
+            onDone={() => void zones.reload()}
+          />
+          <OperationForm
+            capabilityId="CAP-OUT-014"
+            title="释放波次"
+            buttonLabel="释放"
+            buttonProps={{ size: 'small' }}
+            base={{ action: 'release', wave_no: waveNo }}
+            fields={[]}
+            onDone={() => void progress.reload()}
+          />
+        </Space>
+        {progress.error && <Alert type="warning" showIcon message={progress.error} />}
+        {progress.data && (
+          <pre style={{ fontSize: 12, marginTop: 8 }}>{JSON.stringify(progress.data, null, 2)}</pre>
+        )}
+        {zones.error && <Alert type="warning" showIcon message={zones.error} />}
+      </Card>
+    </Space>
+  );
+}
+
+function LayoutPanel() {
+  const { scope } = useSession();
+  const analysis = useCapabilityRead<Record<string, unknown>>(
+    'CAP-RES-014', { action: 'analyze', warehouse_id: scope.warehouseId ?? undefined });
+  const tasks = useCapabilityRead<Record<string, unknown>[]>(
+    'CAP-RES-014', { action: 'list_tasks', warehouse_id: scope.warehouseId ?? undefined },
+    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
+      : ((result as { tasks?: Record<string, unknown>[] }).tasks ?? [])));
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Card size="small" title="库位优化：现状与建议"
+        extra={(
+          <Space>
+            <OperationForm
+              capabilityId="CAP-RES-014"
+              title="生成优化计划"
+              buttonLabel="生成计划"
+              buttonProps={{ size: 'small' }}
+              base={{ action: 'plan', warehouse_id: scope.warehouseId ?? undefined }}
+              description="计划只是建议；应用会生成真实任务，仍需按守恒移库逐条过账。"
+              fields={[]}
+              onDone={() => void analysis.reload()}
+            />
+            <OperationForm
+              capabilityId="CAP-RES-014"
+              title="应用优化计划"
+              buttonLabel="应用（生成任务）"
+              buttonProps={{ size: 'small', type: 'primary' }}
+              base={{ action: 'apply', warehouse_id: scope.warehouseId ?? undefined }}
+              description="应用会创建任务；库存不会因此移动。"
+              fields={[]}
+              onDone={() => void tasks.reload()}
+            />
+          </Space>
+        )}>
+        {analysis.error && <Alert type="warning" showIcon message={analysis.error} />}
+        {analysis.data
+          ? <pre style={{ fontSize: 12 }}>{JSON.stringify(analysis.data, null, 2)}</pre>
+          : <Typography.Text type="secondary">尚未运行分析。</Typography.Text>}
+      </Card>
+      <Card size="small" title="优化任务跟踪">
+        <Table
+          size="small"
+          rowKey={(row) => String(row.id ?? row.task_no)}
+          pagination={false}
+          dataSource={tasks.data ?? []}
+          columns={[
+            { title: '任务', dataIndex: 'task_no', width: 180 },
+            { title: '状态', dataIndex: 'state', width: 110,
+              render: (value: string) => <StatusTag state={value} /> },
+            { title: '库位', dataIndex: 'to_location_id', width: 110 },
+          ]}
+        />
+      </Card>
+    </Space>
+  );
+}

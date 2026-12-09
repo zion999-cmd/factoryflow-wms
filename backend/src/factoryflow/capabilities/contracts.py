@@ -564,6 +564,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "decimals_allowed": {"type": "boolean"},
                     "category": {"type": "string", "maxLength": 64},
                     "inspection_required": {"type": "boolean"},
+                    # Physical facts: placement rules refuse a load whose weight is unknown
+                    # when the destination declares a limit, so a product must be able to
+                    # state them.
+                    "unit_net_weight_kg": {"type": ["string", "number", "null"]},
+                    "unit_volume_l": {"type": ["string", "number", "null"]},
                 },
             },
             output_schema={
@@ -4165,7 +4170,325 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             documentation_ref="help/capabilities/cap-dsn-009-design-write.md",
         )
     )
+
+    _register_product_surfaces(registry)
     return registry
+
+
+# --------------------------------------------------------------------------- P0006.3 surfaces
+#: The product query surfaces. They are read-only console reads: the standard contracts read one
+#: object, these read the *range* an operator is looking at, paged and filtered in SQL. Counted
+#: separately (`CAP-WEB-*`), so the 75 standard business capabilities keep their denominator.
+_PRODUCT_SURFACES: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    ("CAP-WEB-001", "Inbound document console",
+     "Page inbound orders and receipts with real progress (expected / arrived / accepted per unit "
+     "of measure, open variances, pending putaway). Read-only.",
+     ("inbound.read",), "help/capabilities/cap-web-001-inbound-console.md"),
+    ("CAP-WEB-002", "Outbound document console",
+     "Page outbound orders with allocation, pick, staging and shipment progress, plus their "
+     "shipments. Read-only.",
+     ("outbound.read",), "help/capabilities/cap-web-002-outbound-console.md"),
+    ("CAP-WEB-003", "Stock workbench",
+     "Page stock balances with the engine's own availability figures, filterable by warehouse, "
+     "zone, location, owner, product, lot, serial, HU, quality status and unit. Read-only.",
+     ("stock.read",), "help/capabilities/cap-web-003-stock-workbench.md"),
+    ("CAP-WEB-004", "Task centre",
+     "Page warehouse tasks with their lines, evidence-derived progress and in-transit state. "
+     "Read-only.",
+     ("task.read",), "help/capabilities/cap-web-004-task-centre.md"),
+    ("CAP-WEB-005", "Counting console",
+     "Page count plans with scopes, results, variances and adjustments; other owners' quantities "
+     "are filtered out in SQL. Read-only.",
+     ("count.read",), "help/capabilities/cap-web-005-counting-console.md"),
+    ("CAP-WEB-006", "Returns console",
+     "Page customer returns and reverse documents (supplier return / scrap). Read-only.",
+     ("return.read",), "help/capabilities/cap-web-006-returns-console.md"),
+    ("CAP-WEB-007", "Movement and transfer console",
+     "Page transfer orders (including cross-warehouse) with lines, variances and their tasks. "
+     "Read-only.",
+     ("task.read",), "help/capabilities/cap-web-007-movement-console.md"),
+    ("CAP-WEB-008", "Business object picker",
+     "Bounded, scope-correct option lists for the console pickers (product, owner, unit, lot, "
+     "serial, location, HU, document). Read-only.",
+     ("stock.read",), "help/capabilities/cap-web-008-object-picker.md"),
+    ("CAP-WEB-009", "Operational reports",
+     "Report queries over authoritative facts (balance, ledger, documents, tasks, commands, "
+     "approvals, quality transitions), filtered before aggregation and paging. Read-only.",
+     ("stock.read",), "help/capabilities/cap-web-009-reports.md"),
+)
+
+_PAGE_PROPS = {
+    "offset": {"type": "integer", "minimum": 0},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+}
+_WAREHOUSE_FILTER = {"warehouse_id": {"type": "integer"}}
+_OWNER_FILTER = {"owner_id": {"type": "integer"}}
+
+
+def _surface_schema(extra: dict | None = None) -> dict:
+    properties = dict(_PAGE_PROPS)
+    properties.update(_WAREHOUSE_FILTER)
+    properties.update(extra or {})
+    return {"type": "object", "additionalProperties": False, "properties": properties}
+
+
+#: What each console read returns. Declared per contract so a response shape cannot drift from
+#: what the screen was built against.
+_SURFACE_OUTPUTS: dict[str, dict] = {
+    "CAP-WEB-001": {"type": "object", "required": ["orders", "receipts", "demand_queue"]},
+    "CAP-WEB-002": {"type": "object", "required": ["rows", "total"]},
+    "CAP-WEB-003": {"type": "object", "required": ["rows", "total"]},
+    "CAP-WEB-004": {"type": "object", "required": ["rows", "total"]},
+    "CAP-WEB-005": {"type": "object", "required": ["rows", "total"]},
+    "CAP-WEB-006": {"type": "object", "required": ["returns", "reverse_documents"]},
+    "CAP-WEB-007": {"type": "object", "required": ["rows", "total"]},
+    "CAP-WEB-008": {"type": "object", "required": ["kind", "rows"]},
+    "CAP-WEB-009": {"type": "object", "required": ["kind"]},
+}
+
+
+def _register_product_surfaces(registry: CapabilityRegistry) -> None:
+    """Register the `CAP-WEB-*` console reads (P0006.3)."""
+    schemas = {
+        "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
+                                        # orders and receipts have different state machines
+                                        "order_status": {"type": "array",
+                                                         "items": {"type": "string"}},
+                                        "receipt_status": {"type": "array",
+                                                           "items": {"type": "string"}},
+                                        "search": {"type": "string"}}),
+        "CAP-WEB-002": _surface_schema({**_OWNER_FILTER,
+                                        "status": {"type": "array", "items": {"type": "string"}},
+                                        "search": {"type": "string"}}),
+        "CAP-WEB-003": _surface_schema({**_OWNER_FILTER,
+                                        "zone_id": {"type": "integer"},
+                                        "location_id": {"type": "integer"},
+                                        "product_id": {"type": "integer"},
+                                        "lot_code": {"type": "string"},
+                                        "serial_no": {"type": "string"},
+                                        "hu_code": {"type": "string"},
+                                        "quality_status": {"type": "array",
+                                                           "items": {"type": "string"}},
+                                        "uom": {"type": "string"},
+                                        "include_empty": {"type": "boolean"}}),
+        "CAP-WEB-004": _surface_schema({"kind": {"type": "array", "items": {"type": "string"}},
+                                        "status": {"type": "array", "items": {"type": "string"}},
+                                        "assigned_to": {"type": "string"},
+                                        "source_type": {"type": "string"},
+                                        "search": {"type": "string"},
+                                        "open_only": {"type": "boolean"}}),
+        "CAP-WEB-005": _surface_schema({"status": {"type": "array", "items": {"type": "string"}},
+                                        "search": {"type": "string"},
+                                        "plan_id": {"type": "integer"}}),
+        "CAP-WEB-006": _surface_schema({**_OWNER_FILTER,
+                                        "status": {"type": "array", "items": {"type": "string"}},
+                                        "kind": {"type": "string"},
+                                        "search": {"type": "string"}}),
+        "CAP-WEB-007": _surface_schema({"status": {"type": "array", "items": {"type": "string"}},
+                                        "kind": {"type": "string"},
+                                        "search": {"type": "string"}}),
+        "CAP-WEB-008": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": False,
+            "properties": {
+                "kind": {"type": "string",
+                         "enum": list(__import__("factoryflow.services.query_service",
+                                                 fromlist=["PICKER_KINDS"]).PICKER_KINDS)},
+                "search": {"type": "string"},
+                "warehouse_id": {"type": "integer"},
+                "owner_id": {"type": "integer"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+        },
+        "CAP-WEB-009": _surface_schema({**_OWNER_FILTER,
+                                        "kind": {"type": "string",
+                                                 "enum": ["balance", "ledger", "documents",
+                                                          "tasks", "commands", "approvals",
+                                                          "quality"]},
+                                        "product_id": {"type": "integer"},
+                                        "location_id": {"type": "integer"},
+                                        "movement_type": {"type": "string"},
+                                        "date_from": {"type": "string"},
+                                        "date_to": {"type": "string"},
+                                        "search": {"type": "string"}}),
+    }
+    closing_writes = (
+        ("CAP-WEB-013", "Dispatch an inbound order",
+         "Move an inbound order from draft to dispatched so a receipt can be registered against "
+         "it. Never moves stock.",
+         ("inbound.write",), "write:inbound",
+         "help/capabilities/cap-web-013-dispatch-inbound.md",
+         {"type": "object", "required": ["inbound_order_id"], "additionalProperties": False,
+          "properties": {"inbound_order_id": {"type": "integer", "minimum": 1}}}),
+        ("CAP-WEB-014", "Create a pick task from reserved allocations",
+         "Create the picking task for an outbound order's reserved allocations, with the staging "
+         "location the picked stock goes to. Creates a task; posts nothing.",
+         ("task.write",), "write:task",
+         "help/capabilities/cap-web-014-create-pick-task.md",
+         {"type": "object", "required": ["order_id", "staging_location_id"],
+          "additionalProperties": False,
+          "properties": {"order_id": {"type": "integer", "minimum": 1},
+                         "staging_location_id": {"type": "integer", "minimum": 1},
+                         "task_no": {"type": ["string", "null"], "maxLength": 64}}}),
+        ("CAP-WEB-015", "Create a transfer order (internal move or cross-warehouse)",
+         "Create the movement order: `internal` keeps custody, `cross_warehouse` names a "
+         "destination warehouse and becomes in-transit stock. The task and its posting are "
+         "separate steps.",
+         ("task.write",), "write:task",
+         "help/capabilities/cap-web-015-create-transfer-order.md",
+         {"type": "object", "required": ["order_no", "warehouse_id", "lines"],
+          "additionalProperties": False,
+          "properties": {"order_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                         "warehouse_id": {"type": "integer", "minimum": 1},
+                         "to_warehouse_id": {"type": ["integer", "null"], "minimum": 1},
+                         "kind": {"type": "string", "enum": ["internal", "cross_warehouse"]},
+                         "reason": {"type": ["string", "null"], "maxLength": 255},
+                         "note": {"type": ["string", "null"], "maxLength": 255},
+                         "lines": {"type": "array", "minItems": 1, "items": {
+                             "type": "object", "additionalProperties": False,
+                             "properties": {"identity_id": {"type": "integer"},
+                                            "hu_id": {"type": ["integer", "null"]},
+                                            "qty": {"type": "string"},
+                                            "uom": {"type": "string"},
+                                            "from_location_id": {"type": "integer"},
+                                            "to_location_id": {"type": "integer"}}}}}}),
+        ("CAP-WEB-017", "Create a receiving dock or staging position",
+         "Create a `dock` or `staging` location, which the Designer's rack/floor generators "
+         "deliberately do not produce. Delegates to the existing location rules.",
+         ("masterdata.write",), "write:masterdata",
+         "help/capabilities/cap-web-017-dock-location.md",
+         {"type": "object", "required": ["warehouse_id", "code"], "additionalProperties": False,
+          "properties": {"warehouse_id": {"type": "integer", "minimum": 1},
+                         "code": {"type": "string", "minLength": 1, "maxLength": 64},
+                         "name": {"type": "string", "maxLength": 120},
+                         "kind": {"type": "string", "enum": ["dock", "staging"]},
+                         "zone_id": {"type": ["integer", "null"]}},
+          "output": {"location_id": {"type": "integer"}, "code": {"type": "string"},
+                     "state": {"type": "string"}}}),
+        ("CAP-WEB-016", "Handling-unit lifecycle",
+         "Create a handling unit and change its content: load, unload, nest, unnest, split, "
+         "merge, repack. Each operation is a conserving identity transition implemented by "
+         "`hu_service`; occupancy guards are the service's own and are not relaxed here.",
+         ("hu.write",), "write:stock",
+         "help/capabilities/cap-web-016-hu-lifecycle.md",
+         # audit events are declared below (the HU service records its own relations; this
+         # contract's audit line names the business action it performs)
+         {"type": "object", "required": ["action"], "additionalProperties": False,
+          "properties": {
+              "action": {"type": "string",
+                         "enum": ["create", "load", "unload", "nest", "unnest", "split",
+                                  "merge", "repack"]},
+              "command_ref": {"type": "string", "maxLength": 64},
+              "hu_id": {"type": "integer", "minimum": 1},
+              "new_hu_id": {"type": "integer", "minimum": 1},
+              "to_hu_id": {"type": "integer", "minimum": 1},
+              "target_hu_id": {"type": "integer", "minimum": 1},
+              "parent_hu_id": {"type": "integer", "minimum": 1},
+              "source_hu_ids": {"type": "array", "items": {"type": "integer"}},
+              "identity_id": {"type": "integer", "minimum": 1},
+              "location_id": {"type": "integer", "minimum": 1},
+              "qty": {"type": "string"},
+              "code": {"type": "string", "maxLength": 64},
+              "owner_id": {"type": "integer", "minimum": 1},
+              "warehouse_id": {"type": "integer", "minimum": 1},
+              "hu_type": {"type": "string", "maxLength": 32},
+              "sscc": {"type": ["string", "null"], "maxLength": 32},
+              "carrier_id": {"type": ["integer", "null"]},
+              "allow_held": {"type": "boolean"},
+              "reason": {"type": ["string", "null"], "maxLength": 255}}}),
+
+        ("CAP-WEB-010", "Create shipment from staged bindings",
+         "Create the draft shipment that `CAP-OUT-005` then ships, from staging bindings of the "
+         "order. Never moves stock by itself: shipping is the posting step.",
+         ("outbound.ship",), "write:staging_binding",
+         "help/capabilities/cap-web-010-create-shipment.md",
+         {"type": "object", "required": ["order_id", "shipment_no", "lines"],
+          "additionalProperties": False,
+          "properties": {"order_id": {"type": "integer", "minimum": 1},
+                         "shipment_no": {"type": "string", "minLength": 1, "maxLength": 64},
+                         "carrier_ref": {"type": ["string", "null"], "maxLength": 64},
+                         "note": {"type": ["string", "null"], "maxLength": 200},
+                         "lines": {"type": "array", "minItems": 1, "items": {
+                             "type": "object", "required": ["binding_id", "qty"],
+                             "additionalProperties": False,
+                             "properties": {"binding_id": {"type": "integer", "minimum": 1},
+                                            "qty": {"type": "string", "pattern":
+                                                    "^[0-9]+(\\.[0-9]+)?$"}}}}}}),
+        ("CAP-WEB-011", "Close a receipt (short close)",
+         "Close a receipt, registering any remaining shortfall against the demand line first. "
+         "Refuses while variances are still open unless they were decided.",
+         ("inbound.receive",), "write:inbound",
+         "help/capabilities/cap-web-011-close-receipt.md",
+         {"type": "object", "required": ["receipt_id"], "additionalProperties": False,
+          "properties": {"receipt_id": {"type": "integer", "minimum": 1},
+                         "allow_short": {"type": "boolean"},
+                         "note": {"type": ["string", "null"], "maxLength": 200}}}),
+        ("CAP-WEB-012", "Close a shipped outbound order",
+         "Close an outbound order that has been fully or partially shipped. Only closing: the "
+         "stock was already reduced by shipping.",
+         ("outbound.write",), "write:outbound",
+         "help/capabilities/cap-web-012-close-outbound.md",
+         {"type": "object", "required": ["order_id"], "additionalProperties": False,
+          "properties": {"order_id": {"type": "integer", "minimum": 1}}}),
+    )
+    _AUDIT = {
+        "CAP-WEB-010": ("outbound.shipment_created",),
+        "CAP-WEB-011": ("inbound.receipt_closed",),
+        "CAP-WEB-012": ("outbound.closed",),
+        "CAP-WEB-013": ("inbound_order.dispatched",),
+        "CAP-WEB-014": ("task.created",),
+        "CAP-WEB-015": ("transfer_order.created",),
+        "CAP-WEB-016": ("hu.lifecycle",),
+        "CAP-WEB-017": ("location.created",),
+    }
+    for capability_id, name, description, permissions, effect, doc, schema in closing_writes:
+        registry.register(
+            CapabilityContract(
+                capability_id=capability_id,
+                name=name,
+                description=description,
+                input_schema=schema,
+                output_schema=({"type": "object", "required": ["state"]} if "output" not in schema
+                               else {"type": "object",
+                                     "required": list(schema["output"]),
+                                     "properties": schema["output"]}),
+                preconditions=("the document exists inside the caller's scope",
+                               "the document is in a state that allows it"),
+                permissions=permissions,
+                effects=(effect,),
+                side_effect_level=SideEffect.WRITE,
+                idempotency="by document state (a closed document returns unchanged)",
+                completion_semantics=Completion.SYNC,
+                error_codes=["VALIDATION_ERROR", "CONFLICT", "SCOPE_VIOLATION"],
+                audit_events=_AUDIT.get(capability_id, ()),
+                documentation_ref=doc,
+            )
+        )
+
+    for capability_id, name, description, permissions, doc in _PRODUCT_SURFACES:
+        extra = [] if capability_id == "CAP-WEB-009" else []
+        registry.register(
+            CapabilityContract(
+                capability_id=capability_id,
+                name=name,
+                description=description,
+                input_schema=schemas[capability_id],
+                output_schema=_SURFACE_OUTPUTS[capability_id],
+                preconditions=(
+                    "a verified data scope covers the requested warehouse and owners",
+                    "the caller holds the domain read permission",
+                ),
+                permissions=permissions,
+                effects=("read:console",),
+                side_effect_level=SideEffect.READ,
+                idempotency="natural (read-only)",
+                completion_semantics=Completion.SYNC,
+                error_codes=["VALIDATION_ERROR", "SCOPE_VIOLATION"],
+                audit_events=(),
+                documentation_ref=doc,
+            )
+        )
 
 
 def _scoped_owner(scope, owner_id: int | None, *, what: str) -> int | None:
@@ -5870,6 +6193,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                  "serial_policy": getattr(row, "serial_policy", None),
                  "inspection_required": bool(getattr(row, "inspection_required", False)),
                  "decimals_allowed": getattr(row, "decimals_allowed", False),
+                 "unit_net_weight_kg": None if row.unit_net_weight_kg is None
+                 else str(row.unit_net_weight_kg),
+                 "unit_volume_l": None if row.unit_volume_l is None
+                 else str(row.unit_volume_l),
                  "active": getattr(row, "active", True)} for row in rows]}
         if action == "create":
             product = masterdata_service.create_product(
@@ -5877,7 +6204,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 uom=payload.get("uom", "EA"), owner_id=payload.get("owner_id"),
                 batch_tracked=payload.get("batch_tracked", False),
                 serial_controlled=payload.get("serial_controlled", False),
-                decimals_allowed=payload.get("decimals_allowed", False))
+                decimals_allowed=payload.get("decimals_allowed", False),
+                unit_net_weight_kg=payload.get("unit_net_weight_kg"),
+                unit_volume_l=payload.get("unit_volume_l"))
             if payload.get("category"):
                 product.category = payload["category"]
             if payload.get("inspection_required"):
@@ -7905,4 +8234,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.designer_handlers import build_handlers as _designer_handlers
 
     handlers.update(_designer_handlers(session, scope=scope, actor=_actor))
+    # P0006.3 product query surfaces (read-only console reads, counted separately).
+    from factoryflow.capabilities.product_handlers import build_handlers as _product_handlers
+
+    handlers.update(_product_handlers(session, scope=scope, actor=_actor))
     return handlers

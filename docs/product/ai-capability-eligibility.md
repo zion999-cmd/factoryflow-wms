@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **85** 项，含 P0006.2 Designer 契约 9 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **102** 项，含 P0006.2 Designer 契约 9 项与 P0006.3 控制台契约 17 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 45 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 102 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
 
 ## 二、三处安全事实（B-F01）
 
@@ -120,18 +120,35 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 25 |
-| `APPROVAL_REQUIRED` | 19 |
-| `HUMAN_ONLY` | 41 |
+| `READ_ONLY_ELIGIBLE` | 34 |
+| `APPROVAL_REQUIRED` | 20 |
+| `HUMAN_ONLY` | 48 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
-| **合计** | **85** |
+| `CAP-WEB-001` | CAP-WEB-001 | Inbound document console | read | inbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-002` | CAP-WEB-002 | Outbound document console | read | outbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-003` | CAP-WEB-003 | Stock workbench | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-004` | CAP-WEB-004 | Task centre | read | task.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-005` | CAP-WEB-005 | Counting console | read | count.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-006` | CAP-WEB-006 | Returns console | read | return.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-007` | CAP-WEB-007 | Movement and transfer console | read | task.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-008` | CAP-WEB-008 | Business object picker | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-009` | CAP-WEB-009 | Operational reports | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-010` | CAP-WEB-010 | Create shipment from staged bindings | write | outbound.ship | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-011` | CAP-WEB-011 | Close a receipt (short close) | write | inbound.receive | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-012` | CAP-WEB-012 | Close a shipped outbound order | write | outbound.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-013` | CAP-WEB-013 | Dispatch an inbound order | write | inbound.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-014` | CAP-WEB-014 | Create a pick task from reserved allocations | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+| **合计** | **102** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 85 |
+| NOT_READY | 102 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -143,7 +160,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 85 项均未同时满足 → `READY = 0`（Designer 契约同样未向 AI 开放）。
+当前 102 项均未同时满足 → `READY = 0`（Designer 与控制台契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

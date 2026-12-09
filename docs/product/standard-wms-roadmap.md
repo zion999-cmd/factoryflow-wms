@@ -29,7 +29,7 @@
 | Standard WMS Core 阶段 | **CLOSED / PASS**（P0005.5，main `595cef5`，迁移 head `0042`） | `docs/proposals/P0005.5.md` §结案记录 |
 | **P0006.1 Web 产品基础** | **CLOSED / PASS**（main `388968f`，fast-forward 合并）：可运行 Web 管理端（React 18 + TS + Vite + AntD 5）、运营工作台 `CAP-RPT-001`、主数据完整生命周期、系统管理（主体/角色/权限/凭证/会话/委托）、真实审批闭环、统一写提交生命周期、Copilot 交互架构前置。验证：backend 全量 1523（`1fe55b2`）、增量回归 90、contract 83、前端 25、E2E 10（A–J） | `docs/proposals/P0006.1.md` §18、`docs/handoffs/P0006.1.md` §8 |
 | **P0006.2 Warehouse Designer** | **CLOSED / PASS**（批准 `09013dc`，fast-forward 合并 `main`）：结构树 + 二维画布 + 属性面板、参数化批量建模（2400 库位验收）、地堆/多层堆叠、Excel 交换、DXF 辅助、图形化编辑/批量修改/区域复制、草稿与撤销重做、服务端预览与确认绑定事务应用、资源保护与安全撤回、真实库存占用视图、Code 128 批量标签、Copilot 页面上下文；生成资源直接进入真实 WMS 业务（无第二套仓库事实模型）。新增 `CAP-DSN-001..009`（独立分母）、迁移 `0043`。验证证据按批次：全量 CI 1597 + 83（`d633b0b`）、直接相关回归 98、权限事务回归 135、Designer 专项 60（`83319ff`）、HTTP 契约 6、E2E A–J 10、P0006.1 回归 10、前端 25 | `docs/proposals/P0006.2.md` §0、`docs/handoffs/P0006.2.md` §2.6–§3.1c |
-| P0006.3 Web 完整业务工作台 | 未启动 | — |
+| **P0006.3 Web 完整仓储业务工作台** | **DONE / PENDING REVIEW**（`p0006.3`，基线 `201427d`）：十个工作台（入库/上架、库存/HU/保护/对账、出库/分配/预占/拣货/发运、库内/补货/调拨、盘点、逆向、任务中心、策略/优化、报表/追溯）；新增控制台契约 17 项（`CAP-WEB-001..017`，独立分母）；修复 4 项阻断缺陷（拣货目的地规则、任务状态集、HU 生命周期 500、前端错误原因）。验证：后端 1679、专项 11、E2E A/D/H/M 4、P0006.1 回归 10、前端 26。未交付项已登记 | `docs/proposals/P0006.3.md`、`docs/handoffs/P0006.3.md`、`docs/product/p0006.3-console-capability-map.md` |
 | P0006.4 PDA 现场作业 | 未启动 | — |
 | P0006.5 AI Copilot 产品化 | 未启动（P0006.1 仅交付交互架构与上下文契约） | `web/src/copilot/context.ts` |
 | 其中 PARTIAL | 17 | 已有原语/部分实现，缺业务编排或验收 |

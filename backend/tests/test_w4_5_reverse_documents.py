@@ -105,14 +105,17 @@ def stock(db, scene, qty=50, owner=None):
 def facts(db):
     """A field-level snapshot of everything these capabilities may touch."""
     return {
+        # A row may have no identity (a warehouse-level movement); sorting None against an int
+        # is not a business fact, so the key normalises it.
         "balances": sorted(
-            (row.location_id, row.identity_id, str(row.on_hand), str(row.reserved),
-             str(row.held))
-            for row in db.scalars(select(StockBalance)).all()
+            ((row.location_id, row.identity_id, str(row.on_hand), str(row.reserved),
+              str(row.held)) for row in db.scalars(select(StockBalance)).all()),
+            key=lambda row: (row[0] or -1, row[1] or -1),
         ),
         "ledger": sorted(
-            (row.identity_id, row.location_id, str(row.qty_change), row.movement_type)
-            for row in db.scalars(select(StockLedger)).all()
+            ((row.identity_id, row.location_id, str(row.qty_change), row.movement_type)
+             for row in db.scalars(select(StockLedger)).all()),
+            key=lambda row: (row[0] or -1, row[1] or -1, row[2], row[3] or ''),
         ),
         "documents": sorted(
             (row.doc_no, row.kind, row.state)

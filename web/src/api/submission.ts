@@ -147,7 +147,7 @@ export function useSubmission(): UseSubmission {
   const run = useCallback(async (
     capabilityId: string,
     payload: Record<string, unknown>,
-    options: { approvalToken?: string } = {},
+    options: { approvalToken?: string; commandRef?: string } = {},
   ): Promise<SubmissionRecord> => {
     if (!token) throw new ApiError('会话已失效', { kind: 'auth', status: 401 });
     const key = `${capabilityId}:${canonicalPayload(payload)}`;
@@ -185,7 +185,9 @@ export function useSubmission(): UseSubmission {
       }
       // Not found: safe to retry below, with the original reference.
     }
-    const commandRef = earlierRef ?? newCommandRef('web');
+    // A caller that must place the reference *inside* the payload computes it first and passes
+    // it here, so the envelope reference and the payload reference are the same command.
+    const commandRef = options.commandRef ?? earlierRef ?? newCommandRef('web');
     inFlight.current.set(key, commandRef);
     setBusy(true);
     rememberPending({
@@ -247,7 +249,7 @@ export function useSubmission(): UseSubmission {
   const write = useCallback(async (
     capabilityId: string,
     payload: Record<string, unknown>,
-    options: { approvalToken?: string } = {},
+    options: { approvalToken?: string; commandRef?: string } = {},
   ): Promise<SubmissionOutcome> => {
     try {
       const record = await run(capabilityId, payload, options);

@@ -1,0 +1,164 @@
+/**
+ * One way to perform a business operation from a console screen (P0006.3 §4.3/§4.4).
+ *
+ * `OperationForm` collects the fields a capability needs, submits them through the shared
+ * submission lifecycle (stable `command_ref`, unknown outcome stays unknown), and reports what
+ * really happened:
+ *
+ * - `done` - the server executed it; the screen reloads the *server's* facts;
+ * - `duplicate` - this exact submission is already answered; nothing new was created;
+ * - `unknown` - the outcome is genuinely unknown and the reference stays queryable;
+ * - `refused` - the server refused it, with its own reason.
+ *
+ * A screen must never turn any of these into "成功" on its own.
+ */
+import { Alert, Button, Form, Modal, Space, Typography, message } from 'antd';
+import type { FormInstance, FormProps } from 'antd';
+import { useState, type ReactNode } from 'react';
+import { ApiError, describeError } from '../../api/errors';
+import { useSubmission } from '../../api/submission';
+import { commandRefInPayload, useCapabilityDescription } from '../../api/describe';
+import { newCommandRef, pendingRefFor, pendingRefForIgnoringRef } from '../../api/commands';
+import { useSession } from '../../app/session-context';
+
+export interface OperationField {
+  name: string;
+  label: string;
+  /** render a custom control; receives the form instance for dependent fields */
+  render?: (form: FormInstance) => ReactNode;
+  rules?: FormProps['requiredMark'] extends never ? never : { required?: boolean; message?: string }[];
+  initialValue?: unknown;
+  help?: string;
+}
+
+export interface OperationFormProps {
+  capabilityId: string;
+  title: string;
+  fields: OperationField[];
+  /** fixed payload merged under the form values (document id and friends) */
+  base?: Record<string, unknown>;
+  /** transform form values into the capability payload */
+  payload?: (values: Record<string, unknown>) => Record<string, unknown>;
+  /** extra payload requiring an approval token */
+  approvalToken?: string;
+  onDone?: (result: unknown) => void;
+  buttonLabel?: string;
+  buttonProps?: { size?: 'small' | 'middle' | 'large'; type?: 'primary' | 'default' | 'link';
+    disabled?: boolean; danger?: boolean };
+  description?: ReactNode;
+}
+
+export function OperationForm({
+  capabilityId, title, fields, base, payload, approvalToken, onDone, buttonLabel = '执行',
+  buttonProps, description,
+}: OperationFormProps) {
+  const [open, setOpen] = useState(false);
+  const [form] = Form.useForm();
+  const { write, busy } = useSubmission();
+  const { session } = useSession();
+  const description_ = useCapabilityDescription(capabilityId);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [unknown, setUnknown] = useState<string | null>(null);
+
+  const submit = async () => {
+    setFailure(null);
+    setUnknown(null);
+    const values = await form.validateFields();
+    const body = payload ? payload(values) : { ...values };
+    const merged = { ...(base ?? {}), ...body } as Record<string, unknown>;
+    const principal = session?.principal_id ?? 'anonymous';
+    // Contracts that take the reference inside the payload must receive the *same* reference as
+    // the envelope, and a retry must reuse it - otherwise a lost response would be re-posted as a
+    // different command. The contract itself says whether the field belongs there.
+    let commandRef: string | undefined;
+    let outgoing = merged;
+    if (commandRefInPayload(description_)) {
+      commandRef = (merged.command_ref as string | undefined)
+        ?? pendingRefForIgnoringRef(principal, capabilityId, merged)
+        ?? pendingRefFor(principal, capabilityId, merged)
+        ?? newCommandRef('web');
+      outgoing = { ...merged, command_ref: commandRef };
+    }
+    const outcome = await write(capabilityId, outgoing,
+      { ...(approvalToken ? { approvalToken } : {}),
+        ...(commandRef ? { commandRef } : {}) });
+    if (outcome.kind === 'done') {
+      message.success(`${title}：服务端已执行`);
+      setOpen(false);
+      form.resetFields();
+      onDone?.(outcome.record.result);
+      return;
+    }
+    if (outcome.kind === 'duplicate') {
+      message.info(`${title}：该提交此前已受理，未重复执行`);
+      setOpen(false);
+      onDone?.(outcome.record.result);
+      return;
+    }
+    if (outcome.kind === 'unknown') {
+      setUnknown(outcome.record.commandRef);
+      return;
+    }
+    const error = outcome.error;
+    setFailure(error instanceof ApiError ? `${describeError(error)}${reasonOf(error)}`
+      : describeError(error));
+  };
+
+  return (
+    <>
+      <Button {...buttonProps} onClick={() => setOpen(true)} disabled={buttonProps?.disabled}>
+        {buttonLabel}
+      </Button>
+      <Modal
+        open={open}
+        title={title}
+        onCancel={() => setOpen(false)}
+        onOk={() => void submit()}
+        okText="提交"
+        confirmLoading={busy}
+        destroyOnClose
+        width={640}
+      >
+        {description && (
+          <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
+            {description}
+          </Typography.Paragraph>
+        )}
+        <Form form={form} layout="vertical" size="small">
+          {fields.map((field) => (
+            <Form.Item key={field.name} name={field.name} label={field.label}
+              rules={field.rules} initialValue={field.initialValue} extra={field.help}>
+              {field.render ? field.render(form) : <input className="ant-input" />}
+            </Form.Item>
+          ))}
+        </Form>
+        {failure && <Alert type="error" showIcon message="服务端拒绝" description={failure} />}
+        {unknown && (
+          <Alert
+            type="warning"
+            showIcon
+            message="提交结果未知"
+            description={(
+              <Space direction="vertical" size={2}>
+                <span>
+                  本次提交的命令引用 <Typography.Text code>{unknown}</Typography.Text>{' '}
+                  已保留。结果未知时不要重复提交：稍后可在顶部「待确认提交」中查询。
+                </span>
+                <span>页面数据不会被当作已成功，业务是否发生以服务端查询结果为准。</span>
+              </Space>
+            )}
+          />
+        )}
+      </Modal>
+    </>
+  );
+}
+
+function reasonOf(error: ApiError): string {
+  const details = (error as unknown as { details?: Record<string, unknown> }).details;
+  if (details && typeof details === 'object') {
+    const reason = (details as Record<string, unknown>).reason;
+    if (typeof reason === 'string') return `（原因：${reason}）`;
+  }
+  return '';
+}

@@ -37,10 +37,27 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：85 个**（P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
+**当前可执行契约：102 个**（P0006.3 新增 17 个 `CAP-WEB-*` 控制台契约；P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
 P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP-DSN-001..008`**
 ——Designer 是实施工具，其契约**独立计数**，不并入 75 项标准业务能力分母）
 （`make capabilities` 输出，另见 `docs/contracts/capability-manifest.json`）。
+| 控制台：Inbound document console | `CAP-WEB-001` | CAP-WEB-001（P0006.3 控制台面） |
+| 控制台：Outbound document console | `CAP-WEB-002` | CAP-WEB-002（P0006.3 控制台面） |
+| 控制台：Stock workbench | `CAP-WEB-003` | CAP-WEB-003（P0006.3 控制台面） |
+| 控制台：Task centre | `CAP-WEB-004` | CAP-WEB-004（P0006.3 控制台面） |
+| 控制台：Counting console | `CAP-WEB-005` | CAP-WEB-005（P0006.3 控制台面） |
+| 控制台：Returns console | `CAP-WEB-006` | CAP-WEB-006（P0006.3 控制台面） |
+| 控制台：Movement and transfer console | `CAP-WEB-007` | CAP-WEB-007（P0006.3 控制台面） |
+| 控制台：Business object picker | `CAP-WEB-008` | CAP-WEB-008（P0006.3 控制台面） |
+| 控制台：Operational reports | `CAP-WEB-009` | CAP-WEB-009（P0006.3 控制台面） |
+| 控制台：Create shipment from staged bindings | `CAP-WEB-010` | CAP-WEB-010（P0006.3 控制台面） |
+| 控制台：Close a receipt (short close) | `CAP-WEB-011` | CAP-WEB-011（P0006.3 控制台面） |
+| 控制台：Close a shipped outbound order | `CAP-WEB-012` | CAP-WEB-012（P0006.3 控制台面） |
+| 控制台：Dispatch an inbound order | `CAP-WEB-013` | CAP-WEB-013（P0006.3 控制台面） |
+| 控制台：Create a pick task from reserved allocations | `CAP-WEB-014` | CAP-WEB-014（P0006.3 控制台面） |
+| 控制台：Create a transfer order (internal move or cross-warehouse) | `CAP-WEB-015` | CAP-WEB-015（P0006.3 控制台面） |
+| 控制台：Handling-unit lifecycle | `CAP-WEB-016` | CAP-WEB-016（P0006.3 控制台面） |
+| 控制台：Create a receiving dock or staging position | `CAP-WEB-017` | CAP-WEB-017（P0006.3 控制台面） |
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
 |----------|--------------------|----------------|

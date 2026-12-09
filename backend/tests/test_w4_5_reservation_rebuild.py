@@ -113,13 +113,18 @@ def reserve(db, scene, identity, qty, *, location=None):
 
 def snapshot(db):
     return {
-        "balances": sorted((b.location_id, b.identity_id, str(b.on_hand),
-                            str(b.reserved), str(b.held))
-                           for b in db.scalars(select(StockBalance)).all()),
-        "ledger": sorted((r.identity_id, r.location_id, str(r.qty_change), r.movement_type)
-                         for r in db.scalars(select(StockLedger)).all()),
-        "runs": sorted((r.run_id, r.mode, r.warehouse_id, r.outcome)
-                       for r in db.scalars(select(ReservationRebuildRun)).all()),
+        "balances": sorted(
+            ((b.location_id, b.identity_id, str(b.on_hand), str(b.reserved),
+              str(b.held)) for b in db.scalars(select(StockBalance)).all()),
+            key=lambda row: (row[0] or -1, row[1] or -1)),
+        "ledger": sorted(
+            ((r.identity_id, r.location_id, str(r.qty_change), r.movement_type)
+             for r in db.scalars(select(StockLedger)).all()),
+            key=lambda row: (row[0] or -1, row[1] or -1, row[2], row[3] or '')),
+        "runs": sorted(((r.run_id, r.mode, r.warehouse_id, r.outcome)
+                        for r in db.scalars(select(ReservationRebuildRun)).all()),
+                       key=lambda row: (str(row[0]), str(row[1]), row[2] or -1,
+                                        str(row[3]))),
     }
 
 

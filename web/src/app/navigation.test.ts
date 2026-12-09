@@ -8,7 +8,19 @@ describe('navigation model', () => {
     // P0006.2 delivers the Warehouse Designer; nothing else moves.
     const designer = NAV_ITEMS.filter((item) => item.stage === 'P0006.2').map((item) => item.key);
     expect(designer).toEqual(['designer']);
-    expect(DELIVERED_STAGES).toEqual(['P0006.1', 'P0006.2']);
+    // P0006.3 delivers the operational consoles; the route is real, so the module is delivered.
+    const console_ = NAV_ITEMS.filter((item) => item.stage === 'P0006.3').map((item) => item.key);
+    expect(console_).toEqual(['inbound', 'putaway', 'inventory', 'outbound', 'tasks',
+      'operations', 'counting', 'reverse', 'strategy', 'reports']);
+    expect(DELIVERED_STAGES).toEqual(['P0006.1', 'P0006.2', 'P0006.3']);
+  });
+
+  it('keeps every delivered module behind a read permission', () => {
+    // A module the user cannot read would render an empty screen; visibility follows the served
+    // permission list, and the server still decides access on every request.
+    for (const item of NAV_ITEMS.filter((row) => row.stage === 'P0006.3')) {
+      expect(item.permission).toBeTruthy();
+    }
   });
 
   it('gives every planned module an explicit later stage', () => {

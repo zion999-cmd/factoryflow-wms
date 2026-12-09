@@ -97,6 +97,8 @@ web-e2e:
 	cd web && npx playwright test e2e/web-console.spec.ts
 	bash web/e2e/prepare-db.sh
 	cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts
+	bash web/e2e/prepare-db.sh
+	cd web && FFWMS_EVIDENCE=p0006.3 npx playwright test e2e/console.spec.ts
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +

@@ -109,6 +109,37 @@ export function pendingRefFor(
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.commandRef;
 }
 
+/**
+ * The pending reference for a submission whose payload *contains* its own `command_ref`.
+ *
+ * The recorded payload carries the reference (that is what the server received), while the caller
+ * builds the submission without one. Comparing the payloads after removing `command_ref` is the
+ * only way a retry can recognise its own earlier attempt - and recognising it is what prevents a
+ * second business fact.
+ */
+export function pendingRefForIgnoringRef(
+  principal: string,
+  capabilityId: string,
+  payload: Record<string, unknown>,
+): string | undefined {
+  const strip = (value: Record<string, unknown>) => {
+    const copy = { ...value };
+    delete copy.command_ref;
+    return canonicalPayload(copy);
+  };
+  const wanted = strip(payload);
+  return readPending()
+    .filter((row) => row.principal === principal && row.capabilityId === capabilityId)
+    .filter((row) => {
+      try {
+        return strip(JSON.parse(row.payload) as Record<string, unknown>) === wanted;
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]?.commandRef;
+}
+
 export function newCommandRef(prefix = 'web'): string {
   const random = globalThis.crypto?.randomUUID?.().replace(/-/g, '') ?? Math.random().toString(16).slice(2);
   return `${prefix}-${Date.now().toString(36)}-${random}`.slice(0, 64);

@@ -1,0 +1,250 @@
+/**
+ * Reports and traceability (P0006.3 §13).
+ *
+ * Every report is a query over authoritative facts, filtered **before** paging and aggregation, so
+ * a total can never include a row the caller may not see. The screen does not aggregate by itself:
+ * it renders what the server returned and labels the unit of measure of every number.
+ *
+ * Export writes the *currently filtered* rows the operator can already read - nothing is exported
+ * from a wider set than the one on screen.
+ */
+import { Alert, Card, DatePicker, Input, Space, Table, Tabs, Tag, Typography, Button } from 'antd';
+import { useState } from 'react';
+import { Page } from '../../components/Page';
+import { usePageBusinessContext } from '../../copilot/page-context';
+import { StatusTag } from '../../components/StatusTag';
+import { ObjectPicker } from '../../components/console/ObjectPicker';
+import { useConsoleQuery } from '../../components/console/useConsoleQuery';
+import { useSession } from '../../app/session-context';
+import { loadReport, type ReportKind } from '../../api/console';
+
+const TABS: { key: ReportKind; label: string; description: string }[] = [
+  { key: 'balance', label: '库存余额', description: '按库位与库存身份的在手/预占/冻结/可分配。' },
+  { key: 'ledger', label: '库存流水', description: '每一次真实库存变动及其命令关联。' },
+  { key: 'documents', label: '业务单据', description: '入库与出库单据的进度与状态。' },
+  { key: 'tasks', label: '任务与异常', description: '任务状态、确认与过账进度。' },
+  { key: 'commands', label: '命令执行', description: '触及授权库存的过账命令与补偿关系。' },
+  { key: 'approvals', label: '审批记录', description: '审批请求、决定与核销时间。' },
+  { key: 'quality', label: '质量转换', description: '质量状态转换的守恒记录。' },
+];
+
+export function ReportsPage() {
+  const [kind, setKind] = useState<ReportKind>('balance');
+  usePageBusinessContext({ module: 'reports' });
+  return (
+    <Page
+      title="报表与追溯"
+      breadcrumb={['分析与智能', '报表']}
+      description="所有报表在分页与聚合之前已按权限过滤；数量按计量单位分别显示，不跨单位相加。"
+    >
+      <Tabs
+        activeKey={kind}
+        onChange={(key) => setKind(key as ReportKind)}
+        items={TABS.map((tab) => ({
+          key: tab.key,
+          label: tab.label,
+          children: <ReportView kind={tab.key} description={tab.description} />,
+        }))}
+      />
+    </Page>
+  );
+}
+
+function ReportView({ kind, description }: { kind: ReportKind; description: string }) {
+  const { scope } = useSession();
+  const [productId, setProductId] = useState<number | null>(null);
+  const [locationId, setLocationId] = useState<number | null>(null);
+  const [movementType, setMovementType] = useState('');
+  const [search, setSearch] = useState('');
+
+  const query = useConsoleQuery(
+    (token, filters) => loadReport(token, kind, filters),
+    { pageSize: 50 },
+  );
+  const data = query.rows as {
+    rows?: Record<string, unknown>[];
+    total?: number;
+    range_on_hand_by_uom?: { uom: string; qty: string }[] | null;
+  };
+  const rows = data.rows ?? [];
+
+  const filters = (
+    <Space wrap>
+      <ObjectPicker kind="product" placeholder="物料" ownerId={scope.ownerId}
+        onChange={(value) => {
+          setProductId(value);
+          query.apply({ product_id: value ?? undefined, location_id: locationId ?? undefined,
+            movement_type: movementType || undefined });
+        }} />
+      <ObjectPicker kind="location" placeholder="库位" warehouseId={scope.warehouseId}
+        onChange={(value) => {
+          setLocationId(value);
+          query.apply({ location_id: value ?? undefined, product_id: productId ?? undefined,
+            movement_type: movementType || undefined });
+        }} />
+      {kind === 'ledger' && (
+        <>
+          <Input size="small" placeholder="变动类型（如 receipt）" style={{ width: 180 }}
+            value={movementType} onChange={(event) => setMovementType(event.target.value)}
+            onBlur={() => query.apply({ movement_type: movementType || undefined,
+              product_id: productId ?? undefined, location_id: locationId ?? undefined })} />
+          <DatePicker.RangePicker size="small" showTime
+            onChange={(range) => query.apply({
+              date_from: range?.[0]?.toISOString(),
+              date_to: range?.[1]?.toISOString(),
+              product_id: productId ?? undefined,
+            })} />
+        </>
+      )}
+      {(kind === 'documents' || kind === 'tasks') && (
+        <Input.Search size="small" allowClear placeholder="单号/任务号" style={{ width: 200 }}
+          value={search} onChange={(event) => setSearch(event.target.value)}
+          onSearch={(value) => query.apply({ search: value || undefined })} />
+      )}
+      <Button size="small" onClick={() => void query.reload()}>刷新</Button>
+      <Button size="small" onClick={() => exportRows(kind, rows)}>导出当前结果</Button>
+    </Space>
+  );
+
+  return (
+    <Card size="small" title={`${description}（${query.total} 行）`}>
+      {filters}
+      {query.error && <Alert type="error" showIcon message={query.error} style={{ marginTop: 8 }} />}
+      <Table
+        size="small"
+        rowKey={(row, index) => String(row.id ?? row.identity_id ?? index)}
+        loading={query.loading}
+        dataSource={rows}
+        style={{ marginTop: 8 }}
+        pagination={{
+          current: query.page + 1,
+          pageSize: query.pageSize,
+          total: query.total,
+          showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+          onChange: (page) => query.setPage(page - 1),
+        }}
+        columns={columnsFor(kind)}
+      />
+      {data.range_on_hand_by_uom && (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          本范围在手合计：{data.range_on_hand_by_uom
+            .map((item) => `${item.qty} ${item.uom}`).join(' · ')}
+        </Typography.Text>
+      )}
+    </Card>
+  );
+}
+
+function columnsFor(kind: ReportKind) {
+  switch (kind) {
+    case 'balance':
+      return [
+        { title: '物料', width: 160, render: (_: unknown, row: Record<string, unknown>) =>
+          String(row.sku ?? row.product_id ?? '—') },
+        { title: '货主', dataIndex: 'owner_code', width: 100 },
+        { title: '库位', dataIndex: 'location_code', width: 150 },
+        { title: '质量', dataIndex: 'quality_status', width: 110 },
+        { title: '批次', dataIndex: 'lot_code', width: 110 },
+        { title: '在手', dataIndex: 'on_hand', width: 100 },
+        { title: '预占', dataIndex: 'reserved', width: 100 },
+        { title: '冻结', dataIndex: 'held', width: 100 },
+        { title: '可分配', dataIndex: 'allocatable', width: 100 },
+        { title: '单位', dataIndex: 'uom', width: 70 },
+      ];
+    case 'ledger':
+      return [
+        { title: '时间', dataIndex: 'at', width: 170,
+          render: (value: string) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+        { title: '变动', dataIndex: 'qty_change', width: 100 },
+        { title: '单位', dataIndex: 'uom', width: 70 },
+        { title: '类型', dataIndex: 'movement_type', width: 140 },
+        { title: '库位', dataIndex: 'location_id', width: 90 },
+        { title: '身份', dataIndex: 'identity_id', width: 90 },
+        { title: '货主', dataIndex: 'owner_id', width: 80 },
+        { title: '任务', dataIndex: 'task_ref', width: 140,
+          render: (value: string | null) => value ?? '—' },
+        { title: '命令', dataIndex: 'command_id', width: 90,
+          render: (value: number | null) => value ?? '—' },
+        { title: '操作者', dataIndex: 'actor', width: 110 },
+      ];
+    case 'documents':
+      return [
+        { title: '单号', dataIndex: 'order_no', width: 180 },
+        { title: '状态', dataIndex: 'state', width: 120,
+          render: (value: string) => <StatusTag state={value} /> },
+        { title: '货主', dataIndex: 'owner_code', width: 100 },
+        { title: '创建', dataIndex: 'created_at', width: 170,
+          render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+      ];
+    case 'tasks':
+      return [
+        { title: '任务号', dataIndex: 'task_no', width: 180 },
+        { title: '类型', dataIndex: 'kind', width: 100 },
+        { title: '状态', dataIndex: 'state', width: 110,
+          render: (value: string) => <StatusTag state={value} /> },
+        { title: '执行人', dataIndex: 'assigned_to', width: 120,
+          render: (value: string | null) => value ?? '未分派' },
+        { title: '已确认/已过账', width: 150,
+          render: (_: unknown, row: Record<string, unknown>) =>
+            `${row.confirmed_lines ?? 0} / ${row.posted_lines ?? 0}` },
+        { title: '创建', dataIndex: 'created_at', width: 170,
+          render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+      ];
+    case 'commands':
+      return [
+        { title: '命令', dataIndex: 'id', width: 90 },
+        { title: '引用', dataIndex: 'command_ref', width: 260 },
+        { title: '补偿命令', dataIndex: 'compensates_command_id', width: 120,
+          render: (value: number | null) => value ?? '—' },
+        { title: '审批引用', dataIndex: 'approval_ref', width: 160,
+          render: (value: string | null) => value ?? '—' },
+        { title: '时间', dataIndex: 'created_at', width: 170,
+          render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+      ];
+    case 'approvals':
+      return [
+        { title: '审批', dataIndex: 'approval_id', width: 220 },
+        { title: '能力', dataIndex: 'capability_id', width: 140 },
+        { title: '状态', dataIndex: 'status', width: 110,
+          render: (value: string) => <Tag>{value}</Tag> },
+        { title: '申请人', dataIndex: 'requested_by', width: 120 },
+        { title: '批准人', dataIndex: 'decided_by', width: 120,
+          render: (value: string | null) => value ?? '—' },
+        { title: '核销时间', dataIndex: 'consumed_at', width: 170,
+          render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+      ];
+    default:
+      return [
+        { title: '时间', dataIndex: 'created_at', width: 170,
+          render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
+        { title: '物料', dataIndex: 'product_id', width: 90 },
+        { title: '库位', dataIndex: 'location_id', width: 90 },
+        { title: '从', dataIndex: 'from_status', width: 120 },
+        { title: '到', dataIndex: 'to_status', width: 120 },
+        { title: '数量', dataIndex: 'qty', width: 100 },
+        { title: '单位', dataIndex: 'uom', width: 70 },
+        { title: '审批', dataIndex: 'approval_id', width: 100,
+          render: (value: number | null) => value ?? '—' },
+        { title: '操作者', dataIndex: 'actor', width: 110 },
+      ];
+  }
+}
+
+/** Export exactly the rows on screen: no wider set than the caller could already read. */
+function exportRows(kind: ReportKind, rows: Record<string, unknown>[]): void {
+  if (rows.length === 0) return;
+  const header = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
+  const csv = [header.join(','), ...rows.map((row) => header
+    .map((key) => {
+      const value = row[key];
+      const text = value === null || value === undefined ? '' : String(value);
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    }).join(','))].join('\n');
+  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${kind}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}

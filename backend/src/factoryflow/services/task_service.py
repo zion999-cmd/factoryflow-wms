@@ -59,6 +59,10 @@ from factoryflow.services.locks import acquire_scope_lock, acquire_write_lock
 #: Location kinds that can receive putaway stock. Docks/staging are sources, not
 #: destinations, and `in_transit` is a logical bucket, never a physical slot.
 STORAGE_KINDS = ("bulk", "shelf", "pickface")
+#: A pick task's destination is a staging position, not a storage slot: that is what the outbound
+#: service validated when it created the task (`_assert_staging_location`). Applying the putaway
+#: rule to it refused every legitimate pick confirmation.
+PICK_DESTINATION_KINDS = ("staging", "dock")
 
 
 class TaskStateError(ConflictError):
@@ -730,6 +734,12 @@ def _validate_placement(
                        identity=identity, qty=qty, uom=line.uom)
 
 
+def _task_kind_of_line(session: Session, line: TaskLine) -> str | None:
+    """The kind of the task this line belongs to, or None when it cannot be resolved."""
+    task = session.get(WarehouseTask, line.task_id) if line.task_id is not None else None
+    return None if task is None else task.kind
+
+
 def _validate_location_rules(
     session: Session,
     *,
@@ -762,16 +772,25 @@ def _validate_location_rules(
     if not target.active:
         raise PlacementError(f"location {target.code} is inactive")
     kind = (target.kind or "").lower()
-    if kind not in STORAGE_KINDS:
-        raise PlacementError(
-            f"location {target.code} is a {kind!r} location; putaway goes to "
-            f"{STORAGE_KINDS}"
-        )
-    if not masterdata_service.location_is_allocatable(session, target):
-        raise PlacementError(
-            f"location {target.code} is not allocatable; stock placed there could "
-            "never be picked"
-        )
+    task_kind = _task_kind_of_line(session, line)
+    if task_kind == "pick":
+        # Staging is where a pick goes; it is deliberately not allocatable.
+        if kind not in PICK_DESTINATION_KINDS:
+            raise PlacementError(
+                f"location {target.code} is a {kind!r} location; a pick goes to "
+                f"{PICK_DESTINATION_KINDS}"
+            )
+    else:
+        if kind not in STORAGE_KINDS:
+            raise PlacementError(
+                f"location {target.code} is a {kind!r} location; putaway goes to "
+                f"{STORAGE_KINDS}"
+            )
+        if not masterdata_service.location_is_allocatable(session, target):
+            raise PlacementError(
+                f"location {target.code} is not allocatable; stock placed there could "
+                "never be picked"
+            )
 
     ok, reason = _capacity_allows(session, location=target, qty=qty)
     if not ok:

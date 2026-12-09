@@ -432,6 +432,26 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-DSN-007",
         "CAP-DSN-008",
         "CAP-DSN-009",
+        # Web console product query surfaces (P0006.3). Read-only console reads over the same
+        # authoritative facts; counted separately from the 75 business capabilities and from
+        # the Designer's own denominator.
+        "CAP-WEB-001",
+        "CAP-WEB-002",
+        "CAP-WEB-003",
+        "CAP-WEB-004",
+        "CAP-WEB-005",
+        "CAP-WEB-006",
+        "CAP-WEB-007",
+        "CAP-WEB-008",
+        "CAP-WEB-009",
+        "CAP-WEB-010",
+        "CAP-WEB-011",
+        "CAP-WEB-012",
+        "CAP-WEB-013",
+        "CAP-WEB-014",
+        "CAP-WEB-015",
+        "CAP-WEB-016",
+        "CAP-WEB-017",
         # W3 wired and reviewed
         "CAP-MD-001",
         "CAP-INV-014",

@@ -4,6 +4,8 @@ import { Link, useLocation } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 import { NAV_ITEMS } from '../../app/navigation';
 import { COPILOT_RUNTIME_STATUS, type CopilotContext } from '../../copilot/context';
+import { useSyncExternalStore } from 'react';
+import { currentPageContext, subscribePageContext } from '../../copilot/page-context';
 import { useDiscovery } from '../masterdata/lookups';
 
 /**
@@ -21,11 +23,19 @@ export function CopilotPanel() {
 
   const module = NAV_ITEMS.find((item) =>
     item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path));
+  const pageContext = useSyncExternalStore(subscribePageContext, currentPageContext,
+    () => null);
   const context: CopilotContext = useMemo(() => ({
     module: module?.key ?? 'dashboard',
     scope,
+    console: pageContext ? {
+      module: pageContext.module,
+      document: pageContext.subject,
+      row: pageContext.row,
+      exception: pageContext.exception ?? null,
+    } : undefined,
     capabilityIds: capabilities.map((row) => row.capability_id).slice(0, 40),
-  }), [module, scope, capabilities]);
+  }), [module, scope, capabilities, pageContext]);
 
   return (
     <div style={{ padding: 16 }}>

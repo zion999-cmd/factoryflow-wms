@@ -97,6 +97,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             <Typography.Text type="secondary">{t('scope.warehouse')}</Typography.Text>
             <Select
               style={{ minWidth: 180 }}
+              showSearch
+              optionFilterProp="label"
               value={scope.warehouseId ?? undefined}
               placeholder="选择仓库"
               options={warehouses.map((row) => ({

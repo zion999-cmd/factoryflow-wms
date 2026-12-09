@@ -289,6 +289,8 @@ def create_product(
     batch_tracked: bool = False,
     serial_controlled: bool = False,
     decimals_allowed: bool = False,
+    unit_net_weight_kg=None,
+    unit_volume_l=None,
 ) -> Product:
     if session.execute(select(Product).where(Product.sku == sku)).scalar_one_or_none():
         raise ConflictError(f"product sku {sku!r} already exists")
@@ -308,6 +310,11 @@ def create_product(
         batch_tracked=batch_tracked,
         serial_controlled=serial_controlled,
         decimals_allowed=decimals_allowed,
+        # Physical facts are what placement rules need; leaving them NULL means "unknown",
+        # which is refused rather than guessed when a location has a limit.
+        unit_net_weight_kg=None if unit_net_weight_kg is None
+        else Decimal(str(unit_net_weight_kg)),
+        unit_volume_l=None if unit_volume_l is None else Decimal(str(unit_volume_l)),
     )
     session.add(product)
     session.flush()

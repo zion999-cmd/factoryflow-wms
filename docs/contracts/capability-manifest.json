@@ -4498,6 +4498,20 @@
         },
         "inspection_required": {
           "type": "boolean"
+        },
+        "unit_net_weight_kg": {
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "unit_volume_l": {
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
         }
       }
     },
@@ -7907,6 +7921,1310 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-task-012-diagnose.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-001",
+    "name": "Inbound document console",
+    "description": "Page inbound orders and receipts with real progress (expected / arrived / accepted per unit of measure, open variances, pending putaway). Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "order_status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "receipt_status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "orders",
+        "receipts",
+        "demand_queue"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "inbound.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-001-inbound-console.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-002",
+    "name": "Outbound document console",
+    "description": "Page outbound orders with allocation, pick, staging and shipment progress, plus their shipments. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "outbound.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-002-outbound-console.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-003",
+    "name": "Stock workbench",
+    "description": "Page stock balances with the engine's own availability figures, filterable by warehouse, zone, location, owner, product, lot, serial, HU, quality status and unit. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "zone_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "lot_code": {
+          "type": "string"
+        },
+        "serial_no": {
+          "type": "string"
+        },
+        "hu_code": {
+          "type": "string"
+        },
+        "quality_status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uom": {
+          "type": "string"
+        },
+        "include_empty": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-003-stock-workbench.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-004",
+    "name": "Task centre",
+    "description": "Page warehouse tasks with their lines, evidence-derived progress and in-transit state. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assigned_to": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        },
+        "open_only": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-004-task-centre.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-005",
+    "name": "Counting console",
+    "description": "Page count plans with scopes, results, variances and adjustments; other owners' quantities are filtered out in SQL. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "search": {
+          "type": "string"
+        },
+        "plan_id": {
+          "type": "integer"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "count.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-005-counting-console.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-006",
+    "name": "Returns console",
+    "description": "Page customer returns and reverse documents (supplier return / scrap). Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "returns",
+        "reverse_documents"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "return.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-006-returns-console.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-007",
+    "name": "Movement and transfer console",
+    "description": "Page transfer orders (including cross-warehouse) with lines, variances and their tasks. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-007-movement-console.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-008",
+    "name": "Business object picker",
+    "description": "Bounded, scope-correct option lists for the console pickers (product, owner, unit, lot, serial, location, HU, document). Read-only.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "product",
+            "owner",
+            "uom",
+            "lot",
+            "serial",
+            "location",
+            "hu",
+            "document"
+          ]
+        },
+        "search": {
+          "type": "string"
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "kind",
+        "rows"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-008-object-picker.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-009",
+    "name": "Operational reports",
+    "description": "Report queries over authoritative facts (balance, ledger, documents, tasks, commands, approvals, quality transitions), filtered before aggregation and paging. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "balance",
+            "ledger",
+            "documents",
+            "tasks",
+            "commands",
+            "approvals",
+            "quality"
+          ]
+        },
+        "product_id": {
+          "type": "integer"
+        },
+        "location_id": {
+          "type": "integer"
+        },
+        "movement_type": {
+          "type": "string"
+        },
+        "date_from": {
+          "type": "string"
+        },
+        "date_to": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "kind"
+      ]
+    },
+    "preconditions": [
+      "a verified data scope covers the requested warehouse and owners",
+      "the caller holds the domain read permission"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:console"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-web-009-reports.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-010",
+    "name": "Create shipment from staged bindings",
+    "description": "Create the draft shipment that `CAP-OUT-005` then ships, from staging bindings of the order. Never moves stock by itself: shipping is the posting step.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "shipment_no",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shipment_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "carrier_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "binding_id",
+              "qty"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "binding_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^[0-9]+(\\.[0-9]+)?$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "outbound.ship"
+    ],
+    "effects": [
+      "write:staging_binding"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "outbound.shipment_created"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-010-create-shipment.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-011",
+    "name": "Close a receipt (short close)",
+    "description": "Close a receipt, registering any remaining shortfall against the demand line first. Refuses while variances are still open unless they were decided.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "receipt_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allow_short": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "inbound.receive"
+    ],
+    "effects": [
+      "write:inbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "inbound.receipt_closed"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-011-close-receipt.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-012",
+    "name": "Close a shipped outbound order",
+    "description": "Close an outbound order that has been fully or partially shipped. Only closing: the stock was already reduced by shipping.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "outbound.write"
+    ],
+    "effects": [
+      "write:outbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "outbound.closed"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-012-close-outbound.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-013",
+    "name": "Dispatch an inbound order",
+    "description": "Move an inbound order from draft to dispatched so a receipt can be registered against it. Never moves stock.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "inbound_order_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "inbound_order_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "inbound.write"
+    ],
+    "effects": [
+      "write:inbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "inbound_order.dispatched"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-013-dispatch-inbound.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-014",
+    "name": "Create a pick task from reserved allocations",
+    "description": "Create the picking task for an outbound order's reserved allocations, with the staging location the picked stock goes to. Creates a task; posts nothing.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "staging_location_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "staging_location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "task_no": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "task.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-014-create-pick-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-015",
+    "name": "Create a transfer order (internal move or cross-warehouse)",
+    "description": "Create the movement order: `internal` keeps custody, `cross_warehouse` names a destination warehouse and becomes in-transit stock. The task and its posting are separate steps.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_no",
+        "warehouse_id",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_warehouse_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "cross_warehouse"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "identity_id": {
+                "type": "integer"
+              },
+              "hu_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "qty": {
+                "type": "string"
+              },
+              "uom": {
+                "type": "string"
+              },
+              "from_location_id": {
+                "type": "integer"
+              },
+              "to_location_id": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "task.write"
+    ],
+    "effects": [
+      "write:task"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "transfer_order.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-015-create-transfer-order.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-016",
+    "name": "Handling-unit lifecycle",
+    "description": "Create a handling unit and change its content: load, unload, nest, unnest, split, merge, repack. Each operation is a conserving identity transition implemented by `hu_service`; occupancy guards are the service's own and are not relaxed here.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "load",
+            "unload",
+            "nest",
+            "unnest",
+            "split",
+            "merge",
+            "repack"
+          ]
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hu_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "new_hu_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "to_hu_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "target_hu_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "parent_hu_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_hu_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "identity_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hu_type": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "sscc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 32
+        },
+        "carrier_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "allow_held": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state"
+      ]
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "hu.write"
+    ],
+    "effects": [
+      "write:stock"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "hu.lifecycle"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-016-hu-lifecycle.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-WEB-017",
+    "name": "Create a receiving dock or staging position",
+    "description": "Create a `dock` or `staging` location, which the Designer's rack/floor generators deliberately do not produce. Delegates to the existing location rules.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "dock",
+            "staging"
+          ]
+        },
+        "zone_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "output": {
+        "location_id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "location_id",
+        "code",
+        "state"
+      ],
+      "properties": {
+        "location_id": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the document exists inside the caller's scope",
+      "the document is in a state that allows it"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document state (a closed document returns unchanged)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "location.created"
+    ],
+    "documentation_ref": "help/capabilities/cap-web-017-dock-location.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

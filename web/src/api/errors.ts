@@ -12,6 +12,8 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly traceId?: string;
   readonly retryable: boolean;
+  /** the server's own refusal detail (e.g. `{reason: "confirmation_required"}`) */
+  readonly details?: unknown;
 
   constructor(
     message: string,
@@ -21,6 +23,7 @@ export class ApiError extends Error {
       code?: string;
       traceId?: string;
       retryable?: boolean;
+      details?: unknown;
     },
   ) {
     super(message);
@@ -30,6 +33,7 @@ export class ApiError extends Error {
     this.code = options.code;
     this.traceId = options.traceId;
     this.retryable = options.retryable ?? false;
+    this.details = options.details;
   }
 
   /** A network failure is *not* a business failure: the outcome is unknown. */

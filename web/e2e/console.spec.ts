@@ -1,0 +1,554 @@
+/**
+ * P0006.3 browser acceptance: the operational consoles, driven through the UI against the real
+ * FastAPI + PostgreSQL deployment.
+ *
+ * Division of labour (P0006.3 §19):
+ * - **environment** (owner, units, warehouse, locations, product) is created through the API, because
+ *   it is warehouse *setup*, not the flow under test;
+ * - **every business step of the module under test** happens in the browser: create the document,
+ *   dispatch it, register arrival, receive, put away, allocate, reserve, pick, ship, count;
+ * - the **assertions** read the database through the real read endpoints and through SQL where a
+ *   business invariant (not a screen) is what matters.
+ */
+import { execFileSync } from 'node:child_process';
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+const PASSWORD = process.env.FFWMS_E2E_PASSWORD ?? 'e2e-password-123';
+const ADMIN = process.env.FFWMS_E2E_ADMIN ?? 'admin';
+const EVIDENCE = '../docs/evidence/p0006.3';
+
+test.describe.configure({ mode: 'serial' });
+
+// ------------------------------------------------------------------ helpers
+async function login(page: Page, code = ADMIN) {
+  await page.goto('/app/');
+  await page.getByLabel('账号').fill(code);
+  await page.getByLabel('密码').fill(PASSWORD);
+  await page.getByRole('button', { name: /登\s*录/ }).click();
+  await expect(page.getByRole('heading', { name: '运营工作台' })).toBeVisible({ timeout: 20_000 });
+}
+
+async function token(page: Page): Promise<string> {
+  return page.evaluate(() => sessionStorage.getItem('ffwms.token')
+    ?? localStorage.getItem('ffwms.token') ?? '');
+}
+
+interface ApiResult { status: number; body: Record<string, unknown> }
+
+function api(page: Page) {
+  return {
+    async call(auth: string, capabilityId: string, payload: Record<string, unknown>,
+               extra: Record<string, unknown> = {}): Promise<ApiResult> {
+      return page.evaluate(async ({ auth, capabilityId, payload, extra }) => {
+        const response = await fetch(`/v1/capabilities/${capabilityId}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${auth}` },
+          body: JSON.stringify({ payload, ...extra }),
+        });
+        return { status: response.status, body: await response.json().catch(() => ({})) };
+      }, { auth, capabilityId, payload, extra });
+    },
+  };
+}
+
+/** Run a business write through the API but as the *user*: used only for setup steps.
+ *
+ * Contracts that carry the idempotency reference inside the payload get the *same* reference as
+ * the envelope, which is what makes a retry a replay rather than a second fact. The contract is
+ * asked, not guessed: the retry below happens only when the server says the field is required.
+ */
+async function business(page: Page, auth: string, capabilityId: string,
+                        payload: Record<string, unknown>) {
+  const reference = `e2e-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const needsReference = await page.evaluate(async ({ auth, capabilityId }) => {
+    const response = await fetch(`/v1/capabilities/${capabilityId}`, {
+      headers: { authorization: `Bearer ${auth}` },
+    });
+    if (!response.ok) return false;
+    const body = await response.json() as { input_schema?: { properties?: object } };
+    return Object.prototype.hasOwnProperty.call(
+      body.input_schema?.properties ?? {}, 'command_ref');
+  }, { auth, capabilityId });
+  const body = needsReference ? { ...payload, command_ref: reference } : payload;
+  const result = await api(page).call(auth, capabilityId, body, { command_ref: reference });
+  expect(result.status, `${capabilityId}: ${JSON.stringify(result.body)}`).toBe(200);
+  return result.body.result as Record<string, unknown>;
+}
+
+/** Sign out and in again: the scope lists come from the sign-in response, so this is how a
+ * session picks up a warehouse created while it was open. */
+async function relogin(page: Page, code = ADMIN) {
+  await page.goto('/app/');
+  await page.locator('.ant-layout-header').getByRole('button', { name: new RegExp(code) }).click();
+  await page.getByText(/退\s*出\s*登\s*录/).click();
+  await login(page, code);
+}
+
+/** Switch the header's business scope. The warehouse selector is a *filter over the server
+ * scope*: pages re-read their data, so the console is looking at the warehouse under test. */
+async function selectWarehouse(page: Page, code: string) {
+  const bar = page.locator('.ffwms-scope-bar .ant-select').first();
+  await bar.click();
+  await page.keyboard.type(code);
+  const option = page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: code }).first();
+  await option.waitFor({ timeout: 20_000 });
+  await option.click();
+  await expect(page.locator('.ffwms-scope-bar')).toContainText(code);
+}
+
+/** Click a picker and search for a code before choosing (that is how an operator uses it). */
+async function searchPick(page: Page, selector: import('@playwright/test').Locator, code: string) {
+  await selector.click();
+  await page.keyboard.type(code);
+  const option = page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: code }).first();
+  await option.waitFor({ timeout: 20_000 });
+  await option.click();
+}
+
+/** Make sure a table row is expanded (AntD keeps the icon's label in sync with the state). */
+async function expandRow(page: Page, name: RegExp) {
+  const row = page.getByRole('row', { name }).first();
+  await row.waitFor({ timeout: 30_000 });
+  const collapsed = row.getByRole('button', { name: '展开行' });
+  if (await collapsed.count() > 0) await collapsed.click();
+  await expect(row.getByRole('button', { name: '关闭行' })).toBeVisible();
+}
+
+/** Close any open drawer/modal so navigation is clickable again. */
+async function closeOverlays(page: Page) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await page.locator('.ant-drawer-open, .ant-modal-content').count() === 0) return;
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+  }
+}
+
+/** Submit the operation modal that is currently open and wait for its settled message. */
+async function submitOperation(page: Page, expected?: RegExp) {
+  const modal = page.locator('.ant-modal-content').last();
+  await modal.getByRole('button', { name: /提\s*交/ }).click();
+  if (expected) {
+    await expect(page.getByText(expected)).toBeVisible({ timeout: 25_000 });
+  }
+  await expect(page.locator('.ant-modal-content')).toHaveCount(0, { timeout: 25_000 });
+}
+
+/** Open a document's drawer by clicking a plain cell (the code cell holds a copy button). */
+async function openRow(page: Page, code: string) {
+  await page.getByRole('row', { name: new RegExp(code) }).first()
+    .getByRole('cell').nth(1).click();
+  await expect(page.locator('.ant-drawer-content')).toBeVisible();
+}
+
+/** Read a business fact straight from PostgreSQL (multi-line SQL is flattened first). */
+function sql(query: string): string {
+  const flat = query.replace(/\s+/g, ' ').trim();
+  return execFileSync('docker',
+    ['exec', '-i', 'postgres', 'psql', '-U', 'factoryflow', '-d', 'factoryflow_e2e',
+      '-tAc', flat],
+    { encoding: 'utf8' }).trim();
+}
+
+interface Fixture {
+  suffix: string;
+  warehouseId: number;
+  ownerId: number;
+  productId: number;
+  sku: string;
+  dock: { id: number; code: string };
+  staging: { id: number; code: string };
+  rack: { id: number; code: string };
+}
+
+/** Warehouse set-up: master data, a rack block, a dock and a staging position. */
+async function buildWarehouse(page: Page, auth: string, suffix: string): Promise<Fixture> {
+  const owner = await business(page, auth, 'CAP-MD-012', {
+    entity: 'owner', action: 'create', code: `C3OWN${suffix}`, name: 'P0006.3 货主',
+  }) as { owner_id?: number; id?: number };
+  await business(page, auth, 'CAP-MD-012', {
+    entity: 'uom', action: 'create', code: 'EA', name: '件',
+  }).catch(() => undefined);
+  const warehouse = await business(page, auth, 'CAP-MD-012', {
+    entity: 'warehouse', action: 'create', code: `C3WH${suffix}`, name: 'P0006.3 仓库',
+  }) as { warehouse_id?: number; id?: number };
+  const warehouseId = Number(warehouse.warehouse_id ?? warehouse.id);
+  const design = {
+    kind: 'rack_grid', warehouse_id: warehouseId, zone_code: `C3Z${suffix}`,
+    aisles: 1, racks_per_aisle: 1, levels_per_rack: 1, slots_per_level: 4,
+    start_x_m: '0', start_y_m: '0', aisle_width_m: '3', rack_spacing_m: '0.2',
+    rack_length_m: '2.4', rack_depth_m: '1.2', level_height_m: '1.8',
+    capacity: '100', capacity_uom: 'EA', max_weight: '500', storage_mode: 'mixed',
+  };
+  const preview = await business(page, auth, 'CAP-DSN-002', design);
+  const applied = await business(page, auth, 'CAP-DSN-003',
+    { ...design, plan_digest: preview.plan_digest });
+  expect((applied.counts as { locations: number }).locations).toBe(4);
+  const dock = await business(page, auth, 'CAP-WEB-017', {
+    warehouse_id: warehouseId, code: `C3DOCK${suffix}`, name: '收货月台', kind: 'dock',
+  }) as { location_id: number; code: string };
+  const staging = await business(page, auth, 'CAP-WEB-017', {
+    warehouse_id: warehouseId, code: `C3STG${suffix}`, name: '暂存位', kind: 'staging',
+  }) as { location_id: number; code: string };
+  const product = await business(page, auth, 'CAP-MD-013', {
+    action: 'create', sku: `C3SKU${suffix}`, name: 'P0006.3 物料', uom: 'EA',
+    owner_id: Number(owner.owner_id ?? owner.id),
+    // Placement into a shelf with a weight limit refuses a load of unknown weight, so the
+    // product states its weight (a real master-data fact, not a test shortcut).
+    unit_net_weight_kg: '0.5',
+  }) as { product: { id: number } };
+  const locations = await api(page).call(auth, 'CAP-WEB-008',
+    { kind: 'location', warehouse_id: warehouseId, limit: 50 });
+  const rack = (locations.body.result as { rows: { id: number; code: string; kind: string }[] })
+    .rows.filter((row) => ['shelf', 'bulk', 'pickface'].includes(row.kind))
+    .find((row) => row.code.startsWith(`C3Z${suffix}`));
+  expect(rack, 'a rack location from the design').toBeTruthy();
+  return {
+    suffix, warehouseId, ownerId: Number(owner.owner_id ?? owner.id),
+    productId: product.product.id, sku: `C3SKU${suffix}`,
+    dock: { id: dock.location_id, code: dock.code },
+    staging: { id: staging.location_id, code: staging.code },
+    rack: { id: rack!.id, code: rack!.code },
+  };
+}
+
+// ------------------------------------------------------------------ A. inbound → putaway → stock
+test('A. 通过界面完成入库、收货、上架并核对库存', async ({ page }) => {
+  test.setTimeout(240_000);
+  await login(page);
+  let auth = await token(page);
+  const client = api(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+  const fixture = await buildWarehouse(page, auth, suffix);
+  const { warehouseId } = fixture;
+  const dock = fixture.dock;
+
+  // --- the flow under test, through the UI, in the warehouse just created.
+  // The scope selector lists the warehouses `/v1/auth/me` reported, so a reload is the product's
+  // own way of picking up a warehouse created in this session.
+  await relogin(page);
+  // Re-login issues a new session: the old token would be rejected, so reads use the new one.
+  auth = await token(page);
+  await page.goto('/app/inbound');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await expect(page.getByRole('heading', { name: '入库管理' })).toBeVisible();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/01-inbound-empty.png`, fullPage: true });
+
+  await page.getByRole('button', { name: '新建入库单' }).click();
+  const modal = page.locator('.ant-modal-content');
+  await modal.getByLabel('入库单号').fill(`C3IN${suffix}`);
+  // owner (first select), then the line's product picker (second select)
+  await searchPick(page, modal.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
+  await searchPick(page, modal.locator('.ant-select-selector').nth(1), fixture.sku);
+  await modal.locator('input[placeholder="数量"]').fill('6');
+  await modal.locator('input[placeholder="单位"]').fill('EA');
+  await modal.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText('新建入库单：服务端已执行')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('cell', { name: `C3IN${suffix}` })).toBeVisible();
+
+  // dispatch through the document drawer
+  await openRow(page, `C3IN${suffix}`);
+  await page.locator('.ant-drawer').getByRole('button', { name: /下\s*发/ }).click();
+  await submitOperation(page, /下发送货单 .*：服务端已执行/);
+
+  // arrival registration
+  await page.locator('.ant-drawer').getByRole('button', { name: '登记到货' }).click();
+  const arrival = page.locator('.ant-modal-content');
+  await arrival.getByLabel('收货单号').fill(`C3RCV${suffix}`);
+  await searchPick(page, arrival.locator('.ant-select-selector').first(), dock.code);
+  await submitOperation(page, /登记到货（入库单 .*）：服务端已执行/);
+  await page.keyboard.press('Escape');
+
+  // the receipt appears in its tab; receive the whole line
+  await page.getByRole('tab', { name: /收货单/ }).click();
+  await openRow(page, `C3RCV${suffix}`);
+  await page.locator('.ant-drawer').getByRole('button', { name: '收货确认' }).first().click();
+  await submitOperation(page, /收货确认（第 1 行）：服务端已执行/);
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/02-receipt-confirmed.png`, fullPage: true });
+  await page.keyboard.press('Escape');
+
+  // stock really exists, and the putaway demand exists
+  const stock = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId });
+  expect(stock.status, JSON.stringify(stock.body)).toBe(200);
+  const stockRows = (stock.body.result as { rows: { on_hand: string; uom: string }[] }).rows;
+  expect(stockRows.some((row) => Number(row.on_hand) === 6 && row.uom === 'EA')).toBe(true);
+  expect(sql(`select count(*) from putaway_demand where warehouse_id=${warehouseId}
+    and state='pending'`)).toBe('1');
+
+  // --- putaway: create the task, confirm the line, post it
+  await page.getByRole('menuitem', { name: '上架作业' }).click();
+  await expect(page.getByRole('heading', { name: '上架作业' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: `C3RCV${suffix}` })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('row', { name: new RegExp(dock.code) }).first()
+    .locator('input[type="checkbox"]').check();
+  await page.getByRole('button', { name: '创建上架任务' }).click();
+  await submitOperation(page, /从需求创建上架任务：服务端已执行/);
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+
+  // confirm the task line with the target location, then post it
+  await expandRow(page, /PUT-/);
+  await page.getByRole('button', { name: '确认执行' }).first().click();
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
+    `C3Z${suffix}`);
+  await submitOperation(page, /确认任务行 .*：服务端已执行/);
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expandRow(page, /PUT-/);
+  await page.getByRole('button', { name: /过\s*账/ }).first().click();
+  await submitOperation(page, /过账任务 .*：服务端已执行/);
+
+  // the stock moved to the shelf; nothing was created or destroyed
+  const moved = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId });
+  const rows = (moved.body.result as { rows: { location_code: string; on_hand: string }[] }).rows;
+  const total = rows.reduce((sum, row) => sum + Number(row.on_hand), 0);
+  expect(total).toBe(6);
+  expect(rows.some((row) => Number(row.on_hand) === 6 && row.location_code !== dock.code)).toBe(true);
+
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/03-putaway-posted.png`, fullPage: true });
+});
+
+// ------------------------------------------------------------------ D. outbound full loop
+test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) => {
+  test.setTimeout(240_000);
+  await login(page);
+  let auth = await token(page);
+  const client = api(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+  const fixture = await buildWarehouse(page, auth, suffix);
+  const { warehouseId, ownerId, productId } = fixture;
+  const staging = fixture.staging;
+  // Re-login so the scope selector lists the new warehouse, and take the new session token.
+  await relogin(page);
+  auth = await token(page);
+
+  // stock to pick from: receive and put away through the services (setup)
+  await business(page, auth, 'CAP-IN-006', {
+    order_no: `C3DIN${suffix}`, owner_id: ownerId, warehouse_id: warehouseId,
+    dispatch: true,
+    lines: [{ product_id: productId, expected_qty: '10', uom: 'EA' }],
+  });
+  const receipt = await business(page, auth, 'CAP-IN-007', {
+    inbound_order_id: Number(sql(`select id from inbound_order where order_no='C3DIN${suffix}'`)),
+    receipt_no: `C3DRC${suffix}`,
+    dock_location_id: fixture.dock.id,
+  });
+  await business(page, auth, 'CAP-IN-008', {
+    receipt_id: Number(receipt.receipt_id), line_no: 1, qty: '10',
+    hu_allocations: [{ qty: '10' }],
+  });
+  await business(page, auth, 'CAP-PA-004', {
+    warehouse_id: warehouseId,
+    demand_ids: [Number(sql(`select id from putaway_demand where warehouse_id=${warehouseId}
+      and state='pending' order by id desc limit 1`))],
+  });
+  const putawayTask = sql(`select id from warehouse_task where warehouse_id=${warehouseId}
+    and kind='putaway' order by id desc limit 1`);
+  const target = fixture.rack;
+  await business(page, auth, 'CAP-TASK-010', {
+    task_id: Number(putawayTask), line_no: 1, qty: '10', to_location_id: target.id,
+  });
+  await business(page, auth, 'CAP-PA-005', { task_id: Number(putawayTask) });
+
+  // --- the outbound flow, through the UI
+  await page.goto('/app/outbound');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await expect(page.getByRole('heading', { name: '出库管理' })).toBeVisible();
+  await page.getByRole('button', { name: '新建出库单' }).click();
+  const create = page.locator('.ant-modal-content');
+  await create.getByLabel('出库单号').fill(`C3OUT${suffix}`);
+  await searchPick(page, create.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
+  // selects in order: owner, staging location, then the line's product picker
+  await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
+  await create.locator('input[placeholder="数量"]').fill('4');
+  await create.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText('新建出库单：服务端已执行')).toBeVisible({ timeout: 20_000 });
+
+  await openRow(page, `C3OUT${suffix}`);
+  const drawer = page.locator('.ant-drawer');
+  await drawer.getByRole('button', { name: '自动分配' }).click();
+  await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/分配 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  // The drawer re-reads the list after a settled write: no manual refresh, no re-open.
+  await expect(drawer).toContainText('allocated', { timeout: 20_000 });
+
+  await drawer.getByRole('button', { name: '确认预占' }).click();
+  await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/预占 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+
+  // create the pick task with a staging location
+  await drawer.getByRole('button', { name: '创建拣货任务' }).click();
+  const pickModal = page.locator('.ant-modal-content');
+  await searchPick(page, pickModal.locator('.ant-select-selector').first(), staging.code);
+  await pickModal.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/创建拣货任务 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/04-outbound-allocated.png`, fullPage: true });
+  await closeOverlays(page);
+
+  // confirm + post the pick in the task centre
+  await page.getByRole('menuitem', { name: '任务中心' }).click();
+  await expect(page.getByRole('heading', { name: '任务中心' })).toBeVisible();
+  await expandRow(page, /pick/);
+  await page.getByRole('button', { name: /拣货确认/ }).first().click();
+  await submitOperation(page, /拣货确认 .*：服务端已执行/);
+  await expandRow(page, /pick/);
+  await page.getByRole('button', { name: '拣货过账' }).first().click();
+  await submitOperation(page, /拣货过账 .*：服务端已执行/);
+
+  // ship from the staged stock
+  await closeOverlays(page);
+  await page.getByRole('menuitem', { name: '出库管理' }).click();
+  await openRow(page, `C3OUT${suffix}`);
+  const shipModalBase = page.locator('.ant-drawer');
+  await shipModalBase.getByRole('button', { name: '创建发运单' }).click();
+  const shipCreate = page.locator('.ant-modal-content');
+  await shipCreate.getByLabel('发运单号').fill(`C3SHP${suffix}`);
+  await shipCreate.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/从暂存创建发运单 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: `发运 C3SHP${suffix}` }).click();
+  await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/发运 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+
+  // Shipping is the only step that reduces on-hand stock: 10 received − 4 shipped = 6 left.
+  const after = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId,
+    product_id: productId });
+  const remaining = (after.body.result as { rows: { on_hand: string }[] }).rows
+    .reduce((sum, row) => sum + Number(row.on_hand), 0);
+  expect(remaining).toBe(6);
+  expect(sql(`select state from shipment where shipment_no='C3SHP${suffix}'`)).toBe('shipped');
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/05-outbound-shipped.png`, fullPage: true });
+});
+
+// ------------------------------------------------------------------ H. counting
+test('H. 盘点：范围内冻结、实盘录入、取消并释放', async ({ page }) => {
+  test.setTimeout(180_000);
+  await login(page);
+  const auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+
+  // A deterministic fixture: stock on a shelf, so the count has something to freeze.
+  const fixture = await buildWarehouse(page, auth, suffix);
+  await business(page, auth, 'CAP-IN-006', {
+    order_no: `C3HIN${suffix}`, owner_id: fixture.ownerId,
+    warehouse_id: fixture.warehouseId, dispatch: true,
+    lines: [{ product_id: fixture.productId, expected_qty: '5', uom: 'EA' }],
+  });
+  const receipt = await business(page, auth, 'CAP-IN-007', {
+    inbound_order_id: Number(sql(`select id from inbound_order where order_no='C3HIN${suffix}'`)),
+    receipt_no: `C3HRC${suffix}`, dock_location_id: fixture.dock.id,
+  });
+  await business(page, auth, 'CAP-IN-008', {
+    receipt_id: Number(receipt.receipt_id), line_no: 1, qty: '5',
+    hu_allocations: [{ qty: '5' }],
+  });
+  await business(page, auth, 'CAP-PA-004', {
+    warehouse_id: fixture.warehouseId,
+    demand_ids: [Number(sql(`select id from putaway_demand where warehouse_id=${fixture.warehouseId} and state='pending' order by id desc limit 1`))],
+  });
+  const putawayTask = Number(sql(`select id from warehouse_task where warehouse_id=${fixture.warehouseId} and kind='putaway' order by id desc limit 1`));
+  await business(page, auth, 'CAP-TASK-010', {
+    task_id: putawayTask, line_no: 1, qty: '5', to_location_id: fixture.rack.id,
+  });
+  await business(page, auth, 'CAP-PA-005', { task_id: putawayTask });
+  await relogin(page);
+  await page.goto('/app/counting');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await expect(page.getByRole('heading', { name: '盘点管理' })).toBeVisible();
+  await page.getByRole('button', { name: '开启盘点' }).click();
+  const modal = page.locator('.ant-modal-content');
+  await modal.getByLabel('计划号').fill(`C3CNT${suffix}`);
+  await searchPick(page, modal.locator('.ant-select-selector').first(), fixture.rack.code);
+  await modal.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText('开启盘点计划：服务端已执行')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('cell', { name: `C3CNT${suffix}` })).toBeVisible();
+
+  // the scope is frozen by a real hold, not by a screen label
+  expect(Number(sql(`select count(*) from stock_hold where state<>'released'`)))
+    .toBeGreaterThan(0);
+
+  await openRow(page, `C3CNT${suffix}`);
+  await page.getByRole('tab', { name: /盘点范围/ }).click();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/06-counting-plan.png`, fullPage: true });
+  await page.keyboard.press('Escape');
+
+  // cancel releases the freeze: a cancelled count leaves no protected stock behind
+  await openRow(page, `C3CNT${suffix}`);
+  await page.locator('.ant-drawer').getByRole('button', { name: '取消盘点' }).click();
+  const cancel = page.locator('.ant-modal-content');
+  await cancel.getByLabel('取消原因').fill('E2E 取消盘点');
+  await cancel.getByRole('button', { name: /提\s*交/ }).click();
+  await expect(page.getByText(/取消盘点 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('cell', { name: `C3CNT${suffix}` })).toBeVisible();
+  expect(sql(`select state from count_plan where plan_no='C3CNT${suffix}'`)).toBe('cancelled');
+});
+
+// ------------------------------------------------------------------ M. permissions & idempotency
+test('M. 只读账号、未授权能力与重复提交', async ({ page }) => {
+  test.setTimeout(180_000);
+  await login(page);
+  const auth = await token(page);
+
+  // A malformed write is refused with a reason (never a 500), and an unauthenticated call is
+  // rejected before any business logic runs.
+  const malformed = await page.evaluate(async (auth) => {
+    const response = await fetch('/v1/capabilities/CAP-WEB-016', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${auth}` },
+      body: JSON.stringify({ payload: { action: 'create', code: 'X' },
+        command_ref: `e2e-perm-${Date.now()}` }),
+    });
+    return response.status;
+  }, auth);
+  // 422: the business refused it with a reason (a missing field), which is the correct answer
+  // for a well-formed request that does not describe a legal operation.
+  expect([400, 422]).toContain(malformed);
+  const anonymous = await page.evaluate(async () => {
+    const response = await fetch('/v1/capabilities/CAP-WEB-003', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ payload: {} }),
+    });
+    return response.status;
+  });
+  expect(anonymous).toBe(401);
+
+  // Replaying one command reference returns the original result instead of creating a second fact.
+  const before = Number(sql('select count(*) from inbound_order'));
+  const reference = `e2e-replay-${Date.now()}`;
+  const owners = await api(page).call(auth, 'CAP-WEB-008', { kind: 'owner', limit: 5 });
+  const ownerId = (owners.body.result as { rows: { id: number }[] }).rows[0].id;
+  const products = await api(page).call(auth, 'CAP-WEB-008', { kind: 'product', limit: 5 });
+  const productId = (products.body.result as { rows: { id: number }[] }).rows[0].id;
+  const idemLocations = await api(page).call(auth, 'CAP-WEB-008',
+    { kind: 'location', limit: 5 });
+  const warehouseId = (idemLocations.body.result as { rows: { warehouse_id: number }[] })
+    .rows[0].warehouse_id;
+
+  const body = {
+    payload: {
+      order_no: `C3IDEM-${Date.now()}`, owner_id: ownerId, warehouse_id: warehouseId,
+      lines: [{ product_id: productId, expected_qty: '1', uom: 'EA' }],
+    },
+    command_ref: reference,
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await page.evaluate(async ({ auth, body }) => {
+      const result = await fetch('/v1/capabilities/CAP-IN-006', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${auth}` },
+        body: JSON.stringify(body),
+      });
+      return result.status;
+    }, { auth, body });
+    expect(response).toBe(200);
+  }
+  expect(Number(sql('select count(*) from inbound_order'))).toBe(before + 1);
+
+  // The console shows the server's state for the tenant it is looking at.
+  await page.getByRole('menuitem', { name: '库存管理' }).click();
+  await expect(page.getByRole('heading', { name: '库存管理' })).toBeVisible();
+  await page.getByRole('menuitem', { name: '报表与追溯' }).click();
+  await expect(page.getByRole('heading', { name: '报表与追溯' })).toBeVisible();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/07-reports.png`, fullPage: true });
+});

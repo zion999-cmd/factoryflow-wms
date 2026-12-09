@@ -22,12 +22,43 @@ export interface HttpResult<T> {
 
 const BASE = ''; // same origin: FastAPI serves the API and the static app
 
-function parseBody(text: string): { error?: { code?: string; message?: string; trace_id?: string }; detail?: unknown } {
+interface ErrorBody {
+  /** the API uses both shapes: `{"error": {...}}` and `{"error": "code", "message": ...}` */
+  error?: string | { code?: string; message?: string; trace_id?: string; details?: unknown };
+  message?: string;
+  detail?: unknown;
+  details?: unknown;
+}
+
+function parseBody(text: string): ErrorBody {
   try {
-    return JSON.parse(text) as { error?: { code?: string; message?: string; trace_id?: string }; detail?: unknown };
+    return JSON.parse(text) as ErrorBody;
   } catch {
     return {};
   }
+}
+
+/** The most specific sentence the server gave us, without inventing one. */
+function describeBody(body: ErrorBody, status: number): string {
+  const error = body.error;
+  const parts: string[] = [];
+  if (typeof error === 'string') parts.push(error);
+  else if (error?.code) parts.push(error.code);
+  const message = (typeof error === 'object' ? error?.message : undefined) ?? body.message;
+  if (message) parts.push(message);
+  const detail = typeof body.detail === 'string' ? body.detail : undefined;
+  if (detail) parts.push(detail);
+  const details = (typeof error === 'object' ? error?.details : undefined) ?? body.details;
+  const reason = (details as { reason?: unknown } | undefined)?.reason;
+  if (typeof reason === 'string') parts.push(`原因：${reason}`);
+  // A schema validation failure lists the offending paths; show the first few, bounded.
+  const issues = Array.isArray(details) ? details as { message?: string; path?: unknown }[] : [];
+  for (const issue of issues.slice(0, 3)) {
+    const path = Array.isArray(issue.path) ? issue.path.join('.') : '';
+    parts.push(`${path}${path ? ': ' : ''}${issue.message ?? ''}`.trim());
+  }
+  const text = parts.filter(Boolean).join(' · ');
+  return text || `请求失败（${status}）`;
 }
 
 export async function request<T>(path: string, options: HttpOptions = {}): Promise<HttpResult<T>> {
@@ -57,13 +88,15 @@ export async function request<T>(path: string, options: HttpOptions = {}): Promi
   }
   if (!response.ok) {
     const payload = parseBody(text);
-    const detail = typeof payload.detail === 'string' ? payload.detail : undefined;
-    throw new ApiError(payload.error?.message ?? detail ?? `请求失败（${response.status}）`, {
+    const error = payload.error;
+    throw new ApiError(describeBody(payload, response.status), {
       kind: classifyStatus(response.status),
       status: response.status,
-      code: payload.error?.code,
-      traceId: payload.error?.trace_id,
-      retryable: (payload.error as { retryable?: boolean } | undefined)?.retryable,
+      code: typeof error === 'string' ? error : error?.code,
+      traceId: typeof error === 'object' ? error?.trace_id : undefined,
+      retryable: typeof error === 'object'
+        ? (error as { retryable?: boolean } | undefined)?.retryable : undefined,
+      details: (typeof error === 'object' ? error?.details : undefined) ?? payload.details,
     });
   }
   return { status: response.status, data: (text ? JSON.parse(text) : {}) as T };
