@@ -10,7 +10,7 @@ describe('navigation model', () => {
     expect(designer).toEqual(['designer']);
     // P0006.3 delivers the operational consoles; the route is real, so the module is delivered.
     const console_ = NAV_ITEMS.filter((item) => item.stage === 'P0006.3').map((item) => item.key);
-    expect(console_).toEqual(['inbound', 'putaway', 'inventory', 'outbound', 'tasks',
+    expect(console_).toEqual(['inbound', 'putaway', 'inspection', 'inventory', 'outbound', 'tasks',
       'operations', 'counting', 'reverse', 'strategy', 'reports']);
     expect(DELIVERED_STAGES).toEqual(['P0006.1', 'P0006.2', 'P0006.3']);
   });

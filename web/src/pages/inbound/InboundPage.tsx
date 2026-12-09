@@ -12,6 +12,7 @@ import {
   Typography,
 } from 'antd';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
@@ -21,6 +22,8 @@ import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { ApprovalAction } from '../../components/console/ApprovalAction';
+import { useSubmission } from '../../api/submission';
 import { useSession } from '../../app/session-context';
 import {
   describeQty, loadInbound,
@@ -426,6 +429,14 @@ function ReceiptDetail({ row, onChanged }: { row: ReceiptRow; onChanged: () => v
           },
         ]}
       />
+      <Space style={{ marginTop: 8 }} wrap>
+        <Link to="/inbound/putaway"><Button size="small" type="link">查看待上架队列</Button></Link>
+        <Link to={`/inventory?location_id=${row.dock_location_id ?? ''}`}>
+          <Button size="small" type="link">查看收货库位库存</Button>
+        </Link>
+        <Link to={`/reports`}><Button size="small" type="link">库存流水追溯</Button></Link>
+      </Space>
+
       <Space style={{ marginTop: 12 }} wrap>
         {closeable && (
           <OperationForm
@@ -491,8 +502,50 @@ function ConfirmLineForm({
   );
 }
 
+function VarianceDecision({ variance, onChanged }:
+{ variance: Record<string, unknown>; onChanged: () => void }) {
+  const { write } = useSubmission();
+  const varianceId = Number(variance.id);
+  if (variance.state !== 'open') {
+    return <Typography.Text type="secondary" style={{ fontSize: 12 }}>{String(variance.state)}</Typography.Text>;
+  }
+  // Over-receipt is a high-risk decision: the acceptance is approved by somebody else, then
+  // executed here. The approval is bound to this variance id, so it cannot be reused elsewhere.
+  if (String(variance.kind) === 'over_receipt') {
+    return (
+      <ApprovalAction
+        capabilityId="CAP-IN-011"
+        payload={{ variance_id: varianceId, reason: 'over receipt accepted',
+          note: String(variance.note ?? '') }}
+        label="申请超收审批"
+        executeLabel="批准后接受超收"
+        onExecute={async (approvalToken) => {
+          const outcome = await write('CAP-IN-011',
+            { variance_id: varianceId, reason: 'over receipt accepted',
+              note: String(variance.note ?? '') }, { approvalToken });
+          if (outcome.kind === 'done') onChanged();
+        }}
+      />
+    );
+  }
+  return (
+    <OperationForm
+      capabilityId="CAP-IN-010"
+      title={`裁决差异 #${varianceId}`}
+      buttonLabel="裁决"
+      buttonProps={{ size: 'small', type: 'link' }}
+      base={{ variance_id: varianceId }}
+      fields={[
+        { name: 'reason_code', label: '原因代码', rules: [{ required: true, message: '需要原因' }] },
+        { name: 'note', label: '说明（可选）' },
+      ]}
+      onDone={onChanged}
+    />
+  );
+}
+
 function VarianceList({ receiptId }: { receiptId: number }) {
-  const { data, error } = useCapabilityRead<Record<string, unknown>[]>(
+  const { data, error, reload } = useCapabilityRead<Record<string, unknown>[]>(
     'CAP-IN-009', { receipt_id: receiptId },
     (result) => ((result as { variances?: Record<string, unknown>[] }).variances ?? []),
   );
@@ -517,6 +570,9 @@ function VarianceList({ receiptId }: { receiptId: number }) {
             render: (value: string) => <StatusTag state={value} /> },
           { title: '原因', dataIndex: 'reason_code', width: 130 },
           { title: '说明', dataIndex: 'note' },
+          { title: '处置', width: 240, render: (_: unknown, row) => (
+            <VarianceDecision variance={row} onChanged={() => void reload()} />
+          ) },
         ]}
       />
     </Card>

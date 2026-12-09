@@ -15,6 +15,7 @@ import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSession } from '../../app/session-context';
+import { IdentityPicker } from '../../components/console/IdentityPicker';
 
 export function StrategyPage() {
   const { scope } = useSession();
@@ -41,11 +42,18 @@ export function StrategyPage() {
 function SlottingPanel() {
   const { scope } = useSession();
   const [productId, setProductId] = useState<number | null>(null);
+  const [identityId, setIdentityId] = useState<number | null>(null);
+  const [qty, setQty] = useState('1');
+  const [uom, setUom] = useState('EA');
   const config = useCapabilityRead<Record<string, unknown>>(
     'CAP-RES-013', { action: 'get_config', warehouse_id: scope.warehouseId ?? undefined });
+  // Recommendation uses the *real* product, quantity, unit and (when known) the stock identity:
+  // a fixed qty=1/EA would describe a different load than the one being put away.
   const recommend = useCapabilityRead<{ candidates?: Candi[] } | Candi[]>(
-    'CAP-RES-013', productId ? { action: 'recommend', product_id: productId,
-      qty: '1', uom: 'EA' } : null);
+    'CAP-RES-013', productId ? {
+      action: 'recommend', product_id: productId, qty, uom,
+      identity_id: identityId ?? undefined,
+    } : null);
   const rows: Candi[] = Array.isArray(recommend.data) ? recommend.data
     : (recommend.data?.candidates ?? []);
 
@@ -74,9 +82,15 @@ function SlottingPanel() {
 
       <Card size="small" title="库位推荐与评分解释"
         extra={(
-          <Space>
+          <Space wrap>
             <ObjectPicker kind="product" placeholder="物料" onChange={setProductId}
               ownerId={scope.ownerId} />
+            <IdentityPicker productId={productId} ownerId={scope.ownerId}
+              onChange={(value) => setIdentityId(value)} placeholder="库存身份（可选）" />
+            <Input size="small" value={qty} onChange={(event) => setQty(event.target.value)}
+              style={{ width: 90 }} placeholder="数量" />
+            <Input size="small" value={uom} onChange={(event) => setUom(event.target.value)}
+              style={{ width: 70 }} placeholder="单位" />
             <Button size="small" onClick={() => void recommend.reload()}>重新计算</Button>
           </Space>
         )}>
@@ -233,9 +247,7 @@ function WavePanel() {
           />
         </Space>
         {progress.error && <Alert type="warning" showIcon message={progress.error} />}
-        {progress.data && (
-          <pre style={{ fontSize: 12, marginTop: 8 }}>{JSON.stringify(progress.data, null, 2)}</pre>
-        )}
+        {progress.data && <WaveProgress data={progress.data} />}
         {zones.error && <Alert type="warning" showIcon message={zones.error} />}
       </Card>
     </Space>
@@ -279,7 +291,7 @@ function LayoutPanel() {
         )}>
         {analysis.error && <Alert type="warning" showIcon message={analysis.error} />}
         {analysis.data
-          ? <pre style={{ fontSize: 12 }}>{JSON.stringify(analysis.data, null, 2)}</pre>
+          ? <OptimisationFindings data={analysis.data} />
           : <Typography.Text type="secondary">尚未运行分析。</Typography.Text>}
       </Card>
       <Card size="small" title="优化任务跟踪">
@@ -296,6 +308,84 @@ function LayoutPanel() {
           ]}
         />
       </Card>
+    </Space>
+  );
+}
+
+/** Wave progress as rows: a JSON blob is not an operations screen. */
+function WaveProgress({ data }: { data: Record<string, unknown> }) {
+  const orders = (data.orders as { order_no?: string; state?: string }[] | undefined) ?? [];
+  const zones = (data.zones as { zone?: string; tasks?: number; done?: number }[] | undefined) ?? [];
+  const summary = [
+    ['波次', String(data.wave_no ?? '—')],
+    ['状态', String(data.state ?? '—')],
+    ['需求单', String(data.order_count ?? orders.length)],
+    ['已释放', data.released_at ? String(data.released_at).slice(0, 19) : '—'],
+  ];
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+      <Space wrap size={16}>
+        {summary.map(([label, value]) => (
+          <Typography.Text key={label}>
+            <Typography.Text type="secondary">{label}：</Typography.Text>{value}
+          </Typography.Text>
+        ))}
+      </Space>
+      {orders.length > 0 && (
+        <Table size="small" rowKey={(row) => String(row.order_no)}
+          pagination={false} dataSource={orders}
+          columns={[
+            { title: '需求单', dataIndex: 'order_no', width: 180 },
+            { title: '状态', dataIndex: 'state', width: 130,
+              render: (value?: string) => <StatusTag state={value} /> },
+          ]} />
+      )}
+      {zones.length > 0 && (
+        <Table size="small" rowKey={(row) => String(row.zone)} pagination={false}
+          dataSource={zones}
+          columns={[
+            { title: '分区', dataIndex: 'zone', width: 140 },
+            { title: '任务数', dataIndex: 'tasks', width: 100 },
+            { title: '已完成', dataIndex: 'done', width: 100 },
+          ]} />
+      )}
+    </Space>
+  );
+}
+
+/** Optimisation findings as rows with their reasons. */
+function OptimisationFindings({ data }: { data: Record<string, unknown> }) {
+  const findings = (data.findings as { kind?: string; detail?: string; location_code?: string }[]
+    ?? []);
+  const moves = (data.moves as { from_code?: string; to_code?: string; reason?: string }[] ?? []);
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+      <Space wrap size={16}>
+        <Typography.Text><Typography.Text type="secondary">问题：</Typography.Text>
+          {findings.length}</Typography.Text>
+        <Typography.Text><Typography.Text type="secondary">建议移动：</Typography.Text>
+          {moves.length}</Typography.Text>
+        <Typography.Text><Typography.Text type="secondary">影响库位：</Typography.Text>
+          {String(data.affected_locations ?? '—')}</Typography.Text>
+      </Space>
+      {findings.length > 0 && (
+        <Table size="small" rowKey={(row, index) => `${row.kind}-${index}`} pagination={false}
+          dataSource={findings}
+          columns={[
+            { title: '类型', dataIndex: 'kind', width: 160 },
+            { title: '库位', dataIndex: 'location_code', width: 150 },
+            { title: '说明', dataIndex: 'detail' },
+          ]} />
+      )}
+      {moves.length > 0 && (
+        <Table size="small" rowKey={(row, index) => `${row.from_code}-${index}`} pagination={false}
+          dataSource={moves}
+          columns={[
+            { title: '从', dataIndex: 'from_code', width: 150 },
+            { title: '到', dataIndex: 'to_code', width: 150 },
+            { title: '原因', dataIndex: 'reason' },
+          ]} />
+      )}
     </Space>
   );
 }

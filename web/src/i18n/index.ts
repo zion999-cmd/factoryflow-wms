@@ -13,6 +13,7 @@ const zh = {
   'nav.inventory': '库存管理',
   'nav.outbound': '出库管理',
   'nav.putaway': '上架作业',
+  'nav.inspection': '待检与处置',
   'nav.operations': '库内作业',
   'nav.counting': '盘点管理',
   'nav.reverse': '逆向物流',

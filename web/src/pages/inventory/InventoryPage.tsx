@@ -12,12 +12,14 @@
  * reconciliation applies all go through their capabilities, and a dry run never writes.
  */
 import { Alert, Badge, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
+import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
@@ -53,15 +55,23 @@ export function InventoryPage() {
 
 function StockWorkbench() {
   const { scope } = useSession();
+  const [params] = useSearchParams();
   const [quality, setQuality] = useState<string[]>([]);
   const [productId, setProductId] = useState<number | null>(null);
   const [lotCode, setLotCode] = useState('');
-  const [huCode, setHuCode] = useState('');
+  const [huCode, setHuCode] = useState(params.get('hu_code') ?? '');
 
   const query = useConsoleQuery(
     (token, filters) => loadStock(token, filters),
-    { pageSize: 50 },
+    { initial: { hu_code: params.get('hu_code') ?? undefined,
+      location_id: params.get('location_id')
+        ? Number(params.get('location_id')) : undefined }, pageSize: 50 },
   );
+  useEffect(() => {
+    const linked = params.get('hu_code');
+    if (linked) setHuCode(linked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.get('hu_code')]);
   const data = query.rows as { rows?: StockRow[]; range_on_hand_by_uom?: { uom: string; qty: string }[] };
 
   return (
@@ -253,7 +263,7 @@ function HuOperations({ huCode, huId, onChanged }:
           { name: 'location_id', label: '库位', rules: [{ required: true, message: '选择库位' }],
             render: () => <ObjectPicker kind="location" /> },
           { name: 'identity_id', label: '库存身份', rules: [{ required: true, message: '需要身份' }],
-            help: '从库存查询页确认身份编号；不读取库存余额。' },
+            render: () => <IdentityPicker allocatableOnly /> },
           { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
         ]}
         onDone={onChanged}
@@ -265,7 +275,8 @@ function HuOperations({ huCode, huId, onChanged }:
         buttonProps={{ size: 'small' }}
         base={{ action: 'unload', hu_id: huId }}
         fields={[
-          { name: 'identity_id', label: '库存身份', rules: [{ required: true, message: '需要身份' }] },
+          { name: 'identity_id', label: '库存身份', rules: [{ required: true, message: '需要身份' }],
+            render: () => <IdentityPicker /> },
           { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
         ]}
         onDone={onChanged}
@@ -332,7 +343,8 @@ function ProtectionWorkbench() {
                     <option value="location">按库位范围</option>
                   </select>
                 ) },
-              { name: 'identity_id', label: '库存身份（按身份时）' },
+              { name: 'identity_id', label: '库存身份（按身份时）',
+                render: () => <IdentityPicker /> },
               { name: 'hu_id', label: '容器（按 HU 时）',
                 render: () => <ObjectPicker kind="hu" /> },
               { name: 'location_id', label: '库位（按库位时）',

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.errors import ValidationError
@@ -53,9 +54,66 @@ def _int(payload: dict, key: str) -> int | None:
     return value
 
 
+def _authorize_identity(session: Session, scope, identity_id: int | None) -> None:
+    """Every line's inventory identity must be provable before a write touches it."""
+    from factoryflow.domain.models import InventoryIdentity
+    from factoryflow.errors import ValidationError
+    from factoryflow.security import ScopeViolation
+
+    if identity_id is None:
+        raise ValidationError("an inventory identity is required")
+    identity = session.get(InventoryIdentity, identity_id)
+    if identity is None:
+        # Same answer for "absent" and "outside scope": no existence leak.
+        raise ScopeViolation("inventory identity is not available")
+    scope.assert_owner(identity.owner_id)
+
+
+def _authorize_location(session: Session, scope, location_id: int | None) -> None:
+    from factoryflow.domain.models import Location
+    from factoryflow.errors import ValidationError
+    from factoryflow.security import ScopeViolation
+
+    if location_id is None:
+        raise ValidationError("a location is required")
+    location = session.get(Location, location_id)
+    if location is None:
+        raise ScopeViolation("location is not available")
+    scope.assert_warehouse(location.warehouse_id)
+
+
+def _authorize_hu(session: Session, scope, hu_id: int | None, *,
+                  expected_owner: int | None = None) -> None:
+    """A handling unit is authorised by its own owner and warehouse, not by the document."""
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.security import ScopeViolation
+    from factoryflow.security.authorization import authorize_hu
+
+    if hu_id is None:
+        return
+    hu = session.get(HandlingUnit, hu_id)
+    if hu is None:
+        raise ScopeViolation("handling unit is not available")
+    authorize_hu(session, scope, hu_id=hu_id, expected_owner=expected_owner,
+                 expected_warehouse=hu.warehouse_id)
+
+
 def build_handlers(session: Session, *, scope, actor: Callable[[], str],
+                   permissions: frozenset[str] | set[str] | None = None,
                    ) -> dict[str, Callable[[dict], dict]]:
-    """Query handlers bound to one session and one verified data scope."""
+    """Handlers bound to one session, one verified data scope and the caller's permissions.
+
+    The write handlers below authorise **every resource the operation touches** - inventory
+    identities, source and target locations, handling units and carriers - instead of trusting the
+    document's warehouse/owner headers. A document header is not proof that its lines are yours.
+    """
+    granted = set(permissions or ())
+
+    def _require_permission(permission: str) -> None:
+        from factoryflow.security import PermissionDenied
+
+        if granted and permission not in granted:
+            raise PermissionDenied(f"this operation needs {permission}")
 
     def inbound_documents(payload: dict) -> dict:
         return query_service.inbound_documents(
@@ -152,6 +210,18 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ScopeViolation("outbound order is not available")
         scope.assert_warehouse(order.warehouse_id)
         scope.assert_owner(order.owner_id)
+        # The lines name staging bindings; each one's identity, HU and staging location is
+        # authorised before the shipment exists.
+        from factoryflow.domain.outbound import StagingBinding
+        from factoryflow.errors import ValidationError
+
+        for line in payload.get("lines") or []:
+            binding = session.get(StagingBinding, line["binding_id"])
+            if binding is None:
+                raise ScopeViolation("staging binding is not available")
+            _authorize_identity(session, scope, binding.identity_id)
+            _authorize_location(session, scope, binding.staging_location_id)
+            _authorize_hu(session, scope, binding.hu_id)
         shipment = outbound_service.create_shipment(
             session, order_id=order.id, shipment_no=payload["shipment_no"],
             lines=payload["lines"], carrier_ref=payload.get("carrier_ref"),
@@ -170,6 +240,8 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ScopeViolation("receipt is not available")
         scope.assert_warehouse(receipt.warehouse_id)
         scope.assert_owner(receipt.owner_id)
+        if receipt.dock_location_id is not None:
+            _authorize_location(session, scope, receipt.dock_location_id)
         row = inbound_service.close_receipt(
             session, receipt.id, actor=actor(),
             allow_short=bool(payload.get("allow_short", True)),
@@ -224,6 +296,17 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ScopeViolation("outbound order is not available")
         scope.assert_warehouse(order.warehouse_id)
         scope.assert_owner(order.owner_id)
+        _authorize_location(session, scope, payload["staging_location_id"])
+        from factoryflow.domain.outbound import OutboundAllocation, OutboundLine
+
+        for allocation in session.scalars(
+                select(OutboundAllocation)
+                .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
+                .where(OutboundLine.order_id == order.id,
+                       OutboundAllocation.state.in_(("reserved", "allocated")))).all():
+            _authorize_identity(session, scope, allocation.identity_id)
+            _authorize_location(session, scope, allocation.location_id)
+            _authorize_hu(session, scope, allocation.hu_id)
         task = outbound_service.create_pick_task(
             session, order_id=order.id,
             staging_location_id=payload["staging_location_id"],
@@ -232,16 +315,31 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         return {"task_id": task.id, "task_no": task.task_no, "state": task.state}
 
     def create_transfer_order(payload: dict) -> dict:
+        from factoryflow.security.authorization import authorize_transfer_order
         from factoryflow.services import transfer_service
 
         scope.assert_warehouse(payload["warehouse_id"])
         if payload.get("to_warehouse_id") is not None:
             scope.assert_warehouse(payload["to_warehouse_id"])
+        # Every line's identity, owner, handling unit and both locations - and both warehouses -
+        # before the order exists. Checking only the two warehouse headers would let a caller move
+        # stock it may not see.
+        for line in payload.get("lines") or []:
+            _authorize_identity(session, scope, line.get("identity_id"))
+            _authorize_hu(session, scope, line.get("hu_id"))
+            _authorize_location(session, scope, line.get("from_location_id"))
+            if line.get("to_location_id") is not None:
+                _authorize_location(session, scope, line["to_location_id"])
         order = transfer_service.create_transfer_order(
             session, order_no=payload["order_no"], warehouse_id=payload["warehouse_id"],
             lines=payload["lines"], kind=payload.get("kind", "internal"),
             to_warehouse_id=payload.get("to_warehouse_id"),
             reason=payload.get("reason"), note=payload.get("note"), actor=actor())
+        # The service's own rule is the second half: it re-reads the created lines, so the
+        # relationship is expired first (a stale empty collection would look like "no lines").
+        session.flush()
+        session.expire(order, ["lines"])
+        authorize_transfer_order(session, scope, order)
         session.flush()
         return {"order_id": order.id, "order_no": order.order_no, "state": order.state}
 
@@ -289,6 +387,22 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         if action in ("load", "unload", "split", "merge", "repack", "nest", "unnest"):
             if not command_ref:
                 raise ValidationError("this operation needs a command_ref")
+        if payload.get("allow_held") and granted and "stock.reconcile" not in granted:
+            # Relieving holds is a controlled operation: a plain HU writer must not be able to
+            # bypass stock protection by passing a flag.
+            from factoryflow.security import PermissionDenied
+
+            raise PermissionDenied("relieving holds needs stock.reconcile")
+        # Every container, location and identity the action names is authorised on its own facts.
+        for key in ("new_hu_id", "to_hu_id", "target_hu_id", "parent_hu_id"):
+            if payload.get(key) is not None:
+                _authorize_hu(session, scope, payload[key])
+        for hu_id in payload.get("source_hu_ids") or []:
+            _authorize_hu(session, scope, hu_id)
+        if payload.get("location_id") is not None:
+            _authorize_location(session, scope, payload["location_id"])
+        if payload.get("identity_id") is not None:
+            _authorize_identity(session, scope, payload["identity_id"])
         if action == "load":
             hu = _hu()
             hu_service.load(session, hu=hu, location_id=payload["location_id"],

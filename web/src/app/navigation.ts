@@ -29,6 +29,8 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'inbound.read', group: 'operations' },
   { key: 'putaway', path: '/inbound/putaway', label: t('nav.putaway'), stage: 'P0006.3',
     permission: 'task.read', group: 'operations' },
+  { key: 'inspection', path: '/inbound/inspection', label: t('nav.inspection'),
+    stage: 'P0006.3', permission: 'stock.read', group: 'operations' },
   { key: 'inventory', path: '/inventory', label: t('nav.inventory'), stage: 'P0006.3',
     permission: 'stock.read', group: 'operations' },
   { key: 'outbound', path: '/outbound', label: t('nav.outbound'), stage: 'P0006.3',

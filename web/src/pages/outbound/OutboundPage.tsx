@@ -7,6 +7,7 @@
  * browser - the numbers come from the server's lines.
  */
 import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -19,6 +20,7 @@ import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { describeQty, loadOutbound, loadTasks, type DocumentLine, type OutboundOrderRow } from '../../api/console';
 import { TaskLines, TaskOperations } from '../inbound/PutawayPage';
+import { PackingUnits } from './PackingUnits';
 
 // `outbound_service` states: open → (partially_)allocated → picking → staged → shipped.
 const STATES = ['open', 'allocated', 'partially_allocated', 'picking', 'staged', 'shipped',
@@ -228,6 +230,18 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
         { label: '关闭', value: row.closed_at?.replace('T', ' ').slice(0, 19) },
       ]} />
 
+      <Space wrap style={{ marginBottom: 8 }}>
+        <Link to={`/tasks?search=${encodeURIComponent(row.order_no)}`}>
+          <Button size="small" type="link">查看相关任务</Button>
+        </Link>
+        <Link to={`/inventory?location_id=${row.staging_location_id ?? ''}`}>
+          <Button size="small" type="link">查看暂存位库存</Button>
+        </Link>
+        <Link to={`/reports`}>
+          <Button size="small" type="link">在报表中追溯</Button>
+        </Link>
+      </Space>
+
       <Space wrap style={{ marginBottom: 12 }}>
         {canAllocate && (
           <OperationForm
@@ -367,6 +381,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           ),
         }}
       />
+
+      <PackingUnits order={row} onChanged={onChanged} />
 
       {row.shipments.length > 0 && (
         <Card size="small" title="发运记录" style={{ marginTop: 12 }}>

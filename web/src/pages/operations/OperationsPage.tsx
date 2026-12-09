@@ -5,13 +5,14 @@
  * arrival is a field fact, and only posting moves it. Transfers keep both ends visible - a
  * cross-warehouse transfer is one fact with two warehouses, never two unrelated writes.
  */
-import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
+import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
@@ -253,9 +254,9 @@ function CreateTransfer({ onDone }: { onDone: () => void }) {
           ) },
         { name: 'to_warehouse_id', label: '目标仓（跨仓时）', help: '必须是你有权限的仓库' },
         { name: 'reason', label: '原因（可选）' },
-        { name: 'lines', label: '明细行', initialValue: [{ identity_id: '', qty: '', uom: 'EA',
-          from_location_id: '', to_location_id: '' }],
-          help: '填写库存身份、数量、来源与目标库位；身份来自库存查询页。' },
+        { name: 'lines', label: '明细行', initialValue: [{ qty: '', uom: 'EA' }],
+          help: '库存身份从真实库存中选择；来源库位默认取该库存所在库位。',
+          render: () => <MovementLines /> },
       ]}
       payload={(values) => {
         const lines = ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
@@ -277,6 +278,43 @@ function CreateTransfer({ onDone }: { onDone: () => void }) {
       }}
       onDone={onDone}
     />
+  );
+}
+
+/** Movement lines: a real stock identity plus a target location, no typed database ids. */
+function MovementLines() {
+  const { scope } = useSession();
+  return (
+    <Form.List name="lines">
+      {(fields, { add, remove }) => (
+        <Space direction="vertical" style={{ width: '100%' }} size={6}>
+          {fields.map((field) => (
+            <Space key={field.key} wrap align="baseline">
+              <Form.Item name={[field.name, 'identity_id']}
+                rules={[{ required: true, message: '选择库存' }]} noStyle>
+                <IdentityPicker warehouseId={scope.warehouseId} ownerId={scope.ownerId}
+                  allocatableOnly placeholder="库存身份" />
+              </Form.Item>
+              <Form.Item name={[field.name, 'qty']}
+                rules={[{ required: true, message: '数量' }]} noStyle>
+                <InputNumber min={0.0001} placeholder="数量" style={{ width: 110 }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'uom']} noStyle initialValue="EA">
+                <Input placeholder="单位" style={{ width: 80 }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'from_location_id']} noStyle>
+                <Input placeholder="来源库位 id（可选）" style={{ width: 150 }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'to_location_id']} noStyle>
+                <Input placeholder="目标库位 id（可选）" style={{ width: 150 }} />
+              </Form.Item>
+              <Button size="small" danger type="link" onClick={() => remove(field.name)}>删除</Button>
+            </Space>
+          ))}
+          <Button size="small" onClick={() => add({ qty: 1, uom: 'EA' })}>增加一行</Button>
+        </Space>
+      )}
+    </Form.List>
   );
 }
 

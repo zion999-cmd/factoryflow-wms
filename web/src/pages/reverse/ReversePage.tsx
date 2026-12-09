@@ -5,7 +5,7 @@
  * return and a scrap are **authorised postings** (approval first, posting second), and a quality
  * decision is a conserving status conversion. Quarantined stock is shown as quarantined.
  */
-import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, InputNumber, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -13,7 +13,10 @@ import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
+import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { OperationForm } from '../../components/console/OperationForm';
+import { ApprovalAction } from '../../components/console/ApprovalAction';
+import { useSubmission } from '../../api/submission';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import {
@@ -230,32 +233,7 @@ function ReverseDocuments() {
       rowKey={(row) => row.id}
       empty={kind === 'scrap' ? '没有报废单' : '没有供应商退货单'}
       extra={can(kind === 'scrap' ? 'return.scrap' : 'return.supplier') ? (
-        <OperationForm
-          capabilityId={kind === 'scrap' ? 'CAP-RET-004' : 'CAP-RET-002'}
-          title={kind === 'scrap' ? '创建报废单' : '创建供应商退货单'}
-          buttonLabel={kind === 'scrap' ? '新建报废' : '新建退货'}
-          buttonProps={{ type: 'primary', size: 'small' }}
-          description="创建草稿；提交过账需要审批令牌（高风险过账）。"
-          fields={[
-            { name: 'doc_no', label: '单据号', rules: [{ required: true, message: '需要单号' }] },
-            { name: 'reason', label: '原因', rules: [{ required: true, message: '需要原因' }] },
-            { name: 'lines', label: '明细行', initialValue: [{ identity_id: '', qty: 1, uom: 'EA',
-              location_id: '' }], help: '库存身份来自库存查询页；数量与单位必须一致。' },
-          ]}
-          payload={(values) => ({
-            doc_no: values.doc_no,
-            reason: values.reason,
-            warehouse_id: undefined,
-            post: false,
-            lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
-              identity_id: Number(line.identity_id),
-              qty: String(line.qty),
-              uom: line.uom || 'EA',
-              location_id: line.location_id ? Number(line.location_id) : undefined,
-            })),
-          })}
-          onDone={() => void query.reload()}
-        />
+        <ScrapOrderForm kind={kind} onDone={() => void query.reload()} />
       ) : null}
       columns={[
         { title: '单据号', dataIndex: 'doc_no', width: 180 },
@@ -297,15 +275,125 @@ function ReverseDocuments() {
                 render: (value: string) => <StatusTag state={value} /> },
             ]}
           />
-          <Alert
-            type="info"
-            showIcon
-            message="过账需要审批令牌"
-            description="请在审批中心完成批准后，使用「待确认提交」中的审批信息重试过账；本页面不会伪造批准。"
-          />
+          <ReversePosting doc={row} onChanged={() => window.dispatchEvent(new Event('ffwms:reload'))} />
         </Space>
       )}
     />
+  );
+}
+
+/** Reverse-document lines: real stock identities, no typed database ids.
+ *
+ * The location and unit come from the selected stock row: asking the operator to name them again
+ * would let the line disagree with the balance it scrapes.
+ */
+function ReverseLines({ form }: { form: import('antd').FormInstance }) {
+  const { scope } = useSession();
+  return (
+    <Form.List name="lines">
+      {(fields, { add, remove }) => (
+        <Space direction="vertical" style={{ width: '100%' }} size={6}>
+          {fields.map((field) => (
+            <Space key={field.key} wrap align="baseline">
+              <Form.Item name={[field.name, 'identity_id']}
+                rules={[{ required: true, message: '选择库存' }]} noStyle>
+                <IdentityPicker warehouseId={scope.warehouseId} ownerId={scope.ownerId}
+                  placeholder="库存身份"
+                  onChange={(_id, row) => {
+                    form.setFieldValue(['lines', field.name, 'location_id'], row?.location_id);
+                    form.setFieldValue(['lines', field.name, 'uom'], row?.uom);
+                  }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'location_id']} noStyle>
+                <Input type="hidden" />
+              </Form.Item>
+              <Form.Item name={[field.name, 'qty']}
+                rules={[{ required: true, message: '数量' }]} noStyle>
+                <InputNumber min={0.0001} placeholder="数量" style={{ width: 110 }} />
+              </Form.Item>
+              <Button size="small" danger type="link" onClick={() => remove(field.name)}>
+                删除
+              </Button>
+            </Space>
+          ))}
+          <Button size="small" onClick={() => add({ qty: 1, uom: 'EA' })}>增加一行</Button>
+        </Space>
+      )}
+    </Form.List>
+  );
+}
+
+/**
+ * Creating a scrap / supplier-return document **is** a high-risk operation: the capability refuses
+ * to create even a draft without an approval, so the screen collects the content, asks for an
+ * independent approval and only then executes. The document exists after execution.
+ */
+function ScrapOrderForm({ kind, onDone }: {
+  kind: 'scrap' | 'supplier_return'; onDone: () => void;
+}) {
+  const { scope } = useSession();
+  const { write } = useSubmission();
+  const [form] = Form.useForm();
+  const [open, setOpen] = useState(false);
+  const [payload, setPayload] = useState<Record<string, unknown> | null>(null);
+  const isScrap = kind === 'scrap';
+  const build = async () => {
+    const values = await form.validateFields();
+    setPayload({
+      doc_no: values.doc_no,
+      reason: values.reason,
+      warehouse_id: scope.warehouseId ?? undefined,
+      post: true,
+      lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
+        identity_id: Number(line.identity_id),
+        location_id: Number(line.location_id),
+        qty: String(line.qty),
+      })),
+    });
+  };
+  return (
+    <>
+      <Button size="small" type="primary" onClick={() => setOpen(true)}>
+        {isScrap ? '新建报废' : '新建退货'}
+      </Button>
+      <Modal open={open} width={760} footer={null} destroyOnClose
+        title={isScrap ? '报废（需独立审批）' : '供应商退货（需独立审批）'}
+        onCancel={() => setOpen(false)}>
+        <Form form={form} layout="vertical" size="small"
+          initialValues={{ lines: [{ qty: 1 }] }}>
+          <Form.Item name="doc_no" label="单据号" rules={[{ required: true, message: '需要单号' }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="reason" label="原因" rules={[{ required: true, message: '需要原因' }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="lines" label="明细行"
+            help="从真实库存中选择；库位与单位随库存带出，库存身份即业务对象。">
+            <ReverseLines form={form} />
+          </Form.Item>
+        </Form>
+        <Space direction="vertical" style={{ width: '100%' }} size={8}>
+          <Button size="small" onClick={() => void build()}>生成申请内容</Button>
+          <ApprovalAction
+            capabilityId={isScrap ? 'CAP-RET-004' : 'CAP-RET-002'}
+            payload={payload}
+            label={isScrap ? '申请报废审批' : '申请退货审批'}
+            executeLabel={isScrap ? '批准后报废过账' : '批准后退货过账'}
+            description="审批绑定单号、动作与内容摘要；批准后在本页直接执行，不需要复制审批号。"
+            onExecute={async (approvalToken) => {
+              if (!payload) return;
+              const outcome = await write(isScrap ? 'CAP-RET-004' : 'CAP-RET-002', payload,
+                { approvalToken });
+              if (outcome.kind === 'done') {
+                setOpen(false);
+                setPayload(null);
+                onDone();
+              }
+            }}
+          />
+        </Space>
+      </Modal>
+    </>
   );
 }
 
@@ -326,7 +414,8 @@ function QualityPanel() {
           description="批准会把待检库存转换为可用；拒绝保持隔离。此动作不改变在手数量。"
           fields={[
             { name: 'identity_id', label: '库存身份',
-              rules: [{ required: true, message: '需要身份' }] },
+              rules: [{ required: true, message: '需要身份' }],
+              render: () => <IdentityPicker qualityStatus={['QUARANTINE', 'BLOCKED']} /> },
             { name: 'location_id', label: '库位', rules: [{ required: true, message: '选择库位' }],
               render: () => <ObjectPicker kind="location" /> },
             { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
@@ -347,5 +436,42 @@ function QualityPanel() {
         <Tag>当前账号没有质检权限（return.quality）</Tag>
       )}
     </Card>
+  );
+}
+
+/** Posting a supplier return / scrap: a high-risk write that needs an independent approval. */
+function ReversePosting({ doc, onChanged }: { doc: ReverseDocumentRow; onChanged: () => void }) {
+  const { write } = useSubmission();
+  const capabilityId = doc.kind === 'scrap' ? 'CAP-RET-004' : 'CAP-RET-002';
+  const payload = {
+    doc_no: doc.doc_no,
+    reason: doc.reason ?? 'reverse document',
+    warehouse_id: doc.warehouse_id,
+    post: true,
+    // The document's lines carry identity + location + qty; the unit belongs to the identity.
+    lines: doc.lines.map((line) => ({
+      identity_id: line.identity_id,
+      location_id: line.location_id as number,
+      qty: line.qty,
+    })),
+  };
+  if (doc.state === 'posted') {
+    return (
+      <Alert type="success" showIcon message="已过账"
+        description={`过账时间 ${doc.posted_at?.replace('T', ' ').slice(0, 19) ?? '—'}；库存负向流水与审批关联已留痕。`} />
+    );
+  }
+  return (
+    <ApprovalAction
+      capabilityId={capabilityId}
+      payload={payload}
+      label={doc.kind === 'scrap' ? '申请报废审批' : '申请供应商退货审批'}
+      executeLabel={doc.kind === 'scrap' ? '批准后报废过账' : '批准后退货过账'}
+      description="审批绑定本单据的单号、动作与内容摘要：换了内容就要重新申请。执行与核销在同一事务内完成。"
+      onExecute={async (approvalToken) => {
+        const outcome = await write(capabilityId, payload, { approvalToken });
+        if (outcome.kind === 'done') onChanged();
+      }}
+    />
   );
 }

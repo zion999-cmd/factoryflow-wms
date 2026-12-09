@@ -25,7 +25,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.counting import (
@@ -814,9 +814,10 @@ def count_documents(
 
     stmt = select(CountPlan)
     if not scope.is_global:
-        # A count plan is warehouse-scoped; the owner restriction is applied to the *quantities*
-        # below, so an operator never sees another owner's book quantity.
-        stmt = stmt.where(CountPlan.warehouse_id.in_(list(scope.warehouse_ids)))
+        # A plan is visible only when its **whole** frozen area is: every scope row must resolve an
+        # identity in the caller's owners. A partially visible count would misreport what was
+        # counted, so it is refused rather than trimmed.
+        stmt = stmt.where(*scope.predicates(CountPlan))
     if warehouse_id is not None:
         stmt = stmt.where(CountPlan.warehouse_id == int(warehouse_id))
     if status:
@@ -1090,18 +1091,10 @@ def movement_documents(
 
     stmt = select(TransferOrder)
     if not scope.is_global:
-        # Both ends must be visible: a transfer between two authorised warehouses is one fact,
-        # and hiding one end would misreport where the stock is.
-        warehouses = list(scope.warehouse_ids)
-        stmt = stmt.where(or_(TransferOrder.warehouse_id.in_(warehouses),
-                              TransferOrder.to_warehouse_id.in_(warehouses)))
-        stmt = stmt.where(or_(
-            TransferOrder.id.in_(
-                select(TransferLine.order_id).where(TransferLine.identity_id.in_(
-                    select(InventoryIdentity.id).where(
-                        InventoryIdentity.owner_id.in_(list(scope.owner_ids)))))),
-            ~TransferOrder.id.in_(select(TransferLine.order_id)),
-        ))
+        # `scope.predicates(TransferOrder)` is the same rule `authorize_transfer_order` applies:
+        # both warehouses, every line's identity/owner, every location and every handling unit.
+        # A movement is one fact, so a caller that can see only one end does not see it at all.
+        stmt = stmt.where(*scope.predicates(TransferOrder))
     if warehouse_id is not None:
         stmt = stmt.where(or_(TransferOrder.warehouse_id == int(warehouse_id),
                               TransferOrder.to_warehouse_id == int(warehouse_id)))
@@ -1140,8 +1133,9 @@ def movement_documents(
     if ids:
         for task in session.scalars(select(WarehouseTask).where(
                 WarehouseTask.source_type == "transfer",
-                WarehouseTask.source_id.in_(ids))).all():
-            task_rows.setdefault(task.source_id, []).append(task)
+                # `source_id` is a varchar column: comparing it to integers would fail in SQL.
+                WarehouseTask.source_id.in_([str(item) for item in ids]))).all():
+            task_rows.setdefault(int(task.source_id), []).append(task)
 
     return {
         "total": int(total), "offset": start, "limit": size,
@@ -1269,6 +1263,13 @@ def picker_options(
         stmt = select(Lot).where(Lot.active.is_(True))
         if owner_id is not None:
             scope.assert_owner(int(owner_id))
+            stmt = stmt.where(Lot.product_id.in_(
+                select(Product.id).where(Product.owner_id == int(owner_id))))
+        elif not scope.is_global:
+            # A lot is owned through its product: without this a lot code would leak another
+            # owner's production facts.
+            stmt = stmt.where(Lot.product_id.in_(
+                select(Product.id).where(Product.owner_id.in_(list(scope.owner_ids)))))
         if pattern:
             stmt = stmt.where(Lot.code.ilike(pattern, escape="\\"))
         rows = [{"id": row.id, "code": row.code, "label": row.code,
@@ -1279,6 +1280,13 @@ def picker_options(
 
     if kind == "serial":
         stmt = select(Serial).where(Serial.active.is_(True))
+        if owner_id is not None:
+            scope.assert_owner(int(owner_id))
+            stmt = stmt.where(Serial.product_id.in_(
+                select(Product.id).where(Product.owner_id == int(owner_id))))
+        elif not scope.is_global:
+            stmt = stmt.where(Serial.product_id.in_(
+                select(Product.id).where(Product.owner_id.in_(list(scope.owner_ids)))))
         if pattern:
             stmt = stmt.where(Serial.serial_no.ilike(pattern, escape="\\"))
         rows = [{"id": row.id, "code": row.serial_no, "label": row.serial_no,
@@ -1437,14 +1445,23 @@ def report(
         from factoryflow.domain.posting import PostingCommand
 
         stmt = select(PostingCommand)
-        # Commands are not owner-scoped rows; the visibility rule is "the commands that touched
-        # stock I may see", expressed as a SQL subquery so a count cannot leak foreign commands.
-        allowed = select(StockLedger.command_id).where(StockLedger.command_id.is_not(None))
-        if not scope.is_global:
-            allowed = allowed.where(*scope.predicates(StockLedger))
+        # A command is visible only when **every** ledger row it produced is visible: `IN (visible
+        # rows)` would expose a command that also wrote stock the caller may not see, which is a
+        # partial view of one business fact. A command with no ledger rows proves nothing and is
+        # therefore not listed.
+        # Count instead of negating predicates: "every ledger row is visible" is expressed as
+        # "rows the caller may see == rows the command wrote", reusing exactly the predicates the
+        # ledger report uses.
+        visible = [] if scope.is_global else scope.predicates(StockLedger)
         if warehouse_id is not None:
-            allowed = allowed.where(StockLedger.warehouse_id == int(warehouse_id))
-        stmt = stmt.where(PostingCommand.id.in_(allowed))
+            visible.append(StockLedger.warehouse_id == int(warehouse_id))
+        all_rows = (select(func.count(StockLedger.id))
+                    .where(StockLedger.command_id == PostingCommand.id)
+                    .correlate(PostingCommand).scalar_subquery())
+        seen_rows = (select(func.count(StockLedger.id))
+                     .where(StockLedger.command_id == PostingCommand.id, *visible)
+                     .correlate(PostingCommand).scalar_subquery())
+        stmt = stmt.where(all_rows > 0, all_rows == seen_rows)
         total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = [{
             "id": row.id,
@@ -1460,6 +1477,21 @@ def report(
         from factoryflow.approvals import ApprovalRequest
 
         stmt = select(ApprovalRequest)
+        if not scope.is_global:
+            # Mirrors `capability_api._may_view_approval`: an approval is visible when its own
+            # scope fields are readable, and an approval with no scope fields is not.
+            warehouses = list(scope.warehouse_ids)
+            owners = list(scope.owner_ids)
+            if not warehouses or not owners:
+                from factoryflow.security import ScopeViolation
+
+                raise ScopeViolation("approval queries need a warehouse and an owner scope")
+            stmt = stmt.where(
+                ApprovalRequest.warehouse_id.is_not(None),
+                ApprovalRequest.owner_id.is_not(None),
+                ApprovalRequest.warehouse_id.in_(warehouses),
+                ApprovalRequest.owner_id.in_(owners),
+            )
         total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = [{
             "id": row.id,
@@ -1478,7 +1510,7 @@ def report(
         return {"kind": kind, "total": int(total), "offset": start, "limit": size, "rows": rows}
 
     # quality: the quality-status transitions that actually happened
-    from factoryflow.domain.models import QualityTransition
+    from factoryflow.domain.masterdata import QualityTransition
 
     stmt = select(QualityTransition)
     if not scope.is_global:

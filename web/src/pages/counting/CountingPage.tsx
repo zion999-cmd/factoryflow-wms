@@ -16,6 +16,8 @@ import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
+import { ApprovalAction } from '../../components/console/ApprovalAction';
+import { useSubmission } from '../../api/submission';
 import { loadCounts, type CountPlanRow } from '../../api/console';
 
 // `count_service` plan states: counting → closed, or cancelled.
@@ -310,6 +312,26 @@ function RecordForm({ planId, scope, onDone }: {
   );
 }
 
+/** Approving a count adjustment: independent approval, then the adjustment exists to be posted. */
+function CountAdjustmentApproval({ varianceId, onDone }:
+{ varianceId: number; onDone: () => void }) {
+  const { write } = useSubmission();
+  const payload = { variance_id: varianceId, reason: 'count variance adjustment' };
+  return (
+    <ApprovalAction
+      capabilityId="CAP-CNT-009"
+      payload={payload}
+      label="申请调整审批"
+      executeLabel="批准后生成调整"
+      description="审批绑定差异 id；批准后生成调整单，过账仍是独立动作（库存不会在批准时改变）。"
+      onExecute={async (approvalToken) => {
+        const outcome = await write('CAP-CNT-009', payload, { approvalToken });
+        if (outcome.kind === 'done') onDone();
+      }}
+    />
+  );
+}
+
 function VarianceOps({ variance, onDone }: {
   plan: CountPlanRow; variance: CountPlanRow['variances'][number]; onDone: () => void;
 }) {
@@ -341,16 +363,7 @@ function VarianceOps({ variance, onDone }: {
         />
       )}
       {can('count.approve') && variance.state === 'reviewed' && (
-        <OperationForm
-          capabilityId="CAP-CNT-009"
-          title="审批调整（高风险）"
-          buttonLabel="申请调整审批"
-          buttonProps={{ size: 'small', type: 'link' }}
-          base={{ variance_id: variance.id }}
-          description="审批与过账分离：批准不等于库存已调整。"
-          fields={[{ name: 'reason', label: '理由', rules: [{ required: true, message: '需要理由' }] }]}
-          onDone={onDone}
-        />
+        <CountAdjustmentApproval varianceId={variance.id} onDone={onDone} />
       )}
       {can('count.post') && variance.adjustments.some((item) => item.state !== 'posted') && (
         <OperationForm

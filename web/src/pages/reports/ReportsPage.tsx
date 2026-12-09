@@ -51,7 +51,8 @@ export function ReportsPage() {
 }
 
 function ReportView({ kind, description }: { kind: ReportKind; description: string }) {
-  const { scope } = useSession();
+  const { scope, token } = useSession();
+  const [exporting, setExporting] = useState(false);
   const [productId, setProductId] = useState<number | null>(null);
   const [locationId, setLocationId] = useState<number | null>(null);
   const [movementType, setMovementType] = useState('');
@@ -102,9 +103,35 @@ function ReportView({ kind, description }: { kind: ReportKind; description: stri
           onSearch={(value) => query.apply({ search: value || undefined })} />
       )}
       <Button size="small" onClick={() => void query.reload()}>刷新</Button>
-      <Button size="small" onClick={() => exportRows(kind, rows)}>导出当前结果</Button>
+      <Button size="small" loading={exporting}
+        onClick={() => void exportAll()}>导出全部筛选结果</Button>
     </Space>
   );
+
+  /**
+   * Export the **whole filtered range**, not the page on screen: the export reads the same
+   * authorised query in bounded batches, so it can never contain a row the caller may not see.
+   */
+  const exportAll = async () => {
+    setExporting(true);
+    const batch = 200;
+    const collected: Record<string, unknown>[] = [];
+    try {
+      for (let offset = 0; offset < 20_000; offset += batch) {
+        const chunk = await loadReport(token, kind, {
+          ...query.applied,
+          ...(scope.warehouseId ? { warehouse_id: scope.warehouseId } : {}),
+          offset, limit: batch,
+        });
+        const rowsChunk = (chunk.rows ?? []) as Record<string, unknown>[];
+        collected.push(...rowsChunk);
+        if (rowsChunk.length < batch) break;
+      }
+      exportRows(kind, collected);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <Card size="small" title={`${description}（${query.total} 行）`}>

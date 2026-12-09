@@ -639,6 +639,22 @@ def release_quarantine(
     new_identity_id = next(
         (row.identity_id for row in result.ledger_rows if _dec(row.qty_change) > 0), None
     )
+    # The quality history is the business record of this decision, not just an audit line: without
+    # it the release cannot be traced from the stock balance back to the inspection. `convert`
+    # already writes this row for the same kind of transition; this path must not be the exception.
+    from factoryflow.domain.masterdata import QualityTransition
+
+    location = session.get(Location, location_id)
+    if location is None:
+        raise ValidationError(f"unknown location {location_id}")
+    session.add(QualityTransition(
+        warehouse_id=location.warehouse_id, owner_id=identity.owner_id,
+        product_id=identity.product_id, from_identity_id=identity.id,
+        to_identity_id=new_identity_id, location_id=location_id,
+        from_status="QUARANTINE", to_status=target_quality,
+        qty=amount, uom=identity.uom, approval_id=None, command_ref=command_ref,
+        reason=reason, actor=actor,
+    ))
     record_audit(
         session,
         action="return.quality_released" if approve else "return.quality_blocked",

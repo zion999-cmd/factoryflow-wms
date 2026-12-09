@@ -8237,5 +8237,6 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     # P0006.3 product query surfaces (read-only console reads, counted separately).
     from factoryflow.capabilities.product_handlers import build_handlers as _product_handlers
 
-    handlers.update(_product_handlers(session, scope=scope, actor=_actor))
+    handlers.update(_product_handlers(session, scope=scope, actor=_actor,
+                                     permissions=permissions))
     return handlers

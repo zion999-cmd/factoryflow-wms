@@ -401,16 +401,119 @@ def _reverse_document_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     ]
 
 
+
+def _transfer_order_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """A transfer is one fact with two warehouses and every line's real resources (W3-F04).
+
+    Both ends must be authorised **and** every line's identity, locations and handling unit must be
+    provable: `source OR destination` would let a caller see one end of a movement it cannot see the
+    other end of, and an unprovable line would leak a mixed-owner document.
+    """
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.transfer import TransferLine, TransferOrder
+
+    if scope.is_global:
+        return []
+    warehouses = _in(scope.warehouse_ids)
+    if not scope.warehouse_ids:
+        raise ScopeViolation("transfer queries need a warehouse scope")
+    if not scope.owner_ids:
+        raise ScopeViolation("transfer queries need an owner scope")
+    owners = _in(scope.owner_ids)
+
+    # Both warehouses of the order must be in scope (NULL destination is an internal move).
+    ends = [
+        TransferOrder.warehouse_id.in_(warehouses),
+        or_(TransferOrder.to_warehouse_id.is_(None),
+            TransferOrder.to_warehouse_id.in_(warehouses)),
+    ]
+    # Every line must resolve an identity whose owner is in scope: one unprovable line hides the
+    # whole order rather than presenting a partial view.
+    unprovable = select(TransferLine.id).where(
+        TransferLine.order_id == TransferOrder.id,
+        or_(
+            TransferLine.identity_id.is_(None),
+            TransferLine.identity_id.notin_(
+                select(InventoryIdentity.id).where(InventoryIdentity.owner_id.in_(owners))),
+        ),
+    )
+    # Every location a line names must exist and be in an authorised warehouse.
+    bad_location = select(TransferLine.id).where(
+        TransferLine.order_id == TransferOrder.id,
+        or_(
+            TransferLine.from_location_id.notin_(
+                select(Location.id).where(Location.warehouse_id.in_(warehouses))),
+            and_(TransferLine.to_location_id.is_not(None),
+                 TransferLine.to_location_id.notin_(
+                     select(Location.id).where(Location.warehouse_id.in_(warehouses)))),
+        ),
+    )
+    # A handling unit on a line must belong to an authorised owner and warehouse.
+    bad_hu = select(TransferLine.id).where(
+        TransferLine.order_id == TransferOrder.id,
+        TransferLine.hu_id.is_not(None),
+        TransferLine.hu_id.notin_(
+            select(HandlingUnit.id).where(
+                HandlingUnit.owner_id.in_(owners),
+                HandlingUnit.warehouse_id.in_(warehouses))),
+    )
+    return [*ends, ~unprovable.exists(), ~bad_location.exists(), ~bad_hu.exists()]
+
+
+def _count_plan_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """A count plan is visible only when its whole frozen area is (RP-01 W4-1A discipline).
+
+    Plans carry no owner column, so ownership is proven through the frozen scope's inventory
+    identities: every scope row must resolve an identity in the caller's owners. A plan over a
+    location holding another owner's stock is therefore *not* visible - a filtered view of a count
+    would misreport what was counted.
+    """
+    from factoryflow.domain.counting import CountPlan, CountScope
+    from factoryflow.domain.models import InventoryIdentity, Location
+
+    if scope.is_global:
+        return []
+    if not scope.warehouse_ids:
+        raise ScopeViolation("count plan queries need a warehouse scope")
+    if not scope.owner_ids:
+        raise ScopeViolation("count plan queries need an owner scope")
+    foreign_identity = select(CountScope.id).where(
+        CountScope.plan_id == CountPlan.id,
+        or_(
+            CountScope.identity_id.is_(None),
+            CountScope.identity_id.notin_(
+                select(InventoryIdentity.id).where(
+                    InventoryIdentity.owner_id.in_(_in(scope.owner_ids)))),
+        ),
+    )
+    foreign_location = select(CountScope.id).where(
+        CountScope.plan_id == CountPlan.id,
+        CountScope.location_id.notin_(
+            select(Location.id).where(
+                Location.warehouse_id.in_(_in(scope.warehouse_ids)))),
+    )
+    return [
+        CountPlan.warehouse_id.in_(_in(scope.warehouse_ids)),
+        ~foreign_identity.exists(),
+        ~foreign_location.exists(),
+    ]
+
+
 def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[bool]]]]:
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.inbound import InboundOrder, Receipt
     from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
     from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment
     from factoryflow.domain.inbound import PutawayDemand, ReceiptVariance
+    from factoryflow.domain.counting import CountPlan
     from factoryflow.domain.returns import ReturnOrder, ReverseDocument
     from factoryflow.domain.task import WarehouseTask
+    from factoryflow.domain.transfer import TransferOrder
 
     return {
+        CountPlan: _count_plan_predicates,
+        TransferOrder: _transfer_order_predicates,
         PutawayDemand: _putaway_demand_predicates,
         ReceiptVariance: _receipt_variance_predicates,
         ReturnOrder: _return_order_predicates,

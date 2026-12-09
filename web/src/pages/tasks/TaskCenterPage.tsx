@@ -7,7 +7,8 @@
  * task triggers a *diagnosis*, never an automatic "arrived" or "lost".
  */
 import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
@@ -38,9 +39,19 @@ export function TaskCenterPage() {
   const [kind, setKind] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [openOnly, setOpenOnly] = useState(true);
+  // Deep links: another screen can open the task centre on one task (`/tasks?search=TASK-NO`).
+  const [params] = useSearchParams();
+  const linkedSearch = params.get('search') ?? '';
   const query = useConsoleQuery((token, filters) => loadTasks(token, filters), {
-    initial: { open_only: true }, pageSize: 25,
+    initial: { open_only: true, search: linkedSearch || undefined }, pageSize: 25,
   });
+  useEffect(() => {
+    if (linkedSearch) {
+      setSearch(linkedSearch);
+      query.apply({ search: linkedSearch, open_only: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedSearch]);
   const rows = (query.rows as { rows?: TaskRow[] }).rows ?? [];
 
   const apply = (next: { state?: string[]; kind?: string[]; search?: string;

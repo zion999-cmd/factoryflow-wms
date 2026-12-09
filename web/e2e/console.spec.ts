@@ -552,3 +552,125 @@ test('M. 只读账号、未授权能力与重复提交', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '报表与追溯' })).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/screenshots/07-reports.png`, fullPage: true });
 });
+
+// ------------------------------------------------------------------ B. inspection & partial release
+test('B. 部分收货、待检队列与部分放行', async ({ page }) => {
+  test.setTimeout(240_000);
+  await login(page);
+  let auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+  const fixture = await buildWarehouse(page, auth, suffix);
+
+  // receive 6 of 10 into quarantine, through the real receipt path
+  await business(page, auth, 'CAP-IN-006', {
+    order_no: `C3BIN${suffix}`, owner_id: fixture.ownerId,
+    warehouse_id: fixture.warehouseId, dispatch: true,
+    lines: [{ product_id: fixture.productId, expected_qty: '10', uom: 'EA' }],
+  });
+  const receipt = await business(page, auth, 'CAP-IN-007', {
+    inbound_order_id: Number(sql(`select id from inbound_order where order_no='C3BIN${suffix}'`)),
+    receipt_no: `C3BRC${suffix}`, dock_location_id: fixture.dock.id,
+  });
+  await business(page, auth, 'CAP-IN-008', {
+    receipt_id: Number(receipt.receipt_id), line_no: 1, qty: '6',
+    quality_status: 'QUARANTINE', hu_allocations: [{ qty: '6' }],
+  });
+  await relogin(page);
+  auth = await token(page);
+  await page.goto('/app/inbound/inspection');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await expect(page.getByRole('heading', { name: '待检与质量处置' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: fixture.sku })).toBeVisible({ timeout: 30_000 });
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/08-inspection-queue.png`, fullPage: true });
+
+  // partial release of 4 leaves 2 in quarantine - the screen must show both facts
+  await page.getByRole('row', { name: new RegExp(fixture.sku) }).first()
+    .locator('input[type="radio"]').check();
+  await page.getByRole('button', { name: '放行（可指定数量）' }).click();
+  const release = page.locator('.ant-modal-content');
+  await release.locator('input').first().fill('4');
+  await release.getByLabel('质检结论').fill('E2E 部分放行');
+  await submitOperation(page, /放行 .*：服务端已执行/);
+
+  const available = await api(page).call(auth, 'CAP-WEB-003', {
+    warehouse_id: fixture.warehouseId, quality_status: ['AVAILABLE'] });
+  const availableRows = (available.body.result as { rows: { on_hand: string }[] }).rows
+    .reduce((sum, row) => sum + Number(row.on_hand), 0);
+  const quarantine = await api(page).call(auth, 'CAP-WEB-003', {
+    warehouse_id: fixture.warehouseId, quality_status: ['QUARANTINE'] });
+  const quarantineRows = (quarantine.body.result as { rows: { on_hand: string }[] }).rows
+    .reduce((sum, row) => sum + Number(row.on_hand), 0);
+  expect(availableRows).toBe(4);
+  expect(quarantineRows).toBe(2);
+  expect(sql(`select count(*) from quality_transition where warehouse_id=${fixture.warehouseId}`))
+    .toBe('1');
+});
+
+// ------------------------------------------------------------------ I. approval → execution
+test('I. 报废：申请 → 独立审批 → 回到单据执行 → 核销', async ({ browser, page }) => {
+  test.setTimeout(240_000);
+  await login(page);
+  let auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+  const fixture = await buildWarehouse(page, auth, suffix);
+
+  // stock to scrap
+  await business(page, auth, 'CAP-IN-006', {
+    order_no: `C3IIN${suffix}`, owner_id: fixture.ownerId,
+    warehouse_id: fixture.warehouseId, dispatch: true,
+    lines: [{ product_id: fixture.productId, expected_qty: '3', uom: 'EA' }],
+  });
+  const receipt = await business(page, auth, 'CAP-IN-007', {
+    inbound_order_id: Number(sql(`select id from inbound_order where order_no='C3IIN${suffix}'`)),
+    receipt_no: `C3IRC${suffix}`, dock_location_id: fixture.dock.id,
+  });
+  await business(page, auth, 'CAP-IN-008', {
+    receipt_id: Number(receipt.receipt_id), line_no: 1, qty: '3',
+    hu_allocations: [{ qty: '3' }],
+  });
+  const identityId = Number(sql(`select id from inventory_identity order by id desc limit 1`));
+
+  await relogin(page);
+  auth = await token(page);
+  await page.goto('/app/reverse');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  // The scrap flow lives in its own tab; it is the same document type as a supplier return.
+  await page.getByRole('tab', { name: '供应商退货与报废' }).click();
+  await page.getByRole('button', { name: '新建报废' }).click();
+  const create = page.locator('.ant-modal-content');
+  await create.getByLabel('单据号').fill(`C3SCR${suffix}`);
+  await create.getByLabel('原因').fill('E2E 报废');
+  await searchPick(page, create.locator('.ant-select-selector').first(), fixture.sku);
+  await create.locator('input[placeholder="数量"]').fill('3');
+  await create.getByRole('button', { name: '生成申请内容' }).click();
+  await create.getByRole('button', { name: '申请报废审批' }).click();
+  await expect(create.getByText('待独立审批').first()).toBeVisible({ timeout: 20_000 });
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/09-approval-requested.png`, fullPage: true });
+
+  // an independent principal approves it in the approval centre
+  const approver = await browser.newContext();
+  const approverPage = await approver.newPage();
+  await login(approverPage, process.env.FFWMS_E2E_APPROVER ?? 'approver');
+  await approverPage.getByRole('menuitem', { name: '审批中心' }).click();
+  await approverPage.getByRole('button', { name: /^[0-9a-f]{8}…$/ }).first().click();
+  await approverPage.getByRole('button', { name: /批\s*准/ }).click();
+  await expect(approverPage.locator('.ant-drawer').getByText('可执行')).toBeVisible();
+  await approver.close();
+
+  // the requester's own screen sees the decision (it polls) and can execute in place
+  await expect(create.getByText('已批准，可执行').first()).toBeVisible({ timeout: 30_000 });
+  await create.getByRole('button', { name: '批准后报废过账' }).click();
+  // The screen's own evidence: the document is posted and its row says so.
+  await expect(page.getByRole('cell', { name: 'posted' }).first())
+    .toBeVisible({ timeout: 30_000 });
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/10-scrap-posted.png`, fullPage: true });
+
+  // the stock really left, and the approval is consumed with the document posted
+  expect(sql(`select count(*) from stock_balance where product_id=${fixture.productId}
+    and warehouse_id=${fixture.warehouseId} and on_hand>0`)).toBe('0');
+  expect(sql(`select state from reverse_document where doc_no='C3SCR${suffix}'`)).toBe('posted');
+  expect(sql(`select count(*) from approval_request where consumed_at is not null`))
+    .not.toBe('0');
+  expect(sql(`select count(*) from stock_ledger where identity_id=${identityId}
+    and qty_change<0`)).not.toBe('0');
+});
