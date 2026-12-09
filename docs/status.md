@@ -2,7 +2,7 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（产品交互层：P0006.2 DONE / PENDING REVIEW；P0006.1 CLOSED / PASS）
+## 当前阶段（产品交互层：P0006.2 CLOSED / PASS；P0006.1 CLOSED / PASS；下一阶段 P0006.3 未启动）
 
 - **P0006.1 Web 产品基础及共享交互架构：CLOSED / PASS**（批准 SHA `388968f`，已 fast-forward 合并 `main`；
   基线 `7743a39`）。
@@ -25,8 +25,8 @@
   非全局主体**任一**授权维度为空即 fail-closed；`_task_authority` 补齐 `authorize_hu` 语义（HU 货主/
   仓库/与行一致性，只收窄）；`useSubmission.run` 命中已有 pendingRef 时**先查询再决定是否重发**。
   增量验证：后端专项 **17 passed**、直接相关回归 **90 passed**、前端 **25 passed**、E2E **10 passed**。
-- **P0006.2 Warehouse Designer：DONE / PENDING REVIEW**（分支 `p0006.2`，基线 `8dc1327`；
-  产品完整性及安全整改已完成）。
+- **P0006.2 Warehouse Designer：CLOSED / PASS**（批准 SHA `09013dc`，已 fast-forward 合并 `main`；
+  基线 `8dc1327`）。
   交付可运行的仓库建模工作台：结构树 + react-konva 二维画布 + 属性面板；参数化批量建模
   （10 巷道 × 20 货架 × 4 层 × 3 位 = **2400 真实库位**）；地堆/双层堆叠（真实
   `StorageStack`/`StackPosition`）；Excel 模板/导出/导入预览与原子应用；DXF 底图解析与比例校准；
@@ -44,12 +44,27 @@
   **结案前占用口径修复**：货主筛选作用于库存/冻结/预占/HU/质量全部明细；可见事实与物理事实分开
   返回，任何货主筛选都使物理口径未知；`stack_layers_occupied` 与 `capacity_usage_pct` 在物理不可知时
   对每行统一 `null`，授权范围内数值以 `visible_*` 独立字段给出，杜绝通过差异推断他人占用。
-  验证：后端专项 **60 passed**、OpenAPI 合同 6 passed、浏览器 E2E **A–J 10 passed**、前端 25 passed；
-  全量 `make ci` 记录保留在 `d633b0b`（backend **1597** + contract **83**、契约 **85**）。
-- **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力、契约 75 → **76**
-  （新增只读 `CAP-RPT-001`）、迁移 head `0042`（本轮无迁移）。
-- **能力清单（capabilities）= 76**；`ADMITTED_CAPABILITIES = 76`；OpenAPI 快照路径 **28** 条。
-- **P0006.3–P0006.5 未启动**：完整业务操作页、PDA、Copilot 运行时。
+  **正式结案（本轮）**：独立复审 PASS，fast-forward 合并至 `main`（`8dc1327` → `09013dc`）。
+  验证证据按批次分别对应，不混为最终提交的全量 CI（见 §P0006.2 验证证据索引）。
+- **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力。
+- **可信能力契约 = 85/85**；`ADMITTED_CAPABILITIES = 85`（76 + Designer 9 项独立分母）。
+- **Designer 产品契约 = 9 项**（`CAP-DSN-001..009`），独立分母，不并入 Core 75 项。
+- **Alembic head = `0043`**（`0043_designer_metadata.py`，仅设计元数据表）。
+- **P0006.3–P0006.5 未启动**：完整仓储业务工作台、PDA、Copilot 运行时。
+
+### P0006.2 验证证据索引（按批次对应）
+
+| 证据 | 结果 | 对应提交 |
+|---|---|---|
+| 全量 `make ci`（backend / contract） | 1597 passed / 83 passed | `d633b0b` |
+| 直接相关后端回归 | 98 passed | `1c9c799` |
+| 权限与事务回归 | 135 passed | `1c9c799` |
+| Designer 最终专项 | 60 passed | `83319ff` |
+| HTTP 契约最终专项 | 6 passed | `83319ff` |
+| Designer 浏览器 E2E（A–J） | 10 passed | `83319ff` |
+| P0006.1 浏览器回归 | 10 passed | `1c9c799` |
+| 前端 Vitest | 25 passed | `83319ff` |
+| tsc / ESLint / 生产构建 / docs-check / Capability 一致性 | PASS | `09013dc` |
 
 - **RP-01 可信身份、业务范围与授权基础：CLOSED / REVIEWED / PASS**（45/45 契约正式准入）。
   它完成的是**可信执行基础**，不是产品完成。
