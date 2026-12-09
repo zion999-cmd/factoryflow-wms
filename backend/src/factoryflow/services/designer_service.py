@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.designer import DesignBackground, DesignDraft
@@ -1095,29 +1095,42 @@ def plan_duplicate_area(session: Session, *, scope, payload: dict[str, Any]) -> 
 # ------------------------------------------------------------------ occupancy
 def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None = None,
               owner_id: int | None = None, offset: int = 0, limit: int = 1000) -> dict[str, Any]:
-    """What is really in each location, read from stock/HU/hold facts inside the caller's scope.
+    """Occupancy with two clearly separated answers: what the caller sees, and what is there.
 
-    Three different questions are kept apart, because conflating them produces false statements:
+    Three questions are kept apart, because conflating them produces false statements:
 
-    * **what this page shows** - the rows, with the stock the caller may see;
-    * **what the whole range holds for this caller** - aggregated in SQL over every location of the
-      range, never extrapolated from the page;
-    * **whether the physical occupancy of the warehouse is knowable at all** - only a global
-      principal can claim that. A scoped principal sees its own owners' stock, so "no stock here"
-      is not "this location is empty"; the response says `physical_known=false` instead of
-      colouring other owners' pallets as free space.
+    * **what this caller may see** - stock, freeze, HU and quality *filtered by the owners in
+      scope* (and by the selected owner, for a global principal too). This is the only thing a
+      scoped caller is told.
+    * **what the whole range holds for the caller** - aggregated in SQL over every location of the
+      range, never extrapolated from the page. It is about *visible* facts, so it is labelled
+      `visible`, not "free".
+    * **whether the physical occupancy of the warehouse is knowable** - only a principal that can
+      see every owner has that answer. As soon as a scope or an owner filter hides somebody else's
+      stock, `physical_known` is false: `physical_occupancy`, `capacity_usage_pct` and
+      `stack_layers_occupied` become `null` rather than a number the caller could use to infer
+      what is hidden from it. The visible quantity and the visible stack layers stay available
+      under their own names.
     """
     _require_active_warehouse(session, warehouse_id, scope)
     if not scope.is_global and not (scope.warehouse_ids and scope.owner_ids):
         from factoryflow.security import ScopeViolation
 
         raise ScopeViolation("a scoped occupancy view needs both warehouse and owner authority")
-    owners: list[int] = [] if scope.is_global else sorted(scope.owner_ids)
+    authorised_owners: list[int] = [] if scope.is_global else sorted(scope.owner_ids)
     selected_owner = owner_id
     if owner_id is not None:
-        if owners and owner_id not in owners:
+        if authorised_owners and owner_id not in authorised_owners:
             raise ValidationError("所选货主不在你的授权范围内")
-        owners = [owner_id]
+        # The owner filter applies to *every* detail below, including for a global principal:
+        # choosing an owner must narrow the stock, freeze, HU and quality facts, not just a label.
+        visible_owner_ids = [owner_id]
+    else:
+        visible_owner_ids = list(authorised_owners)
+
+    # Physical occupancy of the warehouse is only knowable when nothing is hidden: a global
+    # principal with no owner filter. Any filter makes the remaining owners invisible.
+    physical_known = scope.is_global and selected_owner is None
 
     location_filters = [Location.warehouse_id == warehouse_id]
     if zone_id is not None:
@@ -1130,47 +1143,33 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
     ids = [row.id for row in locations] or [-1]
     range_ids = select(Location.id).where(*location_filters)
 
-    # The authority the numbers are computed under. A global caller sees every owner; a scoped
-    # caller sees only its own owners, and the response must not pretend otherwise.
-    physical_known = scope.is_global
-    if scope.is_global:
-        visible_owner_ids: list[int] = []
-    else:
-        visible_owner_ids = owners
-
-    def _owner_identities_stmt():
-        stmt = select(InventoryIdentity.id)
-        if visible_owner_ids:
-            stmt = stmt.where(InventoryIdentity.owner_id.in_(visible_owner_ids))
-        return stmt
-
-    owner_identities = _owner_identities_stmt()
-
-    # ---------------------------------------------------------------- page facts
-    balance_filters = [StockBalance.location_id.in_(ids), StockBalance.on_hand > 0]
+    owner_identities = select(InventoryIdentity.id)
     if visible_owner_ids:
-        balance_filters.append(StockBalance.identity_id.in_(owner_identities))
+        owner_identities = owner_identities.where(
+            InventoryIdentity.owner_id.in_(visible_owner_ids))
+
+    # ---------------------------------------------------------------- page facts (filtered)
+    balance_filters = [StockBalance.location_id.in_(ids), StockBalance.on_hand > 0,
+                       StockBalance.identity_id.in_(owner_identities)]
     balances: dict[int, list[StockBalance]] = {}
     for row in session.scalars(select(StockBalance).where(*balance_filters)).all():
         balances.setdefault(row.location_id, []).append(row)
 
-    # Remaining frozen quantity is aggregated from the *allocation slices* that belong to the
-    # caller's owners. Summing the hold's other slices would report another owner's freeze.
+    # Remaining frozen quantity comes from the allocation slices that belong to the visible
+    # owners. Summing a hold's other slices would report another owner's freeze as ours.
     hold_filters = [StockHold.location_id.in_(ids), StockHold.state != "released",
                     StockHoldAllocation.identity_id.in_(owner_identities)]
     holds: dict[int, list[dict[str, Any]]] = {}
-    hold_rows = session.execute(
-        select(StockHold, func.coalesce(func.sum(StockHoldAllocation.qty), 0))
-        .join(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
-        .where(*hold_filters)
-        .group_by(StockHold.id)).all()
-    for hold, remaining in hold_rows:
+    for hold, remaining in session.execute(
+            select(StockHold, func.coalesce(func.sum(StockHoldAllocation.qty), 0))
+            .join(StockHoldAllocation, StockHoldAllocation.hold_id == StockHold.id)
+            .where(*hold_filters)
+            .group_by(StockHold.id)).all():
         if D(str(remaining or 0)) <= 0:
             continue
         holds.setdefault(hold.location_id, []).append(
             {"uom": hold.uom, "remaining": D(str(remaining or 0))})
 
-    # A handling unit is only reported when its own owner is inside the caller's authority.
     hu_filters = [HandlingUnit.location_id.in_(ids)]
     if visible_owner_ids:
         hu_filters.append(HandlingUnit.owner_id.in_(visible_owner_ids))
@@ -1208,25 +1207,42 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             held[hold["uom"]] = held.get(hold["uom"], ZERO) + hold["remaining"]
 
         capacity = None if location.capacity is None else D(location.capacity)
-        usage = None
-        if capacity is not None and capacity > 0 and location.capacity_uom:
-            on_hand = by_uom.get(location.capacity_uom)
-            if on_hand is not None:
-                usage = str((on_hand / capacity * 100).quantize(D("0.01")))
+        capacity_declared = capacity is not None and bool(location.capacity_uom)
+
+        def _usage(qty: Decimal | None) -> str | None:
+            if not capacity_declared or capacity is None or capacity <= 0 or qty is None:
+                return None
+            return str((qty / capacity * 100).quantize(D("0.01")))
+
+        # Two separate numbers: the *full* usage (only when nothing is hidden) and the usage of
+        # what this caller can see. Reporting the visible one as "capacity usage" would let a
+        # filtered view look like the location is half empty.
+        capacity_qty = by_uom.get(location.capacity_uom) if capacity_declared else None
+        capacity_usage_pct = _usage(capacity_qty) if physical_known else None
+        visible_capacity_usage_pct = _usage(capacity_qty)
 
         stack = stacks.get(location.id)
-        stack_layers_occupied = None
+        stack_max_layers = None if stack is None else stack.max_layers
+        stack_layers_occupied: int | None = None
+        visible_stack_layers_occupied: int | None = None
         if stack is not None:
-            occupied = [row for row in positions.get(stack.id, [])
-                        if row.occupied_by_hu_id is not None]
-            if physical_known or not occupied:
-                # Either we can see every HU, or no position is claimed occupied at all.
-                stack_layers_occupied = len(occupied)
-            elif all(row.occupied_by_hu_id in visible_hu_ids for row in occupied):
-                stack_layers_occupied = len(occupied)
-            # else: positions are occupied by handling units we may not see -> unknown.
+            occupied_positions = [row for row in positions.get(stack.id, [])
+                                  if row.occupied_by_hu_id is not None]
+            visible_stack_layers_occupied = sum(
+                1 for row in occupied_positions if row.occupied_by_hu_id in visible_hu_ids)
+            # The full physical number is only reported when nothing can be hidden; otherwise it
+            # stays null for *every* row, so a difference between rows cannot reveal that another
+            # owner occupies a position.
+            stack_layers_occupied = len(occupied_positions) if physical_known else None
 
         occupied = bool(location_balances) or bool(hus.get(location.id))
+        if occupied:
+            physical = "occupied"
+        elif physical_known:
+            physical = "free"
+        else:
+            physical = "unknown"
+
         rows_out.append({
             **_location_fact(location, stack),
             "on_hand_by_uom": [{"uom": uom, "qty": str(qty)}
@@ -1234,53 +1250,61 @@ def occupancy(session: Session, *, scope, warehouse_id: int, zone_id: int | None
             "reserved_by_uom": [{"uom": uom, "qty": str(qty)}
                                 for uom, qty in sorted(reserved.items())],
             "held_by_uom": [{"uom": uom, "qty": str(qty)} for uom, qty in sorted(held.items())],
-            # `occupied` is about what *we can see*; `physical_occupancy` says whether that is the
-            # whole truth for this location.
+            # `occupied` describes what this caller can see; `physical_occupancy` describes the
+            # location, and is `unknown` whenever somebody else's stock could be there.
             "occupied": occupied,
-            "physical_occupancy": "occupied" if occupied else (
-                "unknown" if not physical_known else "free"),
+            "physical_occupancy": physical,
             "hu_codes": [row.code for row in hus.get(location.id, [])],
             "quality": sorted({quality_by_identity[b.identity_id]
                                for b in location_balances
                                if quality_by_identity.get(b.identity_id)}),
-            "capacity_usage_pct": usage,
-            # A location without a declared capacity is *unknown*, not empty: the view says so.
-            "capacity_known": capacity is not None and bool(location.capacity_uom),
+            "capacity_known": capacity_declared,
+            "capacity_usage_pct": capacity_usage_pct,
+            "visible_capacity_usage_pct": visible_capacity_usage_pct,
             "weight_used_kg": None,
+            "stack_max_layers": stack_max_layers,
             "stack_layers_occupied": stack_layers_occupied,
-            "stack_max_layers": None if stack is None else stack.max_layers,
+            "visible_stack_layers_occupied": visible_stack_layers_occupied,
         })
 
     # ---------------------------------------------------------------- range facts (SQL)
-    # Aggregated over the whole range, never extrapolated from the page. Without a complete view
-    # the numbers stay unknown rather than understating occupancy.
+    # Aggregated over the whole range from the *visible* facts, never from the page. The physical
+    # occupancy is only filled in when nothing is hidden.
     page_occupied = sum(1 for row in rows_out if row["occupied"])
-    if physical_known:
-        occupied_ids = select(StockBalance.location_id).where(
-            StockBalance.location_id.in_(range_ids), StockBalance.on_hand > 0)
-        hu_ids = select(HandlingUnit.location_id).where(
-            HandlingUnit.location_id.in_(range_ids))
-        occupied_in_range = session.scalar(
-            select(func.count()).select_from(
-                select(occupied_ids.union(hu_ids).subquery()).subquery())) or 0
-    else:
-        occupied_in_range = None
+
+    # The range is aggregated over the *visible* facts only, so it is labelled `visible`: it is
+    # not a claim that the other locations are empty.
+    stock_in_range = select(StockBalance.location_id).where(
+        StockBalance.location_id.in_(range_ids), StockBalance.on_hand > 0)
+    if visible_owner_ids:
+        stock_in_range = stock_in_range.where(StockBalance.identity_id.in_(
+            select(InventoryIdentity.id).where(
+                InventoryIdentity.owner_id.in_(visible_owner_ids))))
+    hu_in_range = select(HandlingUnit.location_id).where(
+        HandlingUnit.location_id.in_(range_ids))
+    if visible_owner_ids:
+        hu_in_range = hu_in_range.where(HandlingUnit.owner_id.in_(visible_owner_ids))
+    visible_occupied_in_range = session.scalar(
+        select(func.count()).select_from(
+            stock_in_range.union(hu_in_range).subquery())) or 0
 
     return {
         "warehouse_id": warehouse_id,
         "offset": offset, "limit": limit, "total": int(total),
         "owner_id": selected_owner,
         "page": {"size": len(rows_out), "occupied": page_occupied,
-                 "free": len(rows_out) - page_occupied},
-        # Whole-range occupancy of *everything physically there* is only claimed when the caller
-        # can see every owner. A filtered view reports its own range, never the warehouse's.
+                 "not_occupied": len(rows_out) - page_occupied},
+        # Visible facts across the whole range (what this caller may see), clearly labelled.
+        "visible": {"occupied": int(visible_occupied_in_range),
+                    "not_occupied": int(total) - int(visible_occupied_in_range)},
+        # Physical occupancy of the range: only stated when nothing is hidden.
         "physical_known": physical_known,
-        "occupied": (int(occupied_in_range) if physical_known else None),
-        "free": ((int(total) - int(occupied_in_range))
-                 if physical_known and occupied_in_range is not None else None),
+        "occupied": int(visible_occupied_in_range) if physical_known else None,
+        "free": ((int(total) - int(visible_occupied_in_range))
+                 if physical_known else None),
         "occupancy_known": physical_known,
         "scope": {"global": scope.is_global,
-                  "owner_ids": sorted(owners) if not scope.is_global else [],
+                  "owner_ids": [] if scope.is_global else sorted(authorised_owners),
                   "owner_filter": selected_owner},
         "rows": rows_out,
     }

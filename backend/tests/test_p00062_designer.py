@@ -393,7 +393,11 @@ def test_occupancy_reports_real_stock_and_unknown_capacity(db, scene):
     assert {row["uom"] for row in loaded["on_hand_by_uom"]} == {"EA"}
     assert sum(D(row["qty"]) for row in loaded["on_hand_by_uom"]) == D("5")
     # Capacity was declared at generation time, so usage is a real percentage.
-    assert loaded["capacity_known"] is True and loaded["capacity_usage_pct"] == "5.00"
+    assert loaded["capacity_known"] is True
+    # A scoped caller cannot prove the location is otherwise empty, so the *full* usage stays
+    # unknown while the quantity it may see is still reported.
+    assert loaded["capacity_usage_pct"] is None
+    assert loaded["visible_capacity_usage_pct"] == "5.00"
     # A location without declared capacity is unknown, not 0%.
     blocked = db.scalar(select(Location).where(Location.code == codes[1]))
     from factoryflow.services import resource_service
@@ -965,6 +969,13 @@ def test_occupancy_reports_remaining_freeze_and_page_counts(db, scene):
     _ = balance
 
 
+def _fixture_product_id(db, scene) -> int:
+    from factoryflow.domain.models import Product
+
+    return db.scalar(select(Product.id).where(Product.owner_id == scene["ox"].id,
+                                              Product.uom == "EA"))
+
+
 def _ensure_unit(db, code: str, name: str) -> None:
     """Create the unit once; an existing one is fine."""
     from factoryflow.domain.masterdata import Uom
@@ -1501,3 +1512,228 @@ def test_xlsx_archive_expansion_is_bounded():
     with pytest.raises(ValidationError):
         xlsx({"action": "import_preview", "warehouse_id": 1,
               "content_base64": __import__("base64").b64encode(buffer.getvalue()).decode()})
+
+
+def _global_scope_for(db, warehouse_id: int):
+    from factoryflow.security import PrincipalType, TrustedPrincipal, build_authorization_context
+
+    return DataScope.from_context(build_authorization_context(
+        principal=TrustedPrincipal(principal_id="admin", principal_type=PrincipalType.USER),
+        permissions={"designer.read", "designer.write", "masterdata.write", "stock.read"},
+        warehouse_ids=frozenset({warehouse_id}), owner_ids=frozenset(),
+        session_id="admin-session", global_scope=True))
+
+
+def test_global_owner_filter_narrows_every_detail(db, scene):
+    """Choosing an owner must filter stock, freeze, reservation, HU and quality - not just a label."""
+    from factoryflow.domain.hu import HandlingUnit as _HU
+    from factoryflow.services import freeze_service, masterdata_service
+
+    global_scope = _global_scope_for(db, scene["wh"].id)
+    other = masterdata_service.create_owner(db, code=uniq("OWF"), name="Filtered owner")
+    _ensure_unit(db, "EA", "件")
+    other_product = masterdata_service.create_product(
+        db, sku=uniq("SKUF"), name="Filtered product", uom="EA", owner_id=other.id)
+    other_product.unit_net_weight_kg = D("0.5")
+    db.flush()
+
+    plan = designer_service.plan_rack_grid(
+        db, scope=global_scope, payload=_grid(scene["wh"].id, zone_code=uniq("OCCF"),
+                                               aisles=1, racks_per_aisle=1,
+                                               levels_per_rack=1, slots_per_level=1,
+                                               capacity="100", capacity_uom="EA"))
+    designer_service.apply_plan(db, scope=global_scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    target = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+
+    # Owner A (the fixture owner) has 6 EA and a freeze of 2; owner B has 30 EA.
+    _stock_into(db, scene, target, "6")
+    db.commit()
+    mine = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.owner_id == scene["ox"].id,
+        InventoryIdentity.product_id == _fixture_product_id(db, scene)))
+    mine.quality_status = "QUARANTINE"
+    db.flush()
+    freeze_service.create_freeze(
+        db, identity_id=mine.id, location_id=target.id, qty=D("2"),
+        reason_code="quality", responsible="designer-test")
+    db.commit()
+
+    other_identity = InventoryIdentity(product_id=other_product.id, owner_id=other.id,
+                                       quality_status="AVAILABLE", uom="EA")
+    db.add(other_identity)
+    db.flush()
+    db.add(StockBalance(identity_id=other_identity.id, location_id=target.id,
+                        warehouse_id=scene["wh"].id, product_id=other_product.id, uom="EA",
+                        on_hand=D("30"), reserved=D("30"), held=ZERO))
+    hu = _HU(warehouse_id=scene["wh"].id, code=uniq("HUF"), owner_id=other.id,
+             location_id=target.id, status="in_stock")
+    db.add(hu)
+    db.commit()
+
+    zone_id = db.scalar(select(Location.zone_id).where(Location.id == target.id))
+    both = designer_service.occupancy(db, scope=global_scope, warehouse_id=scene["wh"].id,
+                                     zone_id=zone_id, limit=5)
+    row_both = both["rows"][0]
+    assert [item["uom"] for item in row_both["on_hand_by_uom"]] == ["EA"]
+    assert D(row_both["on_hand_by_uom"][0]["qty"]) == D("36")
+    assert set(row_both["quality"]) == {"AVAILABLE", "QUARANTINE"}
+    assert row_both["hu_codes"] == [hu.code]
+
+    only_a = designer_service.occupancy(db, scope=global_scope, warehouse_id=scene["wh"].id,
+                                       zone_id=zone_id, owner_id=scene["ox"].id, limit=5)
+    row_a = only_a["rows"][0]
+    assert D(row_a["on_hand_by_uom"][0]["qty"]) == D("6"), "owner A's stock only"
+    assert D(row_a["held_by_uom"][0]["qty"]) == D("2")
+    assert row_a["reserved_by_uom"] == []
+    assert row_a["hu_codes"] == []
+    assert row_a["quality"] == ["QUARANTINE"]
+
+    only_b = designer_service.occupancy(db, scope=global_scope, warehouse_id=scene["wh"].id,
+                                       zone_id=zone_id, owner_id=other.id, limit=5)
+    row_b = only_b["rows"][0]
+    assert D(row_b["on_hand_by_uom"][0]["qty"]) == D("30")
+    assert D(row_b["reserved_by_uom"][0]["qty"]) == D("30")
+    assert row_b["held_by_uom"] == []
+    assert row_b["hu_codes"] == [hu.code]
+    assert row_b["quality"] == ["AVAILABLE"]
+
+    # An owner filter hides the other owner, so physical occupancy is no longer knowable.
+    assert both["physical_known"] is True
+    assert only_a["physical_known"] is False and only_b["physical_known"] is False
+    assert only_a["occupied"] is None and only_a["free"] is None
+    assert only_a["visible"]["occupied"] == 1
+
+
+def test_scoped_view_cannot_infer_other_owners_by_comparing_responses(db, scene):
+    """Two responses differ only in what the caller may see; the physical fields stay identical."""
+    from factoryflow.services import masterdata_service
+
+    scope = _operator_scope(db, scene)
+    other = masterdata_service.create_owner(db, code=uniq("OWS"), name="Secret owner")
+    _ensure_unit(db, "EA", "件")
+    other_product = masterdata_service.create_product(
+        db, sku=uniq("SKUS"), name="Secret product", uom="EA", owner_id=other.id)
+    other_product.unit_net_weight_kg = D("0.5")
+    db.flush()
+
+    # A floor area with real stack positions, so the *layer* counters are part of the response.
+    plan = designer_service.plan_floor_area(db, scope=scope, payload={
+        "warehouse_id": scene["wh"].id, "kind": "floor_area",
+        "boundary": [["0", "0"], ["4", "0"], ["4", "3"], ["0", "3"]],
+        "pallet_length_m": "1.2", "pallet_width_m": "1.0", "gap_m": "0.1",
+        "max_layers": 2, "stack_max_weight": "800", "layer_weight_limit": "400",
+        "zone_code": uniq("OCCS"), "capacity": "100", "capacity_uom": "EA",
+        "max_weight": "800"})
+    designer_service.apply_plan(db, scope=scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    target = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+    # A floor position is not a putaway target, so the visible stock is recorded directly.
+    mine = InventoryIdentity(product_id=_fixture_product_id(db, scene),
+                             owner_id=scene["ox"].id, quality_status="AVAILABLE", uom="EA")
+    db.add(mine)
+    db.flush()
+    db.add(StockBalance(identity_id=mine.id, location_id=target.id,
+                        warehouse_id=scene["wh"].id,
+                        product_id=_fixture_product_id(db, scene), uom="EA",
+                        on_hand=D("3"), reserved=ZERO, held=ZERO))
+    db.commit()
+    zone_id = db.scalar(select(Location.zone_id).where(Location.id == target.id))
+
+    from factoryflow.domain.hu import HandlingUnit as _HU
+
+    def snapshot():
+        data = designer_service.occupancy(db, scope=scope, warehouse_id=scene["wh"].id,
+                                          zone_id=zone_id, limit=5)
+        row = data["rows"][0]
+        return {
+            "physical_known": data["physical_known"],
+            "occupied": data["occupied"],
+            "free": data["free"],
+            "occupancy_known": data["occupancy_known"],
+            "visible": data["visible"],
+            "physical_occupancy": row["physical_occupancy"],
+            "capacity_usage_pct": row["capacity_usage_pct"],
+            "stack_layers_occupied": row["stack_layers_occupied"],
+            "stack_max_layers": row["stack_max_layers"],
+        }
+
+    before = snapshot()
+    assert before["physical_known"] is False
+    # The complete physical occupancy is never stated, so no row-level number can reveal it.
+    assert before["capacity_usage_pct"] is None
+    assert before["stack_layers_occupied"] is None
+    # What the caller may see is still available, under its own name.
+    assert D(before["visible"]["occupied"]) == D("1")
+
+    # Another owner fills the location and occupies every stack position.
+    other_identity = InventoryIdentity(product_id=other_product.id, owner_id=other.id,
+                                       quality_status="AVAILABLE", uom="EA")
+    db.add(other_identity)
+    db.flush()
+    db.add(StockBalance(identity_id=other_identity.id, location_id=target.id,
+                        warehouse_id=scene["wh"].id, product_id=other_product.id, uom="EA",
+                        on_hand=D("90"), reserved=ZERO, held=ZERO))
+    stack = db.scalar(select(StorageStack).where(StorageStack.location_id == target.id))
+    # One handling unit per stack position (a HU can only stand on one position at a time).
+    for position in db.scalars(select(StackPosition).where(
+            StackPosition.stack_id == stack.id)).all():
+        hidden = _HU(warehouse_id=scene["wh"].id, code=uniq("HUS"), owner_id=other.id,
+                     location_id=target.id, status="in_stock")
+        db.add(hidden)
+        db.flush()
+        position.occupied_by_hu_id = hidden.id
+    db.commit()
+
+    after = snapshot()
+    assert after == before, "a scoped caller must not be able to infer another owner's stock"
+
+
+def test_global_physical_occupancy_stays_complete(db, scene):
+    """With no owner filter everything is visible, so the physical numbers are real numbers."""
+    from factoryflow.services import masterdata_service
+
+    global_scope = _global_scope_for(db, scene["wh"].id)
+    other = masterdata_service.create_owner(db, code=uniq("OWP"), name="Second owner")
+    _ensure_unit(db, "EA", "件")
+    other_product = masterdata_service.create_product(
+        db, sku=uniq("SKUP"), name="Second product", uom="EA", owner_id=other.id)
+    other_product.unit_net_weight_kg = D("0.5")
+    db.flush()
+
+    plan = designer_service.plan_rack_grid(
+        db, scope=global_scope, payload=_grid(scene["wh"].id, zone_code=uniq("OCCP"),
+                                               aisles=1, racks_per_aisle=1,
+                                               levels_per_rack=1, slots_per_level=3,
+                                               capacity="10", capacity_uom="EA"))
+    designer_service.apply_plan(db, scope=global_scope, plan=plan, allow_unconfirmed=True)
+    db.commit()
+    first = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][0]["code"]))
+    second = db.scalar(select(Location).where(
+        Location.code == plan.objects["locations"][1]["code"]))
+    _stock_into(db, scene, first, "4")
+    other_identity = InventoryIdentity(product_id=other_product.id, owner_id=other.id,
+                                       quality_status="AVAILABLE", uom="EA")
+    db.add(other_identity)
+    db.flush()
+    db.add(StockBalance(identity_id=other_identity.id, location_id=second.id,
+                        warehouse_id=scene["wh"].id, product_id=other_product.id, uom="EA",
+                        on_hand=D("5"), reserved=ZERO, held=ZERO))
+    db.commit()
+
+    zone_id = db.scalar(select(Location.zone_id).where(Location.id == first.id))
+    data = designer_service.occupancy(db, scope=global_scope, warehouse_id=scene["wh"].id,
+                                     zone_id=zone_id, limit=1)
+    assert data["physical_known"] is True
+    assert data["total"] == 3
+    assert data["occupied"] == 2, "both owners' locations count"
+    assert data["free"] == 1
+    assert data["visible"] == {"occupied": 2, "not_occupied": 1}
+    # The complete capacity usage is stated, and equals the full quantity, not the visible one.
+    rows = {row["code"]: row for row in data["rows"]}
+    occupied_row = rows[first.code]
+    assert occupied_row["capacity_usage_pct"] == "40.00"
+    assert occupied_row["physical_occupancy"] == "occupied"

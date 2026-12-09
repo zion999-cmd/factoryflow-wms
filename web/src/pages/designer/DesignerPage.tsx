@@ -683,8 +683,11 @@ export function DesignerPage() {
                   <Tag>
                     {occupancy.occupancy_known
                       ? `全范围空闲 ${occupancy.free}`
-                      : '全范围物理占用未知（仅能看到授权货主）'}
+                      : `授权范围内可见占用 ${occupancy.visible.occupied} / 共 ${occupancy.total}`}
                   </Tag>
+                  {!occupancy.occupancy_known && (
+                    <Tag color="default">全范围物理占用未知</Tag>
+                  )}
                   {!occupancy.physical_known && (
                     <Tag color="orange">未占用 ≠ 空库位：他人库存在此不可见</Tag>
                   )}
@@ -733,12 +736,17 @@ export function DesignerPage() {
                         .map((row) => `${row.qty} ${row.uom}`).join('、') || '无'}
                     </Typography.Text>
                     <Typography.Text style={{ fontSize: 12 }}>
-                      堆叠层占用：
-                      {occupancyByCode.get(selected.code)!.stack_max_layers === null
-                        ? '无堆叠'
-                        : (occupancyByCode.get(selected.code)!.stack_layers_occupied === null
-                          ? '未知（部分 HU 不可见）'
-                          : `${occupancyByCode.get(selected.code)!.stack_layers_occupied} / ${occupancyByCode.get(selected.code)!.stack_max_layers}`)}
+                      堆叠层占用：{(() => {
+                        const fact = occupancyByCode.get(selected.code)!;
+                        if (fact.stack_max_layers === null) return '无堆叠';
+                        if (fact.stack_layers_occupied !== null) {
+                          return `${fact.stack_layers_occupied} / ${fact.stack_max_layers}`;
+                        }
+                        // The physical count is withheld for every row; only the visible one
+                        // is reported, so a change cannot reveal another owner's pallets.
+                        return `未知（完整占用不可见）；可见 ${
+                          fact.visible_stack_layers_occupied ?? 0} / ${fact.stack_max_layers}`;
+                      })()}
                     </Typography.Text>
                     <Typography.Text style={{ fontSize: 12 }}>
                       物理占用：
@@ -748,9 +756,16 @@ export function DesignerPage() {
                           ? '已占用' : '空闲'}
                     </Typography.Text>
                     <Typography.Text style={{ fontSize: 12 }}>
-                      容量使用：{occupancyByCode.get(selected.code)!.capacity_known
-                        ? `${occupancyByCode.get(selected.code)!.capacity_usage_pct ?? '—'}%`
-                        : '未知（未声明容量）'}
+                      容量使用：{(() => {
+                        const fact = occupancyByCode.get(selected.code)!;
+                        if (!fact.capacity_known) return '未知（未声明容量）';
+                        // A filtered view cannot claim the location is otherwise empty.
+                        if (fact.capacity_usage_pct === null) {
+                          return `未知（无法证明完整库存可见）；可见 ${
+                            fact.visible_capacity_usage_pct ?? '—'}%`;
+                        }
+                        return `${fact.capacity_usage_pct}%`;
+                      })()}
                     </Typography.Text>
                   </>
                 )}

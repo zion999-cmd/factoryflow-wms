@@ -137,10 +137,16 @@ PostgreSQL（site/warehouse/zone/aisle/rack/location + storage_stack/position）
 
 ## 12.2 占用口径
 
-- `physical_known`：仅全局主体为 true（可声明仓库物理占用）。
-- 受限主体：`free=null`、`occupancy_known=false`，每库位 `physical_occupancy ∈ {occupied, free, unknown}`。
-- 冻结只聚合授权货主的 `StockHoldAllocation`；堆叠占用在 HU 不可见时为未知。
-- 范围聚合在 SQL 中完成，不使用页面行数推算。
+- **可见事实**（`visible:{occupied,not_occupied}`、`on_hand_by_uom`、`reserved_by_uom`、
+  `held_by_uom`、`hu_codes`、`quality`、`visible_stack_layers_occupied`、
+  `visible_capacity_usage_pct`）：一律按调用方授权货主过滤；全局主体选定货主时同样过滤。
+- **物理事实**（`physical_known`、`occupied`/`free`、`physical_occupancy`、
+  `capacity_usage_pct`、`stack_layers_occupied`）：仅当调用方能看见全部货主（全局且无货主筛选）
+  时给出；否则 `physical_known=false`、`free=null`、`occupancy_known=false`，
+  且 `physical_occupancy` 恒为 `unknown`、`capacity_usage_pct` 与 `stack_layers_occupied` 全文 `null`。
+- 物理不可知时**不对任何行**给出层数差异，避免"有值/null"成为他人占用的推断信道；
+  授权范围内层数以独立字段返回。
+- 冻结只聚合授权货主的 `StockHoldAllocation`；范围聚合在 SQL 中完成，不使用页面行数推算。
 
 ## 13. 应用绑定、保护与撤回
 

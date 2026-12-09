@@ -93,8 +93,13 @@ export interface OccupancyRow extends DesignerLocation {
   capacity_usage_pct: string | null;
   capacity_known: boolean;
   weight_used_kg: string | null;
+  /** full physical layers in use; null for every row when other owners could be hidden */
   stack_layers_occupied: number | null;
+  /** layers occupied by handling units this caller may see */
+  visible_stack_layers_occupied: number | null;
   stack_max_layers: number | null;
+  /** usage of the quantity this caller may see; the full number is `capacity_usage_pct` */
+  visible_capacity_usage_pct: string | null;
 }
 
 export interface Occupancy {
@@ -107,6 +112,8 @@ export interface Occupancy {
   occupancy_known: boolean;
   /** false for any scoped caller: "no visible stock" is not "physically empty" */
   physical_known: boolean;
+  /** whole-range facts this caller may see - never a claim that the rest is empty */
+  visible: { occupied: number; not_occupied: number };
   scope: { global: boolean; owner_ids: number[]; owner_filter: number | null };
   rows: OccupancyRow[];
 }
