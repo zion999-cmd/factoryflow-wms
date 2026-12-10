@@ -357,8 +357,13 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             scope.assert_owner(row.owner_id)
             return row
 
+        from decimal import Decimal as _Decimal
+
         action = payload["action"]
         command_ref = payload.get("command_ref")
+        # The wire carries decimals as strings; the services take Decimal. Coercing here keeps
+        # every HU action consistent (`-qty` on a string is a 500).
+        qty = None if payload.get("qty") is None else _Decimal(str(payload["qty"]))
         required = {
             "create": ("code", "owner_id", "warehouse_id"),
             "load": ("hu_id", "location_id", "identity_id", "qty"),
@@ -407,19 +412,19 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             hu = _hu()
             hu_service.load(session, hu=hu, location_id=payload["location_id"],
                             identity_id=payload["identity_id"],
-                            qty=payload["qty"], command_ref=command_ref,
+                            qty=qty, command_ref=command_ref,
                             actor=actor(), allow_held=bool(payload.get("allow_held")),
                             reason=payload.get("reason"))
         elif action == "unload":
             hu = _hu()
             hu_service.unload(session, hu=hu, identity_id=payload["identity_id"],
-                              qty=payload["qty"], command_ref=command_ref, actor=actor(),
+                              qty=qty, command_ref=command_ref, actor=actor(),
                               allow_held=bool(payload.get("allow_held")),
                               reason=payload.get("reason"))
         elif action == "split":
             hu, new_hu = _hu(), _hu("new_hu_id")
             hu_service.split(session, hu=hu, identity_id=payload["identity_id"],
-                             qty=payload["qty"], new_hu=new_hu, command_ref=command_ref,
+                             qty=qty, new_hu=new_hu, command_ref=command_ref,
                              actor=actor(), allow_held=bool(payload.get("allow_held")),
                              reason=payload.get("reason"))
         elif action == "merge":
@@ -432,7 +437,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         elif action == "repack":
             hu, to_hu = _hu(), _hu("to_hu_id")
             hu_service.repack(session, from_hu=hu, to_hu=to_hu,
-                              identity_id=payload["identity_id"], qty=payload["qty"],
+                              identity_id=payload["identity_id"], qty=qty,
                               command_ref=command_ref, actor=actor(),
                               allow_held=bool(payload.get("allow_held")),
                               reason=payload.get("reason"))

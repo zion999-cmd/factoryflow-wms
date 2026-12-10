@@ -777,9 +777,11 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
 });
 
 // ------------------------------------------------------------------ C. HU lifecycle
-// CHECKPOINT (DOING): create/load/nest/unnest/split/merge/repack are now real panel operations
-// and the flow runs through them; it stops at the container lookup where two "HU 编码" inputs
-// match (tab panel + reopened drawer) so the field is not stable. Resume with:
+// CHECKPOINT (DOING): creation and the panel work; loading loose stock into a container is
+// refused by the server with EQUIPMENT_RULE_VIOLATION. Trail so far: the seeded `pallet` type is
+// active with mixing_policy=MIXED_PRODUCT, `assert_mixing_allowed` accepts single-owner content,
+// so the refusal comes from a later equipment guard in `hu_service.load` (candidates:
+// `assert_content_changeable`, `assert_ancestors_allow`, `_guard_source_balance`). Resume with:
 //   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
 //     npx playwright test e2e/console.spec.ts --grep "HU 生命周期"
 test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装', async ({ page }) => {
@@ -828,7 +830,7 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   }
 
   // load 4 units of loose stock into A
-  await page.locator('input[placeholder="HU 编码"]').first().fill(huA);
+  await page.locator('#hu-code').fill(huA);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: /装\s*载/ }).click();
   const load = page.locator('.ant-modal-content');

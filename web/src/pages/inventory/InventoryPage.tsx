@@ -90,7 +90,7 @@ function StockWorkbench() {
             value={lotCode} onChange={(event) => setLotCode(event.target.value)}
             onBlur={() => query.apply({ lot_code: lotCode || undefined, product_id: productId ?? undefined })}
           />
-          <Input size="small" placeholder="HU 编码" style={{ width: 140 }}
+          <Input id="stock-hu-code" size="small" placeholder="HU 编码" style={{ width: 140 }}
             value={huCode} onChange={(event) => setHuCode(event.target.value)}
             onBlur={() => query.apply({ hu_code: huCode || undefined, product_id: productId ?? undefined })}
           />
@@ -178,20 +178,33 @@ function StockWorkbench() {
 }
 
 function HuWorkbench() {
-  const { can, scope } = useSession();
+  const { can, scope, token } = useSession();
   const [huCode, setHuCode] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
+  // `CAP-HU-007` returns the container's **contents** (`items`); its own facts come from the
+  // picker row, so the panel never invents a header the server did not send.
+  const [huRow, setHuRow] = useState<{ id: number; code: string; status?: string;
+    location_id?: number | null; hu_type_code?: string; parent_hu_id?: number | null } | null>(null);
   const { data, error, reload } = useCapabilityRead<{
-    hu?: { id: number; code: string; status: string; location_id: number | null;
-      hu_type_code: string | null; parent_hu_id: number | null };
-    contents?: { identity_id: number; product_id: number; qty: string; uom: string;
+    items?: { identity_id: number; product_id: number; qty: string; uom: string;
       quality_status: string; lot_code: string | null }[];
   }>('CAP-HU-007', selected ? { hu_code: huCode, include_nested: true } : null);
+
+  useEffect(() => {
+    if (!selected || !huCode) return;
+    void (async () => {
+      const { invokeRead } = await import('../../api/commands');
+      const envelope = await invokeRead<{ rows: typeof huRow[] }>(token, 'CAP-WEB-008',
+        { kind: 'hu', search: huCode, limit: 5 }).catch(() => null);
+      const found = envelope?.result.rows?.find((row) => row?.code === huCode) ?? null;
+      setHuRow(found);
+    })();
+  }, [selected, huCode, token]);
 
   return (
     <Card size="small" title="容器（HU）内容与位置">
       <Space wrap style={{ marginBottom: 8 }}>
-        <Input size="small" placeholder="HU 编码" style={{ width: 200 }}
+        <Input id="hu-code" size="small" placeholder="HU 编码" style={{ width: 200 }}
           value={huCode} onChange={(event) => setHuCode(event.target.value)} />
         <Button size="small" type="primary" onClick={() => setSelected(Date.now())}>
           查询内容
@@ -215,22 +228,23 @@ function HuWorkbench() {
         )}
       </Space>
       {error && <Alert type="warning" showIcon message={error} />}
-      {data?.hu && (
+      {data && (
         <>
           <Space wrap style={{ marginBottom: 8 }}>
-            <Tag color="blue">{data.hu.code}</Tag>
-            <StatusTag state={data.hu.status} />
-            <Typography.Text type="secondary">类型 {data.hu.hu_type_code ?? '—'}</Typography.Text>
-            <Typography.Text type="secondary">库位 {data.hu.location_id ?? '—'}</Typography.Text>
-            {data.hu.parent_hu_id && (
-              <Typography.Text type="secondary">上级容器 {data.hu.parent_hu_id}</Typography.Text>
+            <Tag color="blue">{huRow?.code ?? huCode}</Tag>
+            {huRow?.status && <StatusTag state={huRow.status} />}
+            <Typography.Text type="secondary">类型 {huRow?.hu_type_code ?? '—'}</Typography.Text>
+            <Typography.Text type="secondary">库位 {huRow?.location_id ?? '—'}</Typography.Text>
+            {huRow?.parent_hu_id && (
+              <Typography.Text type="secondary">上级容器 {huRow.parent_hu_id}</Typography.Text>
             )}
+            <Typography.Text type="secondary">内容行 {data.items?.length ?? 0}</Typography.Text>
           </Space>
           <Table
             size="small"
             rowKey="identity_id"
             pagination={false}
-            dataSource={data.contents ?? []}
+            dataSource={data.items ?? []}
             columns={[
               { title: '库存身份', dataIndex: 'identity_id', width: 100 },
               { title: '物料', dataIndex: 'product_id', width: 180 },
@@ -241,7 +255,8 @@ function HuWorkbench() {
                 render: (value: string | null) => value ?? '—' },
             ]}
           />
-          {can('hu.write') && <HuOperations huCode={data.hu.code} huId={data.hu.id}
+          {can('hu.write') && <HuOperations huCode={huRow?.code ?? huCode}
+            huId={huRow?.id ?? 0}
             onChanged={() => void reload()} />}
         </>
       )}
