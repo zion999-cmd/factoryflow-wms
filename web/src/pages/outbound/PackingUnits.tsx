@@ -9,9 +9,11 @@
  * `CAP-OUT-012` implements the lifecycle; the repack flow is a real warehouse task
  * (`create_repack_task` → confirm → cancel), so it is shown as one.
  */
-import { Alert, Button, Card, Descriptions, Input, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Descriptions, Input, Select, Space, Table, Tag,
+  Typography } from 'antd';
 import { useState } from 'react';
 import { StatusTag } from '../../components/StatusTag';
+import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSubmission } from '../../api/submission';
@@ -21,6 +23,9 @@ interface PackingUnitView {
   id?: number;
   code: string;
   state?: string;
+  /** `describe` answers the container as an object, not as a bare id */
+  hu?: { id: number; code: string; hu_type?: string; location_id?: number | null } | null;
+  shipment?: { id: number; shipment_no: string; state: string } | null;
   hu_id?: number | null;
   shipment_id?: number | null;
   sealed_at?: string | null;
@@ -43,6 +48,12 @@ export function PackingUnits({ order, onChanged }: {
   const [lookup, setLookup] = useState<string | null>(null);
   const describe = useCapabilityRead<PackingUnitView>(
     'CAP-OUT-012', lookup ? { action: 'describe', code: lookup } : null,
+    // `describe` answers `{action, unit}`；the unit carries its container and shipment as objects
+    (result) => {
+      const raw = (result as { unit?: PackingUnitView }).unit ?? (result as PackingUnitView);
+      return { ...raw, hu_id: raw.hu?.id ?? raw.hu_id ?? null,
+        shipment_id: raw.shipment?.id ?? raw.shipment_id ?? null };
+    },
   );
   const unit = describe.data;
 
@@ -53,7 +64,7 @@ export function PackingUnits({ order, onChanged }: {
 
   const run = async (action: string, extra: Record<string, unknown> = {}) => {
     const outcome = await write('CAP-OUT-012',
-      { action, order_id: order.id, ...(lookup ? { code: lookup } : {}), ...extra });
+      { action, ...(lookup ? { code: lookup } : {}), ...extra });
     if (outcome.kind === 'done') {
       onChanged();
       if (lookup) void describe.reload();
@@ -75,15 +86,19 @@ export function PackingUnits({ order, onChanged }: {
           title={`开箱（出库单 ${order.order_no}）`}
           buttonLabel="开箱"
           buttonProps={{ size: 'small', type: 'primary' }}
-          base={{ action: 'open', order_id: order.id }}
+          base={{ action: 'open' }}
           description="开箱创建一个包装单元；它不会扣减库存，也不代表已装箱。"
           fields={[
             { name: 'code', label: '包装单元编码',
               rules: [{ required: true, message: '需要编码' }] },
-            { name: 'note', label: '备注（可选）' },
+            // 包装单元是容器的一个身份：它必须绑定一个真实 HU（容器），而不是凭空存在
+            { name: 'hu_id', label: '发运容器',
+              rules: [{ required: true, message: '选择容器' }],
+              render: () => <ObjectPicker kind="hu" /> },
+            { name: 'reason', label: '备注（可选）' },
           ]}
-          payload={(values) => ({ action: 'open', order_id: order.id,
-            code: values.code, note: values.note || undefined })}
+          payload={(values) => ({ action: 'open', code: values.code,
+            hu_id: Number(values.hu_id), reason: values.reason || undefined })}
           onDone={async () => {
             setLookup(code || null);
             onChanged();
@@ -125,6 +140,41 @@ export function PackingUnits({ order, onChanged }: {
           />
 
           <Space wrap>
+            {unit.state === 'open' && stagedBindings.length > 0 && (
+              // 装箱是真实动作：把已拣到暂存的货装进这个容器，否则箱子是空的、封不了。
+              // 走统一的提交表单，这样 command_ref 与"结果未知"处理和其它写操作一致。
+              <OperationForm
+                capabilityId="CAP-WEB-016"
+                title={`装箱（${unit.code}）`}
+                buttonLabel={`装箱（装入 ${stagedBindings.length} 个暂存绑定）`}
+                buttonProps={{ size: 'small' }}
+                base={{ action: 'load' }}
+                description="装箱把暂存绑定装进包装单元的容器：移动库位，不改变数量。"
+                fields={[
+                  { name: 'hu_id', label: '包装容器', initialValue: unit.hu_id ?? undefined,
+                    render: () => <ObjectPicker kind="hu" disabled /> },
+                  // 已拣到暂存的货仍被本单预占：装箱要显式确认"把预占一起搬进箱子"，
+                  // 并留下原因——静默搬动预占会让对账无从解释。
+                  { name: 'allow_held', label: '含预占库存', initialValue: 'yes',
+                    help: '暂存绑定通常仍被本单预占；不确认就无法装进容器。',
+                    render: () => <Select defaultValue="yes"
+                      options={[{ value: 'no', label: '否（有预占就拒绝）' },
+                        { value: 'yes', label: '是，连同预占一起装入' }]} /> },
+                  { name: 'reason', label: '原因', initialValue: '包装发货',
+                    rules: [{ required: true, message: '需要原因' }] },
+                ]}
+                payload={(values) => {
+                  const binding = stagedBindings[0];
+                  if (!binding) return { action: 'load' };
+                  return { action: 'load', hu_id: Number(values.hu_id),
+                    location_id: binding.staging_location_id,
+                    identity_id: binding.identity_id, qty: String(binding.qty),
+                    allow_held: values.allow_held === 'yes',
+                    reason: String(values.reason ?? '') };
+                }}
+                onDone={() => { void describe.reload(); onChanged(); }}
+              />
+            )}
             {unit.state === 'open' && (
               <Button size="small" type="primary" onClick={() => void run('seal')}>封箱</Button>
             )}
@@ -137,13 +187,19 @@ export function PackingUnits({ order, onChanged }: {
                 title={`绑定发运单（${unit.code}）`}
                 buttonLabel="绑定发运单"
                 buttonProps={{ size: 'small' }}
-                base={{ action: 'link_shipment', order_id: order.id }}
+                base={{ action: 'link_shipment' }}
                 description="装箱与发运是两件事：绑定只说明这个箱子随哪一票发运。"
                 fields={[
-                  { name: 'shipment_id', label: '发运单编号',
-                    rules: [{ required: true, message: '需要发运单' }] },
+                  // the shipments of this very order: an operator picks one, never types an id
+                  { name: 'shipment_id', label: '发运单',
+                    rules: [{ required: true, message: '需要发运单' }],
+                    render: () => <Select placeholder="选择本单的发运单"
+                      options={(order.shipments ?? []).map((row) => ({
+                        value: row.id,
+                        label: `${row.shipment_no} · ${row.state}`,
+                      }))} /> },
                 ]}
-                payload={(values) => ({ action: 'link_shipment', order_id: order.id,
+                payload={(values) => ({ action: 'link_shipment',
                   code: unit.code, shipment_id: Number(values.shipment_id) })}
                 onDone={() => void describe.reload()}
               />
@@ -156,15 +212,15 @@ export function PackingUnits({ order, onChanged }: {
               title={`换装（${unit.code}）`}
               buttonLabel="换装（生成任务）"
               buttonProps={{ size: 'small' }}
-              base={{ action: 'create_repack_task', order_id: order.id }}
+              base={{ action: 'create_repack_task' }}
               description="换装是仓库任务：先建任务、现场确认，再执行；包装单元本身不是库存身份。"
               fields={[
                 { name: 'to_code', label: '目标包装单元编码',
                   rules: [{ required: true, message: '需要目标编码' }] },
                 { name: 'reason', label: '原因', rules: [{ required: true, message: '需要原因' }] },
               ]}
-              payload={(values) => ({ action: 'create_repack_task', order_id: order.id,
-                code: unit.code, to_code: values.to_code, reason: values.reason })}
+              payload={(values) => ({ action: 'create_repack_task',
+                code: unit.code, new_code: values.to_code, reason: values.reason })}
               onDone={() => void describe.reload()}
             />
             {unit.state !== 'cancelled' && (

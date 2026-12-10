@@ -8437,7 +8437,8 @@
             "serial",
             "location",
             "hu",
-            "document"
+            "document",
+            "outbound"
           ]
         },
         "search": {
@@ -9162,7 +9163,8 @@
           "type": "string",
           "enum": [
             "dock",
-            "staging"
+            "staging",
+            "in_transit"
           ]
         },
         "zone_id": {

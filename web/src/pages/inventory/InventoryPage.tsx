@@ -11,7 +11,8 @@
  * The protection and reconciliation tabs only *request* work: freezes, quality conversions and
  * reconciliation applies all go through their capabilities, and a dry run never writes.
  */
-import { Alert, Badge, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Badge, Button, Card, Input, Select, Space, Table, Tabs, Tag,
+  Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
@@ -267,21 +268,26 @@ function HuWorkbench() {
 }
 
 /** Container types come from master data: only an active type can receive load. */
-function HuTypeSelect() {
+function HuTypeSelect({ value, onChange }: {
+  value?: string; onChange?: (value: string) => void;
+}) {
   const { data } = useCapabilityRead<Record<string, unknown>[]>(
     'CAP-HU-008', { action: 'list' },
+    // CAP-HU-008 answers `hu_types`; reading a made-up key left the operator with one hard-coded
+    // option, which is how a nesting rule could never be exercised from the screen.
     (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { types?: Record<string, unknown>[] }).types ?? [])));
+      : ((result as { hu_types?: Record<string, unknown>[] }).hu_types
+        ?? (result as { types?: Record<string, unknown>[] }).types ?? [])));
   const options = (data ?? []).map((row) => ({
     value: String(row.code),
     label: `${row.code}${row.status === 'active' ? '' : `（${row.status}）`}`,
   }));
+  // AntD Select, like every other choice in the console: a bare <select> cannot be searched and
+  // ignored the form binding.
   return (
-    <select className="ant-input" defaultValue="pallet">
-      {(options.length ? options : [{ value: 'pallet', label: 'pallet' }]).map((option) => (
-        <option key={option.value} value={option.value}>{option.label}</option>
-      ))}
-    </select>
+    <Select className="hu-type-select" value={value ?? 'pallet'} onChange={onChange}
+      showSearch optionFilterProp="label"
+      options={options.length ? options : [{ value: 'pallet', label: 'pallet' }]} />
   );
 }
 
@@ -351,7 +357,8 @@ function HuOperations({ huCode, huId, onChanged }:
             render: () => <ObjectPicker kind="hu" /> },
           { name: 'identity_id', label: '库存身份',
             rules: [{ required: true, message: '需要身份' }],
-            render: () => <IdentityPicker /> },
+            // 只能拆本容器里的货：否则会去扣另一个身份的账
+            render: () => <IdentityPicker huCode={huCode} /> },
           { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
         ]}
         onDone={onChanged}
@@ -385,7 +392,8 @@ function HuOperations({ huCode, huId, onChanged }:
             render: () => <ObjectPicker kind="hu" /> },
           { name: 'identity_id', label: '库存身份',
             rules: [{ required: true, message: '需要身份' }],
-            render: () => <IdentityPicker /> },
+            // 只能拆本容器里的货：否则会去扣另一个身份的账
+            render: () => <IdentityPicker huCode={huCode} /> },
           { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
         ]}
         onDone={onChanged}

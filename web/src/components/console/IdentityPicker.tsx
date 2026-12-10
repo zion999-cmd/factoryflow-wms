@@ -24,6 +24,8 @@ export interface IdentityPickerProps {
   /** only show stock that can actually be allocated */
   allocatableOnly?: boolean;
   qualityStatus?: string[];
+  /** restrict the offer to what one container actually holds */
+  huCode?: string;
   placeholder?: string;
   disabled?: boolean;
   style?: React.CSSProperties;
@@ -36,7 +38,7 @@ function label(row: StockRow): string {
 }
 
 export function IdentityPicker({
-  value, onChange, warehouseId, ownerId, productId, allocatableOnly, qualityStatus,
+  value, onChange, warehouseId, ownerId, productId, allocatableOnly, qualityStatus, huCode,
   placeholder = '搜索库存身份', disabled, style,
 }: IdentityPickerProps) {
   const { token } = useSession();
@@ -57,6 +59,8 @@ export function IdentityPicker({
         warehouse_id: warehouseId ?? undefined,
         owner_id: ownerId ?? undefined,
         product_id: productId ?? undefined,
+        // inside a container panel only what the container actually holds may be chosen
+        hu_code: huCode || undefined,
         quality_status: qualityStatus,
         limit: 40,
       }).then((page) => {

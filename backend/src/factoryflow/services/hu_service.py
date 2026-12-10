@@ -879,8 +879,9 @@ def load(
         from_identity_id=identity_id, to_hu_id=hu.id, qty=qty, kind="load",
     )
     hu.status = "loading" if hu.status == "empty" else hu.status
-    if hu.location_id is None:
-        hu.location_id = location_id
+    # the container follows its content: leaving a stale position makes every later in-place
+    # operation (split, merge, repack) post against the wrong place.
+    sync_position(session, hu)
     equipment_service.check_loaded_hu(session, hu)
     session.add(HuRelation(kind="load", to_hu_id=hu.id, identity_id=new_identity,
                            qty=qty, actor=actor, command_ref=command_ref))
@@ -970,6 +971,15 @@ def split(
     from factoryflow.services import equipment_service
 
     assert_content_changeable(session, hu, new_hu)
+    # The split posts two ledger lines at the container's location, so that location has to be a
+    # fact. A container whose position is unknown (empty, or content spread over several places)
+    # cannot be split in place - refuse instead of posting to nowhere.
+    location_id = hu.location_id or sync_position(session, hu)
+    if location_id is None:
+        raise ValidationError(
+            f"container {hu.code} has no single location: its content is empty or spread over "
+            "several locations, so it cannot be split in place"
+        )
     equipment_service.assert_hu_type_active(session, new_hu)
     _guard_occupancy(
         session, hu_ids=[hu.id], action="split", relocate_reservations=False,
@@ -981,16 +991,19 @@ def split(
     )
 
     assert_mixing_allowed(session, hu=new_hu, identity_ids=[identity_id])
-    if hu.location_id is not None:
+    if location_id is not None:
         _guard_source_balance(
-            session, location_id=hu.location_id, identity_id=identity_id, action="split"
+            session, location_id=location_id, identity_id=identity_id, action="split"
         )
+    # the new container takes the position before its content is written, so every ledger line
+    # names a real location
+    new_hu.location_id = location_id
+    hu.location_id = location_id
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:split", actor=actor,
-        location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=new_hu.id,
+        location_id=location_id, from_identity_id=identity_id, to_hu_id=new_hu.id,
         qty=qty, kind="split",
     )
-    new_hu.location_id = hu.location_id
     session.add(HuRelation(kind="split", from_hu_id=hu.id, to_hu_id=new_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref))

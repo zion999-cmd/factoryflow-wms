@@ -1197,7 +1197,10 @@ def movement_documents(
 
 
 # --------------------------------------------------------------------------- pickers
-PICKER_KINDS = ("product", "owner", "uom", "lot", "serial", "location", "hu", "document")
+PICKER_KINDS = ("product", "owner", "uom", "lot", "serial", "location", "hu", "document",
+                "outbound")
+# Owners, locations, HUs and documents are all scoped before paging: a picker must never become a
+# way to enumerate objects outside the caller's authorisation.
 
 
 def picker_options(
@@ -1327,6 +1330,16 @@ def picker_options(
                 for row in session.scalars(stmt.order_by(HandlingUnit.code).limit(size)).all()]
         return {"kind": kind, "rows": rows}
 
+    # outbound: the demand orders a wave can group; scoped in SQL like every other picker
+    if kind == "outbound":
+        stmt = select(OutboundOrder).order_by(OutboundOrder.id.desc()).limit(size)
+        if not scope.is_global:
+            stmt = stmt.where(*scope.predicates(OutboundOrder))
+        rows = [{"kind": "outbound_order", "id": row.id, "code": row.order_no,
+                 "label": f"{row.order_no} · {row.state}", "state": row.state,
+                 "warehouse_id": row.warehouse_id, "owner_id": row.owner_id}
+                for row in session.scalars(stmt).all()]
+        return {"kind": kind, "rows": rows}
     # document: one uniform index over the business documents the caller may see
     if not scope.is_global:
         inbound = [{

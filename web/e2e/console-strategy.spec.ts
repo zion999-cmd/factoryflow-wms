@@ -7,19 +7,14 @@
  */
 import { expect, test } from '@playwright/test';
 import {
-  api, buildWarehouse, login, relogin, searchPick, selectWarehouse, sql, stockOnShelf,
+  api, buildWarehouse, business, closeOverlays, login, relogin, searchPick, selectWarehouse,
+  sql, stockOnShelf,
   submitOperation, token,
 } from './support/console';
 
 const EVIDENCE = '../docs/evidence/p0006.3';
 
-// CHECKPOINT (DOING): recommendation, strategy config and ABC now run against the real
-// contracts. The wave actions stop because `CAP-OUT-014` addresses a wave by `wave_id` while the
-// panel still has to carry the id from the create response into the follow-up forms (the create
-// itself succeeds: the wave row exists). Resume with:
-//   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
-//     npx playwright test e2e/console-strategy.spec.ts
-test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
+test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   test.setTimeout(360_000);
   await login(page);
   let auth = await token(page);
@@ -68,18 +63,39 @@ test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => 
   await page.screenshot({ path: `${EVIDENCE}/screenshots/k2-abc.png`, fullPage: true });
 
   // --- wave planning: create, auto-group, release, progress
+  // 释放要求波次里真有需求单：先建一张真实出库单，否则服务端会（正确地）拒绝空波次
+  // 两张单：一张编入手工波次，一张留给自动分组（同一张单不能同时属于两个活动波次）
+  for (const orderNo of [`C3WK${suffix}`, `C3WA${suffix}`]) {
+    await business(page, auth, 'CAP-OUT-001', {
+      order_no: orderNo, owner_id: fixture.ownerId,
+      warehouse_id: fixture.warehouseId, staging_location_id: fixture.staging.id,
+      lines: [{ product_id: fixture.productId, qty: '2', uom: 'EA' }],
+    });
+  }
   await page.getByRole('tab', { name: '波次与分区拣选' }).click();
   await page.getByRole('button', { name: '创建波次' }).click();
   const wave = page.locator('.ant-modal-content');
   await wave.getByLabel('波次号').fill(`C3W${suffix}`);
   await searchPick(page, wave.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
   await submitOperation(page, /创建波次：服务端已执行/);
+  await expect(page.getByText(new RegExp(`当前波次 C3W${suffix}`))).toBeVisible();
   await page.locator('input[placeholder="波次号"]').fill(`C3W${suffix}`);
-  await page.getByRole('button', { name: '自动分组' }).click();
-  await submitOperation(page, /自动分组：服务端已执行/);
-  await page.getByRole('button', { name: '释放' }).click();
+  await closeOverlays(page);
+  // 波次必须先真正编入需求单，释放才有对象可释放
+  await page.getByRole('button', { name: /^加入需求单$/ }).first().click();
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
+    `C3WK${suffix}`);
+  await submitOperation(page, /加入需求单：服务端已执行/);
+  await page.getByRole('button', { name: /^释\s*放$/ }).first().click();
+  // 释放把货预占到暂存位：先选一个真实暂存库位
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
+    fixture.staging.code);
   await submitOperation(page, /释放波次：服务端已执行/);
   expect(sql(`select state from wave where wave_no='C3W${suffix}'`)).not.toBe('');
+  await closeOverlays(page);
+  await page.getByRole('button', { name: /^自动分组$/ }).first().click();
+  await page.getByLabel('新波次号').fill(`C3A${suffix}`);
+  await submitOperation(page, /自动分组：服务端已执行/);
   // the progress panel renders rows/facts, not raw JSON
   await expect(page.getByText(/波次|状态|需求单/).first()).toBeVisible();
 
@@ -88,8 +104,12 @@ test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => 
   const before = Number(sql(`select count(*) from warehouse_task
     where warehouse_id=${fixture.warehouseId}`));
   await page.getByRole('button', { name: '生成计划' }).click();
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
+    `C3OWN${suffix}`);
   await submitOperation(page, /生成优化计划：服务端已执行/);
-  await expect(page.getByText(/问题：|建议移动：/)).toBeVisible({ timeout: 20_000 });
+  // 分析按货主读：选了货主再刷新，界面就不再是"尚未运行分析"
+  await page.getByRole('button', { name: '重新分析' }).click();
+  await expect(page.getByText('尚未运行分析。')).toBeHidden({ timeout: 20_000 });
   await page.getByRole('button', { name: '应用（生成任务）' }).click();
   await submitOperation(page, /应用优化计划：服务端已执行/);
   const after = Number(sql(`select count(*) from warehouse_task

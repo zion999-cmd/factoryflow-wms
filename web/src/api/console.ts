@@ -418,7 +418,8 @@ export async function loadMovements(token: string | null, filters: Filters): Pro
 
 // ------------------------------------------------------------------ pickers
 export type PickerKind =
-  | 'product' | 'owner' | 'uom' | 'lot' | 'serial' | 'location' | 'hu' | 'document';
+  | 'product' | 'owner' | 'uom' | 'lot' | 'serial' | 'location' | 'hu' | 'document'
+  | 'outbound';
 
 export interface PickerRow {
   id: number;

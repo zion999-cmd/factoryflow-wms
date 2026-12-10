@@ -449,9 +449,14 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         else:
             raise ValidationError(f"unknown handling-unit action {action!r}")
         session.flush()
-        row = _hu()
+        # The response describes the container the action ended on. `merge` names it as
+        # `target_hu_id`, so assuming a `hu_id` key raised for a perfectly valid merge.
+        subject_id = payload.get("hu_id") or payload.get("target_hu_id")
+        row = _hu_one(int(subject_id))
         return {"hu_id": row.id, "code": row.code, "state": row.status,
-                "location_id": row.location_id, "parent_hu_id": row.parent_hu_id}
+                "location_id": row.location_id, "parent_hu_id": row.parent_hu_id,
+                **({"new_hu_id": int(payload["new_hu_id"])}
+                   if payload.get("new_hu_id") else {})}
 
     def _hu_one(hu_id: int):
         from factoryflow.domain.hu import HandlingUnit

@@ -250,12 +250,14 @@ function AbcPanel() {
 function WavePanel() {
   const { scope } = useSession();
   const [waveNo, setWaveNo] = useState('');
+  const [waveOwnerId, setWaveOwnerId] = useState<number | null>(null);
   // Wave-scoped actions address the wave by id; the id comes from the create response.
   const [waveId, setWaveId] = useState<number | null>(null);
+  // A wave is addressed by id, so the follow-up reads and actions need the id the create returned.
   const zones = useCapabilityRead<Record<string, unknown>>(
-    'CAP-OUT-014', waveNo ? { action: 'zone_tasks', wave_no: waveNo } : null);
+    'CAP-OUT-014', waveId ? { action: 'zone_tasks', wave_id: waveId } : null);
   const progress = useCapabilityRead<Record<string, unknown>>(
-    'CAP-OUT-014', waveNo ? { action: 'progress', wave_no: waveNo } : null);
+    'CAP-OUT-014', waveId ? { action: 'progress', wave_id: waveId } : null);
   return (
     <Space direction="vertical" style={{ width: '100%' }} size={12}>
       <Card size="small" title="波次生成与分区拣选"
@@ -274,9 +276,13 @@ function WavePanel() {
                 rules: [{ required: true, message: '需要货主' }],
                 render: () => <ObjectPicker kind="owner" /> },
             ]}
-            payload={(values) => ({ action: 'create',
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: Number(values.owner_id), wave_no: String(values.wave_no) })}
+            payload={(values) => {
+              // remember who owns this wave: the follow-up actions must name the same owner
+              setWaveOwnerId(Number(values.owner_id));
+              return { action: 'create',
+                warehouse_id: scope.warehouseId ?? undefined,
+                owner_id: Number(values.owner_id), wave_no: String(values.wave_no) };
+            }}
             onDone={(result) => {
               const created = result as { wave?: { id?: number; wave_no?: string } };
               if (created?.wave?.id) setWaveId(created.wave.id);
@@ -287,6 +293,8 @@ function WavePanel() {
         <Space wrap>
           <Input size="small" placeholder="波次号" value={waveNo}
             onChange={(event) => setWaveNo(event.target.value)} style={{ width: 180 }} />
+          {waveId ? <Tag color="blue">{`当前波次 ${waveNo} · id=${waveId}`}</Tag>
+            : <Tag>尚未创建波次</Tag>}
           <OperationForm
             capabilityId="CAP-OUT-014"
             title="自动分组"
@@ -295,11 +303,28 @@ function WavePanel() {
             base={{ action: 'auto_group',
               warehouse_id: scope.warehouseId ?? undefined,
               owner_id: scope.ownerId ?? undefined }}
-            payload={(values) => ({ action: 'auto_group', wave_id: waveId,
-              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined, ...values })}
-            description="自动分组只在同仓同货主且未发货的需求单内进行，有数量上限。"
-            fields={[]}
+            payload={(values) => ({ action: 'auto_group',
+              // 自动分组本身就是建波次：要的是新波次号，不是已经在手的那个号
+              wave_no: String(values.wave_no),
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: waveOwnerId ?? scope.ownerId ?? undefined })}
+            description="自动分组只在同仓同货主且未发货的需求单内进行，有数量上限；它会用新波次号建波次。"
+            fields={[{ name: 'wave_no', label: '新波次号',
+              rules: [{ required: true, message: '需要新波次号' }] }]}
+            onDone={() => void progress.reload()}
+          />
+          <OperationForm
+            capabilityId="CAP-OUT-014"
+            title="加入需求单"
+            buttonLabel="加入需求单"
+            buttonProps={{ size: 'small' }}
+            base={{ action: 'add_orders' }}
+            payload={(values) => ({ action: 'add_orders', wave_id: waveId,
+              order_ids: values.order_id ? [Number(values.order_id)] : [] })}
+            description="波次释放前必须有需求单：这里只建立编组关系，不动库存。"
+            fields={[{ name: 'order_id', label: '需求单',
+              rules: [{ required: true, message: '选择要编入的需求单' }],
+              render: () => <ObjectPicker kind="outbound" /> }]}
             onDone={() => void progress.reload()}
           />
           <OperationForm
@@ -312,7 +337,8 @@ function WavePanel() {
               owner_id: scope.ownerId ?? undefined }}
             payload={(values) => ({ action: 'generate_zone_tasks', wave_id: waveId,
               wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined, ...values })}
+              // the wave's own owner, not the console scope: they are not necessarily the same
+              owner_id: waveOwnerId ?? scope.ownerId ?? undefined, ...values })}
             fields={[]}
             onDone={() => void zones.reload()}
           />
@@ -326,8 +352,13 @@ function WavePanel() {
               owner_id: scope.ownerId ?? undefined }}
             payload={(values) => ({ action: 'release', wave_id: waveId,
               wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined, ...values })}
-            fields={[]}
+              // the wave's own owner, not the console scope: they are not necessarily the same
+              owner_id: waveOwnerId ?? scope.ownerId ?? undefined,
+              // 释放会把货预占到暂存位：没有暂存位就没有可执行的释放
+              staging_location_id: Number(values.staging_location_id) })}
+            fields={[{ name: 'staging_location_id', label: '暂存库位',
+              rules: [{ required: true, message: '需要暂存库位' }],
+              render: () => <ObjectPicker kind="location" /> }]}
             onDone={() => void progress.reload()}
           />
         </Space>
@@ -341,8 +372,12 @@ function WavePanel() {
 
 function LayoutPanel() {
   const { scope } = useSession();
+  // 优化按货主进行：货主决定"谁的货该挪到哪里"，因此面板必须先确定一个货主
+  const [ownerId, setOwnerId] = useState<number | null>(scope.ownerId ?? null);
   const analysis = useCapabilityRead<Record<string, unknown>>(
-    'CAP-RES-014', { action: 'analyze', warehouse_id: scope.warehouseId ?? undefined });
+    'CAP-RES-014', scope.warehouseId && ownerId
+      ? { action: 'analyze', warehouse_id: scope.warehouseId, owner_id: ownerId }
+      : null);
   const tasks = useCapabilityRead<Record<string, unknown>[]>(
     'CAP-RES-014', { action: 'list_tasks', warehouse_id: scope.warehouseId ?? undefined },
     (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
@@ -352,14 +387,23 @@ function LayoutPanel() {
       <Card size="small" title="库位优化：现状与建议"
         extra={(
           <Space>
+            <Button size="small" onClick={() => void analysis.reload()}>重新分析</Button>
             <OperationForm
               capabilityId="CAP-RES-014"
               title="生成优化计划"
               buttonLabel="生成计划"
               buttonProps={{ size: 'small' }}
-              base={{ action: 'plan', warehouse_id: scope.warehouseId ?? undefined }}
+              base={{ action: 'plan', warehouse_id: scope.warehouseId ?? undefined,
+                owner_id: ownerId ?? undefined }}
               description="计划只是建议；应用会生成真实任务，仍需按守恒移库逐条过账。"
-              fields={[]}
+              payload={(values) => {
+                if (values.owner_id) setOwnerId(Number(values.owner_id));
+                return { action: 'plan', warehouse_id: scope.warehouseId ?? undefined,
+                  owner_id: Number(values.owner_id) };
+              }}
+              fields={[{ name: 'owner_id', label: '货主', initialValue: scope.ownerId ?? undefined,
+                rules: [{ required: true, message: '需要货主' }],
+                render: () => <ObjectPicker kind="owner" /> }]}
               onDone={() => void analysis.reload()}
             />
             <OperationForm
@@ -367,8 +411,11 @@ function LayoutPanel() {
               title="应用优化计划"
               buttonLabel="应用（生成任务）"
               buttonProps={{ size: 'small', type: 'primary' }}
-              base={{ action: 'apply', warehouse_id: scope.warehouseId ?? undefined }}
+              base={{ action: 'apply', warehouse_id: scope.warehouseId ?? undefined,
+                owner_id: ownerId ?? undefined }}
               description="应用会创建任务；库存不会因此移动。"
+              payload={() => ({ action: 'apply', warehouse_id: scope.warehouseId ?? undefined,
+                owner_id: ownerId })}
               fields={[]}
               onDone={() => void tasks.reload()}
             />

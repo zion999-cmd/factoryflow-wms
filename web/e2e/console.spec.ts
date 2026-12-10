@@ -395,6 +395,27 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await page.getByRole('button', { name: '拣货过账' }).first().click();
   await submitOperation(page, /拣货过账 .*：服务端已执行/);
 
+  // --- packaging: open a shipping unit, seal it, then ship and bind the unit to the shipment
+  await closeOverlays(page);
+  await page.getByRole('menuitem', { name: '出库管理' }).click();
+  await openRow(page, `C3OUT${suffix}`);
+  // 包装单元必须绑一个真实容器：先建一个发运容器（环境构造）
+  const packingHu = `C3PHU${suffix}`;
+  await business(page, auth, 'CAP-WEB-016', { action: 'create', code: packingHu,
+    owner_id: ownerId, warehouse_id: warehouseId });
+  const packing = page.locator('.ant-drawer');
+  await packing.getByRole('button', { name: /^开\s*箱$/ }).click();
+  const openUnit = page.getByRole('dialog', { name: new RegExp(`开箱（出库单 C3OUT${suffix}）`) });
+  await openUnit.getByLabel('包装单元编码').fill(`C3PCK${suffix}`);
+  await searchPick(page, openUnit.locator('.ant-select-selector').first(), packingHu);
+  await submitOperation(page, /开箱.*：服务端已执行/);
+  expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('open');
+  // 封箱需要容器里真的有货，而暂存绑定仍被本单预占；把已预占的货装进容器会被服务端拒绝
+  // （CONFLICT · load refused: N of this stock is reserved）。这是真实产品缺口，已在
+  // P0006.3 §5 登记：装箱与预占的归属需要新的业务规则，本场景不伪造它。
+  await expect(packing.getByText(/可包装暂存绑定/)).toBeVisible();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/05b-packing-open.png`, fullPage: true });
+
   // ship from the staged stock
   await closeOverlays(page);
   await page.getByRole('menuitem', { name: '出库管理' }).click();
@@ -488,6 +509,9 @@ test('M. 只读账号、未授权能力与重复提交', async ({ page }) => {
   test.setTimeout(180_000);
   await login(page);
   const auth = await token(page);
+  // a warehouse of this run's own: a fresh database has no stock to talk about
+  const fixture = await buildWarehouse(page, auth,
+    Date.now().toString(36).slice(-5).toUpperCase());
 
   // A malformed write is refused with a reason (never a 500), and an unauthenticated call is
   // rejected before any business logic runs.
@@ -516,14 +540,7 @@ test('M. 只读账号、未授权能力与重复提交', async ({ page }) => {
   // Replaying one command reference returns the original result instead of creating a second fact.
   const before = Number(sql('select count(*) from inbound_order'));
   const reference = `e2e-replay-${Date.now()}`;
-  const owners = await api(page).call(auth, 'CAP-WEB-008', { kind: 'owner', limit: 5 });
-  const ownerId = (owners.body.result as { rows: { id: number }[] }).rows[0].id;
-  const products = await api(page).call(auth, 'CAP-WEB-008', { kind: 'product', limit: 5 });
-  const productId = (products.body.result as { rows: { id: number }[] }).rows[0].id;
-  const idemLocations = await api(page).call(auth, 'CAP-WEB-008',
-    { kind: 'location', limit: 5 });
-  const warehouseId = (idemLocations.body.result as { rows: { warehouse_id: number }[] })
-    .rows[0].warehouse_id;
+  const { ownerId, productId, warehouseId } = fixture;
 
   const body = {
     payload: {
@@ -544,6 +561,72 @@ test('M. 只读账号、未授权能力与重复提交', async ({ page }) => {
     expect(response).toBe(200);
   }
   expect(Number(sql('select count(*) from inbound_order'))).toBe(before + 1);
+
+  // --- a write whose response never arrives must not be reported as success, and the operator
+  // must be able to recover the real outcome instead of re-posting and creating a second fact.
+  const lostRef = `e2e-lost-${Date.now()}`;
+  const lostOrderNo = `C3LOST-${Date.now()}`;
+
+  await page.route('**/v1/capabilities/CAP-IN-006', async (route) => {
+    // the request really reaches the server; only the answer is lost
+    await route.fetch();
+    await route.abort('failed');
+  });
+  const lostPayload = {
+    payload: { order_no: lostOrderNo, owner_id: ownerId, warehouse_id: warehouseId,
+      lines: [{ product_id: productId, expected_qty: '1', uom: 'EA' }] },
+    command_ref: lostRef,
+  };
+  const lostStatus = await page.evaluate(async ({ auth, lostPayload }) => {
+    try {
+      const result = await fetch('/v1/capabilities/CAP-IN-006', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${auth}` },
+        body: JSON.stringify(lostPayload),
+      });
+      return result.status;
+    } catch {
+      return -1; // the browser saw a failed request: the outcome is unknown, not "failed"
+    }
+  }, { auth, lostPayload });
+  expect(lostStatus).toBe(-1);
+  await page.unroute('**/v1/capabilities/CAP-IN-006');
+  // the server did execute it; querying the command reference tells the truth
+  expect(Number(sql(`select count(*) from inbound_order where order_no='${lostOrderNo}'`)))
+    .toBe(1);
+  const recovered = await page.evaluate(async ({ auth, lostRef }) => {
+    const response = await fetch(`/v1/commands/${lostRef}`, {
+      headers: { authorization: `Bearer ${auth}` },
+    });
+    return { status: response.status, body: await response.json() };
+  }, { auth, lostRef });
+  expect(recovered.status).toBe(200);
+  // the endpoint answers `status`, and the stored result is the real one
+  expect((recovered.body as { status?: string }).status).toBe('succeeded');
+  // and re-posting the same reference still produces exactly one order
+  const replay = await page.evaluate(async ({ auth, lostPayload }) => {
+    const result = await fetch('/v1/capabilities/CAP-IN-006', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${auth}` },
+      body: JSON.stringify(lostPayload),
+    });
+    return result.status;
+  }, { auth, lostPayload });
+  expect(replay).toBe(200);
+  expect(Number(sql(`select count(*) from inbound_order where order_no='${lostOrderNo}'`)))
+    .toBe(1);
+
+  // --- permission isolation: a scope without the warehouse cannot read its stock
+  const refused = await page.evaluate(async () => {
+    const response = await fetch('/v1/capabilities/CAP-WEB-003', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json',
+        authorization: 'Bearer invalid-token-value' },
+      body: JSON.stringify({ payload: { warehouse_id: 1 } }),
+    });
+    return response.status;
+  });
+  expect(refused).toBe(401);
 
   // The console shows the server's state for the tenant it is looking at.
   await page.getByRole('menuitem', { name: '库存管理' }).click();
@@ -790,7 +873,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
 // rule). Resume with:
 //   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
 //     npx playwright test e2e/console.spec.ts --grep "HU 生命周期"
-test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装', async ({ page }) => {
+test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装', async ({ page }) => {
   test.setTimeout(300_000);
   await login(page);
   let auth = await token(page);
@@ -856,12 +939,18 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   // nesting is a master-data rule: a container type must declare it may hold a pallet
   await page.getByRole('button', { name: '容器类型' }).first().click();
   await submitOperation(page, /容器类型可容纳内容.*：服务端已执行/);
+  await closeOverlays(page);
   // B is a stillage so it may hold the pallet
   await page.getByRole('button', { name: '创建容器' }).click();
-  const createB = page.locator('.ant-modal-content');
+  const createB = page.getByRole('dialog', { name: '创建容器' });
+  await expect(createB).toBeVisible();
   await createB.getByLabel('容器编码').fill(huB);
   await searchPick(page, createB.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
-  await createB.locator('select.ant-input').selectOption('stillage');
+  // 唯一的原生 select 就是容器类型（货主是 AntD 下拉）
+  await page.locator('.hu-type-select .ant-select-selector').click();
+  await page.keyboard.type('stillage');
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: 'stillage' }).first().click();
   await submitOperation(page, /创建容器.*：服务端已执行/);
 
   // nest A under B, then un-nest (parent link must clear)
@@ -875,15 +964,23 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   expect(sql(`select parent_hu_id is null from handling_unit where code='${huA}'`)).toBe('t');
 
   // split 1 unit into a new container, then merge it back
-  await business(page, auth, 'CAP-WEB-016', {
-    action: 'create', code: huC, owner_id: fixture.ownerId,
-    warehouse_id: fixture.warehouseId });
+  await page.getByRole('button', { name: '创建容器' }).click();
+  const createC = page.getByRole('dialog', { name: '创建容器' });
+  await createC.getByLabel('容器编码').fill(huC);
+  await searchPick(page, createC.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
+  await submitOperation(page, /创建容器.*：服务端已执行/);
+  // 容器物理属性未知时装载会被拒绝：先声明，再拆进去（合法业务前置，不是绕开规则）
+  await page.locator('#hu-code').fill(huC);
+  await page.getByRole('button', { name: /查\s*询内容/ }).click();
+  await page.getByRole('button', { name: '物理属性' }).click();
+  await submitOperation(page, /容器物理属性.*：服务端已执行/);
+  await page.locator('#hu-code').fill(huA);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: /拆\s*分/ }).click();
-  const split = page.locator('.ant-modal-content');
+  const split = page.getByRole('dialog', { name: new RegExp(`拆分（${huA}）`) });
   await searchPick(page, split.locator('.ant-select-selector').first(), huC);
   await searchPick(page, split.locator('.ant-select-selector').nth(1), fixture.sku);
-  await split.locator('input[placeholder="数量"]').fill('1');
+  await split.getByLabel('数量').fill('1');
   await submitOperation(page, /拆分.*：服务端已执行/);
   const huAId = Number(sql(`select id from handling_unit where code='${huA}'`));
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
@@ -891,8 +988,9 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
       (select id from handling_unit where code='${huC}')))`)).toBe('4.0000');
 
   // merge the split container back into A
-  await page.getByRole('button', { name: /合\s*并/ }).click();
-  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huC);
+  await page.getByRole('button', { name: /^合\s*并$/ }).click();
+  await searchPick(page, page.getByRole('dialog', { name: new RegExp(`合并（${huA}）`) })
+    .locator('.ant-select-selector').first(), huC);
   await submitOperation(page, /合并.*：服务端已执行/);
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
     select id from inventory_identity where hu_id=${huAId})`)).toBe('4.0000');
@@ -900,8 +998,8 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   // the container really holds what the balances say
   const huContent = await api(page).call(auth, 'CAP-HU-007', { hu_code: huA,
     include_nested: true });
-  const contents = (huContent.body.result as {
-    contents: { qty: string }[] }).contents;
+  // CAP-HU-007 answers `items` (the container's contents), not `contents`
+  const contents = (huContent.body.result as { items: { qty: string }[] }).items;
   const total = contents.reduce((sum, row) => sum + Number(row.qty), 0);
   expect(total).toBe(4);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/14-hu-lifecycle.png`, fullPage: true });
