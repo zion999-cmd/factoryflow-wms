@@ -1439,7 +1439,28 @@ def report(
         outbound = outbound_documents(session, scope=scope, warehouse_id=warehouse_id,
                                       owner_id=owner_id, search=search,
                                       offset=start, limit=size)
-        return {"kind": kind, **inbound, "outbound": outbound}
+        # One table for the screen: the three document families as rows, with the family named so
+        # a row can be traced back to its own console. The per-family blocks stay available.
+        rows: list[dict[str, Any]] = []
+        for row in inbound["orders"]["rows"]:
+            rows.append({"kind": "inbound_order", "order_no": row["order_no"],
+                         "state": row["state"], "warehouse_id": row["warehouse_id"],
+                         "owner_id": row["owner_id"], "created_at": row["created_at"],
+                         "document_id": row["id"]})
+        for row in inbound["receipts"]["rows"]:
+            rows.append({"kind": "receipt", "order_no": row["receipt_no"],
+                         "state": row["state"], "warehouse_id": row["warehouse_id"],
+                         "owner_id": row["owner_id"], "created_at": row["created_at"],
+                         "document_id": row["id"]})
+        for row in outbound["rows"]:
+            rows.append({"kind": "outbound_order", "order_no": row["order_no"],
+                         "state": row["state"], "warehouse_id": row["warehouse_id"],
+                         "owner_id": row["owner_id"], "created_at": row["created_at"],
+                         "document_id": row["id"]})
+        total = (inbound["orders"]["total"] + inbound["receipts"]["total"]
+                 + outbound["total"])
+        return {"kind": kind, **inbound, "outbound": outbound,
+                "total": total, "offset": start, "limit": size, "rows": rows}
 
     if kind == "commands":
         from factoryflow.domain.posting import PostingCommand

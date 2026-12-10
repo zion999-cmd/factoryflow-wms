@@ -42,13 +42,17 @@ export function TaskCenterPage() {
   // Deep links: another screen can open the task centre on one task (`/tasks?search=TASK-NO`).
   const [params] = useSearchParams();
   const linkedSearch = params.get('search') ?? '';
+  // A deep link names a specific task: hiding it because it is already posted would make the
+  // link useless, so a search drops the "open only" default.
   const query = useConsoleQuery((token, filters) => loadTasks(token, filters), {
-    initial: { open_only: true, search: linkedSearch || undefined }, pageSize: 25,
+    initial: { open_only: linkedSearch ? undefined : true,
+      search: linkedSearch || undefined }, pageSize: 25,
   });
   useEffect(() => {
     if (linkedSearch) {
       setSearch(linkedSearch);
-      query.apply({ search: linkedSearch, open_only: true });
+      setOpenOnly(false);
+      query.apply({ search: linkedSearch });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedSearch]);
