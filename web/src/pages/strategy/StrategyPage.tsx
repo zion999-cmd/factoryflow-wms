@@ -16,6 +16,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSession } from '../../app/session-context';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { FactsTable } from '../../components/console/FactsTable';
 
 export function StrategyPage() {
   const { scope } = useSession();
@@ -42,6 +43,7 @@ export function StrategyPage() {
 function SlottingPanel() {
   const { scope } = useSession();
   const [productId, setProductId] = useState<number | null>(null);
+  const [productOwnerId, setProductOwnerId] = useState<number | null>(null);
   const [identityId, setIdentityId] = useState<number | null>(null);
   const [qty, setQty] = useState('1');
   const [uom, setUom] = useState('EA');
@@ -49,13 +51,17 @@ function SlottingPanel() {
     'CAP-RES-013', { action: 'get_config', warehouse_id: scope.warehouseId ?? undefined });
   // Recommendation uses the *real* product, quantity, unit and (when known) the stock identity:
   // a fixed qty=1/EA would describe a different load than the one being put away.
+  // The recommendation is for a real warehouse, product, owner and load - not a synthetic query.
   const recommend = useCapabilityRead<{ candidates?: Candi[] } | Candi[]>(
-    'CAP-RES-013', productId ? {
-      action: 'recommend', product_id: productId, qty, uom,
+    'CAP-RES-013', productId && scope.warehouseId ? {
+      action: 'recommend', warehouse_id: scope.warehouseId, product_id: productId,
+      owner_id: productOwnerId ?? scope.ownerId ?? undefined, qty, uom,
       identity_id: identityId ?? undefined,
     } : null);
-  const rows: Candi[] = Array.isArray(recommend.data) ? recommend.data
-    : (recommend.data?.candidates ?? []);
+  const envelope = recommend.data as
+    { candidates?: Candi[]; rejected?: Rejected[] } | Candi[] | null;
+  const rows: Candi[] = Array.isArray(envelope) ? envelope : (envelope?.candidates ?? []);
+  const rejected: Rejected[] = Array.isArray(envelope) ? [] : (envelope?.rejected ?? []);
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size={12}>
@@ -69,23 +75,36 @@ function SlottingPanel() {
             base={{ action: 'set_config', warehouse_id: scope.warehouseId ?? undefined }}
             description="策略参数由服务端保存并用于评分；不会自动执行任何上架。"
             fields={[
-              { name: 'distance_weight', label: '距离权重', initialValue: '1' },
-              { name: 'capacity_weight', label: '容量权重', initialValue: '1' },
-              { name: 'pickface_weight', label: '拣选面权重', initialValue: '1' },
+              { name: 'distance', label: '距离权重', initialValue: '25' },
+              { name: 'utilization', label: '利用率权重', initialValue: '10' },
+              { name: 'abc_match', label: 'ABC 匹配权重', initialValue: '20' },
+              { name: 'empty_location', label: '空库位权重', initialValue: '15' },
+              { name: 'pick_sequence', label: '拣选顺序权重', initialValue: '5' },
             ]}
+            payload={(values) => ({ action: 'set_config',
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: productOwnerId ?? scope.ownerId ?? undefined,
+              weights: Object.fromEntries(Object.entries(values)
+                .filter(([, value]) => value !== undefined && value !== '')
+                .map(([key, value]) => [key, Number(value)])) })}
             onDone={() => void config.reload()}
           />
         )}>
         {config.error && <Alert type="warning" showIcon message={config.error} />}
-        {config.data && <pre style={{ fontSize: 12 }}>{JSON.stringify(config.data, null, 2)}</pre>}
+        {config.data && <FactsTable data={config.data} title="当前策略参数" />}
       </Card>
 
       <Card size="small" title="库位推荐与评分解释"
         extra={(
           <Space wrap>
-            <ObjectPicker kind="product" placeholder="物料" onChange={setProductId}
-              ownerId={scope.ownerId} />
-            <IdentityPicker productId={productId} ownerId={scope.ownerId}
+            <ObjectPicker id="strategy-product" kind="product" placeholder="物料"
+              ownerId={scope.ownerId}
+              onChange={(value, row) => {
+                setProductId(value);
+                // the recommendation is for the product's owner, which the picker knows
+                setProductOwnerId((row?.owner_id as number | undefined) ?? null);
+              }} />
+            <IdentityPicker productId={productId} ownerId={productOwnerId ?? scope.ownerId}
               onChange={(value) => setIdentityId(value)} placeholder="库存身份（可选）" />
             <Input size="small" value={qty} onChange={(event) => setQty(event.target.value)}
               style={{ width: 90 }} placeholder="数量" />
@@ -97,20 +116,40 @@ function SlottingPanel() {
         {recommend.error && <Alert type="warning" showIcon message={recommend.error} />}
         <Table<Candi>
           size="small"
-          rowKey={(row) => String(row.location_id ?? row.location_code)}
+          rowKey={(row) => String(row.location_id ?? row.code)}
           pagination={false}
           dataSource={rows}
           locale={{ emptyText: '选择物料后查看推荐' }}
           columns={[
-            { title: '库位', dataIndex: 'location_code', width: 170 },
-            { title: '评分', dataIndex: 'score', width: 100,
-              render: (value?: string) => value ?? '—' },
-            { title: '依据', dataIndex: 'reasons',
-              render: (value?: string[]) => (value ?? []).join('；') || '—' },
-            { title: '不可用原因', dataIndex: 'reason',
-              render: (value?: string) => value ?? '—' },
+            { title: '库位', width: 190,
+              render: (_: unknown, row: Candi) => row.code ?? row.location_code ?? '—' },
+            { title: '评分', width: 90,
+              render: (_: unknown, row: Candi) => row.score ?? '—' },
+            { title: '拣选顺序', dataIndex: 'pick_sequence', width: 100,
+              render: (value?: number | null) => value ?? '—' },
+            { title: '评分依据',
+              render: (_: unknown, row: Candi) => (
+                <span style={{ fontSize: 12 }}>
+                  {Object.entries(row.breakdown ?? {})
+                    .map(([key, value]) => `${key}: ${String(value)}`).join('；') || '—'}
+                </span>
+              ) },
           ]}
         />
+        {rejected.length > 0 && (
+          <Table
+            size="small"
+            rowKey={(row, index) => `${row.code}-${index}`}
+            pagination={false}
+            dataSource={rejected}
+            style={{ marginTop: 8 }}
+            columns={[
+              { title: '不可用库位', dataIndex: 'code', width: 190 },
+              { title: '原因', dataIndex: 'reasons',
+                render: (value?: string[]) => (value ?? []).join('；') || '—' },
+            ]}
+          />
+        )}
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
           推荐来自 CAP-RES-013 的确定性评分；本页面不会自动创建上架任务。
         </Typography.Paragraph>
@@ -119,12 +158,19 @@ function SlottingPanel() {
   );
 }
 
+/** `CAP-RES-013` answers `{ candidates: [{ location_id, code, score, breakdown }] }`. */
 interface Candi {
   location_id?: number;
-  location_code: string;
-  score?: string;
+  code?: string;
+  location_code?: string;
+  score?: number | string;
+  breakdown?: Record<string, unknown>;
+  pick_sequence?: number | null;
+}
+
+interface Rejected {
+  code?: string;
   reasons?: string[];
-  reason?: string;
 }
 
 function AbcPanel() {
@@ -148,16 +194,32 @@ function AbcPanel() {
             buttonProps={{ size: 'small', type: 'primary' }}
             base={{ action: 'compute', warehouse_id: scope.warehouseId ?? undefined }}
             description="分类基于真实周转数据；没有历史时服务端给出 UNCLASSIFIED，不会伪造分类。"
+            payload={(values) => ({ action: 'compute',
+              warehouse_id: scope.warehouseId ?? undefined,
+              // the analysis is per owner: the server refuses a query that cannot name one
+              owner_id: Number(values.owner_id),
+              period_start: String(values.period_start),
+              period_end: String(values.period_end),
+              basis: String(values.basis) })}
             fields={[
+              { name: 'owner_id', label: '货主',
+                rules: [{ required: true, message: '需要货主' }],
+                render: () => (
+                  <select className="ant-input" defaultValue={scope.ownerId ?? undefined}>
+                    {(scope.ownerId ? [scope.ownerId] : []).map((id) => (
+                      <option key={id} value={id}>{`货主 ${id}`}</option>
+                    ))}
+                  </select>
+                ) },
               { name: 'period_start', label: '期间开始',
                 rules: [{ required: true, message: '需要开始时间' }] },
               { name: 'period_end', label: '期间结束',
                 rules: [{ required: true, message: '需要结束时间' }] },
-              { name: 'basis', label: '依据', initialValue: 'outbound_qty',
+              { name: 'basis', label: '依据', initialValue: 'shipped_qty',
                 render: () => (
-                  <select className="ant-input" defaultValue="outbound_qty">
-                    <option value="outbound_qty">出库数量</option>
-                    <option value="outbound_lines">出库次数</option>
+                  <select className="ant-input" defaultValue="shipped_qty">
+                    <option value="shipped_qty">出库数量</option>
+                    <option value="pick_frequency">拣货次数</option>
                   </select>
                 ) },
             ]}

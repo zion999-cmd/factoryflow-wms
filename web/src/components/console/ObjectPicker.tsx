@@ -24,6 +24,8 @@ export interface ObjectPickerProps {
   allowClear?: boolean;
   style?: React.CSSProperties;
   size?: 'small' | 'middle' | 'large';
+  /** stable DOM id, for tests and for label association */
+  id?: string;
 }
 
 function label(row: PickerRow): string {
@@ -35,7 +37,7 @@ function label(row: PickerRow): string {
 
 export function ObjectPicker({
   kind, value, onChange, placeholder = '搜索并选择', disabled, warehouseId, ownerId,
-  allowClear = true, style, size,
+  allowClear = true, style, size, id,
 }: ObjectPickerProps) {
   const { token } = useSession();
   const [rows, setRows] = useState<PickerRow[]>([]);
@@ -89,6 +91,7 @@ export function ObjectPicker({
   return (
     <>
       <Select
+        id={id}
         showSearch
         allowClear={allowClear}
         disabled={disabled}

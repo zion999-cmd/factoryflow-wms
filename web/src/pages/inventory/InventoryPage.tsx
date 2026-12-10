@@ -20,6 +20,7 @@ import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { FactsTable } from '../../components/console/FactsTable';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
@@ -550,7 +551,7 @@ function ReconcileWorkbench() {
           预占重建不会自动调整库存：差异需要独立审批后的 apply（CAP-INV-016）。
         </Typography.Paragraph>
         {dryRun.error && <Alert type="warning" showIcon message={dryRun.error} />}
-        {run && <pre style={{ fontSize: 12 }}>{JSON.stringify(run, null, 2)}</pre>}
+        {run && <FactsTable data={run} title="最近一次 dry run 结果" />}
       </Card>
 
       <Card size="small" title="位置不符登记与处置">
