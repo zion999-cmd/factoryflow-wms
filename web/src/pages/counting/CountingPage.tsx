@@ -338,8 +338,8 @@ function CountAdjustmentApproval({ varianceId, onDone }:
       label="申请调整审批"
       executeLabel="批准后生成调整"
       description="审批绑定差异 id；批准后生成调整单，过账仍是独立动作（库存不会在批准时改变）。"
-      onExecute={async (approvalToken) => {
-        const outcome = await write('CAP-CNT-009', payload, { approvalToken });
+      onExecute={async (approvalToken, approved) => {
+        const outcome = await write('CAP-CNT-009', approved, { approvalToken });
         if (outcome.kind === 'done') onDone();
       }}
     />

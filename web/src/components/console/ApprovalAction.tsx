@@ -23,6 +23,10 @@ import {
 } from '../../api/client';
 import type { ApprovalDetail } from '../../api/types';
 import { useSubmission } from '../../api/submission';
+import {
+  commandRefInPayload, describeCapability, useCapabilityDescription,
+} from '../../api/describe';
+import { newCommandRef } from '../../api/commands';
 
 export type ApprovalPhase = 'idle' | 'requested' | 'approved' | 'consumed' | 'refused'
   | 'expired' | 'revoked';
@@ -64,6 +68,15 @@ const PHASE_TEXT: Record<ApprovalPhase, string> = {
  * execution will send, so the approval cannot be replayed against a different scope.
  */
 export function useApproval(capabilityId: string, payload: Record<string, unknown> | null) {
+  // Some high-risk capabilities carry the idempotency reference **inside** the payload. The
+  // approval must be requested for that same reference, otherwise the approval and the execution
+  // describe different commands (and the server refuses the request outright).
+  const description = useCapabilityDescription(capabilityId);
+  const needsRef = commandRefInPayload(description);
+  const boundPayload = payload === null ? null : (needsRef
+    ? { ...payload, command_ref: payload.command_ref
+        ?? newCommandRef('approval') }
+    : payload);
   const { token, session } = useSession();
   const [approval, setApproval] = useState<ApprovalDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,11 +98,20 @@ export function useApproval(capabilityId: string, payload: Record<string, unknow
   // A request survives a reload: the business object's own approvals are listed below, so an
   // operator can come back to the object and continue. Nothing is kept in a hidden field.
   const request = useCallback(async () => {
-    if (!token || payload === null) return;
+    if (!token || boundPayload === null) return;
     setBusy(true);
     setError(null);
     try {
-      const created = await requestApproval(token, capabilityId, payload);
+      // The contract decides whether the reference belongs in the payload. If its description has
+      // not arrived yet, ask for it *now* rather than sending a payload the server will refuse.
+      let outgoing = boundPayload;
+      if (description === null) {
+        const loaded = await describeCapability(token, capabilityId);
+        if (commandRefInPayload(loaded) && outgoing.command_ref === undefined) {
+          outgoing = { ...outgoing, command_ref: newCommandRef('approval') };
+        }
+      }
+      const created = await requestApproval(token, capabilityId, outgoing);
       requested.current = created.approval_id;
       await refresh(created.approval_id);
       message.info('已提交审批申请：需要另一位有审批权限的同事批准');
@@ -143,6 +165,8 @@ export function useApproval(capabilityId: string, payload: Record<string, unknow
     request, refresh, decide, revoke,
     /** the value the execution sends as `approval_token` */
     token: phaseOf(approval?.status) === 'approved' ? approval?.approval_id ?? null : null,
+    /** the payload the approval was requested for - the execution must send exactly this */
+    boundPayload,
   };
 }
 
@@ -152,8 +176,8 @@ export interface ApprovalActionProps {
   payload: Record<string, unknown> | null;
   label: string;
   description?: string;
-  /** the operation executed once approved */
-  onExecute: (approvalToken: string) => Promise<void> | void;
+  /** the operation executed once approved; it must send the approved payload */
+  onExecute: (approvalToken: string, approvedPayload: Record<string, unknown>) => Promise<void> | void;
   executeLabel?: string;
 }
 
@@ -166,8 +190,9 @@ export interface ApprovalActionProps {
 export function ApprovalAction({
   capabilityId, payload, label, description, onExecute, executeLabel = '执行',
 }: ApprovalActionProps) {
-  const { approval, error, busy, phase, request, decide, revoke, token: approvalToken } =
-    useApproval(capabilityId, payload);
+  const {
+    approval, error, busy, phase, request, decide, revoke, token: approvalToken, boundPayload,
+  } = useApproval(capabilityId, payload);
   const { session } = useSession();
 
   if (payload === null) return null;
@@ -190,7 +215,7 @@ export function ApprovalAction({
         )}
         {phase === 'approved' && approvalToken && (
           <Button size="small" type="primary" loading={busy}
-            onClick={() => void onExecute(approvalToken)}>
+            onClick={() => void onExecute(approvalToken, boundPayload ?? payload!)}>
             {executeLabel}
           </Button>
         )}

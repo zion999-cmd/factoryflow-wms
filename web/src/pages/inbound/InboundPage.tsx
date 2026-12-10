@@ -519,10 +519,8 @@ function VarianceDecision({ variance, onChanged }:
           note: String(variance.note ?? '') }}
         label="申请超收审批"
         executeLabel="批准后接受超收"
-        onExecute={async (approvalToken) => {
-          const outcome = await write('CAP-IN-011',
-            { variance_id: varianceId, reason: 'over receipt accepted',
-              note: String(variance.note ?? '') }, { approvalToken });
+        onExecute={async (approvalToken, approved) => {
+          const outcome = await write('CAP-IN-011', approved, { approvalToken });
           if (outcome.kind === 'done') onChanged();
         }}
       />

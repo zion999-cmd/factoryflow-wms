@@ -178,7 +178,7 @@ function StockWorkbench() {
 }
 
 function HuWorkbench() {
-  const { can } = useSession();
+  const { can, scope } = useSession();
   const [huCode, setHuCode] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
   const { data, error, reload } = useCapabilityRead<{
@@ -208,7 +208,8 @@ function HuWorkbench() {
                 render: () => <ObjectPicker kind="owner" /> },
               { name: 'hu_type', label: '容器类型', initialValue: 'pallet' },
             ]}
-            payload={(values) => ({ action: 'create', ...values })}
+            payload={(values) => ({ action: 'create', ...values,
+              warehouse_id: scope.warehouseId ?? undefined })}
             onDone={() => void reload()}
           />
         )}
@@ -300,6 +301,57 @@ function HuOperations({ huCode, huId, onChanged }:
         buttonProps={{ size: 'small' }}
         base={{ action: 'unnest', hu_id: huId }}
         fields={[]}
+        onDone={onChanged}
+      />
+      <OperationForm
+        capabilityId="CAP-WEB-016"
+        title={`拆分（${huCode}）`}
+        buttonLabel="拆分"
+        buttonProps={{ size: 'small' }}
+        base={{ action: 'split', hu_id: huId }}
+        description="把一部分内容移到新容器（同库位）；数量守恒，容器身份可追溯。"
+        fields={[
+          { name: 'new_hu_id', label: '新容器', rules: [{ required: true, message: '选择容器' }],
+            render: () => <ObjectPicker kind="hu" /> },
+          { name: 'identity_id', label: '库存身份',
+            rules: [{ required: true, message: '需要身份' }],
+            render: () => <IdentityPicker /> },
+          { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
+        ]}
+        onDone={onChanged}
+      />
+      <OperationForm
+        capabilityId="CAP-WEB-016"
+        title={`合并（${huCode}）`}
+        buttonLabel="合并"
+        buttonProps={{ size: 'small' }}
+        base={{ action: 'merge', target_hu_id: huId }}
+        description="把源容器的全部内容并入本容器；源容器保留但清空。"
+        fields={[
+          { name: 'source_hu_ids', label: '源容器',
+            rules: [{ required: true, message: '选择源容器' }],
+            help: '只合并一个源容器时直接选择；多个源容器请输入逗号分隔的编号。',
+            render: () => <ObjectPicker kind="hu" /> },
+        ]}
+        payload={(values) => ({ action: 'merge', target_hu_id: huId,
+          source_hu_ids: [Number(values.source_hu_ids)] })}
+        onDone={onChanged}
+      />
+      <OperationForm
+        capabilityId="CAP-WEB-016"
+        title={`换装（${huCode}）`}
+        buttonLabel="换装"
+        buttonProps={{ size: 'small' }}
+        base={{ action: 'repack', hu_id: huId }}
+        description="把内容换到另一个容器（箱→托）；数量不变，容器改变。"
+        fields={[
+          { name: 'to_hu_id', label: '目标容器', rules: [{ required: true, message: '选择容器' }],
+            render: () => <ObjectPicker kind="hu" /> },
+          { name: 'identity_id', label: '库存身份',
+            rules: [{ required: true, message: '需要身份' }],
+            render: () => <IdentityPicker /> },
+          { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
+        ]}
         onDone={onChanged}
       />
       <OperationForm

@@ -380,9 +380,8 @@ function ScrapOrderForm({ kind, onDone }: {
             label={isScrap ? '申请报废审批' : '申请退货审批'}
             executeLabel={isScrap ? '批准后报废过账' : '批准后退货过账'}
             description="审批绑定单号、动作与内容摘要；批准后在本页直接执行，不需要复制审批号。"
-            onExecute={async (approvalToken) => {
-              if (!payload) return;
-              const outcome = await write(isScrap ? 'CAP-RET-004' : 'CAP-RET-002', payload,
+            onExecute={async (approvalToken, approved) => {
+              const outcome = await write(isScrap ? 'CAP-RET-004' : 'CAP-RET-002', approved,
                 { approvalToken });
               if (outcome.kind === 'done') {
                 setOpen(false);
@@ -468,8 +467,8 @@ function ReversePosting({ doc, onChanged }: { doc: ReverseDocumentRow; onChanged
       label={doc.kind === 'scrap' ? '申请报废审批' : '申请供应商退货审批'}
       executeLabel={doc.kind === 'scrap' ? '批准后报废过账' : '批准后退货过账'}
       description="审批绑定本单据的单号、动作与内容摘要：换了内容就要重新申请。执行与核销在同一事务内完成。"
-      onExecute={async (approvalToken) => {
-        const outcome = await write(capabilityId, payload, { approvalToken });
+      onExecute={async (approvalToken, approved) => {
+        const outcome = await write(capabilityId, approved, { approvalToken });
         if (outcome.kind === 'done') onChanged();
       }}
     />
