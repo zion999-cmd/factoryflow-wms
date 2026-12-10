@@ -5,7 +5,7 @@
  * arrival is a field fact, and only posting moves it. Transfers keep both ends visible - a
  * cross-warehouse transfer is one fact with two warehouses, never two unrelated writes.
  */
-import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -42,7 +42,7 @@ export function OperationsPage() {
 }
 
 function MovementWorkbench() {
-  const { can } = useSession();
+  const { can, scope } = useSession();
   const [search, setSearch] = useState('');
   const query = useConsoleQuery((token, filters) => loadMovements(token, filters), { pageSize: 25 });
   const rows = (query.rows as { rows?: TransferRow[] }).rows ?? [];
@@ -152,12 +152,26 @@ function MovementWorkbench() {
                     buttonLabel="接收/短收"
                     buttonProps={{ size: 'small' }}
                     base={{ order_id: row.id }}
-                    description="只对已发出并产生在途的调拨有效；重复到达会被拒绝。"
+                    description="只对已发出并产生在途的调拨有效；到达数量少于发出数量时，差额登记为差异，不会被当成已到货。"
                     fields={[
-                      { name: 'task_line_id', label: '任务行', rules: [{ required: true, message: '需要任务行' }] },
+                      { name: 'warehouse_id', label: '接收仓库',
+                        initialValue: scope.warehouseId ?? undefined,
+                        rules: [{ required: true, message: '需要仓库' }] },
+                      { name: 'task_id', label: '任务编号',
+                        rules: [{ required: true, message: '需要任务' }] },
+                      { name: 'line_no', label: '任务行', initialValue: 1,
+                        rules: [{ required: true, message: '需要任务行' }] },
                       { name: 'qty', label: '到达数量', rules: [{ required: true, message: '需要数量' }] },
+                      { name: 'reason', label: '差异原因（不足时）' },
                     ]}
-                    payload={(values) => ({ action: 'receive', ...values })}
+                    payload={(values) => ({
+                      action: 'receive',
+                      warehouse_id: Number(values.warehouse_id),
+                      task_id: Number(values.task_id),
+                      line_no: Number(values.line_no),
+                      qty: String(values.qty),
+                      reason: values.reason || undefined,
+                    })}
                     onDone={() => void query.reload()}
                   />
                 </Space>
@@ -319,15 +333,18 @@ function MovementLines() {
 }
 
 function ReplenishmentWorkbench() {
+  const { scope } = useSession();
+  const [ruleId, setRuleId] = useState<number | null>(null);
   const rules = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-001', { action: 'list_rules' },
+    'CAP-IE-001', scope.warehouseId
+      ? { action: 'list_rules', warehouse_id: scope.warehouseId } : null,
     (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { rules?: Record<string, unknown>[] }).rules ?? [])),
+      : ((result as { rows?: Record<string, unknown>[] }).rows ?? [])),
   );
   const tasks = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-001', { action: 'list_tasks' },
+    'CAP-IE-001', ruleId ? { action: 'list_tasks', rule_id: ruleId } : null,
     (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { tasks?: Record<string, unknown>[] }).tasks ?? [])),
+      : ((result as { rows?: Record<string, unknown>[] }).rows ?? [])),
   );
   return (
     <Space direction="vertical" style={{ width: '100%' }} size={12}>
@@ -342,7 +359,8 @@ function ReplenishmentWorkbench() {
               base={{ action: 'create_rule' }}
               description="最小量 / 目标量 / 安全库存来自服务端规则；推荐不等于执行。"
               fields={[
-                { name: 'warehouse_id', label: '仓库', rules: [{ required: true, message: '需要仓库' }] },
+                { name: 'warehouse_id', label: '仓库', initialValue: scope.warehouseId ?? undefined,
+                  rules: [{ required: true, message: '需要仓库' }] },
                 { name: 'owner_id', label: '货主', rules: [{ required: true, message: '需要货主' }],
                   render: () => <ObjectPicker kind="owner" /> },
                 { name: 'product_id', label: '物料', rules: [{ required: true, message: '需要物料' }],
@@ -365,7 +383,23 @@ function ReplenishmentWorkbench() {
               buttonProps={{ size: 'small' }}
               base={{ action: 'evaluate' }}
               description="评估是只读的：给出建议数量与来源，不创建任务。"
-              fields={[{ name: 'warehouse_id', label: '仓库' }]}
+              fields={[
+                { name: 'rule_id', label: '补货策略',
+                  rules: [{ required: true, message: '先选择策略' }],
+                  initialValue: ruleId ?? (Number((rules.data ?? [])[0]?.id ?? 0) || undefined),
+                  render: () => (
+                    // Form.Item injects value/onChange: use the Select control, not a raw <select>
+                    <Select
+                      placeholder="选择补货策略"
+                      options={(rules.data ?? []).map((row) => ({
+                        value: Number(row.id),
+                        label: `策略 ${row.id} · 物料 ${row.product_id}`,
+                      }))}
+                    />
+                  ) },
+              ]}
+              payload={(values) => ({ action: 'evaluate',
+                rule_id: Number(values.rule_id) })}
               onDone={() => void tasks.reload()}
             />
           </Space>
@@ -385,6 +419,12 @@ function ReplenishmentWorkbench() {
             { title: '目标量', dataIndex: 'target_level', width: 100 },
             { title: '安全库存', dataIndex: 'safety_stock', width: 100 },
             { title: '单位', dataIndex: 'uom', width: 80 },
+            { title: '选择', width: 80, render: (_: unknown, row) => (
+              <Button size="small" type={ruleId === Number(row.id) ? 'primary' : 'default'}
+                onClick={() => setRuleId(Number(row.id))}>
+                {ruleId === Number(row.id) ? '已选' : '查看任务'}
+              </Button>
+            ) },
             { title: '启用', dataIndex: 'enabled', width: 80,
               render: (value: boolean | undefined) => (value ? <Tag color="green">启用</Tag>
                 : <Tag>停用</Tag>) },

@@ -6,7 +6,7 @@
  * the two can never be confused, and a confirmed-but-unposted task looks exactly like one - because
  * that is the state in which a stock error is usually introduced.
  */
-import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, InputNumber, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -319,10 +319,15 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
           buttonProps={{ size: 'small' }}
           base={{ task_id: task.id }}
           fields={[
-            { name: 'assignee', label: '接管人', rules: [{ required: true, message: '需要接管人' }] },
+            { name: 'to_actor', label: '接管人',
+              rules: [{ required: true, message: '需要接管人' }] },
+            { name: 'from_actor', label: '原执行人（可选）' },
             { name: 'reason', label: '原因' },
           ]}
-          payload={(values) => ({ action: 'takeover', ...values })}
+          payload={(values) => ({ action: 'takeover', ...values,
+            reason: values.reason || undefined,
+            from_actor: values.from_actor || undefined,
+            to_actor: String(values.to_actor) })}
           onDone={onChanged}
         />
       )}
@@ -358,9 +363,14 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
             { name: 'line_no', label: '任务行', initialValue: task.lines[0]?.line_no ?? 1,
               rules: [{ required: true, message: '需要任务行' }] },
             { name: 'qty', label: '实拣数量', initialValue: task.lines[0]?.qty,
-              rules: [{ required: true, message: '需要数量' }] },
+              rules: [{ required: true, message: '需要数量' }],
+              render: () => <InputNumber min={0.0001} placeholder="实拣数量"
+                style={{ width: 160 }} /> },
             { name: 'note', label: '说明（可选）' },
           ]}
+          // decimals travel as strings on the wire (the contract's decimal shape)
+          payload={(values) => ({ ...values, qty: String(values.qty),
+            note: values.note || undefined })}
           onDone={onChanged}
         />
       )}
@@ -409,11 +419,15 @@ function ConfirmTaskLineForm({ task, onDone }: { task: TaskRow; onDone: () => vo
       description="确认是现场事实：数量、目标库位由执行人核对；过账仍是独立动作。"
       fields={[
         { name: 'qty', label: '实做数量', initialValue: line?.qty,
-          rules: [{ required: true, message: '需要数量' }] },
+          rules: [{ required: true, message: '需要数量' }],
+          render: () => <InputNumber min={0.0001} placeholder="实做数量"
+            style={{ width: 160 }} /> },
         { name: 'to_location_id', label: '实际库位', rules: [{ required: true, message: '选择库位' }],
           render: () => <ObjectPicker kind="location" warehouseId={scope.warehouseId} /> },
         { name: 'evidence', label: '执行证据（可选）' },
       ]}
+      payload={(values) => ({ ...values, qty: String(values.qty),
+        evidence: values.evidence || undefined })}
       onDone={onDone}
     />
   );

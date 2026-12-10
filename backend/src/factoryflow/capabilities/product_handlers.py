@@ -475,8 +475,10 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         from factoryflow.services import masterdata_service
 
         kind = (payload.get("kind") or "dock").lower()
-        if kind not in ("dock", "staging"):
-            raise ValidationError("only dock and staging locations are created here")
+        if kind not in ("dock", "staging", "in_transit"):
+            # A cross-warehouse transfer must be able to show where the stock is, so the transit
+            # location is part of warehouse set-up - not an implicit fact.
+            raise ValidationError("only dock, staging and in_transit locations are created here")
         scope.assert_warehouse(payload["warehouse_id"])
         row = masterdata_service.create_location(
             session, warehouse_id=payload["warehouse_id"], code=payload["code"],
