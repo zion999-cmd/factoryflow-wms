@@ -219,7 +219,8 @@ function HuWorkbench() {
               { name: 'code', label: '容器编码', rules: [{ required: true, message: '需要编码' }] },
               { name: 'owner_id', label: '货主', rules: [{ required: true, message: '选择货主' }],
                 render: () => <ObjectPicker kind="owner" /> },
-              { name: 'hu_type', label: '容器类型', initialValue: 'pallet' },
+              { name: 'hu_type', label: '容器类型', initialValue: 'pallet',
+                render: () => <HuTypeSelect /> },
             ]}
             payload={(values) => ({ action: 'create', ...values,
               warehouse_id: scope.warehouseId ?? undefined })}
@@ -261,6 +262,25 @@ function HuWorkbench() {
         </>
       )}
     </Card>
+  );
+}
+
+/** Container types come from master data: only an active type can receive load. */
+function HuTypeSelect() {
+  const { data } = useCapabilityRead<Record<string, unknown>[]>(
+    'CAP-HU-008', { action: 'list' },
+    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
+      : ((result as { types?: Record<string, unknown>[] }).types ?? [])));
+  const options = (data ?? []).map((row) => ({
+    value: String(row.code),
+    label: `${row.code}${row.status === 'active' ? '' : `（${row.status}）`}`,
+  }));
+  return (
+    <select className="ant-input" defaultValue="pallet">
+      {(options.length ? options : [{ value: 'pallet', label: 'pallet' }]).map((option) => (
+        <option key={option.value} value={option.value}>{option.label}</option>
+      ))}
+    </select>
   );
 }
 
@@ -367,6 +387,46 @@ function HuOperations({ huCode, huId, onChanged }:
             render: () => <IdentityPicker /> },
           { name: 'qty', label: '数量', rules: [{ required: true, message: '需要数量' }] },
         ]}
+        onDone={onChanged}
+      />
+      <OperationForm
+        capabilityId="CAP-RES-010"
+        title={`容器物理属性（${huCode}）`}
+        buttonLabel="物理属性"
+        buttonProps={{ size: 'small' }}
+        base={{ action: 'set_hu_physical', hu_code: huCode }}
+        description="自重 / 净重 / 尺寸是装载到有承重上限库位的前提：重量未知时，服务端会拒绝装载。"
+        fields={[
+          { name: 'tare_weight_kg', label: '自重（kg）', initialValue: '20' },
+          { name: 'net_weight_kg', label: '净重（kg）', initialValue: '1' },
+          { name: 'length_cm', label: '长（cm）', initialValue: '60' },
+          { name: 'width_cm', label: '宽（cm）', initialValue: '40' },
+          { name: 'height_cm', label: '高（cm）', initialValue: '15' },
+        ]}
+        payload={(values) => ({ action: 'set_hu_physical', hu_code: huCode,
+          tare_weight_kg: String(values.tare_weight_kg),
+          net_weight_kg: String(values.net_weight_kg),
+          length_cm: String(values.length_cm), width_cm: String(values.width_cm),
+          height_cm: String(values.height_cm) })}
+        onDone={onChanged}
+      />
+      <OperationForm
+        capabilityId="CAP-HU-008"
+        title="容器类型可容纳内容（嵌套规则）"
+        buttonLabel="容器类型"
+        buttonProps={{ size: 'small' }}
+        base={{ action: 'update' }}
+        description="「可容纳」是主数据规则：空的列表表示该类型不嵌套任何容器。要嵌套托盘，需在这里声明。"
+        fields={[
+          { name: 'code', label: '类型代码', initialValue: 'stillage',
+            rules: [{ required: true, message: '需要类型' }] },
+          { name: 'can_hold', label: '可容纳类型（逗号分隔）', initialValue: 'pallet' },
+        ]}
+        payload={(values) => ({
+          action: 'update', code: values.code,
+          can_hold: String(values.can_hold || '').split(',').map((item) => item.trim())
+            .filter(Boolean),
+        })}
         onDone={onChanged}
       />
       <OperationForm

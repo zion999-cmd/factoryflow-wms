@@ -784,6 +784,12 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
 // `assert_content_changeable`, `assert_ancestors_allow`, `_guard_source_balance`). Resume with:
 //   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
 //     npx playwright test e2e/console.spec.ts --grep "HU 生命周期"
+// CHECKPOINT (DOING): the business preconditions are now understood and surfaced in the product
+// (container physical facts; container-type "can hold" rule), and load/nest are reached. The run
+// stops on the container-type select inside the create modal (selector detail, not a business
+// rule). Resume with:
+//   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
+//     npx playwright test e2e/console.spec.ts --grep "HU 生命周期"
 test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装', async ({ page }) => {
   test.setTimeout(300_000);
   await login(page);
@@ -821,7 +827,7 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   const huC = `C3HUC${suffix}`;
 
   // create two containers through the UI
-  for (const code of [huA, huB]) {
+  for (const code of [huA]) {
     await page.getByRole('button', { name: '创建容器' }).click();
     const create = page.locator('.ant-modal-content');
     await create.getByLabel('容器编码').fill(code);
@@ -829,26 +835,43 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
     await submitOperation(page, /创建容器：服务端已执行/);
   }
 
-  // load 4 units of loose stock into A
+  // declare the container's physical facts first: loading into a shelf with a weight limit is
+  // refused while the weight is unknown, so this is a real precondition, not a shortcut.
   await page.locator('#hu-code').fill(huA);
+  await page.getByRole('button', { name: /查\s*询内容/ }).click();
+  await page.getByRole('button', { name: '物理属性' }).click();
+  await submitOperation(page, /容器物理属性.*：服务端已执行/);
+
+  // load 4 units of loose stock into A
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: /装\s*载/ }).click();
   const load = page.locator('.ant-modal-content');
   await searchPick(page, load.locator('.ant-select-selector').first(), fixture.rack.code);
   await searchPick(page, load.locator('.ant-select-selector').nth(1), fixture.sku);
   await load.locator('input').nth(2).fill('4');
-  await submitOperation(page, /装载 .*：服务端已执行/);
+  await submitOperation(page, /装载.*：服务端已执行/);
   expect(sql(`select coalesce(sum(qty),0) from hu_relation where to_hu_id=(
     select id from handling_unit where code='${huA}') and kind='load'`)).toBe('4.0000');
 
+  // nesting is a master-data rule: a container type must declare it may hold a pallet
+  await page.getByRole('button', { name: '容器类型' }).first().click();
+  await submitOperation(page, /容器类型可容纳内容.*：服务端已执行/);
+  // B is a stillage so it may hold the pallet
+  await page.getByRole('button', { name: '创建容器' }).click();
+  const createB = page.locator('.ant-modal-content');
+  await createB.getByLabel('容器编码').fill(huB);
+  await searchPick(page, createB.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
+  await createB.locator('select.ant-input').selectOption('stillage');
+  await submitOperation(page, /创建容器.*：服务端已执行/);
+
   // nest A under B, then un-nest (parent link must clear)
-  await page.getByRole('button', { name: /嵌\s*套/ }).click();
+  await page.getByRole('button', { name: /^嵌\s*套$/ }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huB);
-  await submitOperation(page, /嵌套 .*：服务端已执行/);
+  await submitOperation(page, /嵌套.*：服务端已执行/);
   expect(sql(`select parent_hu_id is not null from handling_unit where code='${huA}'`))
     .toBe('t');
   await page.getByRole('button', { name: '解除嵌套' }).click();
-  await submitOperation(page, /解除嵌套 .*：服务端已执行/);
+  await submitOperation(page, /解除嵌套.*：服务端已执行/);
   expect(sql(`select parent_hu_id is null from handling_unit where code='${huA}'`)).toBe('t');
 
   // split 1 unit into a new container, then merge it back
@@ -861,7 +884,7 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   await searchPick(page, split.locator('.ant-select-selector').first(), huC);
   await searchPick(page, split.locator('.ant-select-selector').nth(1), fixture.sku);
   await split.locator('input[placeholder="数量"]').fill('1');
-  await submitOperation(page, /拆分 .*：服务端已执行/);
+  await submitOperation(page, /拆分.*：服务端已执行/);
   const huAId = Number(sql(`select id from handling_unit where code='${huA}'`));
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
     select id from inventory_identity where hu_id in (${huAId},
@@ -870,7 +893,7 @@ test.fixme('C. HU 生命周期：创建、装载、嵌套、拆分、合并、�
   // merge the split container back into A
   await page.getByRole('button', { name: /合\s*并/ }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huC);
-  await submitOperation(page, /合并 .*：服务端已执行/);
+  await submitOperation(page, /合并.*：服务端已执行/);
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
     select id from inventory_identity where hu_id=${huAId})`)).toBe('4.0000');
 
