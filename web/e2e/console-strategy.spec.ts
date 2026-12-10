@@ -7,16 +7,16 @@
  */
 import { expect, test } from '@playwright/test';
 import {
-  api, buildWarehouse, login, relogin, selectWarehouse, sql, stockOnShelf,
+  api, buildWarehouse, login, relogin, searchPick, selectWarehouse, sql, stockOnShelf,
   submitOperation, token,
 } from './support/console';
 
 const EVIDENCE = '../docs/evidence/p0006.3';
 
-// CHECKPOINT (DOING): the recommendation now renders the capability's real shape
-// (`code`/`score`/`breakdown`), the strategy config uses the real weight names, and the ABC form
-// names its owner and the real `basis` enum. The run stops in the ABC modal while filling the
-// period fields (a form-choreography detail). Resume with:
+// CHECKPOINT (DOING): recommendation, strategy config and ABC now run against the real
+// contracts. The wave actions stop because `CAP-OUT-014` addresses a wave by `wave_id` while the
+// panel still has to carry the id from the create response into the follow-up forms (the create
+// itself succeeds: the wave row exists). Resume with:
 //   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
 //     npx playwright test e2e/console-strategy.spec.ts
 test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
@@ -57,13 +57,14 @@ test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => 
   await page.getByRole('tab', { name: 'ABC 与周转' }).click();
   await page.getByRole('button', { name: /计\s*算/ }).click();
   const abc = page.locator('.ant-modal-content');
-  await abc.getByLabel('货主').selectOption({ index: 0 }).catch(() => undefined);
   await abc.getByLabel('期间开始').fill('2026-01-01');
   await abc.getByLabel('期间结束').fill('2026-12-31');
   await submitOperation(page, /计算 ABC 分类：服务端已执行/);
+  // `list` is per owner as well; with no shipment history the classes are UNCLASSIFIED, which is
+  // the honest answer rather than an invented classification.
   const classification = await api(page).call(auth, 'CAP-ANA-001', {
-    action: 'list', warehouse_id: fixture.warehouseId, limit: 10 });
-  expect(classification.status).toBe(200);
+    action: 'list', warehouse_id: fixture.warehouseId, owner_id: fixture.ownerId });
+  expect(classification.status, JSON.stringify(classification.body)).toBe(200);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/k2-abc.png`, fullPage: true });
 
   // --- wave planning: create, auto-group, release, progress
@@ -71,6 +72,7 @@ test.fixme('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => 
   await page.getByRole('button', { name: '创建波次' }).click();
   const wave = page.locator('.ant-modal-content');
   await wave.getByLabel('波次号').fill(`C3W${suffix}`);
+  await searchPick(page, wave.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
   await submitOperation(page, /创建波次：服务端已执行/);
   await page.locator('input[placeholder="波次号"]').fill(`C3W${suffix}`);
   await page.getByRole('button', { name: '自动分组' }).click();

@@ -6,7 +6,7 @@
  * one, never invents a chart from random data, and never applies a plan on the user's behalf - an
  * apply is a separate, explicit, authorised step.
  */
-import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Input, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -174,7 +174,7 @@ interface Rejected {
 }
 
 function AbcPanel() {
-  const { scope } = useSession();
+  const { scope, owners } = useSession();
   const [period, setPeriod] = useState('');
   const result = useCapabilityRead<{ items?: Record<string, unknown>[] } | Record<string, unknown>[]>(
     'CAP-ANA-001', { action: 'list', warehouse_id: scope.warehouseId ?? undefined,
@@ -202,26 +202,23 @@ function AbcPanel() {
               period_end: String(values.period_end),
               basis: String(values.basis) })}
             fields={[
+              // the analysis is per owner; the options are the owners this session may read
               { name: 'owner_id', label: '货主',
+                initialValue: scope.ownerId ?? owners[0]?.id ?? undefined,
                 rules: [{ required: true, message: '需要货主' }],
-                render: () => (
-                  <select className="ant-input" defaultValue={scope.ownerId ?? undefined}>
-                    {(scope.ownerId ? [scope.ownerId] : []).map((id) => (
-                      <option key={id} value={id}>{`货主 ${id}`}</option>
-                    ))}
-                  </select>
-                ) },
+                render: () => <Select placeholder="选择货主"
+                  options={(owners.length ? owners : [{ id: scope.ownerId, code: '—' }])
+                    .filter((owner) => owner.id)
+                    .map((owner) => ({ value: owner.id as number,
+                      label: `${owner.code} · 货主 ${owner.id}` }))} /> },
               { name: 'period_start', label: '期间开始',
                 rules: [{ required: true, message: '需要开始时间' }] },
               { name: 'period_end', label: '期间结束',
                 rules: [{ required: true, message: '需要结束时间' }] },
               { name: 'basis', label: '依据', initialValue: 'shipped_qty',
-                render: () => (
-                  <select className="ant-input" defaultValue="shipped_qty">
-                    <option value="shipped_qty">出库数量</option>
-                    <option value="pick_frequency">拣货次数</option>
-                  </select>
-                ) },
+                render: () => <Select defaultValue="shipped_qty"
+                  options={[{ value: 'shipped_qty', label: '出库数量' },
+                    { value: 'pick_frequency', label: '拣货次数' }]} /> },
             ]}
             onDone={() => void result.reload()}
           />
@@ -253,6 +250,8 @@ function AbcPanel() {
 function WavePanel() {
   const { scope } = useSession();
   const [waveNo, setWaveNo] = useState('');
+  // Wave-scoped actions address the wave by id; the id comes from the create response.
+  const [waveId, setWaveId] = useState<number | null>(null);
   const zones = useCapabilityRead<Record<string, unknown>>(
     'CAP-OUT-014', waveNo ? { action: 'zone_tasks', wave_no: waveNo } : null);
   const progress = useCapabilityRead<Record<string, unknown>>(
@@ -268,12 +267,21 @@ function WavePanel() {
             buttonProps={{ size: 'small', type: 'primary' }}
             base={{ action: 'create', warehouse_id: scope.warehouseId ?? undefined }}
             description="波次是组织方式：它把需求单编组并生成分区任务，不会改动库存。"
+
             fields={[
               { name: 'wave_no', label: '波次号', rules: [{ required: true, message: '需要波次号' }] },
-              { name: 'owner_id', label: '货主',
+              { name: 'owner_id', label: '货主', initialValue: scope.ownerId ?? undefined,
+                rules: [{ required: true, message: '需要货主' }],
                 render: () => <ObjectPicker kind="owner" /> },
             ]}
-            onDone={() => undefined}
+            payload={(values) => ({ action: 'create',
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: Number(values.owner_id), wave_no: String(values.wave_no) })}
+            onDone={(result) => {
+              const created = result as { wave?: { id?: number; wave_no?: string } };
+              if (created?.wave?.id) setWaveId(created.wave.id);
+              if (created?.wave?.wave_no) setWaveNo(created.wave.wave_no);
+            }}
           />
         )}>
         <Space wrap>
@@ -284,7 +292,12 @@ function WavePanel() {
             title="自动分组"
             buttonLabel="自动分组"
             buttonProps={{ size: 'small' }}
-            base={{ action: 'auto_group', wave_no: waveNo }}
+            base={{ action: 'auto_group',
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined }}
+            payload={(values) => ({ action: 'auto_group', wave_id: waveId,
+              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined, ...values })}
             description="自动分组只在同仓同货主且未发货的需求单内进行，有数量上限。"
             fields={[]}
             onDone={() => void progress.reload()}
@@ -294,7 +307,12 @@ function WavePanel() {
             title="生成分区任务"
             buttonLabel="生成分区任务"
             buttonProps={{ size: 'small' }}
-            base={{ action: 'generate_zone_tasks', wave_no: waveNo }}
+            base={{ action: 'generate_zone_tasks',
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined }}
+            payload={(values) => ({ action: 'generate_zone_tasks', wave_id: waveId,
+              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined, ...values })}
             fields={[]}
             onDone={() => void zones.reload()}
           />
@@ -303,7 +321,12 @@ function WavePanel() {
             title="释放波次"
             buttonLabel="释放"
             buttonProps={{ size: 'small' }}
-            base={{ action: 'release', wave_no: waveNo }}
+            base={{ action: 'release',
+              warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined }}
+            payload={(values) => ({ action: 'release', wave_id: waveId,
+              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
+              owner_id: scope.ownerId ?? undefined, ...values })}
             fields={[]}
             onDone={() => void progress.reload()}
           />
