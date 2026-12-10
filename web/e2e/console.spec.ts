@@ -674,3 +674,119 @@ test('I. 报废：申请 → 独立审批 → 回到单据执行 → 核销', as
   expect(sql(`select count(*) from stock_ledger where identity_id=${identityId}
     and qty_change<0`)).not.toBe('0');
 });
+
+// ------------------------------------------------------------------ H-full. counting end to end
+// CHECKPOINT (DOING): the flow is implemented and the first three steps pass (plan opens with a
+// real freeze, the count is recorded, the variance appears). The run stops when re-opening the
+// plan drawer after "录入实盘": the success toast/drawer stack intercepts the row click, so the
+// review step has not been proven end-to-end yet. Resume with:
+//   bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0006.3 \
+//     npx playwright test e2e/console.spec.ts --grep "复核"
+test.fixme('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关闭', async ({ browser, page }) => {
+  test.setTimeout(300_000);
+  await login(page);
+  let auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+  const fixture = await buildWarehouse(page, auth, suffix);
+
+  // 5 on the shelf, then a count plan over that location
+  await business(page, auth, 'CAP-IN-006', {
+    order_no: `C3H2IN${suffix}`, owner_id: fixture.ownerId,
+    warehouse_id: fixture.warehouseId, dispatch: true,
+    lines: [{ product_id: fixture.productId, expected_qty: '5', uom: 'EA' }],
+  });
+  const receipt = await business(page, auth, 'CAP-IN-007', {
+    inbound_order_id: Number(sql(`select id from inbound_order where order_no='C3H2IN${suffix}'`)),
+    receipt_no: `C3H2RC${suffix}`, dock_location_id: fixture.dock.id });
+  await business(page, auth, 'CAP-IN-008', {
+    receipt_id: Number(receipt.receipt_id), line_no: 1, qty: '5',
+    hu_allocations: [{ qty: '5' }] });
+  await business(page, auth, 'CAP-PA-004', {
+    warehouse_id: fixture.warehouseId,
+    demand_ids: [Number(sql(`select id from putaway_demand where warehouse_id=${fixture.warehouseId} and state='pending' order by id desc limit 1`))] });
+  const putawayTask = Number(sql(`select id from warehouse_task where warehouse_id=${fixture.warehouseId} and kind='putaway' order by id desc limit 1`));
+  await business(page, auth, 'CAP-TASK-010', {
+    task_id: putawayTask, line_no: 1, qty: '5', to_location_id: fixture.rack.id });
+  await business(page, auth, 'CAP-PA-005', { task_id: putawayTask });
+
+  await relogin(page);
+  auth = await token(page);
+  await page.goto('/app/counting');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/12-counting-start.png`, fullPage: true });
+
+  await page.getByRole('button', { name: '开启盘点' }).click();
+  const modal = page.locator('.ant-modal-content');
+  await modal.getByLabel('计划号').fill(`C3HC${suffix}`);
+  await searchPick(page, modal.locator('.ant-select-selector').first(), fixture.rack.code);
+  await submitOperation(page, /开启盘点计划：服务端已执行/);
+
+  // the plan freezes real stock
+  expect(Number(sql(`select count(*) from stock_hold where state<>'released'`))).toBeGreaterThan(0);
+
+  // record a counted quantity of 3 (book is 5): a 2-unit shortage
+  await openRow(page, `C3HC${suffix}`);
+  await page.getByRole('tab', { name: /盘点范围/ }).click();
+  await page.getByRole('button', { name: '录入实盘' }).first().click();
+  const record = page.locator('.ant-modal-content');
+  // the counter names the identity being counted (a plan freezes a location, not one identity)
+  await searchPick(page, record.locator('.ant-select-selector').first(), fixture.sku);
+  await record.locator('input[placeholder="实盘数量"]').fill('3');
+  await record.getByLabel('盘点人').fill('e2e-counter');
+  await submitOperation(page, /录入实盘.*：服务端已执行/);
+  await page.keyboard.press('Escape');
+
+  // review the variance
+  await openRow(page, `C3HC${suffix}`);
+  await page.getByRole('tab', { name: /差异与调整/ }).click();
+  await page.getByRole('button', { name: /复\s*核/ }).first().click();
+  const review = page.locator('.ant-modal-content');
+  await review.getByLabel('原因代码').fill('miscount');
+  await review.getByLabel('复核人').fill('e2e-reviewer');
+  await submitOperation(page, /复核差异：服务端已执行/);
+  await page.keyboard.press('Escape');
+
+  // ask for an independent approval of the adjustment, approve it elsewhere, then execute
+  await openRow(page, `C3HC${suffix}`);
+  await page.getByRole('tab', { name: /差异与调整/ }).click();
+  await page.getByRole('button', { name: '申请调整审批' }).first().click();
+  await expect(page.locator('.ant-drawer').getByText('待独立审批').first())
+    .toBeVisible({ timeout: 20_000 });
+
+  const approver = await browser.newContext();
+  const approverPage = await approver.newPage();
+  await login(approverPage, process.env.FFWMS_E2E_APPROVER ?? 'approver');
+  await approverPage.getByRole('menuitem', { name: '审批中心' }).click();
+  await approverPage.getByRole('button', { name: /^[0-9a-f]{8}…$/ }).first().click();
+  await approverPage.getByRole('button', { name: /批\s*准/ }).click();
+  await expect(approverPage.locator('.ant-drawer').getByText('可执行')).toBeVisible();
+  await approver.close();
+
+  await expect(page.locator('.ant-drawer').getByText('已批准，可执行').first())
+    .toBeVisible({ timeout: 30_000 });
+  await page.locator('.ant-drawer').getByRole('button', { name: '批准后生成调整' }).click();
+  await expect(page.getByText(/：服务端已执行/).first()).toBeVisible({ timeout: 25_000 });
+  await page.keyboard.press('Escape');
+
+  // post the adjustment: this is the only step that changes stock
+  await openRow(page, `C3HC${suffix}`);
+  await page.getByRole('tab', { name: /差异与调整/ }).click();
+  await page.getByRole('button', { name: '过账调整' }).first().click();
+  await submitOperation(page, /过账盘点调整：服务端已执行/);
+  await page.keyboard.press('Escape');
+
+  const after = await api(page).call(auth, 'CAP-WEB-003', { warehouse_id: fixture.warehouseId,
+    product_id: fixture.productId });
+  const onHand = (after.body.result as { rows: { on_hand: string }[] }).rows
+    .reduce((sum, row) => sum + Number(row.on_hand), 0);
+  expect(onHand).toBe(3);
+  expect(sql(`select state from count_adjustment order by id desc limit 1`)).toBe('posted');
+
+  // closing the plan releases the freeze
+  await openRow(page, `C3HC${suffix}`);
+  await page.getByRole('button', { name: '关闭并释放冻结' }).click();
+  await submitOperation(page, /关闭盘点 .*：服务端已执行/);
+  expect(sql(`select state from count_plan where plan_no='C3HC${suffix}'`)).toBe('closed');
+  expect(sql(`select count(*) from stock_hold where state<>'released'`)).toBe('0');
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/13-counting-closed.png`, fullPage: true });
+});

@@ -5,7 +5,7 @@
  * fact), **variance reviewed**, **adjustment approved**, **adjustment posted**. Nothing shows a
  * plan as finished because a number was typed; the adjustment's own posting decides that.
  */
-import { Input, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -17,6 +17,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { ApprovalAction } from '../../components/console/ApprovalAction';
+import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { useSubmission } from '../../api/submission';
 import { loadCounts, type CountPlanRow } from '../../api/console';
 
@@ -282,12 +283,23 @@ function RecordForm({ planId, scope, onDone }: {
       title={`录入实盘（${scope.location_code ?? scope.location_id}）`}
       buttonLabel="录入实盘"
       buttonProps={{ size: 'small', type: 'link' }}
-      base={{ plan_id: planId, location_id: scope.location_id,
-        identity_id: scope.identity_id }}
+      base={{ plan_id: planId, location_id: scope.location_id }}
       description="实盘只是现场事实：录入不会改变库存，差异需要复核与审批。"
       fields={[
+        // A plan freezes a *location*; the counted quantity belongs to one inventory identity,
+        // so the counter names the identity explicitly (the scope row may not carry one).
+        { name: 'identity_id', label: '库存身份',
+          rules: [{ required: true, message: '选择库存身份' }],
+          render: (form) => (
+            <IdentityPicker
+              onChange={(id, row) => {
+                form.setFieldValue('identity_id', id);
+                if (row) form.setFieldValue('location_id', row.location_id);
+              }} />
+          ) },
         { name: 'counted_qty', label: '实盘数量',
-          rules: [{ required: true, message: '需要实盘数量' }] },
+          rules: [{ required: true, message: '需要实盘数量' }],
+          render: () => <InputNumber min={0} placeholder="实盘数量" style={{ width: 160 }} /> },
         { name: 'uom', label: '单位', initialValue: 'EA' },
         { name: 'counted_by', label: '盘点人',
           rules: [{ required: true, message: '需要盘点人' }] },
@@ -301,6 +313,8 @@ function RecordForm({ planId, scope, onDone }: {
           ) },
       ]}
       payload={(values) => ({
+        identity_id: Number(values.identity_id),
+        location_id: Number(values.location_id ?? scope.location_id),
         counted_qty: String(values.counted_qty),
         uom: values.uom,
         counted_by: values.counted_by,
@@ -338,7 +352,7 @@ function VarianceOps({ variance, onDone }: {
   const { can, canAll } = useSession();
   return (
     <Space wrap size={4}>
-      {can('count.review') && variance.state === 'recorded' && (
+      {can('count.review') && variance.state === 'open' && (
         <OperationForm
           capabilityId="CAP-CNT-003"
           title="复核差异"
