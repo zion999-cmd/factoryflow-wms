@@ -245,27 +245,27 @@ test('A. 通过界面完成入库、收货、上架并核对库存', async ({ pa
   await modal.locator('input[placeholder="数量"]').fill('6');
   await modal.locator('input[placeholder="单位"]').fill('EA');
   await modal.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText('新建入库单：服务端已执行')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('新建入库单：已完成')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('cell', { name: `C3IN${suffix}` })).toBeVisible();
 
   // dispatch through the document drawer
   await openRow(page, `C3IN${suffix}`);
   await page.locator('.ant-drawer').getByRole('button', { name: /下\s*发/ }).click();
-  await submitOperation(page, /下发送货单 .*：服务端已执行/);
+  await submitOperation(page, /下发送货单 .*：已完成/);
 
   // arrival registration
   await page.locator('.ant-drawer').getByRole('button', { name: '登记到货' }).click();
   const arrival = page.locator('.ant-modal-content');
   await arrival.getByLabel('收货单号').fill(`C3RCV${suffix}`);
   await searchPick(page, arrival.locator('.ant-select-selector').first(), dock.code);
-  await submitOperation(page, /登记到货（入库单 .*）：服务端已执行/);
+  await submitOperation(page, /登记到货（入库单 .*）：已完成/);
   await page.keyboard.press('Escape');
 
   // the receipt appears in its tab; receive the whole line
   await page.getByRole('tab', { name: /收货单/ }).click();
   await openRow(page, `C3RCV${suffix}`);
   await page.locator('.ant-drawer').getByRole('button', { name: '收货确认' }).first().click();
-  await submitOperation(page, /收货确认（第 1 行）：服务端已执行/);
+  await submitOperation(page, /收货确认（第 1 行）：已完成/);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/02-receipt-confirmed.png`, fullPage: true });
   await page.keyboard.press('Escape');
 
@@ -284,7 +284,7 @@ test('A. 通过界面完成入库、收货、上架并核对库存', async ({ pa
   await page.getByRole('row', { name: new RegExp(dock.code) }).first()
     .locator('input[type="checkbox"]').check();
   await page.getByRole('button', { name: '创建上架任务' }).click();
-  await submitOperation(page, /从需求创建上架任务：服务端已执行/);
+  await submitOperation(page, /从需求创建上架任务：已完成/);
   await page.getByRole('button', { name: /刷\s*新/ }).click();
 
   // confirm the task line with the target location, then post it
@@ -292,11 +292,11 @@ test('A. 通过界面完成入库、收货、上架并核对库存', async ({ pa
   await page.getByRole('button', { name: '确认执行' }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     `C3Z${suffix}`);
-  await submitOperation(page, /确认任务行 .*：服务端已执行/);
+  await submitOperation(page, /确认任务行 .*：已完成/);
   await page.getByRole('button', { name: /刷\s*新/ }).click();
   await expandRow(page, /PUT-/);
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
-  await submitOperation(page, /过账任务 .*：服务端已执行/);
+  await submitOperation(page, /过账任务 .*：已完成/);
 
   // the stock moved to the shelf; nothing was created or destroyed
   const moved = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId });
@@ -362,26 +362,26 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('4');
   await create.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText('新建出库单：服务端已执行')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('新建出库单：已完成')).toBeVisible({ timeout: 20_000 });
 
   await openRow(page, `C3OUT${suffix}`);
   const drawer = page.locator('.ant-drawer');
   await drawer.getByRole('button', { name: '自动分配' }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/分配 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/分配 .*：已完成/)).toBeVisible({ timeout: 20_000 });
   // The drawer re-reads the list after a settled write: no manual refresh, no re-open.
-  await expect(drawer).toContainText('allocated', { timeout: 20_000 });
+  await expect(drawer).toContainText('已分配', { timeout: 20_000 });
 
   await drawer.getByRole('button', { name: '确认预占' }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/预占 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/预占 .*：已完成/)).toBeVisible({ timeout: 20_000 });
 
   // create the pick task with a staging location
   await drawer.getByRole('button', { name: '创建拣货任务' }).click();
   const pickModal = page.locator('.ant-modal-content');
   await searchPick(page, pickModal.locator('.ant-select-selector').first(), staging.code);
   await pickModal.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/创建拣货任务 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/创建拣货任务 .*：已完成/)).toBeVisible({ timeout: 20_000 });
   await page.screenshot({ path: `${EVIDENCE}/screenshots/04-outbound-allocated.png`, fullPage: true });
   await closeOverlays(page);
 
@@ -390,10 +390,10 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await expect(page.getByRole('heading', { name: '任务中心' })).toBeVisible();
   await expandRow(page, /pick/);
   await page.getByRole('button', { name: /拣货确认/ }).first().click();
-  await submitOperation(page, /拣货确认 .*：服务端已执行/);
+  await submitOperation(page, /拣货确认 .*：已完成/);
   await expandRow(page, /pick/);
   await page.getByRole('button', { name: '拣货过账' }).first().click();
-  await submitOperation(page, /拣货过账 .*：服务端已执行/);
+  await submitOperation(page, /拣货过账 .*：已完成/);
 
   // --- packaging: open a shipping unit, seal it, then ship and bind the unit to the shipment
   await closeOverlays(page);
@@ -408,7 +408,7 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   const openUnit = page.getByRole('dialog', { name: new RegExp(`开箱（出库单 C3OUT${suffix}）`) });
   await openUnit.getByLabel('包装单元编码').fill(`C3PCK${suffix}`);
   await searchPick(page, openUnit.locator('.ant-select-selector').first(), packingHu);
-  await submitOperation(page, /开箱.*：服务端已执行/);
+  await submitOperation(page, /开箱.*：已完成/);
   expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('open');
   // 封箱需要容器里真的有货，而暂存绑定仍被本单预占；把已预占的货装进容器会被服务端拒绝
   // （CONFLICT · load refused: N of this stock is reserved）。这是真实产品缺口，已在
@@ -425,10 +425,10 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   const shipCreate = page.locator('.ant-modal-content');
   await shipCreate.getByLabel('发运单号').fill(`C3SHP${suffix}`);
   await shipCreate.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/从暂存创建发运单 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/从暂存创建发运单 .*：已完成/)).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: `发运 C3SHP${suffix}` }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/发运 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/发运 .*：已完成/)).toBeVisible({ timeout: 20_000 });
 
   // Shipping is the only step that reduces on-hand stock: 10 received − 4 shipped = 6 left.
   const after = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId,
@@ -480,7 +480,7 @@ test('H. 盘点：范围内冻结、实盘录入、取消并释放', async ({ pa
   await modal.getByLabel('计划号').fill(`C3CNT${suffix}`);
   await searchPick(page, modal.locator('.ant-select-selector').first(), fixture.rack.code);
   await modal.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText('开启盘点计划：服务端已执行')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('开启盘点计划：已完成')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('cell', { name: `C3CNT${suffix}` })).toBeVisible();
 
   // the scope is frozen by a real hold, not by a screen label
@@ -498,7 +498,7 @@ test('H. 盘点：范围内冻结、实盘录入、取消并释放', async ({ pa
   const cancel = page.locator('.ant-modal-content');
   await cancel.getByLabel('取消原因').fill('E2E 取消盘点');
   await cancel.getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/取消盘点 .*：服务端已执行/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/取消盘点 .*：已完成/)).toBeVisible({ timeout: 20_000 });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('cell', { name: `C3CNT${suffix}` })).toBeVisible();
   expect(sql(`select state from count_plan where plan_no='C3CNT${suffix}'`)).toBe('cancelled');
@@ -673,7 +673,7 @@ test('B. 部分收货、待检队列与部分放行', async ({ page }) => {
   const release = page.locator('.ant-modal-content');
   await release.locator('input').first().fill('4');
   await release.getByLabel('质检结论').fill('E2E 部分放行');
-  await submitOperation(page, /放行 .*：服务端已执行/);
+  await submitOperation(page, /放行 .*：已完成/);
 
   const available = await api(page).call(auth, 'CAP-WEB-003', {
     warehouse_id: fixture.warehouseId, quality_status: ['AVAILABLE'] });
@@ -744,7 +744,7 @@ test('I. 报废：申请 → 独立审批 → 回到单据执行 → 核销', as
   await expect(create.getByText('已批准，可执行').first()).toBeVisible({ timeout: 30_000 });
   await create.getByRole('button', { name: '批准后报废过账' }).click();
   // The screen's own evidence: the document is posted and its row says so.
-  await expect(page.getByRole('cell', { name: 'posted' }).first())
+  await expect(page.getByRole('cell', { name: '已过账' }).first())
     .toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: `${EVIDENCE}/screenshots/10-scrap-posted.png`, fullPage: true });
 
@@ -795,7 +795,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   const modal = page.locator('.ant-modal-content');
   await modal.getByLabel('计划号').fill(`C3HC${suffix}`);
   await searchPick(page, modal.locator('.ant-select-selector').first(), fixture.rack.code);
-  await submitOperation(page, /开启盘点计划：服务端已执行/);
+  await submitOperation(page, /开启盘点计划：已完成/);
 
   // the plan freezes real stock
   expect(Number(sql(`select count(*) from stock_hold where state<>'released'`))).toBeGreaterThan(0);
@@ -811,7 +811,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   await searchPick(page, record.locator('.ant-select-selector').first(), fixture.sku);
   await record.locator('input[placeholder="实盘数量"]').fill('3');
   await record.getByLabel('盘点人').fill('e2e-counter');
-  await submitOperation(page, /录入实盘.*：服务端已执行/);
+  await submitOperation(page, /录入实盘.*：已完成/);
 
   await drawer.getByRole('tab', { name: /差异与调整/ }).click();
   await expect(drawer.getByText('差异与调整（1）')).toBeVisible({ timeout: 20_000 });
@@ -819,7 +819,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   const review = page.locator('.ant-modal-content');
   await review.getByLabel('原因代码').fill('miscount');
   await review.getByLabel('复核人').fill('e2e-reviewer');
-  await submitOperation(page, /复核差异：服务端已执行/);
+  await submitOperation(page, /复核差异：已完成/);
 
   // independent approval of the adjustment, granted from another session
   await drawer.getByRole('button', { name: '申请调整审批' }).first().click();
@@ -840,7 +840,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   await expect(drawer.getByRole('button', { name: '过账调整' }).first())
     .toBeVisible({ timeout: 30_000 });
   await drawer.getByRole('button', { name: '过账调整' }).first().click();
-  await submitOperation(page, /过账盘点调整：服务端已执行/);
+  await submitOperation(page, /过账盘点调整：已完成/);
 
   const after = await api(page).call(auth, 'CAP-WEB-003', { warehouse_id: fixture.warehouseId,
     product_id: fixture.productId });
@@ -851,7 +851,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
 
   // closing the plan releases the freeze
   await drawer.getByRole('button', { name: '关闭并释放冻结' }).click();
-  await submitOperation(page, /关闭盘点 .*：服务端已执行/);
+  await submitOperation(page, /关闭盘点 .*：已完成/);
   expect(sql(`select state from count_plan where plan_no='C3HC${suffix}'`)).toBe('closed');
   // Only *this* plan's freeze matters here: another plan's hold is a different business fact.
   expect(sql(`select count(*) from count_scope where plan_id=(select id from count_plan
@@ -915,7 +915,7 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
     const create = page.locator('.ant-modal-content');
     await create.getByLabel('容器编码').fill(code);
     await searchPick(page, create.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
-    await submitOperation(page, /创建容器：服务端已执行/);
+    await submitOperation(page, /创建容器：已完成/);
   }
 
   // declare the container's physical facts first: loading into a shelf with a weight limit is
@@ -923,7 +923,7 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await page.locator('#hu-code').fill(huA);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: '物理属性' }).click();
-  await submitOperation(page, /容器物理属性.*：服务端已执行/);
+  await submitOperation(page, /容器物理属性.*：已完成/);
 
   // load 4 units of loose stock into A
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
@@ -932,13 +932,13 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await searchPick(page, load.locator('.ant-select-selector').first(), fixture.rack.code);
   await searchPick(page, load.locator('.ant-select-selector').nth(1), fixture.sku);
   await load.locator('input').nth(2).fill('4');
-  await submitOperation(page, /装载.*：服务端已执行/);
+  await submitOperation(page, /装载.*：已完成/);
   expect(sql(`select coalesce(sum(qty),0) from hu_relation where to_hu_id=(
     select id from handling_unit where code='${huA}') and kind='load'`)).toBe('4.0000');
 
   // nesting is a master-data rule: a container type must declare it may hold a pallet
   await page.getByRole('button', { name: '容器类型' }).first().click();
-  await submitOperation(page, /容器类型可容纳内容.*：服务端已执行/);
+  await submitOperation(page, /容器类型可容纳内容.*：已完成/);
   await closeOverlays(page);
   // B is a stillage so it may hold the pallet
   await page.getByRole('button', { name: '创建容器' }).click();
@@ -951,16 +951,16 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await page.keyboard.type('stillage');
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
     .filter({ hasText: 'stillage' }).first().click();
-  await submitOperation(page, /创建容器.*：服务端已执行/);
+  await submitOperation(page, /创建容器.*：已完成/);
 
   // nest A under B, then un-nest (parent link must clear)
   await page.getByRole('button', { name: /^嵌\s*套$/ }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huB);
-  await submitOperation(page, /嵌套.*：服务端已执行/);
+  await submitOperation(page, /嵌套.*：已完成/);
   expect(sql(`select parent_hu_id is not null from handling_unit where code='${huA}'`))
     .toBe('t');
   await page.getByRole('button', { name: '解除嵌套' }).click();
-  await submitOperation(page, /解除嵌套.*：服务端已执行/);
+  await submitOperation(page, /解除嵌套.*：已完成/);
   expect(sql(`select parent_hu_id is null from handling_unit where code='${huA}'`)).toBe('t');
 
   // split 1 unit into a new container, then merge it back
@@ -968,12 +968,12 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   const createC = page.getByRole('dialog', { name: '创建容器' });
   await createC.getByLabel('容器编码').fill(huC);
   await searchPick(page, createC.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
-  await submitOperation(page, /创建容器.*：服务端已执行/);
+  await submitOperation(page, /创建容器.*：已完成/);
   // 容器物理属性未知时装载会被拒绝：先声明，再拆进去（合法业务前置，不是绕开规则）
   await page.locator('#hu-code').fill(huC);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: '物理属性' }).click();
-  await submitOperation(page, /容器物理属性.*：服务端已执行/);
+  await submitOperation(page, /容器物理属性.*：已完成/);
   await page.locator('#hu-code').fill(huA);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: /拆\s*分/ }).click();
@@ -981,7 +981,7 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await searchPick(page, split.locator('.ant-select-selector').first(), huC);
   await searchPick(page, split.locator('.ant-select-selector').nth(1), fixture.sku);
   await split.getByLabel('数量').fill('1');
-  await submitOperation(page, /拆分.*：服务端已执行/);
+  await submitOperation(page, /拆分.*：已完成/);
   const huAId = Number(sql(`select id from handling_unit where code='${huA}'`));
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
     select id from inventory_identity where hu_id in (${huAId},
@@ -991,7 +991,7 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await page.getByRole('button', { name: /^合\s*并$/ }).click();
   await searchPick(page, page.getByRole('dialog', { name: new RegExp(`合并（${huA}）`) })
     .locator('.ant-select-selector').first(), huC);
-  await submitOperation(page, /合并.*：服务端已执行/);
+  await submitOperation(page, /合并.*：已完成/);
   expect(sql(`select coalesce(sum(on_hand),0) from stock_balance where identity_id in (
     select id from inventory_identity where hu_id=${huAId})`)).toBe('4.0000');
 

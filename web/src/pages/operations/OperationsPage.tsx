@@ -11,6 +11,7 @@ import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
+import { FactsTable } from '../../components/console/FactsTable';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { OperationForm } from '../../components/console/OperationForm';
@@ -357,7 +358,7 @@ function ReplenishmentWorkbench() {
               buttonLabel="新建策略"
               buttonProps={{ type: 'primary', size: 'small' }}
               base={{ action: 'create_rule' }}
-              description="最小量 / 目标量 / 安全库存来自服务端规则；推荐不等于执行。"
+              description="最小量 / 目标量 / 安全库存来自补货规则；推荐不等于执行。"
               fields={[
                 { name: 'warehouse_id', label: '仓库', initialValue: scope.warehouseId ?? undefined,
                   rules: [{ required: true, message: '需要仓库' }] },
@@ -495,10 +496,10 @@ function StackingWorkbench() {
     <Card size="small" title="堆叠可达性与重排"
       extra={<ObjectPicker kind="location" placeholder="库位" onChange={setLocationId} />}>
       <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-        上层货被压住时，取货必须先重排。可达性由服务端计算；重排会生成真实任务并仍走守恒移库过账。
+        上层货被压住时，取货必须先重排。可达性按现场堆叠计算；重排会生成任务并仍按移库过账。
       </Typography.Paragraph>
       {reach.error && <Alert type="warning" showIcon message={reach.error} />}
-      {reach.data && <pre style={{ fontSize: 12 }}>{JSON.stringify(reach.data, null, 2)}</pre>}
+      {reach.data && <FactsTable data={reach.data as Record<string, unknown>} />}
     </Card>
   );
 }

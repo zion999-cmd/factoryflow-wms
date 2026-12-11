@@ -12,6 +12,7 @@
 import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
+import { StatusTag } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
@@ -62,7 +63,7 @@ export function InspectionPage() {
             current: query.page + 1,
             pageSize: query.pageSize,
             total: query.total,
-            showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+            showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
             onChange: (page) => query.setPage(page - 1),
           }}
           rowSelection={{
@@ -120,7 +121,7 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
     <Space direction="vertical" style={{ width: '100%' }} size={8}>
       <Space wrap size={16}>
         <Typography.Text>在手 <Quantity value={row.on_hand} uom={row.uom} /></Typography.Text>
-        <Typography.Text>当前状态 <Tag color="gold">{row.quality_status}</Tag></Typography.Text>
+        <Typography.Text>当前状态 <StatusTag state={row.quality_status} /></Typography.Text>
         <Typography.Text>可分配 <Quantity value={row.allocatable} uom={row.uom} /></Typography.Text>
       </Space>
       <Space wrap>

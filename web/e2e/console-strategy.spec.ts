@@ -45,7 +45,7 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
 
   // the strategy configuration is shown as facts, never as a JSON blob
   await page.getByRole('button', { name: '更新配置' }).click();
-  await submitOperation(page, /更新上架策略：服务端已执行/);
+  await submitOperation(page, /更新上架策略：已完成/);
   await expect(page.getByText('当前策略参数')).toBeVisible();
 
   // --- ABC over a real period
@@ -54,7 +54,7 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   const abc = page.locator('.ant-modal-content');
   await abc.getByLabel('期间开始').fill('2026-01-01');
   await abc.getByLabel('期间结束').fill('2026-12-31');
-  await submitOperation(page, /计算 ABC 分类：服务端已执行/);
+  await submitOperation(page, /计算 ABC 分类：已完成/);
   // `list` is per owner as well; with no shipment history the classes are UNCLASSIFIED, which is
   // the honest answer rather than an invented classification.
   const classification = await api(page).call(auth, 'CAP-ANA-001', {
@@ -77,7 +77,7 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   const wave = page.locator('.ant-modal-content');
   await wave.getByLabel('波次号').fill(`C3W${suffix}`);
   await searchPick(page, wave.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
-  await submitOperation(page, /创建波次：服务端已执行/);
+  await submitOperation(page, /创建波次：已完成/);
   await expect(page.getByText(new RegExp(`当前波次 C3W${suffix}`))).toBeVisible();
   await page.locator('input[placeholder="波次号"]').fill(`C3W${suffix}`);
   await closeOverlays(page);
@@ -85,17 +85,17 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   await page.getByRole('button', { name: /^加入需求单$/ }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     `C3WK${suffix}`);
-  await submitOperation(page, /加入需求单：服务端已执行/);
+  await submitOperation(page, /加入需求单：已完成/);
   await page.getByRole('button', { name: /^释\s*放$/ }).first().click();
   // 释放把货预占到暂存位：先选一个真实暂存库位
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     fixture.staging.code);
-  await submitOperation(page, /释放波次：服务端已执行/);
+  await submitOperation(page, /释放波次：已完成/);
   expect(sql(`select state from wave where wave_no='C3W${suffix}'`)).not.toBe('');
   await closeOverlays(page);
   await page.getByRole('button', { name: /^自动分组$/ }).first().click();
   await page.getByLabel('新波次号').fill(`C3A${suffix}`);
-  await submitOperation(page, /自动分组：服务端已执行/);
+  await submitOperation(page, /自动分组：已完成/);
   // the progress panel renders rows/facts, not raw JSON
   await expect(page.getByText(/波次|状态|需求单/).first()).toBeVisible();
 
@@ -106,12 +106,12 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   await page.getByRole('button', { name: '生成计划' }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     `C3OWN${suffix}`);
-  await submitOperation(page, /生成优化计划：服务端已执行/);
+  await submitOperation(page, /生成优化计划：已完成/);
   // 分析按货主读：选了货主再刷新，界面就不再是"尚未运行分析"
   await page.getByRole('button', { name: '重新分析' }).click();
   await expect(page.getByText('尚未运行分析。')).toBeHidden({ timeout: 20_000 });
   await page.getByRole('button', { name: '应用（生成任务）' }).click();
-  await submitOperation(page, /应用优化计划：服务端已执行/);
+  await submitOperation(page, /应用优化计划：已完成/);
   const after = Number(sql(`select count(*) from warehouse_task
     where warehouse_id=${fixture.warehouseId}`));
   // applying a plan may create tasks; the stock movement is still a separate posting step

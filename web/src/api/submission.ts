@@ -65,17 +65,17 @@ export type Settlement =
 export function describeSettlement(settlement: Settlement): string {
   switch (settlement.kind) {
     case 'executed':
-      return '服务端已执行该命令：结果已恢复，页面数据可刷新确认。';
+      return '该操作已由系统完成：结果已恢复，刷新页面即可看到最新数据。';
     case 'not_found':
       // 404 is "this query found nothing", not proof that the request never ran: it may still
       // be in flight. The reference is kept so a retry stays idempotent.
-      return '服务端未找到该命令：原请求可能尚未到达。可安全地用同一引用重试。';
+      return '暂未查到该操作：请求可能还在途中。稍后用同一次提交重试是安全的，不会重复执行。';
     case 'denied':
       return settlement.error.status === 401
         ? '查询被拒绝：会话已失效，请重新登录后再次查询。'
-        : '查询被拒绝：当前账号无权查看该命令结果，提交状态仍为未知。';
+        : '查询被拒绝：当前账号无权查看该操作结果，提交状态仍未确认。';
     case 'failed':
-      return `查询失败（${describeError(settlement.error)}）：提交状态仍为未知，请稍后重试查询。`;
+      return `查询失败（${describeError(settlement.error)}）：提交状态仍未确认，请稍后重试。`;
   }
 }
 
@@ -123,7 +123,7 @@ export function useSubmission(): UseSubmission {
           JSON.parse(settled.payload) as Record<string, unknown>);
       }
       setLast({ commandRef, capabilityId: query.lookup.capability_id, state: 'done',
-                result: query.lookup.result, message: '服务器已执行该命令（结果已恢复）' });
+                result: query.lookup.result, message: '系统已完成该操作（结果已恢复）' });
       refreshPending();
       announce(true);
       return { kind: 'executed', commandRef, result: query.lookup.result };
@@ -168,7 +168,7 @@ export function useSubmission(): UseSubmission {
         // no second write leaves the browser.
         const recovered: SubmissionRecord = {
           commandRef: earlierRef, capabilityId, state: 'done', result: settlement.result,
-          message: '服务器已执行该提交（结果已恢复）',
+          message: '系统已完成该提交（结果已恢复）',
         };
         setLast(recovered);
         return recovered;
@@ -223,7 +223,7 @@ export function useSubmission(): UseSubmission {
         announce();
         const record: SubmissionRecord = {
           commandRef, capabilityId, state: 'unknown',
-          message: '结果未知：已保留命令引用，先查询再决定是否重试。',
+          message: '结果未确认：已保留本次提交，请先查询再决定是否重试。',
         };
         setLast(record);
         return record;

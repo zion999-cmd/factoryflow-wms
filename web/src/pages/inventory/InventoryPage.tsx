@@ -17,7 +17,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, stateLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
@@ -39,7 +39,7 @@ export function InventoryPage() {
     <Page
       title="库存管理"
       breadcrumb={['仓储作业', '库存']}
-      description="在手、预占、冻结与可分配是四个不同的数；可分配量由服务端权威规则计算。"
+      description="在手、预占、冻结与可分配是四个不同的数；可分配量由系统按库存规则计算。"
     >
       <Tabs
         activeKey={tab}
@@ -110,7 +110,7 @@ function StockWorkbench() {
               query.apply({ quality_status: next.length ? next : undefined,
                 product_id: productId ?? undefined });
             }}>
-            {value}
+            {stateLabel(value)}
           </Tag.CheckableTag>
         ))}
       </Space>
@@ -125,7 +125,7 @@ function StockWorkbench() {
           pageSize: query.pageSize,
           total: query.total,
           showSizeChanger: false,
-          showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+          showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
           onChange: (page) => query.setPage(page - 1),
         }}
         columns={[
@@ -136,9 +136,7 @@ function StockWorkbench() {
             render: (value: string | null) => value ?? '—' },
           { title: '质量', dataIndex: 'quality_status', width: 110,
             render: (value: string | null) => (
-              <Tag color={value === 'AVAILABLE' ? 'green' : value === 'QUARANTINE' ? 'gold' : 'red'}>
-                {value ?? '—'}
-              </Tag>
+              <StatusTag state={value} />
             ) },
           { title: '批次', dataIndex: 'lot_code', width: 110,
             render: (value: string | null) => value ?? '—' },
@@ -253,7 +251,8 @@ function HuWorkbench() {
               { title: '物料', dataIndex: 'product_id', width: 180 },
               { title: '数量', width: 130,
                 render: (_: unknown, row) => <Quantity value={row.qty} uom={row.uom} /> },
-              { title: '质量', dataIndex: 'quality_status', width: 120 },
+              { title: '质量', dataIndex: 'quality_status', width: 120,
+                render: (value: string | null) => <StatusTag state={value} /> },
               { title: '批次', dataIndex: 'lot_code', width: 120,
                 render: (value: string | null) => value ?? '—' },
             ]}
@@ -404,7 +403,7 @@ function HuOperations({ huCode, huId, onChanged }:
         buttonLabel="物理属性"
         buttonProps={{ size: 'small' }}
         base={{ action: 'set_hu_physical', hu_code: huCode }}
-        description="自重 / 净重 / 尺寸是装载到有承重上限库位的前提：重量未知时，服务端会拒绝装载。"
+        description="自重 / 净重 / 尺寸是装载到有承重上限库位的前提：重量未知时不允许装载。"
         fields={[
           { name: 'tare_weight_kg', label: '自重（kg）', initialValue: '20' },
           { name: 'net_weight_kg', label: '净重（kg）', initialValue: '1' },
@@ -556,7 +555,7 @@ function ReconcileWorkbench() {
         )}
       >
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          预占重建不会自动调整库存：差异需要独立审批后的 apply（CAP-INV-016）。
+          预占重建不会自动调整库存：差异需经独立审批后再应用。
         </Typography.Paragraph>
         {dryRun.error && <Alert type="warning" showIcon message={dryRun.error} />}
         {run && <FactsTable data={run} title="最近一次 dry run 结果" />}
@@ -579,7 +578,7 @@ function ReconcileWorkbench() {
           type="info"
           showIcon
           message="诊断结果不会自动触发库存调整"
-          description="登记、核实与处置分别是独立动作；受控修复走审批（CAP-INV-016 / CAP-MV-002）。"
+          description="登记、核实与处置分别是独立动作；受控修复需要走审批。"
         />
       </Card>
 

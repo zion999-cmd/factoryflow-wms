@@ -57,7 +57,7 @@ function CustomerReturns() {
   return (
     <DocumentWorkbench<ReturnOrderRow>
       title="客户退货单"
-      description="退货收货进入待检（QUARANTINE），放行是独立的质量转换。"
+      description="退货收货后进入待检状态，放行是独立的质量处置。"
       filters={(
         <Space>
           <Input.Search size="small" allowClear placeholder="退货单号 / 客户参考"

@@ -15,7 +15,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, stateLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
@@ -106,7 +106,7 @@ export function InboundPage() {
                 });
               }}
             >
-              {value}
+              {stateLabel(value)}
             </Tag.CheckableTag>
           );
         })}
@@ -235,7 +235,7 @@ function CreateInboundOrder({ onDone }: { onDone: () => void }) {
       title="新建入库单"
       buttonLabel="新建入库单"
       buttonProps={{ type: 'primary', size: 'small' }}
-      description={`创建为 draft；下发是另一个显式动作（CAP-WEB-013），不会自动产生库存。仓库：${
+      description={`新建后为草稿；下发是独立的下一步，不会自动产生库存。仓库：${
         scope.warehouseId ?? '未选择（请在顶部选择仓库）'}`}
       fields={[
         { name: 'order_no', label: '入库单号', rules: [{ required: true, message: '需要单号' }] },
@@ -247,7 +247,7 @@ function CreateInboundOrder({ onDone }: { onDone: () => void }) {
           name: 'lines',
           label: '业务行',
           initialValue: [{ product_id: undefined, expected_qty: 1, uom: 'EA', lot_code: '' }],
-          help: '物料来自服务端主数据；单位必须与物料一致，数量为十进制数量。',
+          help: '物料来自主数据；单位必须与物料一致，数量支持小数。',
           render: () => <LinesEditor />,
         },
       ]}
@@ -485,8 +485,8 @@ function ConfirmLineForm({
           render: () => (
             <select className="ant-input" defaultValue={quality}
               onChange={(event) => setQuality(event.target.value)}>
-              <option value="AVAILABLE">AVAILABLE</option>
-              <option value="QUARANTINE">QUARANTINE（待检）</option>
+              <option value="AVAILABLE">可用</option>
+              <option value="QUARANTINE">待检</option>
             </select>
           ) },
         { name: 'lot_code', label: '批次（可选）' },

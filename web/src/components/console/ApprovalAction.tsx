@@ -242,7 +242,7 @@ export function ApprovalAction({
       {phase === 'requested' && (
         <Alert type="info" showIcon style={{ padding: '4px 8px' }}
           message="等待独立审批"
-          description="职责分离由服务端校验：申请人不能批准自己的申请。批准后回到这里直接执行，无需复制审批号。" />
+          description="职责分离由系统强制：申请人不能批准自己的申请。批准后回到这里直接执行，无需复制审批号。" />
       )}
       {phase === 'consumed' && (
         <Timeline

@@ -6,6 +6,7 @@ import { invokeRead } from '../../api/commands';
 import { newCommandRef } from '../../api/commands';
 import { useSubmission } from '../../api/submission';
 import type { ApprovalSummary } from '../../api/types';
+import { FactsTable } from '../../components/console/FactsTable';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { Quantity } from '../../components/Quantity';
@@ -128,8 +129,8 @@ export function ApprovalExecutePage() {
       // The reference is kept; ask the server what happened before touching the facts locally.
       const settled = await submit.reconcile(outcome.record.commandRef);
       setError(settled
-        ? '网络中断：已从服务器恢复该命令的真实结果，未产生重复业务事实。'
-        : '网络中断且服务器尚无该命令：可用同一 command_ref 重试（服务端幂等）。');
+        ? '网络中断：已从系统恢复本次操作的结果，没有产生重复的业务数据。'
+        : '网络中断且系统尚无该操作：可以用同一次提交重试，不会重复执行。');
       return;
     }
     if (outcome.kind === 'duplicate') return;
@@ -153,7 +154,7 @@ export function ApprovalExecutePage() {
 
   return (
     <Page title="审批执行 · 报废" breadcrumb={['审批中心', '报废执行']}
-      description="申请人 → 独立审批人 → 执行 → 核销 → 审计，全部发生在服务端。页面只负责提交事实与展示结果。">
+      description="申请人提交 → 独立审批人批准 → 执行 → 核销 → 审计留痕；页面只负责提交与展示结果。">
       <Steps
         size="small"
         current={executed ? 3 : approvalId ? 2 : 0}
@@ -163,7 +164,7 @@ export function ApprovalExecutePage() {
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
 
       <Space direction="vertical" size={16} style={{ width: '100%' }}>
-        <Card variant="outlined" title="① 选择真实库存并发起申请">
+        <Card variant="outlined" title="① 选择库存并发起申请">
           <Table size="small" rowKey={(row) => `${row.identity_id}-${row.location_id}`}
             dataSource={stock} pagination={false}
             locale={{ emptyText: <EmptyState text="当前作用域没有可报废的库存" /> }}
@@ -224,12 +225,12 @@ export function ApprovalExecutePage() {
           </Form>
         </Card>
 
-        <Card variant="outlined" title="② 独立审批后执行（同一人不能既申请又审批）">
+        <Card variant="outlined" title="② 独立审批后执行（申请人不能批准自己的申请）">
           {approvalId ? (
             <Space direction="vertical" style={{ width: '100%' }}>
               <Descriptions size="small" column={2}>
                 <Descriptions.Item label="审批号">{approvalId}</Descriptions.Item>
-                <Descriptions.Item label="状态（服务端）">
+                <Descriptions.Item label="状态">
                   <ApprovalStatusLine token={token} approvalId={approvalId} />
                 </Descriptions.Item>
               </Descriptions>
@@ -240,20 +241,18 @@ export function ApprovalExecutePage() {
           )}
         </Card>
 
-        <Card variant="outlined" title="③ 执行结果与命令事实">
+        <Card variant="outlined" title="③ 执行结果">
           {executed ? (
             <Space direction="vertical" style={{ width: '100%' }}>
-              <Tag>command_ref：{executed.commandRef}</Tag>
-              <pre style={{ background: '#fafafa', padding: 12, borderRadius: 6, fontSize: 12 }}>
-                {JSON.stringify(executed.result, null, 2)}
-              </pre>
+              <Tag>提交编号 {executed.commandRef}</Tag>
+              <FactsTable data={executed.result as Record<string, unknown>} />
             </Space>
           ) : (
-            <Typography.Text type="secondary">执行后在此展示服务端返回的真实结果。</Typography.Text>
+            <Typography.Text type="secondary">执行后在此展示本次操作的结果。</Typography.Text>
           )}
         </Card>
 
-        <Card variant="outlined" title="我提交的报废申请（服务端事实）">
+        <Card variant="outlined" title="我提交的报废申请">
           {pending.length === 0 ? (
             <EmptyState text="还没有提交过报废申请" />
           ) : (

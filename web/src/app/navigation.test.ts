@@ -1,31 +1,41 @@
 import { describe, expect, it } from 'vitest';
-import { DELIVERED_STAGES, NAV_ITEMS } from './navigation';
+import { NAV_GROUPS, NAV_ITEMS } from './navigation';
 
+/**
+ * The sidebar is the product's table of contents: every entry must be a working screen that the
+ * server can actually serve. These invariants are what keep a placeholder out of it.
+ */
 describe('navigation model', () => {
-  it('marks exactly the delivered stages', () => {
-    const delivered = NAV_ITEMS.filter((item) => item.stage === 'P0006.1').map((item) => item.key);
-    expect(delivered).toEqual(['dashboard', 'masterdata', 'approvals', 'admin']);
-    // P0006.2 delivers the Warehouse Designer; nothing else moves.
-    const designer = NAV_ITEMS.filter((item) => item.stage === 'P0006.2').map((item) => item.key);
-    expect(designer).toEqual(['designer']);
-    // P0006.3 delivers the operational consoles; the route is real, so the module is delivered.
-    const console_ = NAV_ITEMS.filter((item) => item.stage === 'P0006.3').map((item) => item.key);
-    expect(console_).toEqual(['inbound', 'putaway', 'inspection', 'inventory', 'outbound', 'tasks',
-      'operations', 'counting', 'reverse', 'strategy', 'reports']);
-    expect(DELIVERED_STAGES).toEqual(['P0006.1', 'P0006.2', 'P0006.3']);
+  it('lists no planned or placeholder entries', () => {
+    for (const item of NAV_ITEMS) {
+      expect(item.path.startsWith('/'), `${item.key} has a real route`).toBe(true);
+      expect(item.label.length, `${item.key} has a label`).toBeGreaterThan(0);
+    }
+    // every operational module is real, so the console entries are all present
+    expect(NAV_ITEMS.map((item) => item.key)).toEqual([
+      'dashboard', 'masterdata', 'designer', 'inbound', 'putaway', 'inspection', 'inventory',
+      'outbound', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
+      'approvals', 'admin',
+    ]);
   });
 
-  it('keeps every delivered module behind a read permission', () => {
+  it('keeps every business module behind a read permission', () => {
     // A module the user cannot read would render an empty screen; visibility follows the served
     // permission list, and the server still decides access on every request.
-    for (const item of NAV_ITEMS.filter((row) => row.stage === 'P0006.3')) {
-      expect(item.permission).toBeTruthy();
-    }
+    const withoutPermission = NAV_ITEMS.filter(
+      (item) => !['dashboard', 'approvals'].includes(item.key),
+    ).filter((item) => !item.permission);
+    expect(withoutPermission).toEqual([]);
   });
 
-  it('gives every planned module an explicit later stage', () => {
+  it('gives every entry a group that is shown in the sidebar', () => {
+    const groups = new Set(NAV_GROUPS.map((group) => group.key));
     for (const item of NAV_ITEMS) {
-      expect(['P0006.1', 'P0006.2', 'P0006.3', 'P0006.4', 'P0006.5']).toContain(item.stage);
+      expect(groups.has(item.group), `${item.key} belongs to a visible group`).toBe(true);
+    }
+    for (const group of NAV_GROUPS) {
+      expect(NAV_ITEMS.some((item) => item.group === group.key),
+        `group ${group.key} is not empty`).toBe(true);
     }
   });
 });

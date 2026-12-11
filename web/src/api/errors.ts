@@ -54,13 +54,16 @@ export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
     switch (error.kind) {
       case 'network':
-        return '网络中断，结果未知：请先查询命令结果，再决定是否重试。';
+        return '网络中断，结果未确认：请先查询本次提交的结果，再决定是否重试。';
       case 'auth':
         return error.status === 401 ? '会话已失效，请重新登录。' : '没有权限执行该操作。';
       case 'validation':
         return error.message;
       case 'server':
-        return `服务端错误（${error.status}）${error.traceId ? `，trace ${error.traceId}` : ''}。`;
+        // the reference is what support needs to find the request; it is a number the
+        // operator can quote, not a stack trace
+        return `系统暂时无法完成该操作（${error.status}）${
+          error.traceId ? `。如需协助，请提供编号 ${error.traceId}` : ''}。`;
       default:
         return error.message;
     }

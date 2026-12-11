@@ -143,7 +143,7 @@ function RecommendationPanel({ demands }: { demands: PutawayDemandRow[] }) {
   return (
     <Card size="small" title="上架推荐（建议，不是执行）" style={{ marginTop: 8 }}>
       <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-        推荐来自服务端策略（CAP-RES-013），评分与不可用原因由服务端给出；推荐不会自动创建任务。
+        推荐来自上架策略，评分与不可用原因一并给出；推荐不会自动创建任务。
       </Typography.Paragraph>
       <Table
         size="small"

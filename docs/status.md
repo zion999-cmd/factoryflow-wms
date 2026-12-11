@@ -68,6 +68,10 @@
   （入库 120+60、发运 12、容器、盘点计划）；服务 `http://127.0.0.1:8090/app`。
   自检：`/health` 200、15 个页面路由 200、两账号登录与 `/v1/auth/me` 均 200、示例库存可读。
   操作说明 `docs/help/trial-guide.md`；工具 `tools/wms-ops/trial.sh` + `trial_seed.py`。
+  **界面痕迹清理（试用整改）**：侧边栏阶段标签、页脚阶段文字、Copilot 占位页、`CAP-*` 页面文案、
+  自证式测试说明、「服务端/命令引用/trace」等技术措辞、任务与状态枚举英文字面量全部清理；
+  业务单号、错误码、日志与内部工程文档保留。审查记录 `docs/evidence/p0006.3/UI-TRACE-CLEANUP.md`，
+  自动化审查 `web/e2e/ui-cleanliness.spec.ts`（17 页面 + 登录页，PASS）。
 - **Standard WMS Core（P0005.5）仍为 CLOSED / PASS**：75/75 标准能力。
 - **可信能力契约 = 102**；`ADMITTED_CAPABILITIES = 102`（76 + Designer 9 + 控制台 17，均独立分母）。
 - **Designer 产品契约 = 9 项**（`CAP-DSN-001..009`）、**控制台产品契约 = 17 项**

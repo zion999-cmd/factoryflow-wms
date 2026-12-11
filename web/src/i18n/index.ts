@@ -22,7 +22,6 @@ const zh = {
   'nav.approvals': '审批中心',
   'nav.reports': '报表与追溯',
   'nav.admin': '系统管理',
-  'nav.copilot': 'AI Copilot',
   'scope.warehouse': '仓库',
   'scope.owner': '货主',
   'scope.all': '全部',
@@ -42,7 +41,6 @@ const zh = {
   'common.detail': '详情',
   'common.actions': '操作',
   'common.total': '共 {count} 条',
-  'common.notDelivered': '本阶段未交付',
 };
 
 const dictionaries: Record<Locale, Record<string, string>> = { 'zh-CN': zh };

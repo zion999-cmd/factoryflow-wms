@@ -40,26 +40,26 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await create.locator('input[placeholder="数量"]').fill('2');
   await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(fixture.rack.id));
   await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(targetLocation));
-  await submitOperation(page, /创建移库 \/ 调拨单：服务端已执行/);
+  await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
 
   await page.getByRole('row', { name: new RegExp(`C3FM${suffix}`) }).first()
     .getByRole('button', { name: '展开行' }).click();
   await page.getByRole('button', { name: '创建移库任务' }).first().click();
-  await submitOperation(page, /创建移库任务 .*：服务端已执行/);
+  await submitOperation(page, /创建移库任务 .*：已完成/);
 
   await page.getByRole('button', { name: /刷\s*新/ }).first().click();
   await expandRow(page, /MV-/);
   const taskNo = await page.getByRole('row', { name: /MV-/ }).first()
     .getByRole('cell').nth(1).innerText();
   await page.getByRole('button', { name: '开始位移' }).first().click();
-  await submitOperation(page, /开始位移 .*：服务端已执行/);
+  await submitOperation(page, /开始位移 .*：已完成/);
   await page.getByRole('button', { name: '确认执行' }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     targetCode);
-  await submitOperation(page, /确认任务行 .*：服务端已执行/);
+  await submitOperation(page, /确认任务行 .*：已完成/);
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
-  await submitOperation(page, /过账任务 .*：服务端已执行/);
+  await submitOperation(page, /过账任务 .*：已完成/);
 
   // conservation: 6 in total, 2 of them at the target
   const afterMove = (await api(page).call(auth, 'CAP-WEB-003', {
@@ -83,12 +83,12 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await searchPick(page, rule.locator('.ant-select-selector').nth(3), targetCode);
   await rule.getByLabel('最小量').fill('1');
   await rule.getByLabel('目标量').fill('5');
-  await submitOperation(page, /新建补货策略：服务端已执行/);
+  await submitOperation(page, /新建补货策略：已完成/);
   expect(Number(sql(`select count(*) from replenishment_rule
     where warehouse_id=${fixture.warehouseId}`))).toBeGreaterThan(0);
 
   await page.getByRole('button', { name: '计算需求' }).click();
-  await submitOperation(page, /计算补货需求：服务端已执行/);
+  await submitOperation(page, /计算补货需求：已完成/);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/f1-replenishment.png`, fullPage: true });
 });
 
@@ -129,20 +129,20 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await create.locator('input[placeholder="数量"]').fill('4');
   await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(source.rack.id));
   await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(target.rack.id));
-  await submitOperation(page, /创建移库 \/ 调拨单：服务端已执行/);
+  await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
   expect(sql(`select to_warehouse_id from transfer_order where order_no='C3GM${suffix}'`))
     .toBe(String(target.warehouseId));
 
   // task, start (in transit), partial arrival with a declared shortfall
   await expandRow(page, new RegExp(`C3GM${suffix}`));
   await page.getByRole('button', { name: '创建移库任务' }).first().click();
-  await submitOperation(page, /创建移库任务 .*：服务端已执行/);
+  await submitOperation(page, /创建移库任务 .*：已完成/);
   await page.getByRole('button', { name: /刷\s*新/ }).first().click();
   await expandRow(page, /MV-/);
   const taskNo = await page.getByRole('row', { name: /MV-/ }).first()
     .getByRole('cell').nth(1).innerText();
   await page.getByRole('button', { name: '开始位移' }).first().click();
-  await submitOperation(page, /开始位移 .*：服务端已执行/);
+  await submitOperation(page, /开始位移 .*：已完成/);
 
   // the source no longer holds the goods, and they are not yet counted at the target
   const inTransit = await api(page).call(auth, 'CAP-WEB-007', { warehouse_id: source.warehouseId });
@@ -163,14 +163,14 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await receive.getByLabel('任务行').fill('1');
   await receive.getByLabel('到达数量').fill('3');
   await receive.getByLabel('差异原因（不足时）').fill('E2E 短少 1 件');
-  await submitOperation(page, /跨仓接收 .*：服务端已执行/);
+  await submitOperation(page, /跨仓接收 .*：已完成/);
   // Arrival is a field fact; posting is what moves the stock into the destination warehouse.
   // The task belongs to the source warehouse, so it is posted by the crew that dispatched it.
   await page.goto('/app/operations');
   await selectWarehouse(page, source.warehouseCode);
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
-  await submitOperation(page, /过账任务 .*：服务端已执行/);
+  await submitOperation(page, /过账任务 .*：已完成/);
   expect(Number(sql(`select coalesce(sum(on_hand),0) from stock_balance
     where warehouse_id=${target.warehouseId}`))).toBe(3);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/g1-in-transit-partial.png`,

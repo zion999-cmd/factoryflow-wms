@@ -404,7 +404,7 @@ export function buildEntities(lookups: {
       ],
       searchKeys: ['from_uom', 'to_uom'],
       note: '换算只允许新建：已被库存记过账的换算关系不允许改写或删除；'
-        + '非法换算（同单位、非正系数、重复）由服务端拒绝。',
+        + '非法换算（同单位、非正系数、重复）会被拒绝。',
     },
     {
             key: 'hu_type', title: 'HU 类型', group: '物流单元', capability: 'CAP-HU-008',

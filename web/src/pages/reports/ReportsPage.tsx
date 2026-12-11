@@ -8,7 +8,7 @@
  * Export writes the *currently filtered* rows the operator can already read - nothing is exported
  * from a wider set than the one on screen.
  */
-import { Alert, Card, DatePicker, Input, Space, Table, Tabs, Tag, Typography, Button } from 'antd';
+import { Alert, Button, Card, DatePicker, Input, Space, Table, Tabs, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -20,10 +20,10 @@ import { loadReport, type ReportKind } from '../../api/console';
 
 const TABS: { key: ReportKind; label: string; description: string }[] = [
   { key: 'balance', label: '库存余额', description: '按库位与库存身份的在手/预占/冻结/可分配。' },
-  { key: 'ledger', label: '库存流水', description: '每一次真实库存变动及其命令关联。' },
+  { key: 'ledger', label: '库存流水', description: '每一次库存变动及其对应的过账记录。' },
   { key: 'documents', label: '业务单据', description: '入库与出库单据的进度与状态。' },
   { key: 'tasks', label: '任务与异常', description: '任务状态、确认与过账进度。' },
-  { key: 'commands', label: '命令执行', description: '触及授权库存的过账命令与补偿关系。' },
+  { key: 'commands', label: '过账记录', description: '每一次库存过账及其补偿关系。' },
   { key: 'approvals', label: '审批记录', description: '审批请求、决定与核销时间。' },
   { key: 'quality', label: '质量转换', description: '质量状态转换的守恒记录。' },
 ];
@@ -147,7 +147,7 @@ function ReportView({ kind, description }: { kind: ReportKind; description: stri
           current: query.page + 1,
           pageSize: query.pageSize,
           total: query.total,
-          showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+          showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
           onChange: (page) => query.setPage(page - 1),
         }}
         columns={columnsFor(kind)}
@@ -190,7 +190,7 @@ function columnsFor(kind: ReportKind) {
         { title: '货主', dataIndex: 'owner_id', width: 80 },
         { title: '任务', dataIndex: 'task_ref', width: 140,
           render: (value: string | null) => value ?? '—' },
-        { title: '命令', dataIndex: 'command_id', width: 90,
+        { title: '过账编号', dataIndex: 'command_id', width: 90,
           render: (value: number | null) => value ?? '—' },
         { title: '操作者', dataIndex: 'actor', width: 110 },
       ];
@@ -219,9 +219,9 @@ function columnsFor(kind: ReportKind) {
       ];
     case 'commands':
       return [
-        { title: '命令', dataIndex: 'id', width: 90 },
+        { title: '过账编号', dataIndex: 'id', width: 90 },
         { title: '引用', dataIndex: 'command_ref', width: 260 },
-        { title: '补偿命令', dataIndex: 'compensates_command_id', width: 120,
+        { title: '补偿过账', dataIndex: 'compensates_command_id', width: 120,
           render: (value: number | null) => value ?? '—' },
         { title: '审批引用', dataIndex: 'approval_ref', width: 160,
           render: (value: string | null) => value ?? '—' },
@@ -231,9 +231,8 @@ function columnsFor(kind: ReportKind) {
     case 'approvals':
       return [
         { title: '审批', dataIndex: 'approval_id', width: 220 },
-        { title: '能力', dataIndex: 'capability_id', width: 140 },
         { title: '状态', dataIndex: 'status', width: 110,
-          render: (value: string) => <Tag>{value}</Tag> },
+          render: (value: string) => <StatusTag state={value} /> },
         { title: '申请人', dataIndex: 'requested_by', width: 120 },
         { title: '批准人', dataIndex: 'decided_by', width: 120,
           render: (value: string | null) => value ?? '—' },

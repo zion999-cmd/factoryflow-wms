@@ -10,7 +10,6 @@ import { AdminPage } from '../pages/admin/AdminPage';
 import { PasswordPage } from '../pages/account/PasswordPage';
 import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
-import { CopilotPanel } from '../pages/copilot/CopilotPanel';
 import { DesignerPage } from '../pages/designer/DesignerPage';
 import { InboundPage } from '../pages/inbound/InboundPage';
 import { PutawayPage } from '../pages/inbound/PutawayPage';
@@ -35,7 +34,7 @@ export function App() {
   return (
     <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#1677ff', borderRadius: 6 } }}>
       {restoring ? (
-        <Result status="info" title="正在恢复会话…" subTitle="用服务端校验已保存的凭证。" />
+        <Result status="info" title="正在恢复会话…" subTitle="正在校验已保存的登录凭证。" />
       ) : !session ? (
         <LoginPage />
       ) : (
@@ -49,7 +48,6 @@ export function App() {
               <Route path="/approvals/:approvalId" element={<ApprovalListPage />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/account/password" element={<PasswordPage />} />
-              <Route path="/copilot" element={<CopilotPanel />} />
               <Route path="/designer" element={<DesignerPage />} />
               <Route path="/inbound" element={<InboundPage />} />
               <Route path="/inbound/putaway" element={<PutawayPage />} />

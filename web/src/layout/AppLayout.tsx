@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Dropdown, Layout, Menu, Select, Space, Tag, Typography, message } from 'antd';
 import { MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from '@ant-design/icons';
 import { useState } from 'react';
@@ -7,14 +7,6 @@ import { useSession } from '../app/session-context';
 import { NAV_GROUPS, NAV_ITEMS } from '../app/navigation';
 import { t } from '../i18n';
 import { PendingCommandsBar } from '../components/PendingCommandsBar';
-
-const STAGE_LABEL: Record<string, string> = {
-  'P0006.1': '本阶段',
-  'P0006.2': 'P0006.2',
-  'P0006.3': 'P0006.3',
-  'P0006.4': 'P0006.4',
-  'P0006.5': 'P0006.5',
-};
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -32,19 +24,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         (item) =>
           item.group === group.key &&
           (!item.permission || permissions.includes(item.permission)),
-      ).map((item) => ({
-        key: item.path,
-        label: (
-          <span>
-            {item.label}
-            {item.stage !== 'P0006.1' && (
-              <Tag style={{ marginInlineStart: 6 }} color="default">
-                {STAGE_LABEL[item.stage]}
-              </Tag>
-            )}
-          </span>
-        ),
-      })),
+      ).map((item) => ({ key: item.path, label: item.label })),
     })).filter((group) => group.children.length > 0);
   }, [session]);
 
@@ -151,8 +131,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             {children}
           </div>
           <div style={{ padding: '0 20px 24px', color: '#8c8c8c', fontSize: 12 }}>
-            {t('app.tagline')} · P0006.1 产品基础 ·{' '}
-            <Link to="/copilot">AI Copilot 交互架构</Link>
+            {t('app.tagline')}
           </div>
         </Layout.Content>
       </Layout>

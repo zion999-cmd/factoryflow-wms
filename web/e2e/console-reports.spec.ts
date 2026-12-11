@@ -51,7 +51,7 @@ test('L. 报表、流水追溯、完整筛选导出与对象联动', async ({ pa
     .toBeVisible({ timeout: 30_000 });
 
   // --- the posting commands behind those movements are traceable
-  await page.getByRole('tab', { name: '命令执行' }).click();
+  await page.getByRole('tab', { name: '过账记录' }).click();
   // the command behind *this warehouse's* postings, not whatever ran first in the database
   const commandRef = sql(`select c.command_ref from posting_command c
     join stock_ledger l on l.command_id=c.id

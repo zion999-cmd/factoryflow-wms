@@ -83,7 +83,7 @@ export function OperationForm({
       { ...(approvalToken ? { approvalToken } : {}),
         ...(commandRef ? { commandRef } : {}) });
     if (outcome.kind === 'done') {
-      message.success(`${title}：服务端已执行`);
+      message.success(`${title}：已完成`);
       setOpen(false);
       form.resetFields();
       onDone?.(outcome.record.result);
@@ -132,7 +132,7 @@ export function OperationForm({
             </Form.Item>
           ))}
         </Form>
-        {failure && <Alert type="error" showIcon message="服务端拒绝" description={failure} />}
+        {failure && <Alert type="error" showIcon message="操作被拒绝" description={failure} />}
         {unknown && (
           <Alert
             type="warning"
@@ -141,10 +141,10 @@ export function OperationForm({
             description={(
               <Space direction="vertical" size={2}>
                 <span>
-                  本次提交的命令引用 <Typography.Text code>{unknown}</Typography.Text>{' '}
-                  已保留。结果未知时不要重复提交：稍后可在顶部「待确认提交」中查询。
+                  本次提交编号 <Typography.Text code>{unknown}</Typography.Text>{' '}
+                  已保留。结果未确认时请勿重复提交：稍后可在页面顶部「待确认提交」中查询。
                 </span>
-                <span>页面数据不会被当作已成功，业务是否发生以服务端查询结果为准。</span>
+                <span>在查询到明确结果之前，请勿把页面数字当作已生效。</span>
               </Space>
             )}
           />

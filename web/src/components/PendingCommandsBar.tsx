@@ -68,7 +68,7 @@ export function PendingCommandsBar() {
       }}
       message={(
         <Space wrap>
-          <span>有 {rows.length} 条业务提交结果未知（响应未到达）：</span>
+          <span>有 {rows.length} 条提交结果未确认（未收到响应）：</span>
           {rows.map((row) => (
             <Tag key={row.commandRef} color="orange">{row.commandRef.slice(0, 12)}</Tag>
           ))}
@@ -77,7 +77,7 @@ export function PendingCommandsBar() {
       description={(
         <Space direction="vertical" size={4}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            未知结果不会被自动重试。请先查询命令，再决定是否用同一引用重新提交。
+            未确认的结果不会被自动重试。请先查询，再决定是否用同一次提交重新发送。
           </Typography.Text>
           {Object.entries(notes).map(([ref, settlement]) => (
             <Typography.Text key={ref} style={{ fontSize: 12 }}

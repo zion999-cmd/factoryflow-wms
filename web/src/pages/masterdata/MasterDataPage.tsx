@@ -153,7 +153,7 @@ export function MasterDataPage() {
     }
     if (outcome.kind === 'duplicate') return false;
     if (outcome.kind === 'unknown') {
-      setError('提交结果未知（网络中断）。已保留命令引用，请在上方提示条查询后再决定是否重试。');
+      setError('提交结果未确认（网络中断）。已保留本次提交，请在上方提示条查询后再决定是否重试。');
       return false;
     }
     setError(describeError(outcome.error));
@@ -273,7 +273,7 @@ export function MasterDataPage() {
 
   return (
     <Page title="主数据" breadcrumb={['主数据']}
-      description="维护仓库结构、业务主体、物料与物流单元。每个实体使用它自己的契约与生命周期动作，服务端重新校验权限与业务约束。"
+      description="维护仓库结构、业务主体、物料与物流单元。每类数据有自己的生命周期动作，保存时由系统重新校验权限与业务约束。"
       extra={<Button onClick={() => void load(active)}>刷新</Button>}>
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <Menu

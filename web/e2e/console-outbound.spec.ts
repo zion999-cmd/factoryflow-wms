@@ -38,12 +38,12 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await searchPick(page, create2.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
   await searchPick(page, create2.locator('.ant-select-selector').nth(2), fixture.sku);
   await create2.locator('input[placeholder="数量"]').fill('2');
-  await submitOperation(page, /新建出库单：服务端已执行/);
+  await submitOperation(page, /新建出库单：已完成/);
   await openRow(page, `C3EA${suffix}`);
   await drawer.getByRole('button', { name: '自动分配' }).click();
-  await submitOperation(page, /分配 .*：服务端已执行/);
+  await submitOperation(page, /分配 .*：已完成/);
   await drawer.getByRole('button', { name: '确认预占' }).click();
-  await submitOperation(page, /预占 .*：服务端已执行/);
+  await submitOperation(page, /预占 .*：已完成/);
   const reservedBefore = Number(sql(`select coalesce(sum(reserved),0) from stock_balance
     where product_id=${fixture.productId}`));
   expect(reservedBefore).toBeGreaterThan(0);
@@ -51,7 +51,7 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await drawer.getByRole('button', { name: /取\s*消/ }).first().click();
   const cancel = page.locator('.ant-modal-content');
   await cancel.getByLabel('原因').fill('E2E 客户取消');
-  await submitOperation(page, /取消 .*：服务端已执行/);
+  await submitOperation(page, /取消 .*：已完成/);
   expect(sql(`select state from outbound_order where order_no='C3EA${suffix}'`)).toBe('cancelled');
   // the claim is released: the stock is allocatable again
   expect(Number(sql(`select coalesce(sum(reserved),0) from stock_balance
@@ -69,11 +69,11 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await searchPick(page, create.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
   await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('10');
-  await submitOperation(page, /新建出库单：服务端已执行/);
+  await submitOperation(page, /新建出库单：已完成/);
 
   await openRow(page, `C3E10${suffix}`);
   await drawer.getByRole('button', { name: '自动分配' }).click();
-  await submitOperation(page, /分配 .*：服务端已执行/);
+  await submitOperation(page, /分配 .*：已完成/);
 
   // the shortfall is a recorded fact, not an error the screen hides
   const afterAllocate = sql(`select state, allocated_qty, short_qty from outbound_line
@@ -82,7 +82,7 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   expect(afterAllocate).toMatch(/5\.0000\|5\.0000/);
 
   await drawer.getByRole('button', { name: '确认预占' }).click();
-  await submitOperation(page, /预占 .*：服务端已执行/);
+  await submitOperation(page, /预占 .*：已完成/);
   // the reservation is the business fact: the stock is now claimed for this order
   expect(sql(`select total_qty from reservation_group order by id desc limit 1`)).toBe('5.0000');
   expect(Number(sql(`select coalesce(sum(reserved),0) from stock_balance
@@ -91,7 +91,7 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await drawer.getByRole('button', { name: '创建拣货任务' }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     fixture.staging.code);
-  await submitOperation(page, /创建拣货任务 .*：服务端已执行/);
+  await submitOperation(page, /创建拣货任务 .*：已完成/);
   await page.goto('/app/outbound');
   await selectWarehouse(page, fixture.warehouseCode);
 
@@ -101,10 +101,10 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await page.getByRole('button', { name: /拣货确认/ }).first().click();
   const pick = page.locator('.ant-modal-content');
   await pick.locator('input[placeholder="实拣数量"]').fill('3');
-  await submitOperation(page, /拣货确认 .*：服务端已执行/);
+  await submitOperation(page, /拣货确认 .*：已完成/);
   await expandRow(page, /PICK-/);
   await page.getByRole('button', { name: '拣货过账' }).first().click();
-  await submitOperation(page, /拣货过账 .*：服务端已执行/);
+  await submitOperation(page, /拣货过账 .*：已完成/);
 
   // A pick moves stock BIN → STAGE: the warehouse total is unchanged (5), and exactly the picked
   // 3 units now sit at the staging position.
@@ -127,9 +127,9 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await drawer.getByRole('button', { name: '创建发运单' }).click();
   const shipCreate = page.locator('.ant-modal-content');
   await shipCreate.getByLabel('发运单号').fill(`C3ESHP${suffix}`);
-  await submitOperation(page, /从暂存创建发运单 .*：服务端已执行/);
+  await submitOperation(page, /从暂存创建发运单 .*：已完成/);
   await drawer.getByRole('button', { name: `发运 C3ESHP${suffix}` }).click();
-  await submitOperation(page, /发运 .*：服务端已执行/);
+  await submitOperation(page, /发运 .*：已完成/);
 
   const orderState = sql(`select state from outbound_order
     where order_no='C3E10${suffix}'`);

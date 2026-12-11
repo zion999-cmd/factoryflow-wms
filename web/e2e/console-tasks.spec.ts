@@ -38,13 +38,13 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await create.locator('input[placeholder="数量"]').fill('2');
   await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(fixture.rack.id));
   await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(otherLocation));
-  await submitOperation(page, /创建移库 \/ 调拨单：服务端已执行/);
+  await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
 
   // create the movement task from the order, then open it in the task centre
   await page.getByRole('row', { name: new RegExp(`C3JM${suffix}`) }).first()
     .getByRole('button', { name: '展开行' }).click();
   await page.getByRole('button', { name: '创建移库任务' }).first().click();
-  await submitOperation(page, /创建移库任务 .*：服务端已执行/);
+  await submitOperation(page, /创建移库任务 .*：已完成/);
 
   // Starting a movement is offered on the movement screen (it is where the operator is standing);
   // everything after it happens in the task centre, on the same task.
@@ -60,10 +60,10 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   // 1) assign while the task is still `created` (a started task cannot be assigned), then start
   await page.getByRole('button', { name: /分\s*派/ }).first().click();
   await page.locator('.ant-modal-content').getByLabel('执行人').fill('e2e-operator');
-  await submitOperation(page, /分派任务 .*：服务端已执行/);
+  await submitOperation(page, /分派任务 .*：已完成/);
 
   await page.getByRole('button', { name: '开始位移' }).first().click();
-  await submitOperation(page, /开始位移 .*：服务端已执行/);
+  await submitOperation(page, /开始位移 .*：已完成/);
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('in_progress');
 
   await page.getByRole('menuitem', { name: '任务中心' }).click();
@@ -78,25 +78,25 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /暂\s*停/ }).first().click();
   await page.locator('.ant-modal-content').getByLabel('原因').fill('E2E 换人');
-  await submitOperation(page, /暂停 .*：服务端已执行/);
+  await submitOperation(page, /暂停 .*：已完成/);
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('paused');
 
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /恢\s*复/ }).first().click();
-  await submitOperation(page, /恢复 .*：服务端已执行/);
+  await submitOperation(page, /恢复 .*：已完成/);
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('in_progress');
 
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /异\s*常/ }).first().click();
   const exception = page.locator('.ant-modal-content');
   await exception.getByLabel('异常原因').fill('E2E 通道阻塞');
-  await submitOperation(page, /登记异常 .*：服务端已执行/);
+  await submitOperation(page, /登记异常 .*：已完成/);
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('exception');
 
   // a stalled task is diagnosed, not assumed lost
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '停滞诊断' }).first().click();
-  await submitOperation(page, /停滞诊断 .*：服务端已执行/);
+  await submitOperation(page, /停滞诊断 .*：已完成/);
   // diagnosis is read-only: the state and the stock are exactly what they were
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('exception');
   const afterDiagnosis = (await api(page).call(auth, 'CAP-WEB-003', {
@@ -109,16 +109,16 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await page.getByRole('button', { name: '人工接管' }).first().click();
   const takeover = page.locator('.ant-modal-content');
   await takeover.getByLabel('接管人').fill('e2e-supervisor');
-  await submitOperation(page, /人工接管 .*：服务端已执行/);
+  await submitOperation(page, /人工接管 .*：已完成/);
 
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '确认执行' }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     sql(`select code from location where id=${otherLocation}`));
-  await submitOperation(page, /确认任务行 .*：服务端已执行/);
+  await submitOperation(page, /确认任务行 .*：已完成/);
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
-  await submitOperation(page, /过账任务 .*：服务端已执行/);
+  await submitOperation(page, /过账任务 .*：已完成/);
 
   // the movement is conserving: total is unchanged, and the target location holds the 2 units
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('posted');

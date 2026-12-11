@@ -203,7 +203,7 @@ export function AdminPage() {
 
   return (
     <Page title="系统管理" breadcrumb={['系统管理']}
-      description="主体、角色、授权、凭证、会话与委托。所有变更由服务端审计；凭证只显示一次。"
+      description="主体、角色、授权、凭证、会话与委托。所有变更均写入审计记录；凭证只显示一次。"
       extra={<Button onClick={() => void load()}>刷新</Button>}>
       <div className="ffwms-toolbar">
         <Segmented<Tab>
@@ -388,7 +388,7 @@ export function AdminPage() {
           </Form.Item>
           <Form.Item name="display_name" label="显示名称"><Input /></Form.Item>
           <Form.Item name="password" label="初始密码（用户必填）"
-            extra="密码只提交给服务端做哈希，页面不留存。">
+            extra="密码仅以不可逆摘要保存，页面不留存。">
             <Input.Password autoComplete="new-password" />
           </Form.Item>
           <Button type="primary" htmlType="submit" block loading={submit.busy}>创建</Button>
@@ -411,7 +411,7 @@ export function AdminPage() {
           </Form.Item>
           <Form.Item name="display_name" label="显示名称"><Input /></Form.Item>
           <Alert type="info" showIcon style={{ marginBottom: 12 }}
-            message="凭证只显示一次；服务端仅保存哈希。" />
+            message="凭证只显示一次；系统仅保存不可逆摘要。" />
           <Button type="primary" htmlType="submit" block>签发</Button>
         </Form>
       </Modal>
@@ -442,7 +442,7 @@ export function AdminPage() {
               value: row.id, label: `${row.code} · ${row.name}`,
             }))} />
           </Form.Item>
-          <Tag color="orange">作用域是不可扩大的边界：服务端仍按最终授权判定。</Tag>
+          <Tag color="orange">授权范围不可扩大：以已授予的授权为最终依据。</Tag>
           <Button type="primary" htmlType="submit" block style={{ marginTop: 12 }}>保存</Button>
         </Form>
       </Modal>

@@ -73,7 +73,7 @@ function SlottingPanel() {
             buttonLabel="更新配置"
             buttonProps={{ size: 'small' }}
             base={{ action: 'set_config', warehouse_id: scope.warehouseId ?? undefined }}
-            description="策略参数由服务端保存并用于评分；不会自动执行任何上架。"
+            description="策略参数保存后即用于评分；不会自动执行任何上架。"
             fields={[
               { name: 'distance', label: '距离权重', initialValue: '25' },
               { name: 'utilization', label: '利用率权重', initialValue: '10' },
@@ -151,7 +151,7 @@ function SlottingPanel() {
           />
         )}
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-          推荐来自 CAP-RES-013 的确定性评分；本页面不会自动创建上架任务。
+          推荐来自上架策略的确定性评分；本页面不会自动创建上架任务。
         </Typography.Paragraph>
       </Card>
     </Space>
@@ -193,7 +193,7 @@ function AbcPanel() {
             buttonLabel="计算"
             buttonProps={{ size: 'small', type: 'primary' }}
             base={{ action: 'compute', warehouse_id: scope.warehouseId ?? undefined }}
-            description="分类基于真实周转数据；没有历史时服务端给出 UNCLASSIFIED，不会伪造分类。"
+            description="分类基于所选期间的历史周转数据；历史不足的物料保持 UNCLASSIFIED。"
             payload={(values) => ({ action: 'compute',
               warehouse_id: scope.warehouseId ?? undefined,
               // the analysis is per owner: the server refuses a query that cannot name one

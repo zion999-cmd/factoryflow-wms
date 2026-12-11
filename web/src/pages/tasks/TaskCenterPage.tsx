@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, kindLabel, stateLabel } from '../../components/StatusTag';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { loadTasks, type TaskRow } from '../../api/console';
@@ -103,7 +103,7 @@ export function TaskCenterPage() {
               <Tag.CheckableTag key={value} checked={kind.includes(value)}
                 onChange={(checked) => apply({
                   kind: checked ? [...kind, value] : kind.filter((item) => item !== value),
-                })}>{value}</Tag.CheckableTag>
+                })}>{kindLabel(value)}</Tag.CheckableTag>
             ))}
           </Space>
           <Space size={4} wrap>
@@ -112,7 +112,7 @@ export function TaskCenterPage() {
               <Tag.CheckableTag key={value} checked={state.includes(value)}
                 onChange={(checked) => apply({
                   state: checked ? [...state, value] : state.filter((item) => item !== value),
-                })}>{value}</Tag.CheckableTag>
+                })}>{stateLabel(value)}</Tag.CheckableTag>
             ))}
           </Space>
         </Space>
@@ -127,7 +127,7 @@ export function TaskCenterPage() {
             pageSize: query.pageSize,
             total: query.total,
             showSizeChanger: true,
-            showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+            showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
             onChange: (page, size) => (size !== query.pageSize
               ? query.setPageSize(size) : query.setPage(page - 1)),
           }}

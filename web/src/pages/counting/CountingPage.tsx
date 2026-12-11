@@ -9,7 +9,7 @@ import { Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, stateLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
@@ -63,7 +63,7 @@ export function CountingPage() {
                     setState(next);
                     query.apply({ status: next.length ? next : undefined,
                       search: search || undefined });
-                  }}>{value}</Tag.CheckableTag>
+                  }}>{stateLabel(value)}</Tag.CheckableTag>
               ))}
             </Space>
           </Space>
@@ -125,7 +125,7 @@ function CreatePlan({ onDone }: { onDone: () => void }) {
           ) },
         { name: 'review_threshold', label: '差异复核阈值', initialValue: '0' },
         { name: 'locations', label: '盘点库位', rules: [{ required: true, message: '至少一个库位' }],
-          help: '库位来自服务端合法候选；范围决定冻结对象。',
+          help: '库位只能从可盘点的库位中选择；范围决定冻结对象。',
           render: () => <ObjectPicker kind="location" warehouseId={scope.warehouseId}
             placeholder="选择库位" /> },
         { name: 'note', label: '说明（可选）' },

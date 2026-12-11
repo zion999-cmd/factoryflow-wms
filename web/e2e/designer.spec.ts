@@ -146,7 +146,7 @@ test('A. 2400 库位可从界面搜索、定位、分页并维护最后 400 个'
   await rackForm.getByLabel('库位容量').fill('100');
   await rackForm.getByLabel('容量单位').fill('DSN-EA');
   await rackForm.getByLabel('库区编码').fill('BIG-A');
-  await page.getByRole('button', { name: '服务端预览' }).click();
+  await page.getByRole('button', { name: '预览结果' }).click();
   await expect(panel(page).getByText('可应用')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /^应\s*用$/ }).click();
   await expect(page.getByText('库位已生成')).toBeVisible({ timeout: 180_000 });
@@ -169,7 +169,7 @@ test('A. 2400 库位可从界面搜索、定位、分页并维护最后 400 个'
   const lastCode = codes[codes.length - 1];
   expect(lastCode.startsWith('BIG-A')).toBe(true);
 
-  await page.getByPlaceholder('搜索库位（全仓，服务端）').fill(lastCode);
+  await page.getByPlaceholder('搜索库位（全仓）').fill(lastCode);
   await page.keyboard.press('Enter');
   await expect(page.getByText(/当前筛选 1/)).toBeVisible({ timeout: 30_000 });
   // The matched location can be located and selected from the product.
@@ -225,7 +225,7 @@ test('B. 画布绘制地堆 + 通道 + 双层堆叠（真实堆叠资源）', as
   await floor.getByLabel('单层承重').fill('400');
   await floor.getByLabel('库区编码').fill('DSN-FLOOR');
   await floor.getByLabel('内部通道（x,y,长,宽；多行）').fill('2,0,0.5,20');
-  await page.getByRole('button', { name: '服务端预览' }).click();
+  await page.getByRole('button', { name: '预览结果' }).click();
   await expect(panel(page).getByText('可应用')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /^应\s*用$/ }).click();
   await expect(page.getByText('地堆区域已生成')).toBeVisible({ timeout: 120_000 });
@@ -363,7 +363,7 @@ test('D. CAD 浏览器校准、区域描绘、生成与应用', async ({ page })
   // underlay), so the generated coordinates follow the drawing.
   await page.getByRole('button', { name: '使用区域起点' }).click();
   await expect(page.getByText(/起点已设为区域的左上角/)).toBeVisible();
-  await page.getByRole('button', { name: '服务端预览' }).click();
+  await page.getByRole('button', { name: '预览结果' }).click();
   await expect(panel(page).getByText('可应用')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /^应\s*用$/ }).click();
   await expect(page.getByText('库位已生成')).toBeVisible({ timeout: 120_000 });
@@ -475,7 +475,7 @@ test('E. 多选、批量编辑、区域复制、草稿恢复与撤销/重做', a
   const undoForm = panel(page).locator('.ant-form').first();
   await undoForm.getByLabel('库区编码').fill(`DSN-UNDO-${Date.now() % 100000}`);
   await undoForm.getByLabel('起始 X(m)').fill('900');
-  await page.getByRole('button', { name: '服务端预览' }).click();
+  await page.getByRole('button', { name: '预览结果' }).click();
   await expect(panel(page).getByText('可应用')).toBeVisible({ timeout: 60_000 });
   await openTab(page, '草稿');
   await panel(page).getByRole('button', { name: '取消当前预览' }).click();
@@ -695,6 +695,6 @@ test('J. 产品交互整体可用', async ({ page }) => {
     await expect(panel(page)).toBeVisible();
   }
   await openTab(page, '货架批量建模');
-  await expect(page.getByRole('button', { name: '服务端预览' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '预览结果' })).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/screenshots/10-workspace.png`, fullPage: true });
 });

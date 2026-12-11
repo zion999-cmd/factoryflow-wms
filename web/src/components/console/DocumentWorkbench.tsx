@@ -88,7 +88,7 @@ export function DocumentWorkbench<Row>({
           pageSize,
           total,
           showSizeChanger: true,
-          showTotal: (count) => `共 ${count} 条（服务端过滤）`,
+          showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
           onChange: (next, size) => {
             if (size !== pageSize) onPageSize(size);
             else onPage(next - 1);

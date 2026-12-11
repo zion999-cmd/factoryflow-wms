@@ -6,7 +6,7 @@ import { useSession } from '../../app/session-context';
 import { invokeRead } from '../../api/commands';
 import { describeError } from '../../api/errors';
 import { Quantity } from '../../components/Quantity';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, kindLabel } from '../../components/StatusTag';
 import { EmptyState } from '../../components/EmptyState';
 import { Page } from '../../components/Page';
 
@@ -107,17 +107,17 @@ export function DashboardPage() {
       { key: 'stock' as KpiKey, label: '库存身份（有货）', value: String(data.stock.identities),
         hint: `${data.stock.locations} 个库位 · ${data.stock.units.join('/') || '—'}` },
       { key: 'receipts' as KpiKey, label: '待收货单据', value: String(data.receipts.open),
-        hint: 'expected / arrived / receiving' },
+        hint: '待到货 / 已到货 / 收货中' },
       { key: 'putaway' as KpiKey, label: '待上架任务', value: String(data.tasks.putaway),
-        hint: 'putaway 未完成' },
+        hint: '上架未完成' },
       { key: 'pick' as KpiKey, label: '待拣货任务', value: String(data.tasks.pick),
-        hint: 'pick 未完成' },
+        hint: '拣货未完成' },
       { key: 'transit' as KpiKey, label: '在途保护中', value: String(data.in_transit.open),
-        hint: 'PENDING / LOST' },
+        hint: '在途 / 丢失' },
       { key: 'exceptions' as KpiKey, label: '异常', value: String(exception),
         hint: `位置异常 ${data.exceptions.position_mismatches} · 停滞 ${data.tasks.exception}` },
       { key: 'approvals' as KpiKey, label: '待审批', value: String(data.approvals.pending),
-        hint: 'requested 状态' },
+        hint: '待处理' },
       { key: 'held' as KpiKey, label: '保护数量（按单位）',
         value: data.protected.by_uom.map((item) => `${item.qty} ${item.uom}`).join(' / ') || '0',
         hint: '冻结/占用，不参与分配；不同单位不相加' },
@@ -182,7 +182,7 @@ export function DashboardPage() {
           {data.protected.by_uom.length === 0 ? '（无）' : data.protected.by_uom.map((item) => (
             <div key={item.uom}>{item.qty} {item.uom}</div>
           ))}
-          冻结明细页属 P0006.3；此处只按单位汇总，不把不同单位相加。
+          冻结明细请在「库存管理 → 保护与冻结」中按库位查看；此处只按计量单位汇总，不同单位不相加。
         </Typography.Paragraph>
       );
     }
@@ -210,7 +210,7 @@ export function DashboardPage() {
 
   return (
     <Page title="运营工作台" breadcrumb={['运营工作台']}
-      description="仅显示当前业务作用域内的真实业务数据；每次刷新重新读取，不做本地缓存。">
+      description="显示当前业务作用域内的库存、任务与审批概况；每次刷新读取最新数据。">
       {scope.warehouseId === null && (
         <Alert type="info" showIcon message="尚未选择仓库：请在顶部作用域中选择仓库。" />
       )}
@@ -234,13 +234,13 @@ export function DashboardPage() {
             <Row gutter={16}>
               <Col span={12}>
                 <Card variant="outlined" title="任务分布"
-                  extra={<Link to="/tasks">任务中心（P0006.3）</Link>}>
+                  extra={<Link to="/tasks">任务中心</Link>}>
                   {Object.keys(data.tasks.by_kind).length === 0 ? (
                     <EmptyState text="当前没有进行中的任务" />
                   ) : (
                     Object.entries(data.tasks.by_kind).map(([kind, count]) => (
                       <div key={kind} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <Typography.Text>{kind}</Typography.Text>
+                        <Typography.Text>{kindLabel(kind)}</Typography.Text>
                         <Typography.Text strong>{count}</Typography.Text>
                       </div>
                     ))
@@ -270,9 +270,9 @@ export function DashboardPage() {
         )}
       </Spin>
       <Drawer open={openKpi !== null} onClose={() => setOpenKpi(null)} width={780}
-        title="真实记录样本" destroyOnClose>
+        title="记录样本" destroyOnClose>
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          服务端返回的真实行（最多 20 条），不是演示数据；完整列表与操作页属 P0006.3。
+          仅列出前 20 条。查看完整列表与执行操作，请进入对应工作台。
         </Typography.Paragraph>
         {drawerBody}
       </Drawer>

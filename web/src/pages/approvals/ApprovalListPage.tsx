@@ -68,7 +68,7 @@ export function ApprovalListPage() {
     setDetail(fresh);
     await load();
     if (fresh.status === 'approved' || fresh.status === 'rejected') message.success(okText);
-    else message.warning(`服务端状态仍为「${fresh.status}」：决定尚未生效，请核对后重试。`);
+    else message.warning(`当前状态仍为「${fresh.status}」：决定尚未生效，请核对后重试。`);
   }
 
   async function decide(approve: boolean) {
@@ -111,7 +111,7 @@ export function ApprovalListPage() {
 
   return (
     <Page title="审批中心" breadcrumb={['审批中心']}
-      description="审批依据、决定与执行状态全部来自服务端事实；页面不做任何本地模拟。"
+      description="审批依据、审批决定与执行结果均以系统记录为准。"
       extra={<Button onClick={() => void load()}>刷新</Button>}>
       {!canDecide && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
@@ -127,7 +127,7 @@ export function ApprovalListPage() {
             { label: '全部可见', value: 'all' },
           ]}
         />
-        <Tag>{rows.length} 条（服务端已按可见性过滤）</Tag>
+        <Tag>{rows.length} 条（仅统计你可见的）</Tag>
       </div>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Table size="small" rowKey="approval_id" loading={loading} dataSource={rows}
@@ -174,7 +174,7 @@ export function ApprovalListPage() {
               <Descriptions.Item label="已核销">{detail.consumed_at ?? '否'}</Descriptions.Item>
             </Descriptions>
             <div>
-              <Typography.Title level={5}>审批依据（服务端签名的事实）</Typography.Title>
+              <Typography.Title level={5}>审批依据</Typography.Title>
               <JsonBlock value={detail.subject ?? {}} />
             </div>
             {['requested', 'approved'].includes(detail.status) && canDecide && (

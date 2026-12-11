@@ -202,16 +202,16 @@ describe('submission lifecycle', () => {
 
   it('describes the four answers in the operator’s language', () => {
     const notFound = describeSettlement({ kind: 'not_found', commandRef: 'c1' });
-    expect(notFound).toContain('未找到');
-    // A 404 must never be presented as "the write did not happen".
+    // The operator is told the operation is not *confirmed*, never that it did not happen.
+    expect(notFound).toContain('暂未查到');
     expect(notFound).not.toContain('未执行');
     expect(describeSettlement({ kind: 'executed', commandRef: 'c1', result: {} }))
-      .toContain('已执行');
+      .toContain('已由系统完成');
     expect(describeSettlement({
       kind: 'denied', commandRef: 'c1',
       error: { name: 'ApiError', message: 'x', kind: 'auth', status: 403 } as never,
     })).toContain('无权');
     expect(describeSettlement({ kind: 'failed', commandRef: 'c1', error: new Error('boom') }))
-      .toContain('仍为未知');
+      .toContain('仍未确认');
   });
 });

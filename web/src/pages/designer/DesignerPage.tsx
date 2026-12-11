@@ -231,7 +231,7 @@ export function DesignerPage() {
     }
     if (outcome.kind === 'duplicate') return false;
     if (outcome.kind === 'unknown') {
-      setError('提交结果未知（网络中断）。已保留命令引用，请在上方提示条查询后再决定是否重试。');
+      setError('提交结果未确认（网络中断）。已保留本次提交，请在上方提示条查询后再决定是否重试。');
       return false;
     }
     setError(describeError(outcome.error));
@@ -389,7 +389,7 @@ export function DesignerPage() {
         </Typography.Text>
         {refreshedAt && (
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            刷新时间 {refreshedAt}（手动或定时；本阶段无推送）
+            刷新时间 {refreshedAt}（手动或定时刷新）
           </Typography.Text>
         )}
       </Space>
@@ -397,7 +397,7 @@ export function DesignerPage() {
       <Row gutter={12}>
         <Col span={5}>
           <Card size="small" title="仓库结构" styles={{ body: { padding: 8 } }}>
-            <Input.Search allowClear placeholder="搜索库位（全仓，服务端）" size="small"
+            <Input.Search allowClear placeholder="搜索库位（全仓）" size="small"
               onSearch={(value) => { setSearch(value); setPage(0); }} />
             {mode === 'design' && (
               <Space direction="vertical" size={4} style={{ marginTop: 6, width: '100%' }}>
@@ -852,7 +852,7 @@ export function DesignerPage() {
                   <Button type="primary" loading={busy}
                     onClick={() => void runPreview({ kind: 'rack_grid',
                       ...numeric(rackForm.getFieldsValue(), RACK_NUMERIC) })}>
-                    服务端预览
+                    预览结果
                   </Button>
                   <Button disabled={!plan?.applicable} loading={busy}
                     onClick={() => void runApply({ kind: 'rack_grid',
@@ -928,7 +928,7 @@ export function DesignerPage() {
                       zone_code: values.zone_code,
                     });
                   }}>
-                    服务端预览
+                    预览结果
                   </Button>
                   <Button disabled={!plan?.applicable} loading={busy} onClick={() => {
                     const values = floorForm.getFieldsValue();

@@ -28,7 +28,7 @@ export function LoginPage() {
           {t('app.name')}
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
-          {t('app.tagline')} · 使用你在系统中被授予的账号登录。权限与业务作用域由服务端决定。
+          {t('app.tagline')} · 请使用已开通的账号登录；可见范围由你的授权决定。
         </Typography.Paragraph>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
         <Form<LoginForm>

@@ -172,7 +172,7 @@ test('C. 真实库存驱动工作台指标', async ({ page }) => {
   // A reload is the product's refresh contract: the page re-reads server facts.
   await page.reload();
   await page.getByRole('button', { name: /库存身份/ }).click();
-  await page.locator('.ant-drawer-content').getByText('真实记录样本').waitFor();
+  await page.locator('.ant-drawer-content').getByText('记录样本').waitFor();
   await expect(page.getByRole('cell', { name: /E2E-SKU/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.screenshot({ path: `${EVIDENCE}/screenshots/03-dashboard-stock.png`, fullPage: true });
@@ -201,7 +201,7 @@ test('D. 审批闭环：申请 → 独立审批 → 执行 → 核销', async ({
   await login(approverPage, APPROVER);
   await approverPage.getByRole('menuitem', { name: '审批中心' }).click();
   await approverPage.getByRole('button', { name: /^[0-9a-f]{8}…$/ }).first().click();
-  await expect(approverPage.getByText('审批依据（服务端签名的事实）')).toBeVisible();
+  await expect(approverPage.getByText('审批依据', { exact: true })).toBeVisible();
   await approverPage.getByRole('button', { name: /批\s*准/ }).click();
   // The state the server reports is the evidence: the grant becomes executable for the
   // requester, and the row is no longer "requested".
@@ -210,7 +210,7 @@ test('D. 审批闭环：申请 → 独立审批 → 执行 → 核销', async ({
   await approverPage.screenshot({ path: `${EVIDENCE}/screenshots/05-approve.png`, fullPage: true });
 
   await requestPage.getByRole('button', { name: '批准后执行' }).click();
-  await expect(requestPage.getByText(/command_ref：/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(requestPage.getByText(/提交编号/).first()).toBeVisible({ timeout: 20_000 });
   await requestPage.screenshot({ path: `${EVIDENCE}/screenshots/06-executed.png`, fullPage: true });
 
   // The approval is consumed and the stock really changed.
@@ -337,7 +337,7 @@ test('F. 系统管理：角色、凭证、委托与主体', async ({ page, reque
   await page.screenshot({ path: `${EVIDENCE}/screenshots/08-admin.png`, fullPage: true });
 });
 
-test('G. 服务端已执行但响应丢失 → 查询恢复完成，不再次写入', async ({ page, request }) => {
+test('G. 已执行但响应丢失 → 查询恢复完成，不再次写入', async ({ page, request }) => {
   test.setTimeout(120_000);
   const adminLogin = await request.post('/v1/auth/login', {
     data: { code: ADMIN, password: PASSWORD },
@@ -373,9 +373,9 @@ test('G. 服务端已执行但响应丢失 → 查询恢复完成，不再次写
 
   await page.getByRole('button', { name: /创\s*建/ }).click();
   // The screen must not claim success: it keeps the form and reports an unknown outcome.
-  await expect(page.locator('.ant-alert-error').first()).toContainText('提交结果未知',
+  await expect(page.locator('.ant-alert-error').first()).toContainText('提交结果未确认',
     { timeout: 20_000 });
-  await expect(page.locator('.ant-alert-warning').first()).toContainText('结果未知');
+  await expect(page.locator('.ant-alert-warning').first()).toContainText('未确认');
   await expect(page.getByRole('cell', { name: 'E2E-LOST' })).toHaveCount(0);
 
   // The business fact exists exactly once on the server.
@@ -393,7 +393,7 @@ test('G. 服务端已执行但响应丢失 → 查询恢复完成，不再次写
   await page.screenshot({ path: `${EVIDENCE}/screenshots/09-unknown-outcome.png`, fullPage: true });
 });
 
-test('I. 请求未到达服务端 → 查询未找到 → 用原引用合法重试', async ({ page, request }) => {
+test('I. 请求未到达 → 查询未找到 → 用同一次提交合法重试', async ({ page, request }) => {
   test.setTimeout(120_000);
   const adminLogin = await request.post('/v1/auth/login', {
     data: { code: ADMIN, password: PASSWORD },
@@ -425,13 +425,13 @@ test('I. 请求未到达服务端 → 查询未找到 → 用原引用合法重�
   });
 
   await page.getByRole('button', { name: /创\s*建/ }).click();
-  await expect(page.locator('.ant-alert-warning').first()).toContainText('结果未知', { timeout: 20_000 });
+  await expect(page.locator('.ant-alert-warning').first()).toContainText('未确认', { timeout: 20_000 });
   expect((await ownerRows()).filter((row) => row.code === 'E2E-NEVER')).toHaveLength(0);
 
   // 404 means "this query found nothing" - the bar says so and keeps the reference.
   await page.locator('.ant-alert-warning').first().getByRole('button', { name: '查询结果' }).click();
   await expect(page.locator('.ant-alert-warning').first())
-    .toContainText('服务端未找到该命令', { timeout: 20_000 });
+    .toContainText('暂未查到该操作', { timeout: 20_000 });
   const pending = await page.evaluate(() => sessionStorage.getItem('ffwms.pending_commands'));
   const originalRef = (JSON.parse(pending ?? '[]') as { commandRef: string }[])[0].commandRef;
   expect(originalRef).toBeTruthy();
