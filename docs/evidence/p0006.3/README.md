@@ -50,6 +50,9 @@ FFWMS_EVIDENCE=p0006.3 npx playwright test e2e/console-reports.spec.ts
 
 ## 3. 试用（项目负责人亲自操作）
 
+> 完整操作说明见 **`docs/help/trial-guide.md`**（访问地址、账号、启停、演示数据、典型路径、已知限制）。
+> 本节只保留启动方式与环境事实。
+
 **启动**
 
 ```bash
