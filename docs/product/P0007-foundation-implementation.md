@@ -1,10 +1,10 @@
 # P0007 基础配置与实施体系——工程任务书
 
-状态：待负责人批准，未启动。基线 9118b4feca624177177ae90956fedf1b39170e35（业务源码仍为 P0006.3 试用候选 8fc925b）。配套设计 P0007-foundation-design.md、P0007-foundation-rules.md；本任务书细化执行边界，不能扩大总体 P0007 范围。仅在负责人明确批准本批次后执行。不要求 Pi 重新研究其他 WMS。
+状态：APPROVED / 待 Pi 执行。项目负责人已在对话中明确批准基础配置专项实施及逐领域推进方式（2026-12-12）。基线 9118b4feca624177177ae90956fedf1b39170e35（业务源码仍为 P0006.3 试用候选 8fc925b）。配套设计 P0007-foundation-design.md、P0007-foundation-rules.md；本任务书细化执行边界，不能扩大总体 P0007 范围。本批次已获得负责人批准；收到正式下达指令后执行。不要求 Pi 重新研究其他 WMS。
 
 ## 1. 交付目标和边界
 交付从空库到真实仓库可运营的配置工作台：统一定义、岗位角色、主数据、伙伴、初始化、数据选择和配置检查；修复该范围内已发现的授权及类型不一致问题。保留现有仓储 Core、Designer、可信能力、审批、事务与历史。不开发生产需求、经营情报、业务流程审批、PDA、Copilot runtime、企业连接器；不全面重审 Core；不合并 main，不使用试用库做测试。P0006.3 不自动验收。
-产品研究第一批仍有未完成的其他领域；本批采用逐领域证据充分后实施的方式，与 P0007 原先整批对标后实施顺序存在调整，须负责人明确批准。P0006.3 已知包装、盘点安排等非本批问题保持登记，后续业务管理批次处理，不以本任务验收替代它们。
+产品研究第一批仍有未完成的其他领域；本批采用逐领域证据充分后实施的方式，与 P0007 原先整批对标后实施顺序存在调整，已获负责人明确批准。P0006.3 已知包装、盘点安排等非本批问题保持登记，后续业务管理批次处理，不以本任务验收替代它们。
 
 ## 2. 代码及复用范围
 后端 domain/masterdata.py、domain/models.py、domain/hu.py、identity/__init__.py、services/{masterdata_service,standard_seed,equipment_service,resource_service,designer_service,query_service,locks}.py、capabilities/{contracts,client}.py、api/capability_api.py 及必要授权/审计模块。新配置服务及实体放现有 domain/services 内，避免通用框架。前端 pages/masterdata、pages/admin、components/console/ObjectPicker、api、app/navigation 和必要初始化/配置页面；复用现有 UI、Designer、Excel 预览和 useSubmission。工具 tools/wms-ops 增加正式初始化及只读升级检查；现有试用脚本功能保留。迁移从 0043 向前增量，禁止修改历史迁移。新增测试、契约快照、产品帮助及交付证据。超出上述范围的业务服务只允许为同一类型验证、配置影响锁及数据安全接线做最小改动，并记录逐入口依据。
