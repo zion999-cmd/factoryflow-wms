@@ -82,3 +82,91 @@
 ## 7. 下一步
 
 技术负责人独立审查 → 决定 §3/§5 中的偏差与边界 → 授权后再进入下一专项（业务单据与审批、经营情报等）。
+
+## 8. 独立审查整改（五项）
+
+审查基线 `4261df2`。本轮只修审查提出的五项，不扩大 P0007 范围。
+
+### 8.1 §1 物理与行为配置变更闭环
+
+新增 **`services/config_guard.py`** 作为唯一守卫，协议与 Designer 的“预览—摘要—锁内重算”一致：
+
+1. `preview()`：按**现存事实**（库存、容器、未完成任务）评估，返回 blockers/warnings 与
+   `digest(entity,id,changes,current)`；
+2. `apply_change()`：按既有 `locks.acquire_scope_lock` 取完整影响范围（共享对象=按 id 升序锁全部现存
+   仓库；库位/库区=本仓；物料=其库存所在仓库），**`session.expire_all()` 后重读、重新授权、重算摘要**；
+   摘要变化 → `409`，版本冲突 → `409`，影响未知或有阻断 → `422`；
+3. 写入经既有服务（`resource_service` / `masterdata_service`）完成，审计与写入同事务；
+4. 摘要按**规范化数值**计算（`Decimal('800')` 与数据库回读的 `Decimal('800.0000')` 视为同一值），
+   否则锁内重算必然自我冲突。
+
+接入的写入口：
+
+| 入口 | 处理 |
+|---|---|
+| `CAP-MD-012` 更新 | `kind/mixing/capacity/capacity_uom/max_weight` 等受保护字段必须携带 `impact_digest`，经守卫写入；仅改名不需预览 |
+| `CAP-MD-013` 更新 | `unit_net_weight_kg/unit_volume_l/category` 经守卫（并新增这两个字段的可编辑能力） |
+| `CAP-RES-008 set_physical` | 容量/承重/容积/存储模式必须携带 `impact_digest`，经守卫 |
+| `CAP-CFG-008/009` 导入 | 更新行在**预览阶段**即执行同一评估（越权/非法即整批拒绝），应用时经 `assert_change_is_safe` |
+| Designer `apply_plan` | 其自有摘要与锁不变；物理字段写入前调用同一 `evaluate_change`，不会“换扇门就放过” |
+
+前端：主数据编辑先调 `CAP-CFG-004` 预览，有阻断则直接显示原因并停止保存，否则把 `impact_digest`
+带入写请求。**没有第二套容量/库存算法**——守卫只调用既有评估与既有服务。
+
+### 8.2 §2 库区活动任务检查
+
+`_active_tasks()` 的库区分支已覆盖**两端**：`from_location_id`（离开该库区）与
+`actual_to_location_id`（进入该库区）都视为对该库区的占用；仍只统计未完成任务（`posted/closed/cancelled`
+不阻断）。测试覆盖：任务离开库区被发现、任务进入目标库区被发现、无关库区不受影响、已完成任务不产生
+虚假阻断。
+
+### 8.3 §3 初始化检查的数据范围
+
+`check_warehouse()` 现在：空 owner scope **直接拒绝**（`SCOPE_VIOLATION`）；指定 `owner_id` 先做服务端
+授权（不在范围 → 拒绝）；Owner 与 Product 计数都限定在授权货主集合内；仓库本身仍按授权仓库校验。
+反例覆盖：单货主只看自己、越权 owner 被拒、空 scope 被拒、他仓被拒。
+
+### 8.4 §4 角色管理并发安全
+
+* 新增 `locks.acquire_admin_lock()`（`pg_advisory_xact_lock`，独立命名空间）：角色创建/替换/停用与
+  “最后管理员”检查在同一把锁下串行；
+* `replace_role_permissions` / `set_role_active` 改为 `SELECT … FOR UPDATE`，版本检查与写入同事务；
+* `_guard_last_admin` 在锁内重读角色（含 `FOR UPDATE`），判断“提交后是否仍有可用管理员”；
+* 停用角色仍在权限解析时被过滤，授权撤销下一次请求立即生效。
+
+**真实 PostgreSQL 多会话测试**（`tests/test_p0007_review_concurrency.py`，两个独立 Session + 屏障同步）：
+
+| 场景 | 结果 |
+|---|---|
+| A 两个管理员互相撤销 `admin.identity`（其余管理员角色在测试内临时挂起） | **1 committed / 1 refused（最后管理员保护），事后仍有可用管理员** |
+| B 两个管理员以同一版本替换同一角色 | **1 committed / 1 `409 CONFLICT`**，版本只前进一次，权限为该赢家的集合 |
+| C 停用与权限替换并发 | **1 committed / 1 `409`**；最终有效权限与角色状态一致（停用则解析为空） |
+
+### 8.5 §5 伙伴错误信息泄露
+
+`_assert_covers_links()` 的拒绝对**不再返回 `owner_ids` 或数量**，只有“该伙伴与其他货主共享”的事实；
+`detach_owner` 对不存在的关联返回不带其他货主信息的 `NOT_FOUND`。合法全局管理员与完整覆盖范围的主体不受
+影响。测试断言：错误消息不含他货主 id、`details` 不含 `owner_ids`/`owners`。
+
+### 8.6 回归与证据（绑定本提交）
+
+| 项 | 结果 |
+|---|---|
+| 后端全量 `pytest -q` | **0 failed**（含新增 `test_p0007_review_guards.py` 12 项、`test_p0007_review_concurrency.py` 3 项） |
+| 契约 `pytest tests/contract` | 83 passed |
+| `make capabilities` / `docs-check` | 111 契约 / PASS |
+| 前端 tsc / eslint / vitest / build | PASS / PASS / 26 / PASS |
+| 浏览器 P0007 | 2 passed（专库） |
+| 既有控制台 15、P0006.1 10、Designer 10、界面痕迹 1 | 全部 passed（各用独立库） |
+| 受影响既有测试的调整 | `test_p00053_resources`、`test_p00053_business_paths` 的 `set_physical` 调用改为“先预览再带摘要”，断言**增加**而非放宽 |
+
+### 8.7 剩余偏差与风险
+
+1. **Designer 与导入走 `assert_change_is_safe` 而非二次摘要绑定**：它们已各自持有 plan/batch 摘要与锁，
+   守卫在其中只做同一评估；若要求“预演摘要”与 plan 摘要合二为一，需要新的契约语义，属设计决策。
+2. **`hu_type` 的共享变更需要全局范围**（守卫），但控制台尚未为 HU 类型提供影响预览入口；
+   目前只能通过后端能力带摘要写入。
+3. **`CAP-MD-012` 的 `location_type.kind`/`allocatable` 未纳入保护字段**：它们改变的是类型可用性，
+   目前仍走既有校验；是否需要同一协议待审查决定。
+4. **跨进程/多节点并发**由数据库锁保证（advisory + row lock），未做多实例压测。
+5. 试用库未迁移、未改数据；本批 `0044` 仍未应用到 `factoryflow_trial`。

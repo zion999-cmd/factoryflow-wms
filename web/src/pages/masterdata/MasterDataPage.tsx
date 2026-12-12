@@ -5,7 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { readCapability, useSubmission, type SubmissionOutcome } from '../../api/submission';
-import { loadMasterDataPage } from '../../api/config';
+import { loadMasterDataPage, previewImpact } from '../../api/config';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
@@ -197,12 +197,46 @@ export function MasterDataPage() {
     setRefreshKey((value) => value + 1);
   }
 
+  /**
+   * Fields whose change can make existing stock, capacity or an open task illegal. They are
+   * previewed first, and the write carries the digest of that preview (P0007 review §1).
+   */
+  const PROTECTED_FIELDS: Record<string, string[]> = {
+    zone: ['kind', 'mixing'],
+    location: ['kind', 'mixing', 'access', 'capacity', 'capacity_uom', 'max_weight'],
+    product: ['unit_net_weight_kg', 'unit_volume_l', 'category'],
+  };
+
   async function saveEdit(values: Record<string, unknown>) {
     if (!token || !editing) return;
     const action = active.actions.find((item) => item.key === 'update');
     if (!action) return;
     const payload = { ...action.payload(editing), ...payloadFrom(values, active.editFields ?? []) };
     setError(null);
+
+    const protectedNames = PROTECTED_FIELDS[active.key] ?? [];
+    const changes: Record<string, unknown> = {};
+    for (const name of protectedNames) {
+      if (payload[name] !== undefined && String(payload[name]) !== String(editing[name] ?? '')) {
+        changes[name] = payload[name];
+      }
+    }
+    if (Object.keys(changes).length > 0) {
+      // Preview against the facts standing there now; a blocker stops the save with the reason
+      // instead of letting the server refuse it after the operator has moved on.
+      const impact = await previewImpact(token, active.key === 'product' ? 'product' : active.key,
+        Number(editing.id ?? editing.product_id), changes)
+        .catch((cause) => { setError(describeError(cause)); return null; });
+      if (!impact) return;
+      const result = impact.result;
+      if (!result.allowed) {
+        setError(`该项修改会影响现存库存或未完成任务：${result.blockers
+          .map((item) => item.detail).join('；')}`);
+        return;
+      }
+      payload.impact_digest = result.digest;
+    }
+
     const outcome = await submit.write(active.capability, payload);
     if (!report(outcome, '已保存')) return;
     setEditing(null);

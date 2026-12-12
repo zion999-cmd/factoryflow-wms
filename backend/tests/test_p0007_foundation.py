@@ -304,7 +304,7 @@ def test_structure_write_resolves_by_id_and_refuses_ambiguity(db):
                                 "name": "ambiguous"})
     # By stable id the right row is edited and the other one is untouched.
     handlers["CAP-MD-012"]({"action": "update", "entity": "zone", "id": zone_a.id,
-                            "name": "renamed A"})
+                            "name": "renamed A"})   # name only: no impact preview needed
     db.refresh(zone_a)
     db.refresh(zone_b)
     assert zone_a.name == "renamed A" and zone_b.name == "B"

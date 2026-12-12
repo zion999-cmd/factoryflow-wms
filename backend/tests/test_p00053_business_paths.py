@@ -74,10 +74,19 @@ def test_standard_shelf_receive_putaway_query_ship_releases_capacity(db, scene):
     assert call(client, headers, "CAP-RES-008", {
         "action": "place_location", "location_id": location.id,
         "rack_id": rack.json()["result"]["id"], "level_no": 1}).status_code == 200
+    # P0007 review §1: the physical change carries the digest of an impact preview.
     assert call(client, headers, "CAP-RES-008", {
         "action": "set_physical", "location_id": location.id,
         "storage_mode": "random", "capacity": "50", "capacity_uom": "EA",
-        "max_weight": "500", "max_volume_l": "500"}).status_code == 200
+        "max_weight": "500", "max_volume_l": "500"}).status_code == 422
+    physical = {"storage_mode": "random", "capacity": "50", "capacity_uom": "EA",
+                "max_weight": "500", "max_volume_l": "500"}
+    preview = call(client, headers, "CAP-CFG-004", {
+        "entity": "location", "id": location.id, "changes": physical})
+    assert preview.status_code == 200, preview.text
+    assert call(client, headers, "CAP-RES-008", {
+        "action": "set_physical", "location_id": location.id, **physical,
+        "impact_digest": preview.json()["result"]["digest"]}).status_code == 200
 
     task_id = _receive(db, client, headers, scene, 20)
     posted = _putaway(db, client, headers, task_id, location.id)

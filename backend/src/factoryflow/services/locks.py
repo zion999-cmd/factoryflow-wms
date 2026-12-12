@@ -56,6 +56,25 @@ def assert_lock_held_for_warehouse(warehouse_id: int | None) -> int:
     return warehouse_id
 
 
+#: Namespace for platform administration state (roles, last administrator). A single fixed key:
+#: administrative changes are rare and must be serialised with each other, not per object.
+ADMIN_LOCK_NS = 0x4144  # 'AD'
+
+
+def acquire_admin_lock(session: Session) -> None:
+    """Serialise changes to platform administration state (P0007 review §4).
+
+    Role permission replacement, role disabling and the "last administrator" check are three
+    views of one invariant. Two administrators revoking each other's `admin.identity` at the same
+    time must not both succeed, so they take this lock before reading the roles they are about to
+    change. It is a *transaction* lock: released on commit or rollback, and it never mixes with the
+    warehouse protocol (business writers do not take it and are not blocked by it).
+    """
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(:ns, 0)"), {"ns": ADMIN_LOCK_NS}
+    )
+
+
 def acquire_command_lock(session: Session, command_ref: str) -> None:
     """Serialise replays of one idempotent command (F03).
 

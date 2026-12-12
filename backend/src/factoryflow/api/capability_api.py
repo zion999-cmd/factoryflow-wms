@@ -533,6 +533,9 @@ def admin_create_role(
     from factoryflow.identity.permissions import assert_can_grant, assert_known
 
     _require_admin(context)
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(db)
     existing = db.scalar(_select(AppRole).where(AppRole.code == body.code))
     if existing is not None:
         raise ConflictError(f"role {body.code!r} already exists")
@@ -577,6 +580,11 @@ def admin_replace_role(
     _require_admin(context)
     assert_known(set(body.permissions))
     assert_can_grant(set(context.permissions), set(body.permissions))
+    # Serialise with every other administration change *before* reading the roles that decide
+    # whether an administrator would remain (P0007 review §4).
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(db)
     _guard_last_admin(db, code=code, requested=set(body.permissions))
     role = replace_role_permissions(db, code=code, permissions=set(body.permissions),
                                     expected_version=body.expected_version,
@@ -602,6 +610,9 @@ def admin_set_role_state(
     from factoryflow.identity.permissions import known_permissions
 
     _require_admin(context)
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(db)
     if not body.active:
         held = _role_permission_codes(db, code)
         _guard_last_admin(db, code=code, requested=held - {"admin.identity"})
@@ -653,7 +664,9 @@ def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
         role_permissions,
     )
 
-    role = db.scalar(_select(AppRole).where(AppRole.code == code))
+    # Read the rows this decision depends on with a row lock as well: `active`-based queries
+    # below are then evaluated against the state the commit will leave behind.
+    role = db.scalar(_select(AppRole).where(AppRole.code == code).with_for_update())
     remaining = set(requested) if role is not None else set()
     if role is None or not role.active:
         return
@@ -661,7 +674,8 @@ def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
         return  # this role keeps the capability
     # Does any *other* active role still grant it, and is that role held by an active principal?
     other_roles = db.scalars(
-        _select(AppRole).where(AppRole.code != code, AppRole.active.is_(True))).all()
+        _select(AppRole).where(AppRole.code != code, AppRole.active.is_(True))
+        .with_for_update()).all()
     for other in other_roles:
         if "admin.identity" not in set(role_permissions(db, other)):
             continue

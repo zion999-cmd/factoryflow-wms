@@ -398,7 +398,10 @@ def replace_role_permissions(
     """
     from factoryflow.errors import ConflictError, NotFoundError
 
-    role = session.scalar(select(AppRole).where(AppRole.code == code))
+    # `FOR UPDATE` turns the version check into part of the transaction: a concurrent editor
+    # blocks here and then sees the committed version (P0007 review §4).
+    role = session.scalar(
+        select(AppRole).where(AppRole.code == code).with_for_update())
     if role is None:
         raise NotFoundError(f"unknown role {code!r}")
     if expected_version is not None and int(expected_version) != role.version:
@@ -421,7 +424,8 @@ def set_role_active(session: Session, *, code: str, active: bool,
                     expected_version: int | None, actor: str = "admin") -> AppRole:
     from factoryflow.errors import ConflictError, NotFoundError
 
-    role = session.scalar(select(AppRole).where(AppRole.code == code))
+    role = session.scalar(
+        select(AppRole).where(AppRole.code == code).with_for_update())
     if role is None:
         raise NotFoundError(f"unknown role {code!r}")
     if expected_version is not None and int(expected_version) != role.version:

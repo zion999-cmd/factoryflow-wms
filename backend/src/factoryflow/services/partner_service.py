@@ -162,11 +162,11 @@ def _assert_covers_links(scope, links: list[int]) -> None:
     owners = _scope_owners(scope)
     if owners is None:
         return
-    missing = sorted(set(links) - set(owners))
-    if missing:
+    if set(links) - set(owners):
+        # Deliberately no ids, no count: the refusal says *that* the partner is shared, never
+        # which other owners hold it (review §5).
         raise PermissionDenied(
-            "this partner is shared with owners outside your scope",
-            details={"owner_ids": missing})
+            "this partner is shared with owners outside your scope")
 
 
 def create_partner(session: Session, *, code: str, name: str, roles: list[str],
@@ -285,7 +285,8 @@ def detach_owner(session: Session, *, scope, partner_id: int, owner_id: int,
     _assert_version(partner, expected_version)
     _assert_owner_readable(session, scope, owner_id)
     if int(owner_id) not in links:
-        raise NotFoundError(f"owner {owner_id} is not linked to partner {partner.code!r}")
+        # No echo of which owners are linked: the refusal says the link does not exist.
+        raise NotFoundError("owner link not found for this partner")
     if len(links) == 1:
         raise ValidationError(
             "a partner must keep at least one owner link; disable the partner instead")

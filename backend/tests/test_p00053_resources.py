@@ -224,6 +224,17 @@ def test_resource_operations_over_http(db, scene):
         "action": "set_physical", "location_id": location.id,
         "storage_mode": "random", "capacity": "50", "capacity_uom": "EA",
         "max_weight": "300"})
+    # P0007 review §1: a physical change must present the impact preview it was made against.
+    assert configured.status_code == 422
+    preview = call(client, headers, "CAP-CFG-004", {
+        "entity": "location", "id": location.id,
+        "changes": {"storage_mode": "random", "capacity": "50", "capacity_uom": "EA",
+                    "max_weight": "300"}})
+    assert preview.status_code == 200, preview.text
+    configured = call(client, headers, "CAP-RES-008", {
+        "action": "set_physical", "location_id": location.id,
+        "storage_mode": "random", "capacity": "50", "capacity_uom": "EA",
+        "max_weight": "300", "impact_digest": preview.json()["result"]["digest"]})
     assert configured.status_code == 200, configured.text
 
     station = call(client, headers, "CAP-RES-008", {

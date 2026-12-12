@@ -1,0 +1,271 @@
+"""P0007 foundation review §4 — administration concurrency against a real PostgreSQL.
+
+The invariant under test: **there is always at least one usable platform administrator**, and two
+administrators editing the same role cannot both win. These tests use independent database
+sessions (not one session with threads), because the mechanism being tested is a transaction lock
+plus a row lock; a single session would prove nothing.
+
+Scenarios:
+
+* A — two administrators revoke each other's `admin.identity` at the same time: exactly one wins
+  and an active administrator remains.
+* B — two administrators replace the same role from the same version: one succeeds, the other is
+  refused with a version conflict.
+* C — disabling a role races a permission replacement: the final state is consistent (a disabled
+  role grants nothing, and the loser is refused rather than silently applied).
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from typing import Callable
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+
+from factoryflow.errors import AppError, ConflictError
+from factoryflow.identity import (
+    AppPrincipal,
+    AppRole,
+    AppRolePermission,
+    create_principal,
+    create_role,
+    grant_role,
+    principal_permissions,
+    replace_role_permissions,
+    set_role_active,
+)
+from factoryflow.services.locks import acquire_admin_lock
+
+
+def _sessions(engine, count: int = 2) -> list[Session]:
+    """Independent sessions: one connection each, like two administrators on two machines."""
+    return [Session(engine) for _ in range(count)]
+
+
+def _purge(session: Session, code_prefix: str) -> None:
+    for role in session.scalars(
+            select(AppRole).where(AppRole.code.like(f"{code_prefix}%"))).all():
+        for row in session.scalars(select(AppRolePermission).where(
+                AppRolePermission.role_id == role.id)).all():
+            session.delete(row)
+        session.flush()
+        session.delete(role)
+    session.commit()
+
+
+def _role(session: Session, code: str) -> AppRole:
+    return session.scalar(select(AppRole).where(AppRole.code == code))
+
+
+def _run_pair(engine, first: Callable[[Session], object],
+              second: Callable[[Session], object]) -> list[object]:
+    """Run two functions on two sessions, connected to the same database, at the same time."""
+    sessions = _sessions(engine)
+    results: list[object] = [None, None]
+    ready = threading.Barrier(2)
+
+    def runner(index: int, action: Callable[[Session], object]) -> None:
+        session = sessions[index]
+        try:
+            ready.wait(timeout=10)
+            results[index] = action(session)
+        except Exception as error:  # noqa: BLE001 - the test inspects the refusal type
+            results[index] = error
+        finally:
+            try:
+                session.rollback()
+            finally:
+                session.close()
+
+    threads = [threading.Thread(target=runner, args=(index, action))
+               for index, action in enumerate((first, second))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    return results
+
+
+def _park_other_admin_roles(session: Session, *, keep: list[str]) -> list[tuple[int, str]]:
+    """Temporarily remove admin.identity from every other role; returns what to restore."""
+    parked: list[tuple[int, str]] = []
+    for role in session.scalars(select(AppRole).where(AppRole.code.notin_(keep))).all():
+        for row in session.scalars(select(AppRolePermission).where(
+                AppRolePermission.role_id == role.id,
+                AppRolePermission.permission == "admin.identity")).all():
+            parked.append((role.id, row.permission))
+            session.delete(row)
+    session.commit()
+    return parked
+
+
+def _restore_parked_roles(session: Session, parked: list[tuple[int, str]]) -> None:
+    for role_id, permission in parked:
+        session.add(AppRolePermission(role_id=role_id, permission=permission))
+    session.commit()
+
+
+def _usable_admin_count(session: Session, role_codes: list[str]) -> int:
+    """Active principals holding an active role that carries admin.identity."""
+    total = 0
+    for code in role_codes:
+        role = _role(session, code)
+        if role is None or not role.active:
+            continue
+        permissions = {row.permission for row in session.scalars(
+            select(AppRolePermission).where(AppRolePermission.role_id == role.id)).all()}
+        if "admin.identity" not in permissions:
+            continue
+        from factoryflow.identity import AppPrincipalRole
+
+        holders = session.scalars(
+            select(AppPrincipal.code)
+            .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
+            .where(AppPrincipalRole.role_id == role.id)).all()
+        total += sum(1 for principal_code in holders
+                     if session.scalar(select(AppPrincipal.status).where(
+                         AppPrincipal.code == principal_code)) == "active")
+    return total
+
+
+def test_a_concurrent_admin_revocation_keeps_one_usable_administrator(engine, db):
+    """A: both administrators try to strip the other; the lock makes it a sequence."""
+    prefix = f"reviewA-{os.getpid()}"
+    _purge(db, prefix)
+    role_a = create_role(db, code=f"{prefix}-a", name="admin a",
+                         permissions={"admin.identity", "*.global", "masterdata.read"})
+    role_b = create_role(db, code=f"{prefix}-b", name="admin b",
+                         permissions={"admin.identity", "*.global", "masterdata.read"})
+    principal_a = create_principal(db, code=f"{prefix}-pa", kind="user",
+                                   password="password-12345")
+    principal_b = create_principal(db, code=f"{prefix}-pb", kind="user",
+                                   password="password-12345")
+    grant_role(db, code=principal_a.code, role_code=role_a.code, actor="test")
+    grant_role(db, code=principal_b.code, role_code=role_b.code, actor="test")
+    db.commit()
+
+    # Isolate the invariant: park every *other* role that carries admin.identity, so the answer
+    # depends only on the two administrators this test creates (otherwise another test's admin
+    # legitimately keeps the platform alive and both revocations would pass).
+    parked = _park_other_admin_roles(db, keep=[role_a.code, role_b.code])
+    try:
+        assert _usable_admin_count(db, [role_a.code, role_b.code]) == 2
+
+        def revoke(target_role: str, remaining: set[str]):
+            def action(session: Session) -> str:
+                from factoryflow.api.capability_api import _guard_last_admin
+
+                acquire_admin_lock(session)
+                role = session.scalar(select(AppRole).where(AppRole.code == target_role)
+                                      .with_for_update())
+                _guard_last_admin(session, code=target_role, requested=remaining)
+                replace_role_permissions(session, code=target_role, permissions=remaining,
+                                         expected_version=role.version, actor="test")
+                session.commit()
+                return "committed"
+
+            return action
+
+        results = _run_pair(engine,
+                            revoke(role_a.code, {"*.global", "masterdata.read"}),
+                            revoke(role_b.code, {"*.global", "masterdata.read"}))
+
+        committed = [item for item in results if item == "committed"]
+        refused = [item for item in results if isinstance(item, AppError)]
+        # Both committed would be a failure of the invariant; both refused would lock the
+        # platform out of its own management.
+        assert len(committed) == 1, results
+        assert len(refused) == 1 and "administrator" in str(refused[0]), results
+        db.expire_all()
+        assert _usable_admin_count(db, [role_a.code, role_b.code]) >= 1
+        assert db.scalar(select(AppPrincipal.status).where(
+            AppPrincipal.code == principal_a.code)) == "active"
+    finally:
+        _restore_parked_roles(db, parked)
+
+
+def test_b_same_version_role_edits_admit_exactly_one(engine, db):
+    """B: two editors replace the same role from the same version."""
+    prefix = f"reviewB-{os.getpid()}"
+    _purge(db, prefix)
+    role = create_role(db, code=f"{prefix}-role", name="editable",
+                       permissions={"masterdata.read"})
+    db.commit()
+    version = role.version
+
+    def replace(permissions: set[str]):
+        def action(session: Session) -> str:
+            acquire_admin_lock(session)
+            replace_role_permissions(session, code=f"{prefix}-role",
+                                     permissions=permissions, expected_version=version,
+                                     actor="test")
+            session.commit()
+            return "committed"
+
+        return action
+
+    results = _run_pair(engine, replace({"masterdata.read", "inbound.read"}),
+                        replace({"masterdata.read", "outbound.read"}))
+    committed = [item for item in results if item == "committed"]
+    conflicts = [item for item in results if isinstance(item, ConflictError)]
+    assert len(committed) == 1, results
+    assert len(conflicts) == 1, results
+    db.expire_all()
+    role = _role(db, f"{prefix}-role")
+    # One edit won outright; the version moved exactly once and the permissions are that winner's.
+    assert role.version >= version + 1
+    permissions = {row.permission for row in db.scalars(
+        select(AppRolePermission).where(AppRolePermission.role_id == role.id)).all()}
+    assert permissions in ({"masterdata.read", "inbound.read"},
+                           {"masterdata.read", "outbound.read"})
+
+
+def test_c_disable_racing_a_permission_replacement_ends_consistent(engine, db):
+    """C: disabling a role while another administrator replaces its permissions."""
+    prefix = f"reviewC-{os.getpid()}"
+    _purge(db, prefix)
+    role = create_role(db, code=f"{prefix}-role", name="racy",
+                       permissions={"masterdata.read", "stock.read"})
+    principal = create_principal(db, code=f"{prefix}-p", kind="user",
+                                 password="password-12345")
+    grant_role(db, code=principal.code, role_code=role.code, actor="test")
+    db.commit()
+    version = role.version
+
+    def disable(session: Session) -> str:
+        acquire_admin_lock(session)
+        set_role_active(session, code=f"{prefix}-role", active=False,
+                        expected_version=version, actor="test")
+        session.commit()
+        return "disabled"
+
+    def replace(session: Session) -> str:
+        acquire_admin_lock(session)
+        replace_role_permissions(session, code=f"{prefix}-role",
+                                 permissions={"masterdata.read"}, expected_version=version,
+                                 actor="test")
+        session.commit()
+        return "replaced"
+
+    results = _run_pair(engine, disable, replace)
+    committed = [item for item in results if item in ("disabled", "replaced")]
+    conflicts = [item for item in results if isinstance(item, ConflictError)]
+    # Exactly one side wins the same version; the other is refused, never silently applied.
+    assert len(committed) == 1, results
+    assert len(conflicts) == 1, results
+
+    db.expire_all()
+    role = _role(db, f"{prefix}-role")
+    permissions = {row.permission for row in db.scalars(
+        select(AppRolePermission).where(AppRolePermission.role_id == role.id)).all()}
+    # Whatever the order, the effective permissions of a disabled role are none: the resolver
+    # filters disabled roles, so a stale permission row can never grant anything.
+    effective = principal_permissions(db, db.scalar(
+        select(AppPrincipal).where(AppPrincipal.code == principal.code)))
+    if not role.active:
+        assert effective == frozenset(), (permissions, effective)
+    else:
+        assert effective == permissions, (permissions, effective)

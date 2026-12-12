@@ -519,6 +519,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "pick_sequence": {"type": "integer"},
                     "allocatable": {"type": "boolean"},
                     "decimals_allowed": {"type": "boolean"},
+                    # Digest of the caller's impact preview; required for behaviour-carrying
+                    # and physical fields (P0007 review §1).
+                    "impact_digest": {"type": "string", "maxLength": 128},
                 },
             },
             output_schema={
@@ -571,6 +574,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     # state them.
                     "unit_net_weight_kg": {"type": ["string", "number", "null"]},
                     "unit_volume_l": {"type": ["string", "number", "null"]},
+                    "impact_digest": {"type": "string", "maxLength": 128},
                 },
             },
             output_schema={
@@ -638,6 +642,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                                   "hu_type", "owner"]},
                     "ref_code": {"type": "string", "maxLength": 64},
                     "location_ids": {"type": "array", "items": {"type": "integer"}},
+                    # Digest of the caller's physical-impact preview (P0007 review §1).
+                    "impact_digest": {"type": "string", "maxLength": 128},
                 },
             },
             output_schema={
@@ -4860,7 +4866,13 @@ def _structure_row(session, entity: str, row) -> dict:
                      "pick_sequence": int(getattr(row, "pick_sequence", 0) or 0),
                      "capacity": None if getattr(row, "capacity", None) is None
                      else str(row.capacity),
-                     "capacity_uom": getattr(row, "capacity_uom", None)})
+                     "capacity_uom": getattr(row, "capacity_uom", None),
+                     # The physical limits an operator configures must be readable back.
+                     "max_weight": None if getattr(row, "max_weight", None) is None
+                     else str(row.max_weight),
+                     "max_volume_l": None if getattr(row, "max_volume_l", None) is None
+                     else str(row.max_volume_l),
+                     "storage_mode": getattr(row, "storage_mode", None)})
     elif entity == "location_type":
         base.update({"name": row.name, "kind": row.kind,
                      "allocatable": getattr(row, "allocatable", True)})
@@ -6122,6 +6134,19 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                              "level_no": row.level_no})
             return {"action": action, "location": _location_view(session, row)}
         if action == "set_physical":
+            from factoryflow.services import config_guard
+
+            # `set_physical` writes capacity, weight, volume, mixing and access: exactly the
+            # fields whose change can make existing stock or an open task illegal.
+            changes = {key: payload[key] for key in
+                       ("capacity", "capacity_uom", "max_weight", "max_volume_l",
+                        "storage_mode")
+                       if payload.get(key) is not None}
+            if changes:
+                config_guard.apply_change(
+                    session, scope=scope, entity="location",
+                    entity_id=int(payload["location_id"]), changes=changes,
+                    expected_digest=payload.get("impact_digest") or "", actor=_actor())
             row = resource_service.set_location_physical(
                 session, location_id=payload["location_id"],
                 storage_mode=payload.get("storage_mode"),
@@ -6493,6 +6518,23 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                     "row": _structure_row(session, entity, row)}
 
         if action == "update":
+            from factoryflow.services import config_guard
+
+            # Behaviour-carrying and physical changes are guarded: the caller must present the
+            # digest of a preview it made against these same facts, and the guard re-evaluates
+            # under the warehouse lock before writing (P0007 review §1).
+            protected = config_guard.protected_fields(entity, payload)
+            if entity in ("zone", "location") and protected:
+                config_guard.apply_change(
+                    session, scope=scope, entity=entity, entity_id=row.id,
+                    changes=protected, expected_digest=payload.get("impact_digest") or "",
+                    actor=_actor())
+                payload = {key: value for key, value in payload.items()
+                           if key not in protected}
+                if not payload.keys() - {"action", "entity", "code", "id", "warehouse_id",
+                                         "impact_digest"}:
+                    return {"action": action, "entity": entity, "id": row.id,
+                            "row": _structure_row(session, entity, row)}
             _apply_structure_update(session, entity, row, payload)
             audit_business(session, action="masterdata.updated", entity=entity,
                            entity_id=row.code, actor=_actor(),
@@ -6566,12 +6608,21 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                     "and cannot be changed")
             if payload.get("name") is not None:
                 product.name = str(payload["name"]).strip() or product.name
-            if payload.get("category") is not None:
-                product.category = payload["category"]
+            from factoryflow.services import config_guard
+
+            # Physical facts and the category participate in storage limits: they are applied
+            # through the same guard as the console's impact preview.
+            protected = config_guard.protected_fields("product", payload)
+            if protected:
+                config_guard.apply_change(
+                    session, scope=scope, entity="product", entity_id=product.id,
+                    changes=protected, expected_digest=payload.get("impact_digest") or "",
+                    actor=_actor())
             audit_business(session, action="product.updated", entity="product",
                            entity_id=product.id, actor=_actor(),
                            metadata={"fields": sorted(
-                               key for key in ("name", "category") if key in payload)})
+                               key for key in ("name", "category", "unit_net_weight_kg",
+                                               "unit_volume_l") if key in payload)})
             session.flush()
             return {"action": action, "product": {
                 "id": product.id, "sku": product.sku, "name": product.name,

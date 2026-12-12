@@ -37,7 +37,7 @@ ALLOWED_CHANGES: dict[str, frozenset[str]] = {
 }
 
 
-def _number(value: Any, *, field: str, allow_none: bool = True) -> Decimal | None:
+def dec(value: Any, *, field: str, allow_none: bool = True) -> Decimal | None:
     if value is None or value == "":
         if allow_none:
             return None
@@ -70,8 +70,14 @@ def _active_tasks(session: Session, *, location_id: int | None = None,
         stmt = stmt.where(or_(TaskLine.actual_to_location_id == location_id,
                               TaskLine.from_location_id == location_id))
     if zone_id is not None:
-        stmt = stmt.join(Location, Location.id == TaskLine.actual_to_location_id).where(
-            Location.zone_id == zone_id)
+        # A task influences a zone on **either** end: the stock may be leaving that zone or
+        # arriving in it. Checking only the destination missed "move out of the zone" and would
+        # have let a zone kind change strand an open task (review §2).
+        ends = or_(TaskLine.from_location_id.in_(
+                       select(Location.id).where(Location.zone_id == zone_id)),
+                   TaskLine.actual_to_location_id.in_(
+                       select(Location.id).where(Location.zone_id == zone_id)))
+        stmt = stmt.where(ends)
     return list(dict.fromkeys(session.scalars(stmt.order_by(WarehouseTask.id)).all()))
 
 
@@ -132,11 +138,11 @@ def _evaluate_location(session: Session, *, scope, entity_id: int, changes: dict
     warnings: list[dict] = []
 
     new_capacity = (None if "capacity" not in changes
-                    else _number(changes["capacity"], field="capacity"))
+                    else dec(changes["capacity"], field="capacity"))
     new_weight = (None if "max_weight" not in changes
-                  else _number(changes["max_weight"], field="max_weight"))
+                  else dec(changes["max_weight"], field="max_weight"))
     new_volume = (None if "max_volume_l" not in changes
-                  else _number(changes["max_volume_l"], field="max_volume_l"))
+                  else dec(changes["max_volume_l"], field="max_volume_l"))
 
     if "capacity" in changes:
         uom = changes.get("capacity_uom") or location.capacity_uom
@@ -284,9 +290,9 @@ def _evaluate_product(session: Session, *, scope, entity_id: int, changes: dict)
         raise PermissionDenied("product outside the authorised scope")
 
     new_weight = (None if "unit_net_weight_kg" not in changes
-                  else _number(changes["unit_net_weight_kg"], field="unit_net_weight_kg"))
+                  else dec(changes["unit_net_weight_kg"], field="unit_net_weight_kg"))
     new_volume = (None if "unit_volume_l" not in changes
-                  else _number(changes["unit_volume_l"], field="unit_volume_l"))
+                  else dec(changes["unit_volume_l"], field="unit_volume_l"))
     blockers: list[dict] = []
     warnings: list[dict] = []
 

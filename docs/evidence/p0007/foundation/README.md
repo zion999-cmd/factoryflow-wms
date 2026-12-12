@@ -46,9 +46,22 @@ cd web && FFWMS_EVIDENCE=p0007/foundation npx playwright test e2e/p0007-foundati
 
 前端：`tsc -b --noEmit`、`eslint src e2e`、`vitest run`（26）、`npm run build` 全部通过。
 
+## 3.1 独立审查整改的证据（第二轮）
+
+| 项 | 证据 |
+|---|---|
+| 配置变更守卫 | `backend/tests/test_p0007_review_guards.py`：无摘要拒绝、过期摘要 409、有阻断仍拒绝、安全变更通过并经审计、`set_physical` 与导入不能绕过、产品重量越限拒绝、库区改为暂存被拒 |
+| 库区任务两端覆盖 | 同文件：离开库区被发现、进入目标库区被发现、无关库区不受影响、已完成任务不阻断 |
+| 检查数据范围 | 同文件：单货主只见自己、越权 owner 拒绝、空 scope 拒绝、他仓拒绝 |
+| 伙伴泄露 | 同文件：拒绝消息不含他货主 id，`details` 不含 owner 列表 |
+| 角色并发（真实 PostgreSQL 多会话） | `backend/tests/test_p0007_review_concurrency.py`：A 互撤→1 成功 1 拒绝且仍有管理员；B 同版本编辑→1 成功 1 `409`；C 停用 vs 替换→1 成功 1 `409`，最终有效权限一致 |
+| 既有 `set_physical` 调用 | `test_p00053_resources.py`、`test_p00053_business_paths.py` 改为“先预览、后带摘要”，断言增加 |
+
 ## 4. 未覆盖路径（据实）
 
-- 配置影响预览的 `digest` 尚未与既有写入口强绑定（见 Handoff §3/§5）。
+- 配置影响预览的 `digest` 已绑定 `CAP-MD-012` / `CAP-MD-013` / `CAP-RES-008`；Designer 与导入复用同一评估
+  但不新增第二份摘要（见 Handoff §8.7）。
+- `hu_type` 与控制台的影响预览入口、`location_type.kind/allocatable` 的保护范围待审查决定。
 - 角色停用的主体影响预览、初始化向导内的岗位授权步骤未实现。
 - 2400 库位在本批以 240 库位场景验证，2400 由 P0006.2 套件覆盖。
 - 试用库 `factoryflow_trial` 未迁移、未改数据。

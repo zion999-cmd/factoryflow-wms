@@ -325,6 +325,11 @@ export function buildEntities(lookups: {
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'category', label: '类别', kind: 'text' },
+        // Physical facts decide whether a location's limit can hold this product; unknown must
+        // stay empty rather than become zero.
+        { name: 'unit_net_weight_kg', label: '单位净重(kg)', kind: 'text',
+          help: '未知留空；填写会按现存库存校验目标库位的承重' },
+        { name: 'unit_volume_l', label: '单位体积(L)', kind: 'text', help: '未知留空' },
       ],
       actions: [
         { key: 'update', label: '保存修改',

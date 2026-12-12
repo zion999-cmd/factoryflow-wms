@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -40,8 +41,32 @@ from factoryflow.services import definition_service, masterdata_service, partner
 from factoryflow.services import resource_service, task_service
 
 
-def _digest(payload: Any) -> str:
-    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+_DECIMAL_TEXT = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def _canonical(value: Any) -> Any:
+    """Render a value so the digest does not depend on how a number was loaded.
+
+    The same quantity is `Decimal('800')` in memory and `Decimal('800.0000')` after a database
+    round-trip (Numeric(20,4)). A digest over those raw strings would change merely because the
+    guard re-read the row under its lock, which would make every preview unusable. Decimals are
+    therefore normalised to one textual form.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (Decimal, int, float)):
+        return str(Decimal(str(value)).normalize())
+    if isinstance(value, str) and _DECIMAL_TEXT.match(value):
+        return str(Decimal(value).normalize())
+    if isinstance(value, dict):
+        return {key: _canonical(item) for key, item in sorted(value.items())}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+    return value
+
+
+def digest_of(payload: Any) -> str:
+    blob = json.dumps(_canonical(payload), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -155,7 +180,7 @@ def preview_template(session: Session, *, scope, template_code: str, warehouse_i
                          "version": _template_version(template)},
             "warehouse": {"id": warehouse.id, "code": warehouse.code, "name": warehouse.name},
             "objects": objects, "conflicts": conflicts,
-            "digest": _digest({"inputs": inputs, "objects": objects}),
+            "digest": digest_of({"inputs": inputs, "objects": objects}),
             "inputs": inputs}
 
 
@@ -202,7 +227,15 @@ def _check(code: str, name: str, status: str, detail: str, *, fix: str | None = 
 
 def check_warehouse(session: Session, *, scope, warehouse_id: int,
                     owner_id: int | None = None) -> dict:
-    """A traceable checklist: blocker / warning / unknown / not_applicable / pass."""
+    """A traceable checklist: blocker / warning / unknown / not_applicable / pass.
+
+    Scoped to the caller: owner and product counts cover only what the caller may see, and an
+    empty owner scope is refused rather than answered with "everything" (RP-01 fail-closed).
+    """
+    if scope is not None and not scope.is_global and not scope.owner_ids:
+        raise ScopeViolation(
+            "a warehouse check needs an owner scope: without one the answer would be "
+            "every owner's data")
     warehouse = _warehouse(session, scope, warehouse_id)
     checks: list[dict] = []
 
@@ -257,13 +290,30 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
         f"{len(physical_known)}/{len(locations)} 个库位声明了容量或承重",
         fix=None if physical_known else "按现场实测补充容量与承重，未知不要填 0"))
 
-    owners = [row for row in session.scalars(select(Owner)).all()]
+    # The check answers for the caller's own scope: a warehouse-only account must not learn how
+    # many owners or products exist elsewhere (review §3).
+    if owner_id is not None:
+        if session.get(Owner, int(owner_id)) is None:
+            raise ValidationError(f"unknown owner {owner_id}")
+        if not (scope.is_global or int(owner_id) in scope.owner_ids):
+            raise PermissionDenied("owner outside the authorised scope")
+    if scope.is_global:
+        owner_stmt = select(Owner)
+        product_stmt = select(Product)
+    else:
+        allowed_owners = sorted(scope.owner_ids) or [-1]
+        owner_stmt = select(Owner).where(Owner.id.in_(allowed_owners))
+        product_stmt = select(Product).where(Product.owner_id.in_(allowed_owners))
+    owners = list(session.scalars(owner_stmt.order_by(Owner.code)).all())
+    if owner_id is not None:
+        owners = [row for row in owners if row.id == int(owner_id)]
     checks.append(_check(
         "masterdata.owner", "货主", "pass" if owners else "blocker",
         f"已建立 {len(owners)} 个货主" if owners else "还没有货主",
         fix=None if owners else "在主数据中建立货主"))
 
-    products = session.scalars(select(Product)).all()
+    product_stmt = product_stmt.order_by(Product.sku)
+    products = list(session.scalars(product_stmt).all())
     if owner_id is not None:
         products = [row for row in products if row.owner_id == int(owner_id)]
     checks.append(_check(
@@ -324,7 +374,7 @@ def preview_change(session: Session, *, scope, entity: str, entity_id: int,
                              changes=changes)
     current = result.pop("current")
     return {**result,
-            "digest": _digest({"entity": entity, "id": entity_id, "changes": changes,
+            "digest": digest_of({"entity": entity, "id": entity_id, "changes": changes,
                                "current": current}),
             "current": current}
 
@@ -358,7 +408,7 @@ def preview_import(session: Session, *, scope, dataset: str, rows: list[dict],
     result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
     return {**result,
             "dataset": dataset,
-            "digest": _digest({"dataset": dataset, "rows": clean})}
+            "digest": digest_of({"dataset": dataset, "rows": clean})}
 
 
 def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
@@ -366,7 +416,7 @@ def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
     if dataset not in DATASETS:
         raise ValidationError(f"unknown dataset {dataset!r}")
     clean = _normalise_rows(dataset, rows)
-    digest = _digest({"dataset": dataset, "rows": clean})
+    digest = digest_of({"dataset": dataset, "rows": clean})
     if digest != expected_digest:
         raise ConflictError("the import payload changed since the preview",
                             details={"current_digest": digest})

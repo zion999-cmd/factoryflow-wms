@@ -5114,6 +5114,10 @@
         },
         "decimals_allowed": {
           "type": "boolean"
+        },
+        "impact_digest": {
+          "type": "string",
+          "maxLength": 128
         }
       }
     },
@@ -5231,6 +5235,10 @@
             "number",
             "null"
           ]
+        },
+        "impact_digest": {
+          "type": "string",
+          "maxLength": 128
         }
       }
     },
@@ -6612,6 +6620,10 @@
           "items": {
             "type": "integer"
           }
+        },
+        "impact_digest": {
+          "type": "string",
+          "maxLength": 128
         }
       }
     },
