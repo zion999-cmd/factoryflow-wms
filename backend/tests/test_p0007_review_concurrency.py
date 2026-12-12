@@ -269,3 +269,212 @@ def test_c_disable_racing_a_permission_replacement_ends_consistent(engine, db):
         assert effective == frozenset(), (permissions, effective)
     else:
         assert effective == permissions, (permissions, effective)
+
+
+# --------------------------------------------------------------------------- §2 identity closure
+
+def _make_admin(session: Session, prefix: str, suffix: str) -> tuple[str, str]:
+    role = create_role(session, code=f"{prefix}-role-{suffix}", name=f"admin {suffix}",
+                       permissions={"admin.identity", "*.global", "masterdata.read"})
+    code = f"{prefix}-p-{suffix}"
+    principal = create_principal(session, code=code, kind="user", password="password-12345")
+    grant_role(session, code=principal.code, role_code=role.code, actor="test")
+    session.commit()
+    return role.code, principal.code
+
+
+def test_d_principal_disable_and_role_revoke_race_keeps_one_administrator(engine, db):
+    """Two different management entrances, at the same time: neither may empty the platform."""
+    prefix = f"reviewD-{os.getpid()}"
+    _purge(db, prefix)
+    for code in list(db.scalars(select(AppRole).where(
+            AppRole.code.like(f"{prefix}%"))).all()):
+        db.delete(code)
+    db.commit()
+    role_a, principal_a = _make_admin(db, prefix, "a")
+    role_b, principal_b = _make_admin(db, prefix, "b")
+    parked = _park_other_admin_roles(db, keep=[role_a, role_b])
+    try:
+        assert _usable_admin_count(db, [role_a, role_b]) == 2
+
+        def disable_principal(session: Session) -> str:
+            from factoryflow.api.capability_api import _guard_last_admin_principal
+
+            acquire_admin_lock(session)
+            _guard_last_admin_principal(session, code=principal_a, disabling=True)
+            from factoryflow.identity import set_status
+
+            set_status(session, code=principal_a, status="disabled", actor="test")
+            session.commit()
+            return "disabled"
+
+        def revoke_role(session: Session) -> str:
+            from factoryflow.api.capability_api import _guard_last_admin_principal
+
+            acquire_admin_lock(session)
+            _guard_last_admin_principal(session, code=principal_b, revoking_role=role_b)
+            from factoryflow.identity import revoke_role as _revoke
+
+            _revoke(session, code=principal_b, role_code=role_b, actor="test")
+            session.commit()
+            return "revoked"
+
+        results = _run_pair(engine, disable_principal, revoke_role)
+        committed = [item for item in results if item in ("disabled", "revoked")]
+        refused = [item for item in results if isinstance(item, AppError)]
+        assert len(committed) == 1, results
+        assert len(refused) == 1 and "administrator" in str(refused[0]), results
+        db.expire_all()
+        assert _usable_admin_count(db, [role_a, role_b]) >= 1
+    finally:
+        _restore_parked_roles(db, parked)
+
+
+def test_e_disabling_the_last_administrator_is_refused(db):
+    prefix = f"reviewE-{os.getpid()}"
+    _purge(db, prefix)
+    role, principal = _make_admin(db, prefix, "only")
+    parked = _park_other_admin_roles(db, keep=[role])
+    try:
+        from factoryflow.api.capability_api import _guard_last_admin_principal
+        from factoryflow.identity import set_status
+
+        with pytest.raises(ConflictError):
+            _guard_last_admin_principal(db, code=principal, disabling=True)
+        with pytest.raises(ConflictError):
+            _guard_last_admin_principal(db, code=principal, revoking_role=role)
+        # Nothing was changed by the refused checks.
+        status = db.scalar(select(AppPrincipal.status).where(
+            AppPrincipal.code == principal))
+        assert status == "active"
+    finally:
+        _restore_parked_roles(db, parked)
+
+
+# --------------------------------------------------------------------------- deterministic interleavings
+
+def _location_fixture(db, code: str):
+    from decimal import Decimal as D
+
+    from factoryflow.domain.masterdata import Owner
+    from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance, \
+        Warehouse
+
+    warehouse = Warehouse(code=f"WH-{code}", name=code)
+    db.add(warehouse)
+    db.flush()
+    owner = Owner(code=f"OW-{code}", name=code)
+    db.add(owner)
+    db.flush()
+    location = Location(warehouse_id=warehouse.id, code=f"L-{code}", name=code, kind="shelf",
+                        max_weight=D("800"))
+    db.add(location)
+    db.flush()
+    product = Product(sku=f"SKU-{code}", name=code, uom="EA", owner_id=owner.id,
+                      unit_net_weight_kg=D("10"))
+    db.add(product)
+    db.flush()
+    identity = InventoryIdentity(owner_id=owner.id, product_id=product.id, uom="EA",
+                                quality_status="AVAILABLE")
+    db.add(identity)
+    db.flush()
+    db.add(StockBalance(warehouse_id=warehouse.id, location_id=location.id,
+                        product_id=product.id, uom="EA", identity_id=identity.id,
+                        on_hand=D("10")))
+    db.commit()
+    return warehouse, owner, location, product, identity
+
+
+def test_f_preview_then_stock_change_is_refused(db):
+    """A preview authorises a change against *those* facts; more stock invalidates it."""
+    from decimal import Decimal as D
+
+    from factoryflow.domain.models import InventoryIdentity, StockBalance
+    from factoryflow.errors import ConflictError
+    from factoryflow.services import config_guard
+
+    warehouse, owner, location, _product, _identity = _location_fixture(db, "F")
+    scope = _scope_global(warehouse.id, owner.id)
+    preview = config_guard.preview(db, scope=scope, entity="location",
+                                   entity_id=location.id, changes={"max_weight": "500"})
+    assert preview["allowed"] is True   # 10 units x 10 kg = 100 kg
+
+    identity = db.scalar(select(InventoryIdentity).where(
+        InventoryIdentity.product_id == _product.id))
+    balance = db.scalar(select(StockBalance).where(
+        StockBalance.identity_id == identity.id))
+    balance.on_hand = D("80")          # 800 kg now stands there
+    db.commit()
+
+    with pytest.raises(ConflictError):
+        config_guard.apply_change(db, scope=scope, entity="location", entity_id=location.id,
+                                  changes={"max_weight": "500"},
+                                  expected_digest=preview["digest"], actor="test")
+
+
+def test_g_import_preview_then_target_change_is_refused(db):
+    """The batch digest binds the target rows and their versions, not just the file."""
+    from factoryflow.errors import ConflictError
+    from factoryflow.services import onboarding_service
+
+    warehouse, owner, location, product, _identity = _location_fixture(db, "G")
+    scope = _scope_global(warehouse.id, owner.id)
+    rows = [{"code": product.sku, "update": True, "unit_net_weight_kg": "11"}]
+    preview = onboarding_service.preview_import(
+        db, scope=scope, dataset="product", rows=rows, actor="test")
+    assert preview["summary"]["update"] == 1
+
+    # Someone edits the same product between preview and apply.
+    product.unit_net_weight_kg = product.unit_net_weight_kg + 1
+    product.version = (product.version or 1) + 1
+    db.commit()
+
+    with pytest.raises(ConflictError):
+        onboarding_service.apply_import(db, scope=scope, dataset="product", rows=rows,
+                                        expected_digest=preview["digest"], actor="test")
+
+
+def test_h_warehouse_creation_waits_for_the_configuration_lock(engine, db):
+    """Warehouse creation and a shared change serialise on the same management lock."""
+    import threading
+    import time
+
+    from factoryflow.domain.models import Warehouse
+    from factoryflow.services import masterdata_service
+    from factoryflow.services.locks import acquire_config_lock
+
+    holder = Session(engine)
+    try:
+        acquire_config_lock(holder)          # transaction lock, held until commit
+        started = threading.Event()
+        finished = threading.Event()
+
+        def create() -> None:
+            worker = Session(engine)
+            try:
+                acquire_config_lock(worker)   # must wait for the holder
+                masterdata_service.create_warehouse(worker, code="WH-LOCKED", name="locked")
+                worker.commit()
+                finished.set()
+            finally:
+                worker.close()
+
+        thread = threading.Thread(target=create)
+        thread.start()
+        started.wait(0.5)
+        time.sleep(0.5)
+        assert not finished.is_set(), "warehouse creation did not wait for the config lock"
+        holder.commit()                      # release
+        finished.wait(10)
+        thread.join(10)
+        assert finished.is_set()
+        assert db.scalar(select(Warehouse).where(Warehouse.code == "WH-LOCKED")) is not None
+    finally:
+        holder.close()
+
+
+def _scope_global(warehouse_id: int, owner_id: int):
+    from test_p0007_foundation import _scope
+
+    return _scope({"masterdata.write"}, warehouses={warehouse_id}, owners={owner_id},
+                  global_scope=True)

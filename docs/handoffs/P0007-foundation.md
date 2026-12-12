@@ -170,3 +170,67 @@
    目前仍走既有校验；是否需要同一协议待审查决定。
 4. **跨进程/多节点并发**由数据库锁保证（advisory + row lock），未做多实例压测。
 5. 试用库未迁移、未改数据；本批 `0044` 仍未应用到 `factoryflow_trial`。
+
+## 9. 复审收口（第二轮整改）
+
+基线 `2455b17`。本轮按 `P0007-foundation-implementation.md` §3.4 与 `foundation-rules.md` §1/§2/§3/§4 收口。
+
+### 9.1 统一配置保护（§1）
+
+| 项 | 实现 |
+|---|---|
+| 共享配置锁 | 新增 `locks.acquire_config_lock()`（`pg_advisory_xact_lock`，独立命名空间）；`config_guard.apply_change` **先**取管理锁，再按 **id 升序锁全部现存仓库**；`masterdata_service.create_warehouse` 取同一把锁 → 新仓库不会在检查中途出现 |
+| 全局授权 | `product`/`hu_type`/`location_type` 的受保护变更要求 `scope.is_global`（不再以“物料库存所在仓库”代替影响范围） |
+| 受保护字段 | location（capacity/capacity_uom/max_weight/max_volume_l/mixing/access/storage_mode/location_type_id/kind/allocatable_override）、zone（kind/mixing）、product（单位重量/体积/分类）、hu_type（mixing_policy/can_hold/物理属性/allowed_carrier_types/status）、location_type（kind/allocatable/status） |
+| 真实版本 | 迁移 **`0045`** 为 zone/location/product/hu_type/location_type 增加 `version`；摘要绑定 `(entity, id, version, changes, current)`；无 version 列即报错，不再用常量 1 |
+| 摘要一致 | `onboarding_service.preview_change` 直接委托 `config_guard.preview`，避免两份摘要算法；数值规范化后锁内重算不再自相矛盾 |
+| 分类限制 | 物料分类变更若违反现存固定库位的分类限制 → **blocker**（原为 warning） |
+| 活动任务 | 库区/库位影响覆盖 `from_location_id`、`actual_to_location_id`、`suggested_location_id`，仍排除已完成状态 |
+| 入口 | `CAP-MD-012`（zone/location/location_type）、`CAP-MD-013`（product）、`CAP-RES-008 set_physical`、`CAP-HU-008 update` 全部经守卫并要求 `impact_digest`；导入在预览与应用两处执行同一评估；Designer 保留几何校验并调用同一评估 |
+| 前端 | 主数据编辑（含 HU 类型、库位类型）先预览再写；HU 类型嵌套规则改由 `CAP-CFG-004` 预览后带摘要提交 |
+| 导入 | 摘要绑定目标记录 `id` + 当前 `version` + 行计划；授权改用**数据库实际的 `owner_id`**（文件不能改归属）；`uom`/`category` 需 `config.manage` + 全局范围；整批在配置管理锁内重校验后全量应用或回滚 |
+
+### 9.2 身份管理闭环（§2）
+
+`acquire_admin_lock()` 统一施加于：角色创建、权限替换、启用/停用、**主体禁用/启用**、**角色授予/撤销**；
+最后管理员检查覆盖“角色权限替换 / 角色停用 / 主体禁用 / 撤销承载 `admin.identity` 的角色”，判断依据是
+**实际有效权限**（活动角色上的权限行），不是角色名或 `is_admin`。角色**启用**需通过
+`assert_can_grant`（不能借停用再启用来绕过全局授权限制）；授予已停用角色被拒绝（`409`）。
+
+### 9.3 数据范围（§3）
+
+- 伙伴详情 `owner_count` 只统计调用者可见关联；
+- `CAP-CFG-003`：`uom`/`location_type` 为无维度共享词汇；`site` 经授权仓库证明；`owner` 经授权货主；
+  `carrier` 经其 owner 或所绑定容器所在仓库；**无 owner 的物料对受限调用者不可见**（不再当作全局共享）；
+- 配置影响预览：若库位存有调用者范围外货主的库存，直接拒绝（`403`），不返回他人的占用量或任务号；
+- 初始化检查的范围过滤保持并纳入测试。
+
+### 9.4 未完成事项（据实，不声明为完成）
+
+| 项 | 状态 |
+|---|---|
+| 初始化向导内的**岗位授权步骤** | **未实现**。向导仍只有模板、预览、应用与检查；授权走系统管理。检查项未包含“岗位/权限是否已配置” |
+| 角色停用的**影响预览与确认** | **未实现**（后端有最后管理员拦截与版本检查；前端只有按钮与结果提示） |
+| 2400 库位的**主数据**分页/搜索/选择回读/范围导出 | **未完成**：本轮浏览器场景使用 240 个真实库位（2400 仍由 Designer 套件覆盖，不构成本项证据） |
+| 空库安装→配置→Designer→主数据→岗位授权→收货→上架→库存的**单一端到端场景** | **未完成**：各环节分别有真实浏览器证据（P0007-A/B、console A/G、web-console B），但没有本任务要求的单条串联脚本 |
+| 两种真实岗位协作的浏览器证据 | **未完成**（P0006.1 D 场景有两种账号协作，本轮未新增） |
+| 0043→0044 升级对账 | 由 `test_p00051_migration_upgrade.py` 覆盖（现断言 head `0045`），**未**单独做 0043→0044 的隔离库对账报告 |
+| “共享配置变更 vs 首次入库”确定性交错 | 以“预览后占用变化被拒”（`test_f`）覆盖同一不变量；未做“入库事务与配置事务同时开始”的交错脚本 |
+| Designer 写入路径 | 复用同一评估函数（`assert_change_is_safe`），**保留**其 plan digest；未新增第二份摘要，符合本轮要求 |
+
+### 9.5 验证（绑定本提交）
+
+| 项 | 结果 |
+|---|---|
+| 后端全量 `pytest -q` | **0 failed**（新增 `test_p0007_review_concurrency.py` 8 项：A/B/C/D/E 与 F/G/H 交错） |
+| 契约 `pytest tests/contract` | 83 passed |
+| `make capabilities` / `docs-check` | 111 契约 / PASS |
+| 前端 tsc / eslint / vitest / build | PASS / PASS / 26 / PASS |
+| 浏览器 | P0007-A/B 2 passed；console 8 + outbound/tasks/movements/strategy/reports 7；ui-cleanliness 1（同一批 16 passed） |
+| 迁移 | 空库 → `0045`；0017 → head 保账本一致（`test_p00051_migration_upgrade.py`） |
+
+### 9.6 风险
+
+- 共享配置的“全部现存仓库”是在配置锁内取快照；多节点部署下锁由数据库保证，未做多实例压测。
+- `location_type` 与 `hu_type` 的 `status` 变更进入受保护字段后，旧的“直接置状态”路径不再可用，需带摘要。
+- 伙伴的货主选择仍是客户端过滤（受会话授权货主列表限制）；改为服务端搜索选择器列入后续整改。

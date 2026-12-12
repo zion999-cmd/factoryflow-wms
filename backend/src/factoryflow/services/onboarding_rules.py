@@ -68,7 +68,8 @@ def _active_tasks(session: Session, *, location_id: int | None = None,
     # (actual_to_location_id) or on its way out (from_location_id).
     if location_id is not None:
         stmt = stmt.where(or_(TaskLine.actual_to_location_id == location_id,
-                              TaskLine.from_location_id == location_id))
+                              TaskLine.from_location_id == location_id,
+                              TaskLine.suggested_location_id == location_id))
     if zone_id is not None:
         # A task influences a zone on **either** end: the stock may be leaving that zone or
         # arriving in it. Checking only the destination missed "move out of the zone" and would
@@ -76,6 +77,9 @@ def _active_tasks(session: Session, *, location_id: int | None = None,
         ends = or_(TaskLine.from_location_id.in_(
                        select(Location.id).where(Location.zone_id == zone_id)),
                    TaskLine.actual_to_location_id.in_(
+                       select(Location.id).where(Location.zone_id == zone_id)),
+                   # A planned destination is a commitment too: the task will move goods there.
+                   TaskLine.suggested_location_id.in_(
                        select(Location.id).where(Location.zone_id == zone_id)))
         stmt = stmt.where(ends)
     return list(dict.fromkeys(session.scalars(stmt.order_by(WarehouseTask.id)).all()))
@@ -132,6 +136,19 @@ def evaluate_change(session: Session, *, scope, entity: str, entity_id: int,
 def _evaluate_location(session: Session, *, scope, entity_id: int, changes: dict) -> dict:
     location = _load(session, Location, entity_id, scope, warehouse_scoped=True)
     occupancy = resource_service.location_occupancy(session, location)
+    if not scope.is_global:
+        # The evaluation needs the *whole* occupancy to be safe; a scoped caller cannot be shown
+        # other owners' quantities or task numbers, and must not be told a partial total is
+        # complete. The change is refused until someone with full visibility previews it.
+        foreign = session.execute(
+            select(func.count()).select_from(StockBalance)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(StockBalance.location_id == location.id, StockBalance.on_hand > 0,
+                   InventoryIdentity.owner_id.notin_(sorted(scope.owner_ids) or [-1]))).scalar()
+        if foreign:
+            raise PermissionDenied(
+                "this location holds stock of other owners; a full-impact preview needs a scope "
+                "that covers them")
     tasks = _active_tasks(session, location_id=location.id)
     stock = _stock_summary(session, location_ids=[location.id])
     blockers: list[dict] = []
@@ -351,10 +368,12 @@ def _evaluate_product(session: Session, *, scope, entity_id: int, changes: dict)
                     if restriction.ref_code != str(changes["category"])
                     and location.id in [row[0] for row in holdings]]
         if affected:
-            warnings.append(_check(
+            # A fixed location that only accepts another category would hold goods it forbids:
+            # that is an illegal state, not a note (P0007 review §1).
+            blockers.append(_check(
                 "product.category_fixed_locations",
                 "该物料现存于限定分类的固定库位：" + "、".join(sorted(set(affected))[:3]),
-                fix="确认固定库位限制仍然成立"))
+                fix="先把库存移出这些固定库位，或保留原分类"))
 
     return {"entity": "product", "id": product.id, "allowed": not blockers,
             "blockers": blockers, "warnings": warnings,

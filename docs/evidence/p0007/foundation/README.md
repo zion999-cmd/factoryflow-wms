@@ -57,11 +57,22 @@ cd web && FFWMS_EVIDENCE=p0007/foundation npx playwright test e2e/p0007-foundati
 | 角色并发（真实 PostgreSQL 多会话） | `backend/tests/test_p0007_review_concurrency.py`：A 互撤→1 成功 1 拒绝且仍有管理员；B 同版本编辑→1 成功 1 `409`；C 停用 vs 替换→1 成功 1 `409`，最终有效权限一致 |
 | 既有 `set_physical` 调用 | `test_p00053_resources.py`、`test_p00053_business_paths.py` 改为“先预览、后带摘要”，断言增加 |
 
+## 3.2 复审收口（第二轮）证据
+
+| 项 | 证据 |
+|---|---|
+| 共享配置锁与全局授权 | `test_h_warehouse_creation_waits_for_the_configuration_lock`（两个连接：建仓必须等待配置锁）；`test_p0007_review_guards` 中非全局 scope 改物料被拒 |
+| 真实版本与摘要 | `test_f_preview_then_stock_change_is_refused`（预览后库存变化→409）；`test_g_import_preview_then_target_change_is_refused`（目标记录变化→409） |
+| 身份闭环 | `test_d_principal_disable_and_role_revoke_race_keeps_one_administrator`；`test_e_disabling_the_last_administrator_is_refused` |
+| 范围与不泄露 | `test_p0007_review_guards`：单货主检查、越权 owner 拒绝、空 scope 拒绝、他仓拒绝、伙伴拒绝对不含 owner 信息 |
+| 迁移 | 空库安装到 `0045`；0017→head 对账（`test_p00051_migration_upgrade.py`） |
+
 ## 4. 未覆盖路径（据实）
 
 - 配置影响预览的 `digest` 已绑定 `CAP-MD-012` / `CAP-MD-013` / `CAP-RES-008`；Designer 与导入复用同一评估
   但不新增第二份摘要（见 Handoff §8.7）。
-- `hu_type` 与控制台的影响预览入口、`location_type.kind/allocatable` 的保护范围待审查决定。
+- `hu_type` 与控制台的影响预览入口已接入（主数据 HU 类型页与嵌套规则表单）。
+- 初始化向导的岗位授权步骤、角色停用的影响预览、2400 库位主数据 E2E、单条端到端串联脚本尚未完成（见 Handoff §9.4）。
 - 角色停用的主体影响预览、初始化向导内的岗位授权步骤未实现。
 - 2400 库位在本批以 240 库位场景验证，2400 由 P0006.2 套件覆盖。
 - 试用库 `factoryflow_trial` 未迁移、未改数据。

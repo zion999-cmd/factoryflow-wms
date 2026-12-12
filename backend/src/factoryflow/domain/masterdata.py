@@ -96,6 +96,8 @@ class Zone(Base):
 
     __tablename__ = "zone"
     __table_args__ = (UniqueConstraint("warehouse_id", "code", name="uq_zone_warehouse_code"),)
+    #: Bumped by the guarded configuration write; a stale editor is refused (P0007 review §1).
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     id: Mapped[int] = mapped_column(primary_key=True)
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
@@ -141,6 +143,7 @@ class LocationType(Base):
     #: Mirrors the historical `Location.kind` vocabulary.
     kind: Mapped[str] = mapped_column(String(32), default="shelf")
     allocatable: Mapped[bool] = mapped_column(Boolean, default=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     #: Retire without deleting: history keeps its reference (P0005.2).
     active: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -61,8 +61,6 @@ export function PartnersPage() {
     if (outcome.kind === 'refused') message.error(describeError(outcome.error));
   };
 
-  const ownerOptions = owners.map((owner) => ({ value: owner.id, label: `${owner.code} · ${owner.name}` }));
-
   return (
     <Page title="业务伙伴" breadcrumb={['基础配置', '业务伙伴']}
       description="供应商、客户与承运商。伙伴用于标识业务对手，不是货主，不授予库存权属；伙伴必须关联到具体货主后才能由该货主的业务使用。">
@@ -147,9 +145,14 @@ export function PartnersPage() {
           </div>
           {!editing && (
             <div>
-              <Typography.Text type="secondary">关联货主（至少一个，只能是已授权货主）</Typography.Text>
+              <Typography.Text type="secondary">
+                关联货主（至少一个；列表只包含你有权访问的货主）
+              </Typography.Text>
               <Select mode="multiple" style={{ width: '100%' }} value={form.ownerIds}
-                placeholder="选择货主" options={ownerOptions}
+                placeholder="选择货主" showSearch optionFilterProp="label"
+                options={owners.map((owner) => ({
+                  value: owner.id, label: `${owner.code} · ${owner.name}`,
+                }))}
                 onChange={(value) => setForm({ ...form, ownerIds: value })} />
             </div>
           )}

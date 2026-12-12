@@ -50,6 +50,15 @@ def create_site(session: Session, *, code: str, name: str, timezone: str = "Asia
 
 
 def create_warehouse(session: Session, *, code: str, name: str, site_id: int | None = None) -> Warehouse:
+    """Create a warehouse under the configuration management lock.
+
+    A new warehouse must not appear while a shared configuration change is being validated
+    against "every existing warehouse": the two take the same transaction lock, so the change
+    sees either the warehouse before it exists or after it is complete (P0007 §3.4).
+    """
+    from factoryflow.services.locks import acquire_config_lock
+
+    acquire_config_lock(session)
     if session.execute(select(Warehouse).where(Warehouse.code == code)).scalar_one_or_none():
         raise ConflictError(f"warehouse code {code!r} already exists")
     if site_id is not None and session.get(Site, site_id) is None:

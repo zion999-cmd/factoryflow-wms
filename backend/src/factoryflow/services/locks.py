@@ -75,6 +75,22 @@ def acquire_admin_lock(session: Session) -> None:
     )
 
 
+#: Namespace for *configuration management*: shared behaviour changes and warehouse creation.
+CONFIG_LOCK_NS = 0x4346  # 'CF'
+
+
+def acquire_config_lock(session: Session) -> None:
+    """Serialise shared-configuration changes with warehouse creation (P0007 §3.4).
+
+    A shared fact (product weight, HU type nesting, location-type kind) applies to warehouses
+    that do not exist yet, so the locked set cannot be "the warehouses that hold stock today":
+    a warehouse created between the check and the write would escape the protection. Both the
+    shared change and `create_warehouse` take this transaction lock first, then the per-warehouse
+    locks in id order - one protocol, no second lock family.
+    """
+    session.execute(text("SELECT pg_advisory_xact_lock(:ns, 0)"), {"ns": CONFIG_LOCK_NS})
+
+
 def acquire_command_lock(session: Session, command_ref: str) -> None:
     """Serialise replays of one idempotent command (F03).
 

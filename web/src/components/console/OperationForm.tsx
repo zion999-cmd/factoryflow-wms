@@ -38,7 +38,8 @@ export interface OperationFormProps {
   /** fixed payload merged under the form values (document id and friends) */
   base?: Record<string, unknown>;
   /** transform form values into the capability payload */
-  payload?: (values: Record<string, unknown>) => Record<string, unknown>;
+  payload?: (values: Record<string, unknown>) =>
+    Record<string, unknown> | Promise<Record<string, unknown>>;
   /** extra payload requiring an approval token */
   approvalToken?: string;
   onDone?: (result: unknown) => void;
@@ -64,7 +65,15 @@ export function OperationForm({
     setFailure(null);
     setUnknown(null);
     const values = await form.validateFields();
-    const body = payload ? payload(values) : { ...values };
+    // A payload may need a server round-trip first (an impact preview, for instance); a refusal
+    // it raises is shown as the failure and nothing is submitted.
+    let body: Record<string, unknown>;
+    try {
+      body = payload ? await payload(values) : { ...values };
+    } catch (cause) {
+      setFailure(describeError(cause));
+      return;
+    }
     const merged = { ...(base ?? {}), ...body } as Record<string, unknown>;
     const principal = session?.principal_id ?? 'anonymous';
     // Contracts that take the reference inside the payload must receive the *same* reference as

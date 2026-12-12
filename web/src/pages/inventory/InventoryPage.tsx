@@ -292,6 +292,7 @@ function HuTypeSelect({ value, onChange }: {
 
 function HuOperations({ huCode, huId, onChanged }:
 { huCode: string; huId: number; onChanged: () => void }) {
+  const { token } = useSession();
   return (
     <Space wrap style={{ marginTop: 12 }}>
       <OperationForm
@@ -430,11 +431,22 @@ function HuOperations({ huCode, huId, onChanged }:
             rules: [{ required: true, message: '需要类型' }] },
           { name: 'can_hold', label: '可容纳类型（逗号分隔）', initialValue: 'pallet' },
         ]}
-        payload={(values) => ({
-          action: 'update', code: values.code,
-          can_hold: String(values.can_hold || '').split(',').map((item) => item.trim())
-            .filter(Boolean),
-        })}
+        payload={async (values) => {
+          const canHold = String(values.can_hold || '').split(',')
+            .map((item) => item.trim()).filter(Boolean);
+          // Nesting is a shared behaviour fact: preview it against the containers that exist
+          // now, and carry the digest into the write (P0007 review §1).
+          const { describeMasterData, previewImpact } = await import('../../api/config');
+          const found = await describeMasterData(token, 'hu_type', String(values.code));
+          const huType = found.result.row;
+          const impact = await previewImpact(token, 'hu_type', Number(huType.id),
+            { can_hold: canHold });
+          if (!impact.result.allowed) {
+            throw new Error(impact.result.blockers.map((item) => item.detail).join('；'));
+          }
+          return { action: 'update', code: values.code, can_hold: canHold,
+            impact_digest: impact.result.digest };
+        }}
         onDone={onChanged}
       />
       <OperationForm

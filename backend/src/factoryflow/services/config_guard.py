@@ -41,7 +41,17 @@ from factoryflow.services import (
 )
 
 #: Fields that can make existing stock, capacity or an open task illegal.
-_UNTIL_PROTECTED: dict[str, frozenset[str]] = onboarding_rules.ALLOWED_CHANGES
+_UNTIL_PROTECTED: dict[str, frozenset[str]] = {
+    "location": frozenset({"capacity", "capacity_uom", "max_weight", "max_volume_l",
+                           "mixing", "access", "storage_mode", "location_type_id", "kind",
+                           "allocatable_override"}),
+    "zone": frozenset({"kind", "mixing"}),
+    "product": frozenset({"unit_net_weight_kg", "unit_volume_l", "category"}),
+    "hu_type": frozenset({"mixing_policy", "can_hold", "max_weight_kg", "capacity_l",
+                          "tare_weight_kg", "max_bearing_weight_kg", "length_cm", "width_cm",
+                          "height_cm", "allowed_carrier_types", "status"}),
+    "location_type": frozenset({"kind", "allocatable", "status"}),
+}
 #: Editing these cannot change a rule, only a label, so they need no preview.
 UNPROTECTED_FIELDS = frozenset({"name"})
 
@@ -51,8 +61,15 @@ PROTECTED_CHANGES: dict[str, frozenset[str]] = {
     for entity, fields in _UNTIL_PROTECTED.items()
 }
 
-#: Warehouse-local entities lock their own warehouse; these are shared by every warehouse.
-SHARED_ENTITIES = frozenset({"hu_type"})
+#: Entity -> does a change require a global data scope? A shared fact applies to warehouses that
+#: do not exist yet, so a warehouse-limited account cannot prove the influence it would have.
+REQUIRES_GLOBAL_SCOPE: dict[str, bool] = {
+    "location": False,
+    "zone": False,
+    "product": True,
+    "hu_type": True,
+    "location_type": True,
+}
 
 
 def protected_fields(entity: str, payload: dict) -> dict:
@@ -65,35 +82,32 @@ def protected_fields(entity: str, payload: dict) -> dict:
 
 def preview(session: Session, *, scope, entity: str, entity_id: int,
             changes: dict) -> dict:
+    """Evaluate a change and return a digest over everything the decision depends on.
+
+    The digest binds the target record, its configuration version, the requested changes and the
+    facts that were read (stock, occupancy, open tasks, restrictions). It is therefore impossible
+    to apply a preview against a different row, a different version or different stock.
+    """
+    row = _load(session, entity, entity_id)
+    version = int(getattr(row, "version", 0) or 0)
     result = onboarding_rules.evaluate_change(
         session, scope=scope, entity=entity, entity_id=entity_id, changes=changes)
     current = result.pop("current")
     digest = onboarding_service.digest_of({
-        "entity": entity, "id": entity_id, "changes": changes, "current": current})
-    return {**result, "digest": digest, "current": current}
+        "entity": entity, "id": int(entity_id), "version": version,
+        "changes": changes, "current": current})
+    return {**result, "digest": digest, "version": version, "current": current}
 
 
 def _warehouse_set(session: Session, entity: str, row) -> list[int]:
-    """The warehouses whose facts this change can influence, in a stable order."""
-    if entity in SHARED_ENTITIES:
-        # A shared type is used by containers in any warehouse - including one created later.
-        # The safe answer is every warehouse that exists now, locked in id order.
-        return list(session.scalars(select(Warehouse.id).order_by(Warehouse.id)).all())
-    if entity == "product":
-        # A product's weight is used wherever its stock stands.
-        from factoryflow.domain.models import InventoryIdentity
+    """Every warehouse whose facts this change can influence, in a stable order.
 
-        rows = session.scalars(
-            select(Location.warehouse_id)
-            .join(__import__("factoryflow.domain.models", fromlist=["StockBalance"]).StockBalance,
-                  __import__("factoryflow.domain.models", fromlist=["StockBalance"]).StockBalance
-                  .location_id == Location.id)
-            .where(__import__("factoryflow.domain.models",
-                              fromlist=["StockBalance"]).StockBalance.identity_id.in_(
-                select(InventoryIdentity.id).where(
-                    InventoryIdentity.product_id == row.id)))
-            .distinct().order_by(Location.warehouse_id)).all()
-        return sorted(set(rows))
+    A shared fact (product weight, HU type nesting, location-type kind) is used by warehouses
+    that hold no stock today and by warehouses created tomorrow, so the whole current set is the
+    influence range - not "wherever the product happens to sit".
+    """
+    if REQUIRES_GLOBAL_SCOPE.get(entity):
+        return list(session.scalars(select(Warehouse.id).order_by(Warehouse.id)).all())
     warehouse_id = getattr(row, "warehouse_id", None)
     return [warehouse_id] if warehouse_id is not None else []
 
@@ -145,9 +159,16 @@ def apply_change(session: Session, *, scope, entity: str, entity_id: int, change
 
     row = _load(session, entity, entity_id)
     _authorise(session, scope, entity, row)
+    if REQUIRES_GLOBAL_SCOPE.get(entity) and not (scope is not None and scope.is_global):
+        raise PermissionDenied(
+            f"changing {entity} is a shared configuration fact: it needs a global data scope")
 
-    # 1. Take the full influence range under the established warehouse lock protocol. Global
-    #    shared objects lock every existing warehouse; a local object locks its own.
+    # 1. Order of locks (P0007 §3.4): the configuration management lock first, then the
+    #    influence range in warehouse-id order. Warehouse creation takes the same management
+    #    lock, so a new warehouse can neither appear mid-check nor escape it.
+    from factoryflow.services.locks import acquire_config_lock
+
+    acquire_config_lock(session)
     warehouses = _warehouse_set(session, entity, row)
     for warehouse_id in warehouses:
         locks.acquire_scope_lock(session, warehouse_id)
@@ -156,15 +177,18 @@ def apply_change(session: Session, *, scope, entity: str, entity_id: int, change
     session.expire_all()
     row = _load(session, entity, entity_id)
     _authorise(session, scope, entity, row)
-    if expected_version is not None and int(getattr(row, "version", 1) or 1) != int(
-            expected_version):
+    current_version = int(getattr(row, "version", 0) or 0)
+    if current_version == 0:
+        # A missing version is a defect in the model, not "version one".
+        raise ValidationError(f"{entity} has no configuration version column")
+    if expected_version is not None and current_version != int(expected_version):
         raise ConflictError(
             f"{entity} {entity_id} has changed since version {expected_version}",
-            details={"current_version": int(getattr(row, "version", 1) or 1)})
+            details={"current_version": current_version})
 
     # 3. Re-evaluate against the refreshed facts and compare the digest the operator saw.
     fresh = preview(session, scope=scope, entity=entity, entity_id=entity_id, changes=changes)
-    if fresh["digest"] != expected_digest:
+    if fresh["digest"] != expected_digest or fresh["version"] != current_version:
         raise ConflictError(
             "the configuration or the stock it affects changed since the preview",
             details={"reason": "impact_digest_changed", "current_digest": fresh["digest"]})
@@ -240,6 +264,9 @@ def _write(session: Session, *, entity: str, row, changes: dict, actor: str, sco
     else:
         raise ValidationError(f"configuration guard cannot write {entity!r}")
 
+    # The object's own version moves with the change; the next editor must present it.
+    if hasattr(row, "version"):
+        row.version = int(getattr(row, "version", 1) or 1) + 1
     session.flush()
     after = {}
     for key in changes:

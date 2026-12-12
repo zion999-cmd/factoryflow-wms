@@ -80,6 +80,8 @@ class Location(Base):
     pick_sequence: Mapped[int] = mapped_column(Numeric(20, 0), default=0)
     #: Single-cell override for candidates; NULL = inherit from zone/type.
     allocatable_override: Mapped[bool | None] = mapped_column(Boolean)
+    #: Bumped by the guarded configuration write (P0007 review §1).
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # --- P0005.3 physical storage -----------------------------------------
     aisle_id: Mapped[int | None] = mapped_column(ForeignKey("aisle.id"), index=True)
     rack_id: Mapped[int | None] = mapped_column(ForeignKey("rack.id"), index=True)
@@ -117,6 +119,8 @@ class Product(Base):
     #: Every receipt of this product must land in inspection (P0005.5 checkpoint A).
     inspection_required: Mapped[bool] = mapped_column(Boolean, default=False)
     unit_volume_l: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    #: Bumped by the guarded configuration write (P0007 review §1).
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # --- P0004.1 additions -------------------------------------------------
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id"), index=True)
     decimals_allowed: Mapped[bool] = mapped_column(Boolean, default=False)

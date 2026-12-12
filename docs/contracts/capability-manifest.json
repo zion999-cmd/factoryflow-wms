@@ -2705,6 +2705,10 @@
             "type": "string"
           }
         },
+        "impact_digest": {
+          "type": "string",
+          "maxLength": 128
+        },
         "allowed_carrier_types": {
           "type": "array",
           "items": {

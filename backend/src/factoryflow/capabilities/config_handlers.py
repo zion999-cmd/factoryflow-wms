@@ -104,8 +104,9 @@ _ENTITIES: dict[str, str] = {
     "hu_type": "masterdata.read", "carrier": "masterdata.read", "partner": "masterdata.read",
 }
 
-#: Entities whose rows are shared vocabulary and therefore readable without a data scope.
-_SHARED = frozenset({"owner", "uom", "site", "location_type"})
+#: Vocabulary with no owner or warehouse dimension at all: readable with `masterdata.read`.
+#: Everything else is proved through a warehouse or an owner (rules §3).
+_SHARED = frozenset({"uom", "location_type"})
 
 
 def build_handlers(session: Session, *, scope, actor: str, permissions: set[str] | None = None):
@@ -281,6 +282,33 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
     def _assert_row_visible(row, entity: str) -> None:
         if entity in _SHARED or scope.is_global:
             return
+        if entity == "site":
+            # A site is visible through the warehouses the caller is authorised for.
+            warehouses = session.scalars(select(Warehouse).where(
+                Warehouse.site_id == row.id,
+                Warehouse.id.in_(sorted(scope.warehouse_ids) or [-1]))).first()
+            if warehouses is None:
+                raise NotFoundError("unknown site")
+            return
+        if entity == "owner":
+            if row.id not in scope.owner_ids:
+                raise NotFoundError("unknown owner")
+            return
+        if entity == "carrier":
+            # A carrier is proved by its owner, or by the containers it is bound to.
+            carrier_owner = getattr(row, "owner_id", None)
+            if carrier_owner is not None:
+                if carrier_owner not in scope.owner_ids:
+                    raise NotFoundError("unknown carrier")
+                return
+            from factoryflow.domain.hu import HandlingUnit
+
+            bound = session.scalar(select(HandlingUnit.id).where(
+                HandlingUnit.carrier_id == row.id,
+                HandlingUnit.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1])))
+            if bound is None:
+                raise NotFoundError("unknown carrier")
+            return
         if entity == "warehouse":
             if row.id not in scope.warehouse_ids:
                 raise NotFoundError("unknown warehouse")
@@ -290,7 +318,9 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
                 raise NotFoundError(f"unknown {entity}")
             return
         if entity == "product":
-            if row.owner_id is not None and row.owner_id not in scope.owner_ids:
+            # A product with no owner is not "everybody's": a scoped caller cannot see it
+            # (rules §3 - a null owner must not become a global record).
+            if row.owner_id is None or row.owner_id not in scope.owner_ids:
                 raise NotFoundError("unknown product")
             return
 
@@ -304,6 +334,22 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
             return stmt
         if entity == "warehouse":
             return stmt.where(model.id.in_(sorted(scope.warehouse_ids) or [-1]))
+        if entity == "site":
+            from factoryflow.domain.models import Warehouse as _Warehouse
+
+            return stmt.where(model.id.in_(
+                select(_Warehouse.site_id).where(
+                    _Warehouse.id.in_(sorted(scope.warehouse_ids) or [-1]))))
+        if entity == "owner":
+            return stmt.where(model.id.in_(sorted(scope.owner_ids) or [-1]))
+        if entity == "carrier":
+            from factoryflow.domain.hu import HandlingUnit as _HU
+
+            return stmt.where(or_(
+                model.owner_id.in_(sorted(scope.owner_ids) or [-1]),
+                model.id.in_(select(_HU.carrier_id).where(
+                    _HU.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]),
+                    _HU.carrier_id.is_not(None)))))
         if entity in ("zone", "location"):
             warehouses = sorted(scope.warehouse_ids) or [-1]
             stmt = stmt.where(model.warehouse_id.in_(warehouses))
@@ -323,8 +369,12 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
     # ---------------------------------------------------------------- CAP-CFG-004 impact preview
     def impact_preview(payload: dict) -> dict:
         entity = payload["entity"]
+        # The preview needs the same authority as the write it protects, and no more: an
+        # operator who may edit a container type through CAP-HU-008 (hu.write) must be able to
+        # preview that edit, while a read-only account cannot.
         permission = {"location": "masterdata.write", "zone": "masterdata.write",
-                      "product": "masterdata.write", "hu_type": "hu.type.manage"}.get(entity)
+                      "location_type": "masterdata.write", "product": "masterdata.write",
+                      "hu_type": "hu.write"}.get(entity)
         if permission is None:
             raise ValidationError(f"impact preview is not defined for {entity!r}")
         _require(permission)
@@ -405,13 +455,14 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         _require("masterdata.write")
         return {"action": "preview", **onboarding_service.preview_import(
             session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
-            actor=actor_id)}
+            actor=actor_id, permissions=granted)}
 
     def import_apply(payload: dict) -> dict:
         _require("masterdata.write")
         return {"action": "apply", **onboarding_service.apply_import(
             session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
-            expected_digest=str(payload["expected_digest"]), actor=actor_id)}
+            expected_digest=str(payload["expected_digest"]), actor=actor_id,
+            permissions=granted)}
 
     return {
         "CAP-CFG-001": definitions,

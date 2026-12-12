@@ -220,6 +220,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "max_weight_kg": {"type": "string"},
                     "capacity_l": {"type": "string"},
                     "can_hold": {"type": "array", "items": {"type": "string"}},
+                    # Digest of the caller's impact preview (P0007 review §1).
+                    "impact_digest": {"type": "string", "maxLength": 128},
                     "allowed_carrier_types": {"type": "array",
                                               "items": {"type": "string"}},
                     "tare_weight_kg": {"type": "string"},
@@ -6524,7 +6526,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             # digest of a preview it made against these same facts, and the guard re-evaluates
             # under the warehouse lock before writing (P0007 review §1).
             protected = config_guard.protected_fields(entity, payload)
-            if entity in ("zone", "location") and protected:
+            if entity in ("zone", "location", "location_type") and protected:
                 config_guard.apply_change(
                     session, scope=scope, entity=entity, entity_id=row.id,
                     changes=protected, expected_digest=payload.get("impact_digest") or "",
@@ -6974,15 +6976,21 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 if loaded:
                     raise ValidationError(
                         f"HU type {row.code} has loaded containers; its mixing policy is frozen")
-            for field_name in ("name", "mixing_policy", "can_hold",
-                               "allowed_carrier_types", "max_weight_kg", "capacity_l"):
-                if field_name in payload:
-                    value = payload[field_name]
-                    if field_name in ("max_weight_kg", "capacity_l") and value is not None:
-                        from decimal import Decimal as _D
+            from factoryflow.services import config_guard
 
-                        value = _D(str(value))
-                    setattr(row, field_name, value)
+            protected = config_guard.protected_fields("hu_type", payload)
+            if protected:
+                # Mixing, nesting and physical limits are shared facts: they apply to containers
+                # in every warehouse, including ones created later (P0007 §3.4).
+                config_guard.apply_change(
+                    session, scope=scope, entity="hu_type", entity_id=row.id,
+                    changes=protected, expected_digest=payload.get("impact_digest") or "",
+                    actor=_actor())
+                payload = {key: value for key, value in payload.items()
+                           if key not in protected}
+            for field_name in ("name",):
+                if field_name in payload:
+                    setattr(row, field_name, payload[field_name])
             audit_business(session, action="hu_type.updated", entity="hu_type",
                            entity_id=row.code, actor=_actor(),
                            metadata={"fields": sorted(payload)})

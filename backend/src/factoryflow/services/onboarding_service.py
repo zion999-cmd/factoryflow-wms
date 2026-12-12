@@ -368,15 +368,12 @@ def _active_tasks_at(session: Session, location_id: int) -> list[str]:
 def preview_change(session: Session, *, scope, entity: str, entity_id: int,
                    changes: dict) -> dict:
     """What a configuration change would do to the facts standing there now."""
-    from factoryflow.services.onboarding_rules import evaluate_change
+    # One implementation of the protocol: the preview the operator sees and the digest the write
+    # must repeat are produced by the same guard (P0007 review §1).
+    from factoryflow.services import config_guard
 
-    result = evaluate_change(session, scope=scope, entity=entity, entity_id=entity_id,
-                             changes=changes)
-    current = result.pop("current")
-    return {**result,
-            "digest": digest_of({"entity": entity, "id": entity_id, "changes": changes,
-                               "current": current}),
-            "current": current}
+    return config_guard.preview(session, scope=scope, entity=entity, entity_id=entity_id,
+                                changes=changes)
 
 
 # --------------------------------------------------------------------------- bulk import
@@ -399,28 +396,51 @@ def _normalise_rows(dataset: str, rows: list[dict]) -> list[dict]:
     return out
 
 
+#: Datasets whose rows are shared vocabulary, not owner-scoped master data.
+SHARED_DATASETS = frozenset({"uom", "category"})
+
+
+def _assert_dataset_authority(scope, permissions: set[str] | None, dataset: str) -> None:
+    """Shared vocabulary needs configuration authority; owner data needs a scope that covers it."""
+    if dataset in SHARED_DATASETS:
+        if permissions is not None and "config.manage" not in permissions:
+            raise PermissionDenied(f"importing {dataset} needs the config.manage permission")
+        if scope is not None and not scope.is_global:
+            raise PermissionDenied(f"importing {dataset} is a shared change: it needs a global "
+                                   "data scope")
+
+
 def preview_import(session: Session, *, scope, dataset: str, rows: list[dict],
-                   actor: str) -> dict:
+                   actor: str, permissions: set[str] | None = None) -> dict:
     if dataset not in DATASETS:
         raise ValidationError(f"unknown dataset {dataset!r}",
                               details={"allowed": list(DATASETS)})
+    _assert_dataset_authority(scope, permissions, dataset)
     clean = _normalise_rows(dataset, rows)
     result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
     return {**result,
             "dataset": dataset,
-            "digest": digest_of({"dataset": dataset, "rows": clean})}
+            "digest": _import_digest(session, dataset=dataset, rows=clean,
+                                     plan=result["rows"])}
 
 
 def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
-                 expected_digest: str, actor: str) -> dict:
+                 expected_digest: str, actor: str,
+                 permissions: set[str] | None = None) -> dict:
     if dataset not in DATASETS:
         raise ValidationError(f"unknown dataset {dataset!r}")
+    _assert_dataset_authority(scope, permissions, dataset)
+    from factoryflow.services.locks import acquire_config_lock
+
+    # One management lock for the whole batch, then the influence range in id order: either every
+    # row is validated against the committed facts and applied, or nothing is.
+    acquire_config_lock(session)
     clean = _normalise_rows(dataset, rows)
-    digest = digest_of({"dataset": dataset, "rows": clean})
+    result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
+    digest = _import_digest(session, dataset=dataset, rows=clean, plan=result["rows"])
     if digest != expected_digest:
         raise ConflictError("the import payload changed since the preview",
                             details={"current_digest": digest})
-    result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
     if result["summary"]["invalid"] or result["summary"]["conflict"]:
         raise ValidationError("the batch has invalid or conflicting rows",
                               details={"rows": [row for row in result["rows"]
@@ -439,6 +459,30 @@ def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
                    entity_id=digest[:16], actor=actor,
                    metadata={"created": created, "updated": updated, "digest": digest})
     return {"dataset": dataset, "created": created, "updated": updated, "digest": digest}
+
+
+def _import_digest(session: Session, *, dataset: str, rows: list[dict],
+                   plan: list[dict]) -> str:
+    """Bind the batch to the records it will touch and to their current versions.
+
+    Hashing the input file alone would let a batch be applied after the target rows changed.
+    """
+    targets = []
+    for item in plan:
+        values = item.get("values") or {}
+        code = str(values.get("code") or values.get("sku") or "")
+        record = None
+        if dataset == "product":
+            record = session.scalar(select(Product).where(Product.sku == code))
+        elif dataset == "partner":
+            record = session.scalar(select(Partner).where(Partner.code == code))
+        elif dataset == "uom":
+            record = session.scalar(select(Uom).where(Uom.code == code))
+        targets.append({"row": item["row"], "action": item["action"], "code": code,
+                        "id": getattr(record, "id", None),
+                        "version": getattr(record, "version", None),
+                        "name": getattr(record, "name", None)})
+    return digest_of({"dataset": dataset, "rows": rows, "targets": targets})
 
 
 def _validate_rows(session: Session, *, scope, dataset: str, rows: list[dict]) -> dict:
@@ -471,7 +515,17 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
     if dataset == "product":
         # Preview must be as strict as the write: an owner outside the caller's scope makes the
         # whole batch illegal instead of failing halfway through the apply.
-        _require_owner(session, scope, values.get("owner_id"))
+        existing_product = session.scalar(select(Product).where(Product.sku == key))
+        if existing_product is not None and update:
+            # The row's real owner authorises the update; the file cannot re-assign an existing
+            # product to an owner the caller happens to hold.
+            _require_owner(session, scope, existing_product.owner_id)
+            if values.get("owner_id") not in (None, "", existing_product.owner_id):
+                raise ValidationError(
+                    "an existing product's owner is part of its stock identity and cannot be "
+                    "changed by an import")
+        else:
+            _require_owner(session, scope, values.get("owner_id"))
         if values.get("category"):
             definition_service.assert_code_usable(
                 session, group="product.category", code=str(values["category"]),
@@ -592,11 +646,24 @@ def _update_row(session: Session, *, scope, dataset: str, values: dict,
                 session, group="product.category", code=str(values["category"]),
                 what="物料分类")
             product.category = str(values["category"])
+        changes = {}
         if values.get("unit_net_weight_kg") not in (None, ""):
-            product.unit_net_weight_kg = _dec(values["unit_net_weight_kg"],
-                                              field="unit_net_weight_kg")
+            changes["unit_net_weight_kg"] = values["unit_net_weight_kg"]
         if values.get("unit_volume_l") not in (None, ""):
-            product.unit_volume_l = _dec(values["unit_volume_l"], field="unit_volume_l")
+            changes["unit_volume_l"] = values["unit_volume_l"]
+        if values.get("category"):
+            changes["category"] = values["category"]
+        if changes:
+            from factoryflow.services import config_guard
+
+            config_guard.assert_change_is_safe(
+                session, scope=scope, entity="product", entity_id=product.id,
+                changes=changes, what=f"import of product {product.sku}")
+            for key, value in changes.items():
+                setattr(product, key, None if value in (None, "") else
+                        (_dec(value, field=key) if key.startswith("unit_") else value))
+            if hasattr(product, "version"):
+                product.version = int(product.version or 1) + 1
         return
     if dataset == "partner":
         partner = session.scalar(select(Partner).where(Partner.code == key))

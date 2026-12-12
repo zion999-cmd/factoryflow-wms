@@ -136,7 +136,9 @@ def describe_partner(session: Session, *, scope, partner_id: int | None = None,
         if partner is None or not _visible(session, scope, partner.id):
             raise NotFoundError(f"unknown partner {code!r}")
     row = _row(session, partner, scope)
-    row["owner_count"] = len(_partner_owner_ids(session, partner.id))
+    # The count is the visible count: a caller must not learn how many other owners hold a
+    # shared partner (P0007 review §3).
+    row["owner_count"] = len(row["owner_ids"])
     return row
 
 

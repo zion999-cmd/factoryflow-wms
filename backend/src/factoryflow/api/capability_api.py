@@ -508,8 +508,18 @@ def admin_set_status(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    from factoryflow.services.locks import acquire_admin_lock
+
+    # Disabling a principal changes the set of usable administrators: it takes the same lock and
+    # the same check as a role edit (P0007 review §2).
+    acquire_admin_lock(db)
+    if body.status != "active":
+        _guard_last_admin_principal(db, code=code, disabling=True)
     principal = set_status(db, code=code, status=body.status,
                            actor=context.principal.principal_id)
+    record_audit(db, action=f"principal.{body.status}", entity_type="app_principal",
+                 entity_id=principal.code, actor_id=context.principal.principal_id,
+                 metadata={"status": body.status})
     db.commit()
     return {"code": principal.code, "status": principal.status}
 
@@ -613,8 +623,14 @@ def admin_set_role_state(
     from factoryflow.services.locks import acquire_admin_lock
 
     acquire_admin_lock(db)
-    if not body.active:
-        held = _role_permission_codes(db, code)
+    from factoryflow.identity.permissions import assert_can_grant, known_permissions
+
+    held = _role_permission_codes(db, code)
+    if body.active:
+        # Enabling a role re-activates every permission it carries: the same boundary as
+        # granting them one by one must apply, otherwise disabling is a way around it.
+        assert_can_grant(set(context.permissions), held & set(known_permissions()))
+    else:
         _guard_last_admin(db, code=code, requested=held - {"admin.identity"})
     role = set_role_active(db, code=code, active=body.active,
                            expected_version=body.expected_version,
@@ -644,6 +660,57 @@ def _role_permission_codes(db: Session, code: str) -> set[str]:
 
     role = db.scalar(select(AppRole).where(AppRole.code == code))
     return set(role_permissions(db, role)) if role is not None else set()
+
+
+def _guard_last_admin_principal(db: Session, *, code: str,
+                                disabling: bool = False,
+                                revoking_role: str | None = None) -> None:
+    """Refuse a change that would leave no usable administrator, for principal-level edits.
+
+    It answers the same question as the role-level guard - "after this change, is there still an
+    active principal holding an active role with admin.identity?" - and reads the state with row
+    locks, under the administration lock the caller already holds.
+    """
+    from factoryflow.identity import (
+        AppPrincipal,
+        AppPrincipalRole,
+        AppRole,
+        AppRolePermission,
+        role_permissions,
+    )
+
+    principal = db.scalar(select(AppPrincipal).where(AppPrincipal.code == code)
+                          .with_for_update())
+    if principal is None:
+        raise HTTPException(status_code=404, detail="not found")
+
+    def _admins() -> list[str]:
+        roles = db.scalars(select(AppRole).where(AppRole.active.is_(True))
+                           .with_for_update()).all()
+        admin_roles = [role for role in roles
+                       if "admin.identity" in set(role_permissions(db, role))]
+        if not admin_roles:
+            return []
+        holders = db.scalars(
+            select(AppPrincipal.code)
+            .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
+            .where(AppPrincipalRole.role_id.in_([role.id for role in admin_roles]),
+                   AppPrincipal.status == "active")).all()
+        return list(dict.fromkeys(holders))
+
+    before = _admins()
+    after = set(before)
+    if disabling:
+        after.discard(principal.code)
+    if revoking_role is not None:
+        role = db.scalar(select(AppRole).where(AppRole.code == revoking_role))
+        if role is not None and "admin.identity" in set(role_permissions(db, role)):
+            after.discard(principal.code)
+    if before and not after:
+        from factoryflow.errors import ConflictError
+
+        raise ConflictError("this change would leave no usable platform administrator",
+                            details={"rule": "last_admin_protection"})
 
 
 def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
@@ -727,8 +794,26 @@ def admin_grant_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    from factoryflow.identity import role_permissions
+    from factoryflow.identity.permissions import assert_can_grant
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(db)
+    from factoryflow.identity import AppRole
+
+    role = db.scalar(select(AppRole).where(AppRole.code == body.role_code))
+    if role is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if not role.active:
+        # Granting a disabled role would be a silent no-op; make the caller enable it first.
+        raise ConflictError(f"role {role.code!r} is disabled")
+    # A role grant must not become a way to hand out a reach the granter does not hold.
+    assert_can_grant(set(context.permissions), set(role_permissions(db, role)))
     grant_role(db, code=code, role_code=body.role_code,
                actor=context.principal.principal_id)
+    record_audit(db, action="principal.role_granted", entity_type="app_principal",
+                 entity_id=code, actor_id=context.principal.principal_id,
+                 metadata={"role": body.role_code})
     db.commit()
     return {"code": code, "role": body.role_code, "granted": True}
 
@@ -741,8 +826,17 @@ def admin_revoke_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(db)
+    # Revoking the last way to administer the platform is refused, exactly like stripping the
+    # permission from a role.
+    _guard_last_admin_principal(db, code=code, revoking_role=role_code)
     revoke_role(db, code=code, role_code=role_code,
                 actor=context.principal.principal_id)
+    record_audit(db, action="principal.role_revoked", entity_type="app_principal",
+                 entity_id=code, actor_id=context.principal.principal_id,
+                 metadata={"role": role_code})
     db.commit()
     return {"code": code, "role": role_code, "granted": False}
 

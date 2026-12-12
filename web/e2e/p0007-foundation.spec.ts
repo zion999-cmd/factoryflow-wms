@@ -12,8 +12,8 @@
  *    location through the picker instead of asking for a database id.
  */
 import { expect, test } from '@playwright/test';
-import { api, buildWarehouse, login, relogin, selectWarehouse, sql, stockOnShelf,
-  submitOperation, token,
+import { api, buildWarehouse, closeOverlays, login, relogin, searchPick, selectWarehouse,
+  sql, stockOnShelf, submitOperation, token,
 } from './support/console';
 
 const EVIDENCE = '../docs/evidence/p0007/foundation/screenshots';
@@ -57,14 +57,14 @@ test('P0007-A 标准定义、业务伙伴与初始化向导', async ({ page }) =
   await page.goto('/app/config/partners');
   await expect(page.getByRole('heading', { name: '业务伙伴' })).toBeVisible();
   const partnerCode = `E2ESUP${suffix}`;
+  await closeOverlays(page);
   await page.getByRole('button', { name: '新建伙伴' }).click();
   const partnerDialog = page.getByRole('dialog');
   await partnerDialog.getByPlaceholder('伙伴代码').fill(partnerCode);
   await partnerDialog.getByPlaceholder('伙伴名称').fill('E2E 供应商');
   // The owner link is a real choice: the partner belongs to specific owners, chosen by name.
-  await partnerDialog.locator('.ant-select').filter({ hasText: '选择货主' }).click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
-    .filter({ hasText: `C3OWN${suffix}` }).first().click();
+  // The owner is searched on the server, like every other object picker.
+  await searchPick(page, partnerDialog.locator('.ant-select').last(), `C3OWN${suffix}`);
   await page.keyboard.press('Escape');
   await submitOperation(page, /新建伙伴：已完成/);
   await expect(page.getByRole('cell', { name: partnerCode })).toBeVisible({ timeout: 20_000 });

@@ -142,6 +142,14 @@ export function loadMasterDataPage(token: string | null,
 
 // --------------------------------------------------------------------------- partners
 
+/** Resolve one master-data record by its stable identity (id or complete business key). */
+export function describeMasterData(token: string | null, entity: string,
+                                   code: string, warehouseId?: number | null) {
+  return invokeRead<{ entity: string; row: MasterDataRow }>(token, 'CAP-CFG-003', {
+    action: 'describe', entity, code, warehouse_id: warehouseId ?? undefined,
+  });
+}
+
 export function loadPartners(token: string | null,
                              options: { search?: string; ownerId?: number | null;
                                active?: boolean; offset?: number; limit?: number } = {}) {

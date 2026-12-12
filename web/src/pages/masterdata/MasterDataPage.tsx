@@ -205,6 +205,8 @@ export function MasterDataPage() {
     zone: ['kind', 'mixing'],
     location: ['kind', 'mixing', 'access', 'capacity', 'capacity_uom', 'max_weight'],
     product: ['unit_net_weight_kg', 'unit_volume_l', 'category'],
+    hu_type: ['mixing_policy', 'can_hold', 'max_weight_kg', 'capacity_l'],
+    location_type: ['kind', 'allocatable'],
   };
 
   async function saveEdit(values: Record<string, unknown>) {
@@ -223,9 +225,13 @@ export function MasterDataPage() {
     }
     if (Object.keys(changes).length > 0) {
       // Preview against the facts standing there now; a blocker stops the save with the reason
-      // instead of letting the server refuse it after the operator has moved on.
-      const impact = await previewImpact(token, active.key === 'product' ? 'product' : active.key,
-        Number(editing.id ?? editing.product_id), changes)
+      // instead of letting the server refuse it after the operator has moved on. The guard's
+      // entity names are not the screen's tab keys (hu_type / location_type differ).
+      const entity = active.key === 'product' ? 'product'
+        : active.key === 'hu_type' ? 'hu_type'
+          : active.key === 'location_type' ? 'location_type' : active.key;
+      const recordId = Number(editing.id ?? editing.product_id);
+      const impact = await previewImpact(token, entity, recordId, changes)
         .catch((cause) => { setError(describeError(cause)); return null; });
       if (!impact) return;
       const result = impact.result;

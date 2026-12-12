@@ -143,7 +143,17 @@ def test_product_weight_change_that_breaks_a_location_limit_is_refused(db):
     product = _product(db, owner, "GRD-4", weight="10")
     _stock(db, warehouse=warehouse, owner=owner, product=product, location=location, qty="80")
 
-    scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id})
+    # A product's weight is a shared fact: the caller needs a global scope, and even then the
+    # physical limit is enforced.
+    narrowed = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id})
+    narrowed_handlers = make_handlers(db, scope=narrowed, permissions={"masterdata.write"})
+    with pytest.raises(PermissionDenied):
+        narrowed_handlers["CAP-MD-013"]({"action": "update", "product_id": product.id,
+                                         "unit_net_weight_kg": "20",
+                                         "impact_digest": "anything"})
+
+    scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id},
+                   global_scope=True)
     handlers = make_handlers(db, scope=scope, permissions={"masterdata.write"})
     preview = handlers["CAP-CFG-004"]({"entity": "product", "id": product.id,
                                        "changes": {"unit_net_weight_kg": "20"}})
@@ -189,7 +199,8 @@ def test_import_update_cannot_bypass_the_guard(db):
     product = _product(db, owner, "GRD-6", weight="10")
     _stock(db, warehouse=warehouse, owner=owner, product=product, location=location, qty="80")
 
-    scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id})
+    scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id},
+                   global_scope=True)
     rows = [{"code": "GRD-6", "update": True, "unit_net_weight_kg": "20"}]
     preview = onboarding_service.preview_import(
         db, scope=scope, dataset="product", rows=rows, actor="tester")
