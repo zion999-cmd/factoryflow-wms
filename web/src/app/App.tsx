@@ -10,6 +10,9 @@ import { AdminPage } from '../pages/admin/AdminPage';
 import { PasswordPage } from '../pages/account/PasswordPage';
 import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
+import { DefinitionsPage } from '../pages/config/DefinitionsPage';
+import { OnboardingPage } from '../pages/config/OnboardingPage';
+import { PartnersPage } from '../pages/config/PartnersPage';
 import { DesignerPage } from '../pages/designer/DesignerPage';
 import { InboundPage } from '../pages/inbound/InboundPage';
 import { PutawayPage } from '../pages/inbound/PutawayPage';
@@ -49,6 +52,9 @@ export function App() {
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/account/password" element={<PasswordPage />} />
               <Route path="/designer" element={<DesignerPage />} />
+              <Route path="/config/definitions" element={<DefinitionsPage />} />
+              <Route path="/config/partners" element={<PartnersPage />} />
+              <Route path="/config/onboarding" element={<OnboardingPage />} />
               <Route path="/inbound" element={<InboundPage />} />
               <Route path="/inbound/putaway" element={<PutawayPage />} />
               <Route path="/inbound/inspection" element={<InspectionPage />} />

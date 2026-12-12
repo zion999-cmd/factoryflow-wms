@@ -37,7 +37,8 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：102 个**（P0006.3 新增 17 个 `CAP-WEB-*` 控制台契约；P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
+**当前可执行契约：111 个**（P0007 基础配置专项新增 9 个 `CAP-CFG-*` 契约，独立计数；
+P0006.3 新增 17 个 `CAP-WEB-*` 控制台契约；P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
 P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP-DSN-001..008`**
 ——Designer 是实施工具，其契约**独立计数**，不并入 75 项标准业务能力分母）
 （`make capabilities` 输出，另见 `docs/contracts/capability-manifest.json`）。
@@ -58,6 +59,15 @@ P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP
 | 控制台：Create a transfer order (internal move or cross-warehouse) | `CAP-WEB-015` | CAP-WEB-015（P0006.3 控制台面） |
 | 控制台：Handling-unit lifecycle | `CAP-WEB-016` | CAP-WEB-016（P0006.3 控制台面） |
 | 控制台：Create a receiving dock or staging position | `CAP-WEB-017` | CAP-WEB-017（P0006.3 控制台面） |
+| 基础配置：定义查询（只读） | `CAP-CFG-001` | CAP-CFG-001（P0007 基础配置面） |
+| 基础配置：定义维护 | `CAP-CFG-002` | CAP-CFG-002（P0007 基础配置面） |
+| 基础配置：主数据查询（只读） | `CAP-CFG-003` | CAP-CFG-003（P0007 基础配置面） |
+| 基础配置：配置影响预览（只读） | `CAP-CFG-004` | CAP-CFG-004（P0007 基础配置面） |
+| 基础配置：初始化模板与检查（只读） | `CAP-CFG-005` | CAP-CFG-005（P0007 基础配置面） |
+| 基础配置：应用初始化模板 | `CAP-CFG-006` | CAP-CFG-006（P0007 基础配置面） |
+| 基础配置：业务伙伴维护 | `CAP-CFG-007` | CAP-CFG-007（P0007 基础配置面） |
+| 基础配置：批量导入预览（只读） | `CAP-CFG-008` | CAP-CFG-008（P0007 基础配置面） |
+| 基础配置：批量导入应用 | `CAP-CFG-009` | CAP-CFG-009（P0007 基础配置面） |
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
 |----------|--------------------|----------------|

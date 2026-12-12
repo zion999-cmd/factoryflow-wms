@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **102** 项，含 P0006.2 Designer 契约 9 项与 P0006.3 控制台契约 17 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **111** 项，含 P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项与 P0007 基础配置契约 9 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 102 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 111 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
 
 ## 二、三处安全事实（B-F01）
 
@@ -115,14 +115,23 @@
 | `CAP-TASK-010` | CAP-TASK-010 | Confirm task line (field fact) | write | task.execute | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-TASK-011` | CAP-TASK-006 | Start movement (in-transit protection) | write | task.execute | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-TASK-012` | CAP-TASK-007 | Diagnose a stalled movement | read | task.read | 否 | 无（CallContext 无 warehouse/owner） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 缺可信身份与作用域（CallContext 无 warehouse/owner；authorise 仅权限字符串） | `make capabilities`；manifest |
+| `CAP-CFG-001` | CAP-CFG-001 | Business definitions (read) | read | masterdata.read | 否 | 已声明（DataScope 在 SQL 内过滤） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-002` | CAP-CFG-002 | Business definitions (maintain) | write | config.manage | 否 | 已声明（DataScope 在 SQL 内过滤） | HUMAN_ONLY | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-003` | CAP-CFG-003 | Master data query | read | masterdata.read | 否 | 已声明（DataScope 在 SQL 内过滤） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-004` | CAP-CFG-004 | Configuration impact preview | read | masterdata.write | 否 | 已声明（DataScope 在 SQL 内过滤） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-005` | CAP-CFG-005 | Initialisation templates and checks | read | masterdata.read | 否 | 已声明（DataScope 在 SQL 内过滤） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-006` | CAP-CFG-006 | Apply an initialisation template | write | config.manage, masterdata.write | 否 | 已声明（DataScope 在 SQL 内过滤） | HUMAN_ONLY | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-007` | CAP-CFG-007 | Business partners (maintain) | write | masterdata.write | 否 | 已声明（DataScope 在 SQL 内过滤） | HUMAN_ONLY | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-008` | CAP-CFG-008 | Master data import preview | read | masterdata.write | 否 | 已声明（DataScope 在 SQL 内过滤） | READ_ONLY_ELIGIBLE | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
+| `CAP-CFG-009` | CAP-CFG-009 | Master data import apply | write | masterdata.write | 否 | 已声明（DataScope 在 SQL 内过滤） | HUMAN_ONLY | **NOT_READY** | B1 身份与范围已接入，AI 运行时未交付（P0007 冻结） | `make capabilities`；manifest |
 
 ## 四、分类统计（由表格逐行计算，非硬编码）
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 34 |
+| `READ_ONLY_ELIGIBLE` | 39 |
 | `APPROVAL_REQUIRED` | 20 |
-| `HUMAN_ONLY` | 48 |
+| `HUMAN_ONLY` | 52 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
 | `CAP-WEB-001` | CAP-WEB-001 | Inbound document console | read | inbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
@@ -142,13 +151,13 @@
 | `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
-| **合计** | **102** |
+| **合计** | **111** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 102 |
+| NOT_READY | 111 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -160,7 +169,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 102 项均未同时满足 → `READY = 0`（Designer 与控制台契约同样未向 AI 开放）。
+当前 111 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

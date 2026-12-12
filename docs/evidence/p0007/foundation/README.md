@@ -1,0 +1,54 @@
+# P0007 基础配置与实施体系 — 验证证据
+
+- 分支 `p0006.3`；本目录记录**本提交**实际跑出的证据（截图、Playwright 报告、失败追踪）。
+- 不并入 P0006.x 的证据目录：设计说明见 `docs/product/P0007-foundation-design.md`，
+  工程报告见 `docs/handoffs/P0007-foundation.md`。
+
+## 1. 浏览器场景（真实后端 + PostgreSQL）
+
+| 场景 | 文件 | 结果 | 断言要点 |
+|---|---|---|---|
+| 标准定义、业务伙伴、初始化向导 | `web/e2e/p0007-foundation.spec.ts`（P0007-A） | **PASS** | 固定词汇只读（含"由系统发布，只读"提示）；新增物料分类并停用（`definition_item.active=f`）；新建伙伴并写入 `partner_owner`；模板预览→应用后库区增加而**库位数量不变**（模板不造物理资源）；上线检查表按真实事实判定 |
+| 240 库位分页、搜索与选择 | 同上（P0007-B） | **PASS** | Designer 应用后 `location` ≥ 240；主数据页显示"共 N 条（已按筛选条件统计）"；搜索末页代码可直接命中；移库单以库存身份（含库位）选择来源、以选择器选目标，创建后 `transfer_order` 存在 |
+
+截图：`screenshots/a1-definitions.png`、`a2-partners.png`、`a3-onboarding.png`、
+`b1-masterdata-paging.png`、`b2-picker-selection.png`。
+
+复现：
+
+```bash
+bash web/e2e/prepare-db.sh
+cd web && FFWMS_EVIDENCE=p0007/foundation npx playwright test e2e/p0007-foundation.spec.ts
+```
+
+## 2. 后端与契约
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 基础配置专项 | `pytest tests/test_p0007_foundation.py -q` | **22 passed**（定义/权限/角色/作用域/伙伴/模板/影响预览/导入/校验） |
+| 后端全量 | `pytest -q`（`FFWMS_TEST_DATABASE_URL=…factoryflow_test`） | **0 failed** |
+| 契约 | `pytest tests/contract -q` | **83 passed** |
+| 契约注册 + 帮助文档 | `make capabilities` | **111** 契约（新增 9 项 `CAP-CFG-*`）全部通过 |
+| 文档检查 | `make docs-check` | PASS（C23 契约数、C25 就绪度分母已更新为 111） |
+| 空库安装 | `alembic upgrade head` 于空库 | 到 `0044`（`test_p00051_migration_upgrade.py` 覆盖） |
+| 0017 → head 升级 | 同上 | 库存/流水/身份 digest 前后一致 |
+| 实施工具 | `tools/wms-ops/system_init.py`（幂等两次）、`upgrade_check.py`（只读） | 通过（隔离库 `factoryflow_p0007`） |
+
+## 3. 既有能力回归（同一提交）
+
+| 套件 | 结果 |
+|---|---|
+| `console.spec.ts`（A/B/C/D/H/H2/I/M） | 8 passed |
+| `console-outbound.spec.ts`（E）、`console-tasks.spec.ts`（J）、`console-movements.spec.ts`（F/G）、`console-strategy.spec.ts`（K）、`console-reports.spec.ts`（L） | 6 passed |
+| `web-console.spec.ts`（P0006.1，A–J） | 10 passed |
+| `designer.spec.ts`（P0006.2，A–J，含 2400 库位分页） | 10 passed |
+| `ui-cleanliness.spec.ts`（产品界面无开发痕迹） | 1 passed |
+
+前端：`tsc -b --noEmit`、`eslint src e2e`、`vitest run`（26）、`npm run build` 全部通过。
+
+## 4. 未覆盖路径（据实）
+
+- 配置影响预览的 `digest` 尚未与既有写入口强绑定（见 Handoff §3/§5）。
+- 角色停用的主体影响预览、初始化向导内的岗位授权步骤未实现。
+- 2400 库位在本批以 240 库位场景验证，2400 由 P0006.2 套件覆盖。
+- 试用库 `factoryflow_trial` 未迁移、未改数据。

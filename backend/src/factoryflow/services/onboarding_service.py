@@ -1,0 +1,601 @@
+"""Onboarding: initialisation templates, configuration checks, impact preview and bulk import
+(P0007 foundation design §6, rules §4–5).
+
+What this module is careful about:
+
+* a template proposes **structure candidates** (functional zones with a real kind); it never
+  creates shelves, capacities, stock or any other invented fact — the Designer still builds real
+  locations, and the checks say plainly when a warehouse is not ready;
+* an impact preview is computed from the current facts (stock standing there, weight actually
+  loaded, active tasks) and returns a digest; the write is refused when the digest no longer
+  matches, so a preview can never authorise a change against a different warehouse state;
+* import is preview → apply with the same digest, all rows or none. Nothing writes stock.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.security import audit_business
+from factoryflow.domain.hu import HandlingUnit, HuType
+from factoryflow.domain.masterdata import Owner, Uom, Zone
+from factoryflow.domain.models import (
+    InventoryIdentity,
+    Location,
+    Product,
+    StockBalance,
+    Warehouse,
+)
+from factoryflow.domain.partner import PARTNER_ROLES, Partner
+from factoryflow.errors import ConflictError, NotFoundError, ValidationError
+from factoryflow.security import PermissionDenied, ScopeViolation
+from factoryflow.services import definition_service, masterdata_service, partner_service
+from factoryflow.services import resource_service, task_service
+
+
+def _digest(payload: Any) -> str:
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _dec(value: Any, *, field: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise ValidationError(f"{field} must be a decimal number") from error
+    if not number.is_finite():
+        raise ValidationError(f"{field} must be a finite number")
+    return number
+
+
+# --------------------------------------------------------------------------- templates
+
+@dataclass(frozen=True, slots=True)
+class TemplateArea:
+    code: str
+    name: str
+    kind: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class Template:
+    code: str
+    name: str
+    description: str
+    areas: tuple[TemplateArea, ...] = field(default_factory=tuple)
+
+
+#: Functional areas only. `kind` is the existing zone vocabulary: nothing here invents behaviour.
+TEMPLATES: tuple[Template, ...] = (
+    Template(
+        "flat-warehouse", "普通平面仓",
+        "整托/地堆储存，收货与发运各用一个暂存区；库位在 Warehouse Designer 中绘制。",
+        (
+            TemplateArea("STORAGE", "储存区", "bulk", "整托与地堆存放"),
+            TemplateArea("RECEIVING", "收货暂存区", "staging", "收货后等待上架"),
+            TemplateArea("SHIPPING", "发运暂存区", "staging", "拣货后等待发运"),
+        ),
+    ),
+    Template(
+        "rack-warehouse", "货架仓",
+        "货架储存加拣选面，适合多品项、按件拣货。",
+        (
+            TemplateArea("STORAGE", "储存区", "bulk", "整托存放"),
+            TemplateArea("PICK", "拣选区", "pickface", "整箱拣货面"),
+            TemplateArea("RECEIVING", "收货暂存区", "staging", "收货后等待上架"),
+            TemplateArea("SHIPPING", "发运暂存区", "staging", "拣货后等待发运"),
+        ),
+    ),
+    Template(
+        "manufacturing-support", "制造配套仓",
+        "储存、拣选与线边补给；线边区不可被订单承诺。",
+        (
+            TemplateArea("STORAGE", "储存区", "bulk", "原料存放"),
+            TemplateArea("PICK", "拣选区", "pickface", "按需求拣选"),
+            TemplateArea("RECEIVING", "收货暂存区", "staging", "收货后等待上架"),
+            TemplateArea("SHIPPING", "发运暂存区", "staging", "拣货后等待发运"),
+            TemplateArea("LINE_SIDE", "线边区", "line_side", "产线旁暂存"),
+        ),
+    ),
+)
+
+TEMPLATE_BY_CODE = {template.code: template for template in TEMPLATES}
+
+
+def list_templates() -> list[dict]:
+    return [{"code": template.code, "name": template.name,
+             "description": template.description,
+             "areas": [{"code": area.code, "name": area.name, "kind": area.kind,
+                        "description": area.description} for area in template.areas]}
+            for template in TEMPLATES]
+
+
+def _warehouse(session: Session, scope, warehouse_id: int) -> Warehouse:
+    warehouse = session.get(Warehouse, int(warehouse_id))
+    if warehouse is None or not (scope.is_global or warehouse.id in scope.warehouse_ids):
+        raise NotFoundError(f"unknown warehouse {warehouse_id}")
+    return warehouse
+
+
+def preview_template(session: Session, *, scope, template_code: str, warehouse_id: int,
+                     owner_id: int | None = None,
+                     area_codes: list[str] | None = None) -> dict:
+    template = TEMPLATE_BY_CODE.get(template_code)
+    if template is None:
+        raise ValidationError(f"unknown template {template_code!r}",
+                              details={"allowed": sorted(TEMPLATE_BY_CODE)})
+    warehouse = _warehouse(session, scope, warehouse_id)
+    areas = [area for area in template.areas
+             if not area_codes or area.code in set(area_codes)]
+    if not areas:
+        raise ValidationError("no area selected")
+    existing = {row.code: row for row in session.scalars(
+        select(Zone).where(Zone.warehouse_id == warehouse.id)).all()}
+    objects, conflicts = [], []
+    for area in areas:
+        current = existing.get(area.code)
+        if current is not None and (current.kind or "").lower() != area.kind:
+            conflicts.append({"area": area.code, "reason": "code_exists_with_other_kind",
+                              "existing_kind": current.kind, "requested_kind": area.kind})
+            continue
+        objects.append({"entity": "zone", "warehouse_id": warehouse.id, "code": area.code,
+                        "name": area.name, "kind": area.kind, "description": area.description,
+                        "action": "exists" if current is not None else "create"})
+    inputs = {"template_code": template.code, "warehouse_id": warehouse.id,
+              "area_codes": [area.code for area in areas], "owner_id": owner_id}
+    return {"template": {"code": template.code, "name": template.name,
+                         "version": _template_version(template)},
+            "warehouse": {"id": warehouse.id, "code": warehouse.code, "name": warehouse.name},
+            "objects": objects, "conflicts": conflicts,
+            "digest": _digest({"inputs": inputs, "objects": objects}),
+            "inputs": inputs}
+
+
+def _template_version(template: Template) -> int:
+    """A template's shape is its version: changing an area is a different template."""
+    return len(template.areas)
+
+
+def apply_template(session: Session, *, scope, template_code: str, warehouse_id: int,
+                   expected_digest: str, area_codes: list[str] | None,
+                   actor: str) -> dict:
+    preview = preview_template(session, scope=scope, template_code=template_code,
+                              warehouse_id=int(warehouse_id), area_codes=area_codes)
+    if preview["conflicts"]:
+        raise ConflictError("the template conflicts with the existing warehouse configuration",
+                            details={"conflicts": preview["conflicts"]})
+    if preview["digest"] != expected_digest:
+        raise ConflictError("the warehouse configuration changed since the preview",
+                            details={"current_digest": preview["digest"]})
+    created = []
+    for item in preview["objects"]:
+        if item["action"] != "create":
+            continue
+        zone = masterdata_service.create_zone(
+            session, warehouse_id=warehouse_id, code=item["code"], name=item["name"],
+            kind=item["kind"])
+        created.append({"code": zone.code, "kind": zone.kind, "id": zone.id})
+    session.flush()
+    audit_business(session, action="onboarding.template_applied", entity="warehouse",
+                   entity_id=warehouse_id, actor=actor,
+                   metadata={"template": template_code,
+                             "created": [item["code"] for item in created],
+                             "digest": expected_digest})
+    return {"warehouse_id": warehouse_id, "template": template_code, "created": created,
+            "skipped": [item["code"] for item in preview["objects"]
+                        if item["action"] == "exists"]}
+
+
+# --------------------------------------------------------------------------- configuration check
+
+def _check(code: str, name: str, status: str, detail: str, *, fix: str | None = None) -> dict:
+    return {"code": code, "name": name, "status": status, "detail": detail, "fix": fix}
+
+
+def check_warehouse(session: Session, *, scope, warehouse_id: int,
+                    owner_id: int | None = None) -> dict:
+    """A traceable checklist: blocker / warning / unknown / not_applicable / pass."""
+    warehouse = _warehouse(session, scope, warehouse_id)
+    checks: list[dict] = []
+
+    zones = session.scalars(select(Zone).where(Zone.warehouse_id == warehouse.id)).all()
+    checks.append(_check(
+        "warehouse.zones", "库区", "pass" if zones else "blocker",
+        f"已配置 {len(zones)} 个库区" if zones else "仓库还没有库区",
+        fix=None if zones else "使用初始化模板或主数据建立库区"))
+
+    locations = session.scalars(select(Location).where(
+        Location.warehouse_id == warehouse.id)).all()
+    checks.append(_check(
+        "warehouse.locations", "库位", "pass" if locations else "blocker",
+        f"已绘制 {len(locations)} 个库位" if locations else "仓库还没有库位",
+        fix=None if locations else "在仓库设计器中绘制库位"))
+
+    def _by_kind(kind: str) -> list[Location]:
+        return [row for row in locations if (row.kind or "").lower() == kind]
+
+    receivable = [row for row in locations if (row.kind or "").lower() in ("dock", "staging")]
+    checks.append(_check(
+        "flow.receiving", "收货落点", "pass" if receivable else "blocker",
+        f"{len(receivable)} 个可收货库位" if receivable else "没有月台或暂存位，无法收货",
+        fix=None if receivable else "建立月台（dock）或收货暂存位（staging）"))
+
+    shipping = [row for row in locations
+                if (row.kind or "").lower() in ("staging", "dock")]
+    checks.append(_check(
+        "flow.shipping", "发运落点", "pass" if shipping else "blocker",
+        f"{len(shipping)} 个可暂存库位" if shipping else "没有可暂存的发运落点",
+        fix=None if shipping else "建立发运暂存位（staging）"))
+
+    allocatable = [row for row in locations if masterdata_service.location_is_allocatable(
+        session, row)]
+    checks.append(_check(
+        "flow.storage", "可分配库位", "pass" if allocatable else "warning",
+        f"{len(allocatable)} 个库位可作为上架目标",
+        fix=None if allocatable else "为储存区建立可分配库位"))
+
+    typed = [row for row in locations if row.location_type_id is not None]
+    checks.append(_check(
+        "location.types", "库位类型", "pass" if locations and len(typed) == len(locations)
+        else ("warning" if typed else "not_applicable"),
+        f"{len(typed)}/{len(locations)} 个库位声明了类型",
+        fix=None if locations and len(typed) == len(locations)
+        else "为库位绑定类型，便于容量与取货方式校验"))
+
+    physical_known = [row for row in locations
+                      if row.capacity is not None or row.max_weight is not None]
+    checks.append(_check(
+        "location.physical", "容量与承重", "pass" if physical_known else "unknown",
+        f"{len(physical_known)}/{len(locations)} 个库位声明了容量或承重",
+        fix=None if physical_known else "按现场实测补充容量与承重，未知不要填 0"))
+
+    owners = [row for row in session.scalars(select(Owner)).all()]
+    checks.append(_check(
+        "masterdata.owner", "货主", "pass" if owners else "blocker",
+        f"已建立 {len(owners)} 个货主" if owners else "还没有货主",
+        fix=None if owners else "在主数据中建立货主"))
+
+    products = session.scalars(select(Product)).all()
+    if owner_id is not None:
+        products = [row for row in products if row.owner_id == int(owner_id)]
+    checks.append(_check(
+        "masterdata.product", "物料", "pass" if products else "blocker",
+        f"已建立 {len(products)} 个物料" if products else "还没有物料",
+        fix=None if products else "在主数据中建立物料或批量导入"))
+
+    missing_uom = [row.sku for row in products
+                   if session.scalar(select(Uom).where(Uom.code == row.uom)) is None]
+    checks.append(_check(
+        "masterdata.uom", "计量单位", "blocker" if missing_uom else "pass",
+        ("缺少单位定义：" + "、".join(sorted(missing_uom)[:5])) if missing_uom
+        else "物料单位都有定义",
+        fix="补充计量单位" if missing_uom else None))
+
+    blockers = [item for item in checks if item["status"] == "blocker"]
+    return {"warehouse": {"id": warehouse.id, "code": warehouse.code,
+                          "name": warehouse.name},
+            "checks": checks,
+            "summary": {"blockers": len(blockers),
+                        "warnings": len([c for c in checks if c["status"] == "warning"]),
+                        "unknown": len([c for c in checks if c["status"] == "unknown"]),
+                        "ready": not blockers}}
+
+
+# --------------------------------------------------------------------------- impact preview
+
+def _stock_at_location(session: Session, location_id: int) -> dict:
+    rows = session.execute(
+        select(func.coalesce(func.sum(StockBalance.on_hand), 0),
+               func.count(func.distinct(InventoryIdentity.product_id)))
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(StockBalance.location_id == location_id, StockBalance.on_hand > 0)).one()
+    return {"on_hand": Decimal(str(rows[0] or 0)), "products": int(rows[1] or 0)}
+
+
+def _active_tasks_at(session: Session, location_id: int) -> list[str]:
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    open_states = tuple(task_service.TASK_OPEN_STATES) if hasattr(
+        task_service, "TASK_OPEN_STATES") else (
+        "created", "assigned", "in_progress", "paused", "exception", "confirmed")
+    rows = session.scalars(
+        select(WarehouseTask.task_no)
+        .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
+        .where(TaskLine.to_location_id == location_id,
+               WarehouseTask.state.in_(open_states))
+        .order_by(WarehouseTask.id)).all()
+    return list(dict.fromkeys(rows))
+
+
+def preview_change(session: Session, *, scope, entity: str, entity_id: int,
+                   changes: dict) -> dict:
+    """What a configuration change would do to the facts standing there now."""
+    from factoryflow.services.onboarding_rules import evaluate_change
+
+    result = evaluate_change(session, scope=scope, entity=entity, entity_id=entity_id,
+                             changes=changes)
+    current = result.pop("current")
+    return {**result,
+            "digest": _digest({"entity": entity, "id": entity_id, "changes": changes,
+                               "current": current}),
+            "current": current}
+
+
+# --------------------------------------------------------------------------- bulk import
+
+DATASETS = ("product", "partner", "uom", "category")
+
+
+def _normalise_rows(dataset: str, rows: list[dict]) -> list[dict]:
+    if not isinstance(rows, list) or not rows:
+        raise ValidationError("rows must be a non-empty array")
+    if len(rows) > 500:
+        raise ValidationError("at most 500 rows per import")
+    out = []
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            raise ValidationError(f"row {index} is not an object")
+        clean = {key: (None if value == "" else value) for key, value in row.items()}
+        clean["_row"] = index
+        out.append(clean)
+    return out
+
+
+def preview_import(session: Session, *, scope, dataset: str, rows: list[dict],
+                   actor: str) -> dict:
+    if dataset not in DATASETS:
+        raise ValidationError(f"unknown dataset {dataset!r}",
+                              details={"allowed": list(DATASETS)})
+    clean = _normalise_rows(dataset, rows)
+    result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
+    return {**result,
+            "dataset": dataset,
+            "digest": _digest({"dataset": dataset, "rows": clean})}
+
+
+def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
+                 expected_digest: str, actor: str) -> dict:
+    if dataset not in DATASETS:
+        raise ValidationError(f"unknown dataset {dataset!r}")
+    clean = _normalise_rows(dataset, rows)
+    digest = _digest({"dataset": dataset, "rows": clean})
+    if digest != expected_digest:
+        raise ConflictError("the import payload changed since the preview",
+                            details={"current_digest": digest})
+    result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
+    if result["summary"]["invalid"] or result["summary"]["conflict"]:
+        raise ValidationError("the batch has invalid or conflicting rows",
+                              details={"rows": [row for row in result["rows"]
+                                                if row["action"] in ("invalid", "conflict")]})
+    created, updated = 0, 0
+    for row in result["rows"]:
+        if row["action"] == "create":
+            _create_row(session, scope=scope, dataset=dataset, values=row["values"])
+            created += 1
+        elif row["action"] == "update":
+            _update_row(session, scope=scope, dataset=dataset, values=row["values"],
+                        record_id=row.get("record_id"))
+            updated += 1
+    session.flush()
+    audit_business(session, action="masterdata.import_applied", entity=dataset,
+                   entity_id=digest[:16], actor=actor,
+                   metadata={"created": created, "updated": updated, "digest": digest})
+    return {"dataset": dataset, "created": created, "updated": updated, "digest": digest}
+
+
+def _validate_rows(session: Session, *, scope, dataset: str, rows: list[dict]) -> dict:
+    out = []
+    counts = {"create": 0, "update": 0, "conflict": 0, "invalid": 0}
+    seen: set[str] = set()
+    for row in rows:
+        values = {key: value for key, value in row.items() if not key.startswith("_")}
+        try:
+            verdict = _classify_row(session, scope=scope, dataset=dataset, values=values,
+                                    seen=seen)
+        except (ValidationError, PermissionDenied) as error:
+            verdict = {"action": "invalid", "reason": str(error)}
+        except ConflictError as error:
+            verdict = {"action": "conflict", "reason": str(error)}
+        counts[verdict["action"]] = counts.get(verdict["action"], 0) + 1
+        out.append({"row": row["_row"], **verdict})
+    return {"rows": out, "summary": {**counts, "total": len(rows)}}
+
+
+def _classify_row(session: Session, *, scope, dataset: str, values: dict,
+                  seen: set[str]) -> dict:
+    key = str(values.get("code") or values.get("sku") or "").strip()
+    if not key:
+        raise ValidationError("code is required")
+    if key in seen:
+        raise ValidationError(f"duplicate code {key!r} inside the file")
+    seen.add(key)
+    update = bool(values.get("update"))
+    if dataset == "product":
+        # Preview must be as strict as the write: an owner outside the caller's scope makes the
+        # whole batch illegal instead of failing halfway through the apply.
+        _require_owner(session, scope, values.get("owner_id"))
+        if values.get("category"):
+            definition_service.assert_code_usable(
+                session, group="product.category", code=str(values["category"]),
+                what="物料分类")
+        _dec(values.get("unit_net_weight_kg") or 0, field="unit_net_weight_kg") \
+            if values.get("unit_net_weight_kg") not in (None, "") else None
+        _dec(values.get("unit_volume_l") or 0, field="unit_volume_l") \
+            if values.get("unit_volume_l") not in (None, "") else None
+    if dataset == "partner":
+        roles = values.get("roles") or []
+        if isinstance(roles, str):
+            roles = [item.strip() for item in roles.split(",") if item.strip()]
+        if not roles:
+            raise ValidationError("a partner needs at least one role")
+        unknown_roles = sorted({str(role).upper() for role in roles} - set(PARTNER_ROLES))
+        if unknown_roles:
+            raise ValidationError(f"unknown partner role(s): {', '.join(unknown_roles)}")
+        owner_ids = values.get("linked_owner_ids") or []
+        if isinstance(owner_ids, str):
+            owner_ids = [item.strip() for item in owner_ids.split(",") if item.strip()]
+        if not owner_ids:
+            raise ValidationError("a partner needs at least one owner link")
+        for owner_id in owner_ids:
+            _require_owner(session, scope, int(owner_id))
+    existing = None
+    if dataset == "product":
+        existing = session.scalar(select(Product).where(Product.sku == key))
+    elif dataset == "partner":
+        existing = session.scalar(select(Partner).where(Partner.code == key))
+    elif dataset == "uom":
+        existing = session.scalar(select(Uom).where(Uom.code == key))
+    elif dataset == "category":
+        existing = definition_service.describe(
+            session, group="product.category", code=key) if _category_exists(
+                session, key) else None
+    if existing is not None:
+        if not update:
+            raise ConflictError(f"{key} already exists")
+        return {"action": "update", "values": values,
+                "record_id": getattr(existing, "id", None) or existing.get("id")}
+    return {"action": "create", "values": values}
+
+
+def _category_exists(session: Session, code: str) -> bool:
+    from factoryflow.domain.definitions import DefinitionItem
+
+    return session.scalar(select(DefinitionItem).where(
+        DefinitionItem.group_code == "product.category",
+        DefinitionItem.code == code)) is not None
+
+
+def _require_owner(session: Session, scope, owner_id: int | None) -> int:
+    if owner_id is None:
+        raise ValidationError("owner_id is required")
+    if session.get(Owner, int(owner_id)) is None:
+        raise ValidationError(f"unknown owner {owner_id}")
+    if not (scope.is_global or int(owner_id) in scope.owner_ids):
+        raise PermissionDenied("owner outside the authorised scope")
+    return int(owner_id)
+
+
+def _create_row(session: Session, *, scope, dataset: str, values: dict) -> None:
+    if dataset == "product":
+        owner_id = _require_owner(session, scope, values.get("owner_id"))
+        category = values.get("category")
+        if category:
+            definition_service.assert_code_usable(
+                session, group="product.category", code=str(category), what="物料分类")
+        product = masterdata_service.create_product(
+            session, sku=str(values["code"]), name=str(values.get("name") or values["code"]),
+            uom=str(values.get("uom") or "EA"), owner_id=owner_id,
+            batch_tracked=bool(values.get("batch_tracked")),
+            serial_controlled=bool(values.get("serial_controlled")),
+            decimals_allowed=bool(values.get("decimals_allowed")),
+            unit_net_weight_kg=values.get("unit_net_weight_kg"),
+            unit_volume_l=values.get("unit_volume_l"))
+        if category:
+            product.category = str(category)
+        return
+    if dataset == "partner":
+        owner_ids = values.get("linked_owner_ids") or []
+        if isinstance(owner_ids, str):
+            owner_ids = [item.strip() for item in owner_ids.split(",") if item.strip()]
+        roles = values.get("roles") or []
+        if isinstance(roles, str):
+            roles = [item.strip() for item in roles.split(",") if item.strip()]
+        partner_service.create_partner(
+            session, code=str(values["code"]), name=str(values.get("name") or values["code"]),
+            roles=list(roles), owner_ids=[int(item) for item in owner_ids],
+            actor="import", scope=scope)
+        return
+    if dataset == "uom":
+        masterdata_service.create_uom(
+            session, code=str(values["code"]),
+            name=str(values.get("name") or values["code"]),
+            decimals_allowed=bool(values.get("decimals_allowed")))
+        return
+    if dataset == "category":
+        definition_service.create_item(
+            session, group="product.category", code=str(values["code"]),
+            name=str(values.get("name") or values["code"]),
+            description=str(values.get("description") or ""), actor="import")
+        return
+    raise ValidationError(f"unknown dataset {dataset!r}")
+
+
+def _update_row(session: Session, *, scope, dataset: str, values: dict,
+                record_id: int | None) -> None:
+    key = str(values.get("code") or values.get("sku"))
+    if dataset == "product":
+        product = session.scalar(select(Product).where(Product.sku == key))
+        if product is None:
+            raise NotFoundError(f"unknown product {key!r}")
+        if values.get("name"):
+            product.name = str(values["name"])
+        if values.get("category"):
+            definition_service.assert_code_usable(
+                session, group="product.category", code=str(values["category"]),
+                what="物料分类")
+            product.category = str(values["category"])
+        if values.get("unit_net_weight_kg") not in (None, ""):
+            product.unit_net_weight_kg = _dec(values["unit_net_weight_kg"],
+                                              field="unit_net_weight_kg")
+        if values.get("unit_volume_l") not in (None, ""):
+            product.unit_volume_l = _dec(values["unit_volume_l"], field="unit_volume_l")
+        return
+    if dataset == "partner":
+        partner = session.scalar(select(Partner).where(Partner.code == key))
+        if partner is None:
+            raise NotFoundError(f"unknown partner {key!r}")
+        partner_service.update_partner(
+            session, scope=scope, partner_id=partner.id, expected_version=partner.version,
+            name=values.get("name"), roles=None, actor="import")
+        return
+    if dataset == "uom":
+        uom = session.scalar(select(Uom).where(Uom.code == key))
+        if uom is None:
+            raise NotFoundError(f"unknown unit {key!r}")
+        if values.get("name"):
+            uom.name = str(values["name"])
+        return
+    if dataset == "category":
+        row = definition_service.describe(session, group="product.category", code=key)
+        definition_service.update_item(
+            session, group="product.category", code=key,
+            expected_version=int(row["version"]), name=values.get("name"),
+            description=values.get("description"), actor="import")
+        return
+    raise ValidationError(f"unknown dataset {dataset!r}")
+
+
+# --------------------------------------------------------------------------- export helper
+
+def export_rows(session: Session, *, scope, dataset: str) -> list[dict]:
+    """The whole authorised filter result, not the page on screen."""
+    if dataset == "product":
+        stmt = select(Product)
+        if not scope.is_global:
+            stmt = stmt.where(Product.owner_id.in_(sorted(scope.owner_ids) or [-1]))
+        return [{"code": row.sku, "name": row.name, "uom": row.uom, "owner_id": row.owner_id,
+                 "category": getattr(row, "category", None),
+                 "unit_net_weight_kg": None if row.unit_net_weight_kg is None
+                 else str(row.unit_net_weight_kg),
+                 "unit_volume_l": None if row.unit_volume_l is None
+                 else str(row.unit_volume_l)}
+                for row in session.scalars(stmt.order_by(Product.sku)).all()]
+    if dataset == "partner":
+        return partner_service.list_partners(
+            session, scope=scope, offset=0, limit=200)["rows"]
+    if dataset == "uom":
+        return [{"code": row.code, "name": row.name,
+                 "decimals_allowed": row.decimals_allowed}
+                for row in session.scalars(select(Uom).order_by(Uom.code)).all()]
+    if dataset == "category":
+        return definition_service.list_items(
+            session, group="product.category", offset=0, limit=200)["rows"]
+    raise ValidationError(f"unknown dataset {dataset!r}")

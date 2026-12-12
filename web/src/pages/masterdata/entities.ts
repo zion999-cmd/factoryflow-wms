@@ -49,6 +49,12 @@ export interface EntityDef {
   list: Record<string, unknown>;
   /** result key holding the rows */
   rowsKey: string;
+  /**
+   * Entity name for the paged query surface (`CAP-CFG-003`). When present the list is read
+   * server-side with search + offset/limit instead of loading the whole table; entities whose
+   * contract still has no paged read (packaging specs, unit conversions) keep their own call.
+   */
+  query?: string;
   /** identifies a row for edit/action requests (code for structure, id for products) */
   identity: 'code' | 'product_id' | 'pair';
   /** what the detail drawer shows as the identity; defaults to code/id/pair */
@@ -74,6 +80,7 @@ export function buildEntities(lookups: {
   return [
     {
       key: 'owner', title: '货主', group: '业务主体', capability: 'CAP-MD-012',
+      query: 'owner',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
       ],
@@ -103,6 +110,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'uom', title: '计量单位', group: '业务主体', capability: 'CAP-MD-012',
+      query: 'uom',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'decimals_allowed', label: '允许小数', kind: 'flag',
@@ -135,6 +143,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'site', title: '站点', group: '仓储结构', capability: 'CAP-MD-012',
+      query: 'site',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'timezone', label: '时区', kind: 'text' },
@@ -166,6 +175,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'warehouse', title: '仓库', group: '仓储结构', capability: 'CAP-MD-012',
+      query: 'warehouse',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
       ],
@@ -197,6 +207,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'zone', title: '库区', group: '仓储结构', capability: 'CAP-MD-012',
+      query: 'zone',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'kind', label: '类型', kind: 'text' },
@@ -230,6 +241,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'location', title: '库位', group: '仓储结构', capability: 'CAP-MD-012',
+      query: 'location',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'mixing', label: '混放策略', kind: 'text' },
@@ -274,6 +286,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'location_type', title: '库位类型', group: '仓储结构', capability: 'CAP-MD-012',
+      query: 'location_type',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
         { name: 'kind', label: '类型', kind: 'text' },
@@ -307,6 +320,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'product', title: '物料', group: '物料与包装', capability: 'CAP-MD-013',
+      query: 'product',
       identity: 'product_id',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
@@ -408,6 +422,7 @@ export function buildEntities(lookups: {
     },
     {
             key: 'hu_type', title: 'HU 类型', group: '物流单元', capability: 'CAP-HU-008',
+      query: 'hu_type',
       identity: 'code',
       editFields: [
         { name: 'name', label: '名称', kind: 'text' },
@@ -449,6 +464,7 @@ export function buildEntities(lookups: {
     },
     {
       key: 'carrier', title: '载具', group: '物流单元', capability: 'CAP-HU-009',
+      query: 'carrier',
       identity: 'code',
       editFields: [
         { name: 'model', label: '型号', kind: 'text' },

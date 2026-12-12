@@ -19,7 +19,16 @@ from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, VerifyMismatchError
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, func, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    select,
+)
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from factoryflow.db import Base
@@ -68,6 +77,10 @@ class AppRole(Base):
     code: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(120), default="")
     is_admin: Mapped[bool] = mapped_column(default=False)
+    #: Bumped on every permission change; a replace must present the version it saw (P0007).
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    #: A disabled role grants nothing. It is not deleted: history and audit stay readable.
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
 class AppRolePermission(Base):
@@ -367,11 +380,71 @@ def create_role(
     return role
 
 
+def role_permissions(session: Session, role: AppRole) -> list[str]:
+    return list(session.scalars(
+        select(AppRolePermission.permission)
+        .where(AppRolePermission.role_id == role.id)
+        .order_by(AppRolePermission.permission)).all())
+
+
+def replace_role_permissions(
+    session: Session, *, code: str, permissions: set[str], expected_version: int | None,
+    name: str | None = None, actor: str = "admin",
+) -> AppRole:
+    """Replace (never merge) a role's permissions, guarded by the version the caller saw.
+
+    `create_role` merges for historical callers; editing a role must be able to *remove* a
+    permission, which merging cannot express (P0007 rules §2.1).
+    """
+    from factoryflow.errors import ConflictError, NotFoundError
+
+    role = session.scalar(select(AppRole).where(AppRole.code == code))
+    if role is None:
+        raise NotFoundError(f"unknown role {code!r}")
+    if expected_version is not None and int(expected_version) != role.version:
+        raise ConflictError(f"role {code!r} has changed since version {expected_version}",
+                            details={"current_version": role.version})
+    if name is not None:
+        role.name = name.strip() or role.name
+    for row in session.scalars(select(AppRolePermission).where(
+            AppRolePermission.role_id == role.id)).all():
+        session.delete(row)
+    session.flush()
+    for permission in sorted(permissions):
+        session.add(AppRolePermission(role_id=role.id, permission=permission))
+    role.version += 1
+    session.flush()
+    return role
+
+
+def set_role_active(session: Session, *, code: str, active: bool,
+                    expected_version: int | None, actor: str = "admin") -> AppRole:
+    from factoryflow.errors import ConflictError, NotFoundError
+
+    role = session.scalar(select(AppRole).where(AppRole.code == code))
+    if role is None:
+        raise NotFoundError(f"unknown role {code!r}")
+    if expected_version is not None and int(expected_version) != role.version:
+        raise ConflictError(f"role {code!r} has changed since version {expected_version}",
+                            details={"current_version": role.version})
+    if role.active is not active:
+        role.active = active
+        role.version += 1
+        session.flush()
+    return role
+
+
 def principal_permissions(session: Session, principal: AppPrincipal) -> frozenset[str]:
+    """Every permission the principal really holds right now.
+
+    A disabled role stops granting immediately: the next request reads the current tables, so a
+    revoked or disabled role cannot be used through an old session or a replay (P0007 rules §2.1).
+    """
     rows = session.execute(
         select(AppRolePermission.permission)
         .join(AppPrincipalRole, AppPrincipalRole.role_id == AppRolePermission.role_id)
-        .where(AppPrincipalRole.principal_id == principal.id)
+        .join(AppRole, AppRole.id == AppRolePermission.role_id)
+        .where(AppPrincipalRole.principal_id == principal.id, AppRole.active.is_(True))
     ).all()
     return frozenset(row[0] for row in rows)
 

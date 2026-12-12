@@ -301,12 +301,15 @@ def test_unscoped_principal_is_refused_publicly_without_detail(db, grid):
 
 
 def test_unregistered_model_has_no_implicit_allow(db, grid):
-    from factoryflow.domain.models import Product
+    # P0007 registered Warehouse/Zone/Owner/Product/Partner, so the example moves to a model
+    # that deliberately has no scope rule: an unknown model must still be a refusal, never an
+    # implicit "see everything".
+    from factoryflow.domain.masterdata import Uom
 
     scope = DataScope(warehouse_ids=frozenset({grid["wh_a"].id}),
                       owner_ids=frozenset({grid["owner_x"].id}))
     with pytest.raises(ScopeViolation):
-        scope.predicates(Product)
+        scope.predicates(Uom)
 
 
 def test_empty_scope_is_a_refusal_not_a_wildcard(db):

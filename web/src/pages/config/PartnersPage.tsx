@@ -1,0 +1,166 @@
+/**
+ * Business partners (P0007): suppliers, customers and carriers as parties.
+ *
+ * A partner is not an owner: ownership decides who may hold stock, a partner records who delivers,
+ * receives or carries it. The screen keeps that visible — the owner links are shown explicitly,
+ * and the last link cannot be removed (the server refuses it; the screen explains why).
+ */
+import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, Typography, message }
+  from 'antd';
+import { useEffect, useState } from 'react';
+import { Page } from '../../components/Page';
+import { useSession } from '../../app/session-context';
+import { useSubmission } from '../../api/submission';
+import { describeError } from '../../api/errors';
+import { loadPartners, type PartnerRow } from '../../api/config';
+
+const ROLES = [
+  { value: 'SUPPLIER', label: '供应商' },
+  { value: 'CUSTOMER', label: '客户' },
+  { value: 'CARRIER', label: '承运商' },
+];
+
+const ROLE_LABEL: Record<string, string> = {
+  SUPPLIER: '供应商', CUSTOMER: '客户', CARRIER: '承运商',
+};
+
+export function PartnersPage() {
+  const { token, session, owners, scope } = useSession();
+  const submit = useSubmission();
+  const canWrite = (session?.permissions ?? []).includes('masterdata.write');
+  const [rows, setRows] = useState<PartnerRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<PartnerRow | null>(null);
+  const [form, setForm] = useState<{ code: string; name: string; roles: string[];
+    ownerIds: number[] }>({ code: '', name: '', roles: ['SUPPLIER'], ownerIds: [] });
+
+  const load = () => {
+    if (!token) return;
+    setLoading(true);
+    void loadPartners(token, { search, ownerId: scope.ownerId, limit: 100 })
+      .then((result) => { setRows(result.result.rows); setTotal(result.result.total); })
+      .catch((cause) => setError(describeError(cause)))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(load, [token, search, scope.ownerId]);
+
+  const write = async (payload: Record<string, unknown>, label: string) => {
+    const outcome = await submit.write('CAP-CFG-007', payload);
+    if (outcome.kind === 'done' || outcome.kind === 'duplicate') {
+      message.success(`${label}：已完成`);
+      setOpen(false);
+      setEditing(null);
+      load();
+      return;
+    }
+    if (outcome.kind === 'refused') message.error(describeError(outcome.error));
+  };
+
+  const ownerOptions = owners.map((owner) => ({ value: owner.id, label: `${owner.code} · ${owner.name}` }));
+
+  return (
+    <Page title="业务伙伴" breadcrumb={['基础配置', '业务伙伴']}
+      description="供应商、客户与承运商。伙伴用于标识业务对手，不是货主，不授予库存权属；伙伴必须关联到具体货主后才能由该货主的业务使用。">
+      {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
+      <Card size="small">
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Input.Search allowClear placeholder="搜索代码或名称" style={{ width: 240 }}
+            value={search} onChange={(event) => setSearch(event.target.value)} />
+          {canWrite && (
+            <Button type="primary" onClick={() => {
+              setEditing(null);
+              // One owner in scope means there is no choice to make; several means the
+              // operator must say which owner this partner belongs to.
+              setForm({ code: '', name: '', roles: ['SUPPLIER'],
+                ownerIds: scope.ownerId
+                  ? [scope.ownerId] : (owners.length === 1 ? [owners[0]!.id] : []) });
+              setOpen(true);
+            }}>新建伙伴</Button>
+          )}
+          <Typography.Text type="secondary">共 {total} 个</Typography.Text>
+        </Space>
+        <Table size="small" rowKey="id" loading={loading} dataSource={rows} pagination={false}
+          columns={[
+            { title: '代码', dataIndex: 'code', width: 160 },
+            { title: '名称', dataIndex: 'name', width: 220 },
+            { title: '角色', dataIndex: 'roles', width: 200,
+              render: (value: string[]) => <Space size={4}>
+                {value.map((role) => <Tag key={role}>{ROLE_LABEL[role] ?? role}</Tag>)}
+              </Space> },
+            { title: '关联货主', dataIndex: 'owners',
+              render: (value: PartnerRow['owners']) => value.length
+                ? value.map((owner) => owner.code ?? `#${owner.id}`).join('、')
+                : '—' },
+            { title: '状态', dataIndex: 'active', width: 90,
+              render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>
+                {value ? '启用' : '停用'}</Tag> },
+            ...(canWrite ? [{
+              title: '操作', width: 240,
+              render: (_: unknown, row: PartnerRow) => (
+                <Space wrap>
+                  <Button size="small" onClick={() => {
+                    setEditing(row);
+                    setForm({ code: row.code, name: row.name, roles: row.roles,
+                      ownerIds: row.owner_ids });
+                    setOpen(true);
+                  }}>编辑</Button>
+                  <Button size="small" danger={row.active} onClick={() => void write({
+                    action: row.active ? 'disable' : 'enable', id: row.id,
+                    expected_version: row.version,
+                  }, row.active ? '停用伙伴' : '启用伙伴')}>
+                    {row.active ? '停用' : '启用'}
+                  </Button>
+                </Space>
+              ),
+            }] : []),
+          ]} />
+      </Card>
+
+      <Modal open={open} destroyOnClose title={editing ? `编辑 ${editing.code}` : '新建伙伴'}
+        onCancel={() => { setOpen(false); setEditing(null); }}
+        okText="提交" cancelText="取消"
+        onOk={() => {
+          if (editing) {
+            void write({ action: 'update', id: editing.id, name: form.name,
+              roles: form.roles, expected_version: editing.version }, '保存伙伴');
+          } else {
+            void write({ action: 'create', code: form.code, name: form.name,
+              roles: form.roles, linked_owner_ids: form.ownerIds }, '新建伙伴');
+          }
+        }}>
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Input addonBefore="代码" placeholder="伙伴代码" value={form.code}
+            disabled={Boolean(editing)}
+            onChange={(event) => setForm({ ...form, code: event.target.value })} />
+          <Input addonBefore="名称" placeholder="伙伴名称" value={form.name}
+            onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          <div>
+            <Typography.Text type="secondary">角色</Typography.Text>
+            <Select mode="multiple" style={{ width: '100%' }} value={form.roles}
+              options={ROLES}
+              onChange={(value) => setForm({ ...form, roles: value })} />
+          </div>
+          {!editing && (
+            <div>
+              <Typography.Text type="secondary">关联货主（至少一个，只能是已授权货主）</Typography.Text>
+              <Select mode="multiple" style={{ width: '100%' }} value={form.ownerIds}
+                placeholder="选择货主" options={ownerOptions}
+                onChange={(value) => setForm({ ...form, ownerIds: value })} />
+            </div>
+          )}
+          {editing && (
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+              当前关联货主：{editing.owners.map((owner) => owner.code).join('、') || '—'}。
+              最后一个关联不可移除：如需停止使用请停用伙伴。
+            </Typography.Paragraph>
+          )}
+        </Space>
+      </Modal>
+    </Page>
+  );
+}

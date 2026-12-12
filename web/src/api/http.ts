@@ -9,7 +9,7 @@
 import { ApiError, classifyStatus } from './errors';
 
 export interface HttpOptions {
-  method?: 'GET' | 'POST' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   token?: string | null;
   signal?: AbortSignal;

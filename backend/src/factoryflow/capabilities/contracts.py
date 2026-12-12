@@ -502,6 +502,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                "enum": ["site", "warehouse", "zone", "location",
                                         "location_type", "owner", "uom"]},
                     "code": {"type": "string", "maxLength": 64},
+                    # Stable addressing: `id` wins, otherwise code + warehouse_id.
+                    "id": {"type": "integer", "minimum": 1},
                     "name": {"type": "string", "maxLength": 128},
                     "timezone": {"type": "string", "maxLength": 64},
                     "site_id": {"type": "integer"},
@@ -4172,6 +4174,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     )
 
     _register_product_surfaces(registry)
+    _register_config_surfaces(registry)
     return registry
 
 
@@ -4492,6 +4495,248 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
         )
 
 
+_CONFIG_SURFACES: tuple[tuple[str, str, str, tuple[str, ...], SideEffect, str], ...] = (
+    ("CAP-CFG-001", "Business definitions (read)",
+     "List definition groups, the items of one group and one item, with the business label, "
+     "source and whether the value is maintainable. Fixed vocabularies come from the program; "
+     "configurable categories come from customer rows. Read-only.",
+     ("masterdata.read",), SideEffect.READ,
+     "help/capabilities/cap-cfg-001-definitions.md"),
+    ("CAP-CFG-002", "Business definitions (maintain)",
+     "Create, rename, re-sort, disable and enable codes in a configurable group. Fixed "
+     "vocabulary has no writable path here; every change carries the version the caller saw.",
+     ("config.manage",), SideEffect.WRITE,
+     "help/capabilities/cap-cfg-002-definition-maintenance.md"),
+    ("CAP-CFG-003", "Master data query",
+     "Page and describe master data (products, owners, units, sites, warehouses, zones, "
+     "locations, location types, HU types, carriers, partners) under the caller's data scope, "
+     "with a stable id or a complete business key. Read-only.",
+     ("masterdata.read",), SideEffect.READ,
+     "help/capabilities/cap-cfg-003-masterdata-query.md"),
+    ("CAP-CFG-004", "Configuration impact preview",
+     "Answer whether a physical or behavioural configuration change is safe against the stock, "
+     "HUs and open tasks that exist now, and return a digest the write must repeat. Read-only.",
+     ("masterdata.write",), SideEffect.READ,
+     "help/capabilities/cap-cfg-004-impact-preview.md"),
+    ("CAP-CFG-005", "Initialisation templates and checks",
+     "List structural templates, preview the zones a template would create in a real warehouse, "
+     "and check whether a warehouse can start operating. Read-only.",
+     ("masterdata.read",), SideEffect.READ,
+     "help/capabilities/cap-cfg-005-onboarding-templates.md"),
+    ("CAP-CFG-006", "Apply an initialisation template",
+     "Create the selected functional zones in a real warehouse from a previewed digest. It "
+     "creates no locations, capacity or stock: the Designer still draws the real warehouse.",
+     ("config.manage", "masterdata.write"), SideEffect.WRITE,
+     "help/capabilities/cap-cfg-006-apply-template.md"),
+    ("CAP-CFG-007", "Business partners (maintain)",
+     "Create, rename, enable/disable suppliers, customers and carriers and manage their per-owner "
+     "links. Partners are not owners and never grant stock ownership; reading them is CFG-003.",
+     ("masterdata.write",), SideEffect.WRITE,
+     "help/capabilities/cap-cfg-007-partners.md"),
+    ("CAP-CFG-008", "Master data import preview",
+     "Validate a normalised batch of master-data rows (products, partners, units, categories), "
+     "report create/update/conflict/invalid per row and return the digest the apply must repeat. "
+     "Read-only.",
+     ("masterdata.write",), SideEffect.READ,
+     "help/capabilities/cap-cfg-008-import-preview.md"),
+    ("CAP-CFG-009", "Master data import apply",
+     "Apply a previewed batch atomically: every row or none, bound to the previewed digest.",
+     ("masterdata.write",), SideEffect.WRITE,
+     "help/capabilities/cap-cfg-009-import-apply.md"),
+)
+
+_CONFIG_TEMPLATE = {"type": "integer", "minimum": 1}
+
+
+def _config_schemas() -> dict[str, dict]:
+    page = {"offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}}
+    return {
+        "CAP-CFG-001": {
+            "type": "object", "additionalProperties": False,
+            "required": ["action"],
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["list_groups", "list_items", "describe"]},
+                "group": {"type": "string", "maxLength": 64},
+                "code": {"type": "string", "maxLength": 64},
+                "search": {"type": "string", "maxLength": 120},
+                "active": {"type": "boolean"},
+                **page,
+            },
+        },
+        "CAP-CFG-002": {
+            "type": "object", "additionalProperties": False,
+            "required": ["action", "group", "code"],
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["create", "update", "disable", "enable"]},
+                "group": {"type": "string", "maxLength": 64},
+                "code": {"type": "string", "maxLength": 64},
+                "name": {"type": "string", "maxLength": 120},
+                "description": {"type": "string", "maxLength": 400},
+                "sort_order": {"type": "integer"},
+                "expected_version": {"type": "integer", "minimum": 1},
+                "command_ref": {"type": "string", "maxLength": 64},
+            },
+        },
+        "CAP-CFG-003": {
+            "type": "object", "additionalProperties": False,
+            "required": ["action", "entity"],
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "describe"]},
+                "entity": {"type": "string",
+                           "enum": ["product", "owner", "uom", "site", "warehouse", "zone",
+                                    "location", "location_type", "hu_type", "carrier",
+                                    "partner"]},
+                "id": {"type": "integer", "minimum": 1},
+                "code": {"type": "string", "maxLength": 64},
+                "search": {"type": "string", "maxLength": 120},
+                "warehouse_id": {"type": "integer", "minimum": 1},
+                "owner_id": {"type": "integer", "minimum": 1},
+                "parent_id": {"type": "integer", "minimum": 1},
+                "active": {"type": "boolean"},
+                "roles": {"type": "array", "items": {"type": "string"}},
+                **page,
+            },
+        },
+        "CAP-CFG-004": {
+            "type": "object", "additionalProperties": False,
+            "required": ["entity", "id", "changes"],
+            "properties": {
+                "entity": {"type": "string",
+                           "enum": ["location", "zone", "product", "hu_type"]},
+                "id": {"type": "integer", "minimum": 1},
+                "changes": {"type": "object"},
+                "command_ref": {"type": "string", "maxLength": 64},
+            },
+        },
+        "CAP-CFG-005": {
+            "type": "object", "additionalProperties": False,
+            "required": ["action"],
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["list_templates", "preview", "check"]},
+                "template_code": {"type": "string", "maxLength": 64},
+                "warehouse_id": {"type": "integer", "minimum": 1},
+                "owner_id": {"type": "integer", "minimum": 1},
+                "area_codes": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "CAP-CFG-006": {
+            "type": "object", "additionalProperties": False,
+            "required": ["template_code", "warehouse_id", "expected_digest"],
+            "properties": {
+                "template_code": {"type": "string", "maxLength": 64},
+                "warehouse_id": {"type": "integer", "minimum": 1},
+                "expected_digest": {"type": "string", "maxLength": 128},
+                "area_codes": {"type": "array", "items": {"type": "string"}},
+                "command_ref": {"type": "string", "maxLength": 64},
+            },
+        },
+        "CAP-CFG-007": {
+            "type": "object", "additionalProperties": False,
+            "required": ["action"],
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["create", "update", "enable", "disable",
+                                    "attach_owner", "detach_owner"]},
+                "id": {"type": "integer", "minimum": 1},
+                "code": {"type": "string", "maxLength": 64},
+                "name": {"type": "string", "maxLength": 200},
+                "roles": {"type": "array", "items": {"type": "string"}},
+                # Not `owner_ids`: the gateway reserves that name for the caller's own data
+                # scope, and a payload must never be able to state its scope.
+                "linked_owner_ids": {"type": "array",
+                                     "items": {"type": "integer", "minimum": 1}},
+                "linked_owner_id": {"type": "integer", "minimum": 1},
+                "active": {"type": "boolean"},
+                "search": {"type": "string", "maxLength": 120},
+                "expected_version": {"type": "integer", "minimum": 1},
+                "command_ref": {"type": "string", "maxLength": 64},
+                **page,
+            },
+        },
+        "CAP-CFG-008": {
+            "type": "object", "additionalProperties": False,
+            "required": ["dataset", "rows"],
+            "properties": {
+                "dataset": {"type": "string", "enum": ["product", "partner", "uom", "category"]},
+                "rows": {"type": "array", "items": {"type": "object"}},
+                "command_ref": {"type": "string", "maxLength": 64},
+            },
+        },
+        "CAP-CFG-009": {
+            "type": "object", "additionalProperties": False,
+            "required": ["dataset", "rows", "expected_digest"],
+            "properties": {
+                "dataset": {"type": "string", "enum": ["product", "partner", "uom", "category"]},
+                "rows": {"type": "array", "items": {"type": "object"}},
+                "expected_digest": {"type": "string", "maxLength": 128},
+                "command_ref": {"type": "string", "maxLength": 64},
+            },
+        },
+    }
+
+
+_CONFIG_OUTPUTS: dict[str, dict] = {
+    "CAP-CFG-001": {"type": "object", "required": ["action"]},
+    "CAP-CFG-002": {"type": "object", "required": ["action", "item"]},
+    "CAP-CFG-003": {"type": "object", "required": ["action", "entity"]},
+    "CAP-CFG-004": {"type": "object", "required": ["allowed", "blockers", "digest"]},
+    "CAP-CFG-005": {"type": "object", "required": ["action"]},
+    "CAP-CFG-006": {"type": "object", "required": ["warehouse_id", "created"]},
+    "CAP-CFG-007": {"type": "object", "required": ["action"]},
+    "CAP-CFG-008": {"type": "object", "required": ["dataset", "rows", "summary", "digest"]},
+    "CAP-CFG-009": {"type": "object", "required": ["dataset", "created", "updated"]},
+}
+
+
+#: What each configuration capability really touches. Kept next to the schema so a reviewer
+#: reads the contract and its effect in one place.
+_CONFIG_EFFECTS: dict[str, tuple[str, ...]] = {
+    "CAP-CFG-001": ("read:configuration",),
+    "CAP-CFG-002": ("write:configuration",),
+    "CAP-CFG-003": ("read:configuration",),
+    "CAP-CFG-004": ("read:configuration",),
+    "CAP-CFG-005": ("read:configuration",),
+    "CAP-CFG-006": ("write:masterdata",),
+    "CAP-CFG-007": ("write:masterdata",),
+    "CAP-CFG-008": ("read:configuration",),
+    "CAP-CFG-009": ("write:masterdata",),
+}
+
+
+def _register_config_surfaces(registry: CapabilityRegistry) -> None:
+    """Register the `CAP-CFG-*` foundation configuration surface (P0007)."""
+    schemas = _config_schemas()
+    for capability_id, name, description, permissions, effect, doc in _CONFIG_SURFACES:
+        registry.register(
+            CapabilityContract(
+                capability_id=capability_id,
+                name=name,
+                description=description,
+                input_schema=schemas[capability_id],
+                output_schema=_CONFIG_OUTPUTS[capability_id],
+                preconditions=(
+                    "the caller holds the declared permission",
+                    "the object is inside the caller's verified data scope",
+                ),
+                permissions=permissions,
+                # The handler registry (client.HANDLER_EFFECTS) is the other half of this
+                # declaration; a mismatch is a test failure, not a documentation detail.
+                effects=_CONFIG_EFFECTS[capability_id],
+                side_effect_level=effect,
+                idempotency="not applicable (read)" if effect is SideEffect.READ
+                else "by document version and digest",
+                completion_semantics=Completion.SYNC,
+                error_codes=["VALIDATION_ERROR", "CONFLICT", "SCOPE_VIOLATION"],
+                audit_events=(),
+                documentation_ref=doc,
+            )
+        )
+
+
 def _scoped_owner(scope, owner_id: int | None, *, what: str) -> int | None:
     """The owner a query is really about: explicit, or the only one in scope.
 
@@ -4548,8 +4793,11 @@ def _apply_structure_update(session, entity: str, row, payload: dict) -> None:
     warehouse to another site or rename a code, which would rewrite history's meaning.
     """
     allowed = _EDITABLE[entity]
+    # `id` and `warehouse_id` are addressing keys, not editable fields: the target is resolved by
+    # them before this function runs.
     unknown = {key for key in payload
-               if key not in allowed and key not in ("action", "entity", "code")}
+               if key not in allowed
+               and key not in ("action", "entity", "code", "id", "warehouse_id")}
     if unknown:
         raise ValidationError(
             f"{entity} cannot be edited in fields {sorted(unknown)}",
@@ -6084,6 +6332,83 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 "task": {"task_id": task.id, "task_no": task.task_no,
                          "state": task.state}}
 
+    def _scoped_structure_query(session, entity: str, model, scope):
+        """The rows this caller may see, as a SQL query.
+
+        Shared vocabulary (owner, unit, site, location type) is readable with the master-data
+        read permission; warehouse-owned rows are filtered by the warehouse scope; a product is
+        filtered by owner. Nothing is filtered in Python after the query.
+        """
+        from factoryflow.domain.masterdata import LocationType, Owner, Site, Uom, Zone
+        from factoryflow.domain.models import Location as _Location
+        from factoryflow.domain.models import Warehouse as _Warehouse
+
+        stmt = select(model)
+        if entity in ("owner", "uom", "site", "location_type"):
+            return stmt
+        if scope.is_global:
+            return stmt
+        if entity == "warehouse":
+            return stmt.where(_Warehouse.id.in_(sorted(scope.warehouse_ids) or [-1]))
+        if entity in ("zone", "location"):
+            return stmt.where(model.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]))
+        if entity == "product":
+            return stmt.where(model.owner_id.in_(sorted(scope.owner_ids) or [-1]))
+        return stmt
+
+    def _structure_target(session, entity: str, model, payload: dict, scope):
+        """Resolve the object a write addresses — by stable id, or by a complete business key.
+
+        A zone or location code is unique *per warehouse*; resolving it by code alone would edit
+        whichever warehouse happened to be first. The server therefore demands the id or the
+        warehouse, and refuses an ambiguous key instead of guessing.
+        """
+        from factoryflow.domain.models import Location as _Location
+        from factoryflow.domain.models import Warehouse as _Warehouse
+
+        if payload.get("id") is not None:
+            row = session.get(model, int(payload["id"]))
+            if row is None:
+                raise ValidationError(f"unknown {entity} id {payload['id']}")
+        else:
+            code = payload.get("code")
+            if not code:
+                raise ValidationError("code or id is required")
+            stmt = select(model).where(model.code == code)
+            if entity in ("zone", "location"):
+                warehouse_id = payload.get("warehouse_id")
+                if warehouse_id is None:
+                    matches = session.scalars(stmt.limit(2)).all()
+                    if len(matches) > 1:
+                        raise ValidationError(
+                            f"{entity} code {code!r} exists in more than one warehouse; "
+                            "send warehouse_id or id")
+                    row = matches[0] if matches else None
+                else:
+                    all_warehouses = stmt.where(
+                        model.warehouse_id == int(warehouse_id))
+                    row = session.scalar(all_warehouses)
+            else:
+                row = session.scalar(stmt)
+            if row is None:
+                raise ValidationError(f"unknown {entity} {code!r}")
+        if scope.is_global:
+            return row
+        warehouse_id = getattr(row, "warehouse_id", None)
+        if entity == "warehouse":
+            if row.id not in scope.warehouse_ids:
+                raise ValidationError(f"unknown {entity}")
+        elif entity in ("zone", "location") and warehouse_id not in scope.warehouse_ids:
+            raise ValidationError(f"unknown {entity}")
+        elif entity == "product":
+            owner_id = getattr(row, "owner_id", None)
+            if owner_id is not None and owner_id not in scope.owner_ids:
+                raise ValidationError(f"unknown {entity}")
+        elif entity == "owner":
+            if row.id not in scope.owner_ids:
+                raise ValidationError(f"unknown {entity}")
+        return row
+
     def warehouse_structure_admin(payload: dict) -> dict:
         """Site / warehouse / zone / location / owner / unit maintenance.
 
@@ -6101,7 +6426,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                  "owner": Owner, "uom": Uom}[entity]
 
         if action == "list":
-            rows = session.scalars(select(model).order_by(model.id)).all()
+            # Scope first, in SQL: a structure list must never enumerate another warehouse.
+            stmt = _scoped_structure_query(session, entity, model, scope)
+            if payload.get("warehouse_id") is not None and entity in ("zone", "location"):
+                scope.assert_warehouse(int(payload["warehouse_id"]))
+                stmt = stmt.where(model.warehouse_id == int(payload["warehouse_id"]))
+            if payload.get("search"):
+                needle = f"%{str(payload['search']).strip()}%"
+                stmt = stmt.where(or_(model.code.ilike(needle), model.name.ilike(needle)))
+            rows = session.scalars(stmt.order_by(model.id)).all()
             return {"action": action, "entity": entity,
                     "rows": [_structure_row(session, entity, row) for row in rows]}
 
@@ -6148,9 +6481,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return {"action": action, "entity": entity, "id": row.id,
                     "row": _structure_row(session, entity, row)}
 
-        row = session.scalar(select(model).where(model.code == payload["code"]))
-        if row is None:
-            raise ValidationError(f"unknown {entity} {payload['code']!r}")
+        row = _structure_target(session, entity, model, payload, scope)
 
         if action in ("disable", "enable"):
             masterdata_service.deactivate(session, row) if action == "disable" \
@@ -8240,4 +8571,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
     handlers.update(_product_handlers(session, scope=scope, actor=_actor,
                                      permissions=permissions))
+    # P0007 foundation configuration surface (definitions, master-data paging, partners,
+    # templates, impact preview and import). Counted in its own denominator.
+    from factoryflow.capabilities.config_handlers import build_handlers as _config_handlers
+
+    handlers.update(_config_handlers(session, scope=scope, actor=_actor,
+                                    permissions=permissions))
     return handlers

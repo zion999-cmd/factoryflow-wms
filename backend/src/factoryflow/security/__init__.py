@@ -452,6 +452,17 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-WEB-015",
         "CAP-WEB-016",
         "CAP-WEB-017",
+        # P0007 foundation configuration surface. Its own denominator: definitions, master-data
+        # query, impact preview, onboarding templates, partners and master-data import.
+        "CAP-CFG-001",
+        "CAP-CFG-002",
+        "CAP-CFG-003",
+        "CAP-CFG-004",
+        "CAP-CFG-005",
+        "CAP-CFG-006",
+        "CAP-CFG-007",
+        "CAP-CFG-008",
+        "CAP-CFG-009",
         # W3 wired and reviewed
         "CAP-MD-001",
         "CAP-INV-014",

@@ -176,3 +176,17 @@ Q7 无"在途保护"概念，故其 `transfers.py` 不用于内部移动。
 
 **拒绝项（NOT_USED）**：Keycloak/Authelia 等独立 IdP 服务（本阶段不引入独立服务）、
 Celery/Dramatiq（无需异步工作队列）、通用 BPMN 引擎（任务书 §六.1 明确不做）。
+
+## P0007 基础配置专项（复核记录）
+
+| 能力 | 复用方式 | 依据 |
+|---|---|---|
+| 定义目录 | DESIGN_REUSE | 借用成熟 WMS「固定枚举 vs 可配置字典」二分（Dynamics 365 / Oracle WMS 文档中的系统定义与用户维护分类之分）；实现为两张小表 + 代码注册表，未引入字典框架或规则引擎。 |
+| 主数据分页与选择 | DIRECT_REUSE | 复用现有 `invokeRead`、`ObjectPicker`、`DataScope.predicates`；把作用域注册扩展到 Warehouse/Zone/Owner/Product/Partner。 |
+| 影响预览 | DESIGN_REUSE | 复用 Designer 「预览 + digest + 锁内重算」模式与 `resource_service.location_occupancy`；未新造容量算法。 |
+| 初始化模板 | DESIGN_REUSE | 借用成熟 WMS 的仓库模板/功能区概念，收敛为「只建库区」的最小实现；物理结构仍由既有 Designer 产生。 |
+| 角色与权限 | DIRECT_REUSE | 复用 `AppRole/AppRolePermission/AppPrincipalRole` 与既有授权上下文；新增版本与停用列，权限目录由注册表生成，未引入 IAM 组件。 |
+| 业务伙伴 | BUILD | 现有模型只有 `supplier_ref/customer_ref` 文本，无伙伴实体；按设计新建最小 `partner/partner_role/partner_owner`，不引入 CRM/结算。 |
+| 批量导入 | DIRECT_REUSE | 复用既有 Excel 解析与「预览—摘要—应用」纪律（Designer Excel、P0006.2），核心为行判定与整批回滚。 |
+
+未引入新第三方依赖；未复制任何外部产品源码。

@@ -63,6 +63,7 @@ def create_warehouse(session: Session, *, code: str, name: str, site_id: int | N
 def create_zone(
     session: Session, *, warehouse_id: int, code: str, name: str, kind: str = "bulk"
 ) -> Zone:
+    """A zone's kind decides whether its locations may be promised to an order."""
     if kind not in ZONE_KINDS:
         raise ValidationError(f"unknown zone kind {kind!r}", details={"allowed": list(ZONE_KINDS)})
     if session.get(Warehouse, warehouse_id) is None:
@@ -96,8 +97,25 @@ def override_zone_promisable(
     return zone
 
 
+def assert_location_kind(kind: str, *, field: str = "kind") -> str:
+    """One validation for every path that names a location kind.
+
+    The Designer, the console, the import and the receiving service all create locations; before
+    P0007 each carried its own idea of the accepted values, so a typo became a live bulk
+    location. The set lives in the domain module and is checked here.
+    """
+    from factoryflow.domain.masterdata import LOCATION_KINDS
+
+    value = str(kind or "").strip()
+    if value not in LOCATION_KINDS:
+        raise ValidationError(f"unknown {field} {value!r}",
+                              details={"allowed": list(LOCATION_KINDS)})
+    return value
+
+
 def create_location_type(session: Session, *, code: str, name: str, kind: str = "shelf",
                           allocatable: bool = True) -> LocationType:
+    assert_location_kind(kind)
     if session.execute(
         select(LocationType).where(LocationType.code == code)
     ).scalar_one_or_none():
@@ -127,10 +145,22 @@ def create_location(
 ) -> Location:
     if session.get(Warehouse, warehouse_id) is None:
         raise ValidationError(f"unknown warehouse {warehouse_id}")
+    kind = assert_location_kind(kind)
     if access not in ACCESS_MODES:
         raise ValidationError(f"unknown access {access!r}")
     if mixing not in MIXING_POLICIES:
         raise ValidationError(f"unknown mixing policy {mixing!r}")
+    if location_type_id is not None:
+        location_type = session.get(LocationType, location_type_id)
+        if location_type is None:
+            raise ValidationError(f"unknown location type {location_type_id}")
+        if (location_type.kind or "").lower() != kind:
+            # A type carries the physical form; a location that disagrees with its type would
+            # make capacity and access rules read two different facts.
+            raise ValidationError(
+                f"location kind {kind!r} does not match its type "
+                f"{location_type.code!r} ({location_type.kind})",
+                details={"kind": kind, "location_type_kind": location_type.kind})
     if zone_id is not None:
         zone = session.get(Zone, zone_id)
         if zone is None:

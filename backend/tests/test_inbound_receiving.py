@@ -807,7 +807,10 @@ def test_seed_is_idempotent(db):
 
     second = standard_seed.seed_all(db)
     db.commit()
-    assert second == {"location_types": [], "uoms": []}
+    # P0007 added two more installation-level groups: role templates and the maintainable
+    # definition codes (product categories, reasons). A second run creates nothing.
+    assert second == {"location_types": [], "uoms": [], "role_templates": [],
+                      "definitions": {"product.category": [], "reason": []}}
 
 
 def test_seed_does_not_overwrite_existing(db):

@@ -154,6 +154,64 @@ def _identity_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     return [InventoryIdentity.owner_id.in_(_in(scope.owner_ids))]
 
 
+def _warehouse_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    from factoryflow.domain.models import Warehouse
+
+    if scope.is_global:
+        return []
+    if not scope.warehouse_ids:
+        raise ScopeViolation("warehouse queries need a warehouse scope")
+    return [Warehouse.id.in_(_in(scope.warehouse_ids))]
+
+
+def _zone_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    from factoryflow.domain.masterdata import Zone
+
+    if scope.is_global:
+        return []
+    if not scope.warehouse_ids:
+        raise ScopeViolation("zone queries need a warehouse scope")
+    return [Zone.warehouse_id.in_(_in(scope.warehouse_ids))]
+
+
+def _owner_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    from factoryflow.domain.masterdata import Owner
+
+    if scope.is_global:
+        return []
+    if not scope.owner_ids:
+        raise ScopeViolation("owner queries need an owner scope")
+    return [Owner.id.in_(_in(scope.owner_ids))]
+
+
+def _product_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """A product belongs to its owner. A product with no owner is not "everybody's".
+
+    It is a shared record: only a global scope may list it, and a scoped caller must name the
+    product by id to read it (which the object authorisation then allows or refuses).
+    """
+    from factoryflow.domain.models import Product
+
+    if scope.is_global:
+        return []
+    if not scope.owner_ids:
+        raise ScopeViolation("product queries need an owner scope")
+    return [Product.owner_id.in_(_in(scope.owner_ids))]
+
+
+def _partner_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
+    """Partners are visible through an owner link, never through a guessed code."""
+    from factoryflow.domain.partner import Partner, PartnerOwner
+
+    if scope.is_global:
+        return []
+    if not scope.owner_ids:
+        raise ScopeViolation("partner queries need an owner scope")
+    return [Partner.id.in_(
+        select(PartnerOwner.partner_id).where(
+            PartnerOwner.owner_id.in_(_in(scope.owner_ids))))]
+
+
 def _location_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     from factoryflow.domain.models import Location
 
@@ -511,7 +569,16 @@ def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[boo
     from factoryflow.domain.task import WarehouseTask
     from factoryflow.domain.transfer import TransferOrder
 
+    from factoryflow.domain.masterdata import Owner, Zone
+    from factoryflow.domain.models import Product, Warehouse
+    from factoryflow.domain.partner import Partner, PartnerOwner
+
     return {
+        Warehouse: _warehouse_predicates,
+        Zone: _zone_predicates,
+        Owner: _owner_predicates,
+        Product: _product_predicates,
+        Partner: _partner_predicates,
         CountPlan: _count_plan_predicates,
         TransferOrder: _transfer_order_predicates,
         PutawayDemand: _putaway_demand_predicates,

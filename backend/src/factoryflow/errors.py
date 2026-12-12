@@ -140,6 +140,18 @@ class ValidationError(AppError, ValueError):
     expose_details = True
 
 
+class NotFoundError(AppError):
+    """The object does not exist, or the caller may not know that it does (404)."""
+
+    code = "NOT_FOUND"
+    http_status = 404
+    default_message = "not found"
+    #: Which object was asked for is not a secret the caller already knows; still, the message
+    #: is composed by our code and never carries another scope's data.
+    expose_message = True
+    expose_details = True
+
+
 class ConflictError(AppError):
     """The request conflicts with current state."""
 

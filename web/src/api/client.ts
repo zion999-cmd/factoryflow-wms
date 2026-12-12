@@ -222,8 +222,17 @@ export interface RoleRow {
   code: string;
   name: string;
   is_admin: boolean;
+  active: boolean;
+  /** Bumped on every permission change; an edit must present the version it saw. */
+  version: number;
   permissions: string[];
   principal_count: number;
+}
+
+export interface PermissionCatalogRow {
+  code: string;
+  area: string;
+  description: string;
 }
 
 export async function listRoles(token: string | null): Promise<RoleRow[]> {
@@ -231,17 +240,41 @@ export async function listRoles(token: string | null): Promise<RoleRow[]> {
   return data.roles;
 }
 
+/**
+ * Replace a role's permissions (PUT). A role edit must be able to *remove* a permission, so it
+ * cannot reuse the create endpoint, and it carries the version the screen displayed.
+ */
 export async function updateRole(
   token: string | null,
   code: string,
   permissions: string[],
+  expectedVersion: number,
   name?: string,
 ): Promise<void> {
-  await request('/v1/admin/roles', {
-    method: 'POST',
-    body: { code, name: name ?? code, permissions },
+  await request(`/v1/admin/roles/${encodeURIComponent(code)}`, {
+    method: 'PUT',
+    body: { permissions, expected_version: expectedVersion, name },
     token,
   });
+}
+
+export async function setRoleState(
+  token: string | null,
+  code: string,
+  active: boolean,
+  expectedVersion: number,
+): Promise<void> {
+  await request(`/v1/admin/roles/${encodeURIComponent(code)}/state`, {
+    method: 'POST',
+    body: { active, expected_version: expectedVersion },
+    token,
+  });
+}
+
+export async function listPermissionCatalog(token: string | null): Promise<PermissionCatalogRow[]> {
+  const { data } = await request<{ permissions: PermissionCatalogRow[] }>(
+    '/v1/admin/permissions', { token });
+  return data.permissions;
 }
 
 export async function revokeRole(

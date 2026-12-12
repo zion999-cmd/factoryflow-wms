@@ -1,0 +1,299 @@
+"""Business partners (P0007 foundation rules §3, partner design).
+
+A partner is the other side of a warehouse transaction. It is deliberately *not* an owner:
+`owner` decides who may hold stock, `partner` records who delivers, receives or carries it. One
+enterprise code identifies one party; roles are a fixed vocabulary; and each owner link is an
+explicit authorisation, so a partner never leaks across owners by accident.
+
+Scope rules implemented here (rules §3):
+
+* a caller sees a partner only through an owner link inside its own owner scope, or as a global
+  administrator;
+* attaching an owner link requires the caller to hold that owner — a limited account cannot pull
+  a partner into a scope it does not already have, nor widen a partner's reach;
+* detaching the last owner link is refused: a partner with no owner is enterprise-shared and
+  must be managed deliberately, not by quietly removing the last link;
+* reducing a shared partner's owner set requires either global authority or a link set the
+  caller covers completely, so a single-site account cannot orphan the other owners.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.security import audit_business
+from factoryflow.domain.masterdata import Owner
+from factoryflow.domain.partner import PARTNER_ROLES, Partner, PartnerOwner, PartnerRole
+from factoryflow.errors import ConflictError, NotFoundError, ValidationError
+from factoryflow.security import PermissionDenied
+
+MAX_LIMIT = 100
+DEFAULT_LIMIT = 30
+
+
+def _scope_owners(scope) -> list[int] | None:
+    """`None` means the caller is global; otherwise the owners it may act for."""
+    if scope is None or getattr(scope, "is_global", False):
+        return None
+    return sorted(scope.owner_ids)
+
+
+def _partner_owner_ids(session: Session, partner_id: int) -> list[int]:
+    return sorted(session.scalars(
+        select(PartnerOwner.owner_id).where(PartnerOwner.partner_id == partner_id)).all())
+
+
+def _visible(session: Session, scope, partner_id: int) -> bool:
+    owners = _scope_owners(scope)
+    if owners is None:
+        return True
+    links = _partner_owner_ids(session, partner_id)
+    return bool(set(links) & set(owners))
+
+
+def _load(session: Session, scope, partner_id: int) -> Partner:
+    partner = session.get(Partner, partner_id)
+    if partner is None or not _visible(session, scope, partner.id):
+        # Absent and out-of-scope are answered identically: a probe must not learn that another
+        # owner's partner exists (rules §3).
+        raise NotFoundError(f"unknown partner {partner_id}")
+    return partner
+
+
+def _row(session: Session, partner: Partner, scope) -> dict[str, Any]:
+    """A partner as the caller may see it: only its own owner links are disclosed."""
+    owners = _scope_owners(scope)
+    links = _partner_owner_ids(session, partner.id)
+    if owners is not None:
+        links = [owner_id for owner_id in links if owner_id in owners]
+    roles = list(session.scalars(
+        select(PartnerRole.role).where(PartnerRole.partner_id == partner.id)
+        .order_by(PartnerRole.role)).all())
+    codes = {}
+    if links:
+        codes = dict(session.execute(
+            select(Owner.id, Owner.code).where(Owner.id.in_(links))).all())
+    return {"id": partner.id, "code": partner.code, "name": partner.name,
+            "active": partner.active, "version": partner.version, "roles": roles,
+            "owner_ids": links,
+            "owners": [{"id": owner_id, "code": codes.get(owner_id)}
+                       for owner_id in links]}
+
+
+def list_partners(session: Session, *, scope, search: str | None = None,
+                  owner_id: int | None = None, active: bool | None = None,
+                  roles: list[str] | None = None, offset: int = 0,
+                  limit: int = DEFAULT_LIMIT) -> dict:
+    if offset < 0 or limit < 1 or limit > 200:
+        raise ValidationError("offset must be >= 0 and limit between 1 and 200")
+    owners = _scope_owners(scope)
+    if owners is not None and owner_id is not None and int(owner_id) not in owners:
+        raise PermissionDenied("owner outside the authorised scope")
+
+    stmt = select(Partner)
+    if owners is None:
+        if owner_id is not None:
+            stmt = stmt.where(Partner.id.in_(
+                select(PartnerOwner.partner_id).where(PartnerOwner.owner_id == int(owner_id))))
+    else:
+        # Scope is a SQL predicate: filter and count before paging.
+        scoped = select(PartnerOwner.partner_id).where(
+            PartnerOwner.owner_id.in_(owners or [-1]))
+        if owner_id is not None:
+            scoped = scoped.where(PartnerOwner.owner_id == int(owner_id))
+        stmt = stmt.where(Partner.id.in_(scoped))
+    if search:
+        needle = f"%{search.strip()}%"
+        stmt = stmt.where(or_(Partner.code.ilike(needle), Partner.name.ilike(needle)))
+    if active is not None:
+        stmt = stmt.where(Partner.active.is_(active))
+    if roles:
+        for role in roles:
+            if role not in PARTNER_ROLES:
+                raise ValidationError(f"unknown partner role {role!r}",
+                                      details={"allowed": list(PARTNER_ROLES)})
+        stmt = stmt.where(Partner.id.in_(
+            select(PartnerRole.partner_id).where(PartnerRole.role.in_(roles))))
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = list(session.scalars(
+        stmt.order_by(Partner.code, Partner.id).offset(offset).limit(limit)).all())
+    return {"total": int(total), "offset": offset, "limit": limit,
+            "rows": [_row(session, partner, scope) for partner in rows]}
+
+
+def describe_partner(session: Session, *, scope, partner_id: int | None = None,
+                     code: str | None = None) -> dict:
+    if partner_id is None and not code:
+        raise ValidationError("partner_id or code is required")
+    if partner_id is not None:
+        partner = _load(session, scope, int(partner_id))
+    else:
+        partner = session.scalar(select(Partner).where(Partner.code == code))
+        if partner is None or not _visible(session, scope, partner.id):
+            raise NotFoundError(f"unknown partner {code!r}")
+    row = _row(session, partner, scope)
+    row["owner_count"] = len(_partner_owner_ids(session, partner.id))
+    return row
+
+
+def _clean_roles(roles: list[str] | None) -> list[str]:
+    values = [str(role).strip().upper() for role in (roles or []) if str(role).strip()]
+    unknown = sorted(set(values) - set(PARTNER_ROLES))
+    if unknown:
+        raise ValidationError(f"unknown partner role(s): {', '.join(unknown)}",
+                              details={"allowed": list(PARTNER_ROLES)})
+    return sorted(set(values))
+
+
+def _assert_owner_readable(session: Session, scope, owner_id: int) -> None:
+    if session.get(Owner, owner_id) is None:
+        raise ValidationError(f"unknown owner {owner_id}")
+    owners = _scope_owners(scope)
+    if owners is not None and int(owner_id) not in owners:
+        raise PermissionDenied("owner outside the authorised scope")
+
+
+def _assert_covers_links(scope, links: list[int]) -> None:
+    """Reducing a partner's owners must not orphan links the caller cannot see."""
+    owners = _scope_owners(scope)
+    if owners is None:
+        return
+    missing = sorted(set(links) - set(owners))
+    if missing:
+        raise PermissionDenied(
+            "this partner is shared with owners outside your scope",
+            details={"owner_ids": missing})
+
+
+def create_partner(session: Session, *, code: str, name: str, roles: list[str],
+                   owner_ids: list[int], actor: str, scope) -> dict:
+    code = str(code or "").strip()
+    name = str(name or "").strip()
+    if not code or len(code) > 64:
+        raise ValidationError("code is required and must be at most 64 characters")
+    if not name or len(name) > 200:
+        raise ValidationError("name is required and must be at most 200 characters")
+    role_values = _clean_roles(roles)
+    if not role_values:
+        raise ValidationError("a partner needs at least one role",
+                              details={"allowed": list(PARTNER_ROLES)})
+    owner_values = [int(owner) for owner in dict.fromkeys(owner_ids or [])]
+    if not owner_values:
+        raise ValidationError("a partner needs at least one owner link")
+    for owner_id in owner_values:
+        _assert_owner_readable(session, scope, owner_id)
+    if session.scalar(select(Partner).where(Partner.code == code)) is not None:
+        raise ConflictError(f"partner {code!r} already exists")
+    partner = Partner(code=code, name=name, active=True, version=1)
+    session.add(partner)
+    try:
+        session.flush()
+    except IntegrityError as error:
+        raise ConflictError(f"partner {code!r} already exists") from error
+    for role in role_values:
+        session.add(PartnerRole(partner_id=partner.id, role=role))
+    for owner_id in owner_values:
+        session.add(PartnerOwner(partner_id=partner.id, owner_id=owner_id, active=True))
+    session.flush()
+    audit_business(session, action="partner.created", entity="partner",
+                   entity_id=partner.id, actor=actor,
+                   metadata={"code": code, "roles": role_values,
+                             "owner_ids": owner_values})
+    return _row(session, partner, scope)
+
+
+def _assert_version(partner: Partner, expected_version: int | None) -> None:
+    if expected_version is not None and int(expected_version) != partner.version:
+        raise ConflictError(f"partner {partner.code!r} has changed since version "
+                            f"{expected_version}", details={"current_version": partner.version})
+
+
+def update_partner(session: Session, *, scope, partner_id: int, expected_version: int,
+                   name: str | None = None, roles: list[str] | None = None,
+                   actor: str) -> dict:
+    _assert_covers_links(scope, _partner_owner_ids(session, partner_id))
+    partner = _load(session, scope, partner_id)
+    _assert_version(partner, expected_version)
+    before = {"name": partner.name}
+    if name is not None:
+        text = str(name).strip()
+        if not text or len(text) > 200:
+            raise ValidationError("name is required and must be at most 200 characters")
+        partner.name = text
+    if roles is not None:
+        role_values = _clean_roles(roles)
+        if not role_values:
+            raise ValidationError("a partner needs at least one role")
+        for row in session.scalars(select(PartnerRole).where(
+                PartnerRole.partner_id == partner.id)).all():
+            session.delete(row)
+        session.flush()
+        for role in role_values:
+            session.add(PartnerRole(partner_id=partner.id, role=role))
+    partner.version += 1
+    session.flush()
+    audit_business(session, action="partner.updated", entity="partner",
+                   entity_id=partner.id, actor=actor,
+                   metadata={"before": before, "after": {"name": partner.name}})
+    return _row(session, partner, scope)
+
+
+def set_partner_active(session: Session, *, scope, partner_id: int, expected_version: int,
+                       active: bool, actor: str) -> dict:
+    _assert_covers_links(scope, _partner_owner_ids(session, partner_id))
+    partner = _load(session, scope, partner_id)
+    _assert_version(partner, expected_version)
+    if partner.active is not active:
+        partner.active = active
+        partner.version += 1
+        session.flush()
+        audit_business(session, action=f"partner.{(active and 'enabled') or 'disabled'}",
+                       entity="partner", entity_id=partner.id, actor=actor,
+                       metadata={"before": {"active": not active},
+                                 "after": {"active": active}})
+    return _row(session, partner, scope)
+
+
+def attach_owner(session: Session, *, scope, partner_id: int, owner_id: int,
+                 expected_version: int, actor: str) -> dict:
+    """Link an owner. Only an owner the caller already holds may be attached."""
+    partner = _load(session, scope, partner_id)
+    _assert_version(partner, expected_version)
+    _assert_owner_readable(session, scope, owner_id)
+    existing = session.scalar(select(PartnerOwner).where(
+        PartnerOwner.partner_id == partner.id, PartnerOwner.owner_id == int(owner_id)))
+    if existing is None:
+        session.add(PartnerOwner(partner_id=partner.id, owner_id=int(owner_id), active=True))
+        partner.version += 1
+        session.flush()
+        audit_business(session, action="partner.owner_attached", entity="partner",
+                       entity_id=partner.id, actor=actor,
+                       metadata={"owner_id": int(owner_id)})
+    return _row(session, partner, scope)
+
+
+def detach_owner(session: Session, *, scope, partner_id: int, owner_id: int,
+                 expected_version: int, actor: str) -> dict:
+    """Remove an owner link, never the last one and never one the caller cannot see."""
+    links = _partner_owner_ids(session, partner_id)
+    _assert_covers_links(scope, links)
+    partner = _load(session, scope, partner_id)
+    _assert_version(partner, expected_version)
+    _assert_owner_readable(session, scope, owner_id)
+    if int(owner_id) not in links:
+        raise NotFoundError(f"owner {owner_id} is not linked to partner {partner.code!r}")
+    if len(links) == 1:
+        raise ValidationError(
+            "a partner must keep at least one owner link; disable the partner instead")
+    row = session.scalar(select(PartnerOwner).where(
+        PartnerOwner.partner_id == partner.id, PartnerOwner.owner_id == int(owner_id)))
+    session.delete(row)
+    partner.version += 1
+    session.flush()
+    audit_business(session, action="partner.owner_detached", entity="partner",
+                   entity_id=partner.id, actor=actor, metadata={"owner_id": int(owner_id)})
+    return _row(session, partner, scope)

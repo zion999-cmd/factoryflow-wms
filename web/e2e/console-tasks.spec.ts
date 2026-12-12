@@ -7,8 +7,8 @@
  */
 import { expect, test } from '@playwright/test';
 import {
-  buildWarehouse, expandRow, login, relogin, searchPick, selectWarehouse, sql, stockOnShelf,
-  submitOperation, token, api,
+  buildWarehouse, expandRow, login, pickLocation, relogin, searchPick, selectWarehouse, sql,
+  stockOnShelf, submitOperation, token, api,
 } from './support/console';
 
 const EVIDENCE = '../docs/evidence/p0006.3';
@@ -22,6 +22,9 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   // 4 units on the shelf, and a movement task from the shelf to another shelf slot
   await stockOnShelf(page, auth, fixture, '4', 'J');
 
+  const otherLocationCode = sql(`select code from location
+    where warehouse_id=${fixture.warehouseId} and kind='shelf' and id<>${fixture.rack.id}
+    order by id limit 1`);
   const otherLocation = Number(sql(`select id from location
     where warehouse_id=${fixture.warehouseId} and kind='shelf' and id<>${fixture.rack.id}
     order by id limit 1`));
@@ -36,8 +39,7 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await create.getByLabel('单号').fill(`C3JM${suffix}`);
   await searchPick(page, create.locator('.ant-select-selector').first(), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('2');
-  await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(fixture.rack.id));
-  await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(otherLocation));
+  await pickLocation(page, create, otherLocationCode);
   await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
 
   // create the movement task from the order, then open it in the task centre

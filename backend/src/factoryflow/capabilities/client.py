@@ -116,6 +116,17 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-WEB-015": ("write:task",),
     "CAP-WEB-016": ("write:stock",),
     "CAP-WEB-017": ("write:masterdata",),
+    # P0007 foundation configuration surface. Reads are side-effect free; writes touch the
+    # definition catalog, partner links, warehouse structure and the initialisation template.
+    "CAP-CFG-001": ("read:configuration",),
+    "CAP-CFG-002": ("write:configuration",),
+    "CAP-CFG-003": ("read:configuration",),
+    "CAP-CFG-004": ("read:configuration",),
+    "CAP-CFG-005": ("read:configuration",),
+    "CAP-CFG-006": ("write:masterdata",),
+    "CAP-CFG-007": ("write:masterdata",),
+    "CAP-CFG-008": ("read:configuration",),
+    "CAP-CFG-009": ("write:masterdata",),
     "CAP-DSN-007": (),
     "CAP-DSN-008": (),
     "CAP-DSN-009": ("write:masterdata",),

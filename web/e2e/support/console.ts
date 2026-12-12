@@ -7,7 +7,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 export const PASSWORD = process.env.FFWMS_E2E_PASSWORD ?? 'e2e-password-123';
 export const ADMIN = process.env.FFWMS_E2E_ADMIN ?? 'admin';
@@ -139,6 +139,17 @@ export async function submitOperation(page: Page, expected?: RegExp) {
     await expect(page.getByText(expected).first()).toBeVisible({ timeout: 25_000 });
   }
   await expect(page.locator('.ant-modal-content')).toHaveCount(0, { timeout: 25_000 });
+}
+
+/** Choose a location in a picker by typing its code — never by a database id. */
+export async function pickLocation(page: Page, container: Locator, code: string) {
+  const input = container.locator('.ant-select').last().locator('input');
+  await input.click();
+  await input.pressSequentially(code, { delay: 40 });
+  const option = page.locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: code });
+  await expect(option.first()).toBeVisible({ timeout: 20_000 });
+  await option.first().click();
 }
 
 /** Open a document's drawer by clicking a plain cell (the code cell holds a copy button). */

@@ -122,9 +122,82 @@ def seed_uoms(session: Session) -> list[str]:
     return created
 
 
+#: Initial catalogue of the two maintainable groups. Codes are stable; a customer renames or
+#: disables them, and re-running the seed never overwrites an existing row (design §6.1).
+PRODUCT_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("RAW", "原材料"),
+    ("PACKAGING", "包材"),
+    ("SEMI_FINISHED", "半成品"),
+    ("FINISHED", "成品"),
+    ("SPARE_PART", "备品备件"),
+    ("OTHER", "其他"),
+)
+
+REASONS: tuple[tuple[str, str, str], ...] = (
+    ("RECEIPT_VARIANCE", "收货差异", "实收与预期不一致"),
+    ("SHORT_PICK", "短拣", "拣货数量不足"),
+    ("CANCEL", "取消", "业务取消"),
+    ("COUNT_VARIANCE", "盘点差异", "实盘与账面不一致"),
+    ("HOLD", "冻结", "库存保护"),
+    ("RELEASE_HOLD", "解除冻结", "恢复可用"),
+    ("DAMAGE", "损毁", "搬运或存放损毁"),
+    ("LOSS", "损耗", "自然或不明损耗"),
+    ("SCRAP", "报废", "经批准报废"),
+    ("RETURN", "退货", "客户或供应商退货"),
+    ("QUALITY_TRANSITION", "质量转换", "质量状态变更"),
+    ("TASK_EXCEPTION", "任务异常", "作业无法按计划完成"),
+)
+
+
+def seed_definitions(session: Session) -> dict[str, list[str]]:
+    """Insert the initial maintainable codes. Existing rows (and customer edits) are untouched."""
+    from factoryflow.domain.definitions import DefinitionGroup, DefinitionItem
+    from factoryflow.services import definition_service
+
+    created: dict[str, list[str]] = {"product.category": [], "reason": []}
+    for group in definition_service.GROUPS:
+        if group.kind != "configurable":
+            continue
+        if session.scalar(select(DefinitionGroup).where(
+                DefinitionGroup.code == group.code)) is None:
+            session.add(DefinitionGroup(code=group.code, name=group.name, kind=group.kind,
+                                        description=group.description))
+            session.flush()
+    for index, (code, name) in enumerate(PRODUCT_CATEGORIES, start=1):
+        if session.scalar(select(DefinitionItem).where(
+                DefinitionItem.group_code == "product.category",
+                DefinitionItem.code == code)) is None:
+            session.add(DefinitionItem(group_code="product.category", code=code, name=name,
+                                       sort_order=index, active=True, version=1))
+            created["product.category"].append(code)
+    for index, (code, name, description) in enumerate(REASONS, start=1):
+        if session.scalar(select(DefinitionItem).where(
+                DefinitionItem.group_code == "reason",
+                DefinitionItem.code == code)) is None:
+            session.add(DefinitionItem(group_code="reason", code=code, name=name,
+                                       description=description, sort_order=index,
+                                       active=True, version=1))
+            created["reason"].append(code)
+    session.flush()
+    return created
+
+
+def seed_role_templates(session: Session) -> list[str]:
+    """Create missing role templates. Never modifies an existing role."""
+    from factoryflow.identity.permissions import seed_role_templates as _seed
+
+    return _seed(session)
+
+
 def seed_all(session: Session) -> dict[str, list[str]]:
-    """Idempotent entry point used by `make seed` and by tests."""
+    """Idempotent entry point used by `make seed` and by tests.
+
+    Installation-level only: vocabulary, maintainable categories and the role templates a
+    customer starts from. No warehouse, product, stock or account is invented here.
+    """
     return {
         "location_types": seed_location_types(session),
         "uoms": seed_uoms(session),
+        "role_templates": seed_role_templates(session),
+        "definitions": seed_definitions(session),
     }

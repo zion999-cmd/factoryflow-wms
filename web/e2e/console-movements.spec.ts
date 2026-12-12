@@ -8,8 +8,8 @@
  */
 import { expect, test } from '@playwright/test';
 import {
-  api, buildWarehouse, business, expandRow, login, relogin, searchPick, selectWarehouse, sql,
-  stockOnShelf, submitOperation, token,
+  api, buildWarehouse, business, expandRow, login, pickLocation, relogin, searchPick,
+  selectWarehouse, sql, stockOnShelf, submitOperation, token,
 } from './support/console';
 
 const EVIDENCE = '../docs/evidence/p0006.3';
@@ -38,8 +38,8 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await create.getByLabel('单号').fill(`C3FM${suffix}`);
   await searchPick(page, create.locator('.ant-select-selector').first(), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('2');
-  await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(fixture.rack.id));
-  await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(targetLocation));
+  // The source is the stock's own location; the destination is chosen from the picker.
+  await pickLocation(page, create, targetCode);
   await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
 
   await page.getByRole('row', { name: new RegExp(`C3FM${suffix}`) }).first()
@@ -127,8 +127,7 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await create.getByLabel('目标仓（跨仓时）').fill(String(target.warehouseId));
   await searchPick(page, create.locator('.ant-select-selector').first(), source.sku);
   await create.locator('input[placeholder="数量"]').fill('4');
-  await create.locator('input[placeholder="来源库位 id（可选）"]').fill(String(source.rack.id));
-  await create.locator('input[placeholder="目标库位 id（可选）"]').fill(String(target.rack.id));
+  await pickLocation(page, create, target.rack.code);
   await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
   expect(sql(`select to_warehouse_id from transfer_order where order_no='C3GM${suffix}'`))
     .toBe(String(target.warehouseId));

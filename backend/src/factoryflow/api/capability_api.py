@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from factoryflow.api.deps import get_context
 from factoryflow.audit.security import audit_business, audit_refusal
+from factoryflow.audit.service import record_audit
 from factoryflow.approvals import (
     ApiCommand,
     claim_command,
@@ -519,11 +520,161 @@ def admin_create_role(
     context: AuthorizationContext = Depends(get_context),
     db: Session = Depends(get_session),
 ) -> dict:
+    """Create a role. Permissions are validated against the product's own catalog.
+
+    Two boundaries the design requires (rules §2.1): a permission no admitted contract declares
+    is refused rather than stored, and an administrator cannot grant a permission it does not
+    hold itself — role editing must not become a way to widen one's own reach.
+    """
+    from sqlalchemy import select as _select
+
+    from factoryflow.errors import ConflictError
+    from factoryflow.identity import AppRole
+    from factoryflow.identity.permissions import assert_can_grant, assert_known
+
     _require_admin(context)
+    existing = db.scalar(_select(AppRole).where(AppRole.code == body.code))
+    if existing is not None:
+        raise ConflictError(f"role {body.code!r} already exists")
+    assert_known(set(body.permissions))
+    assert_can_grant(set(context.permissions), set(body.permissions))
     role = create_role(db, code=body.code, name=body.name,
                        permissions=set(body.permissions), is_admin=body.is_admin)
+    record_audit(db, action="role.created", entity_type="app_role", entity_id=role.code,
+                 actor_id=context.principal.principal_id,
+                 metadata={"permissions": sorted(body.permissions)})
     db.commit()
-    return {"code": role.code, "permissions": body.permissions}
+    return {"code": role.code, "name": role.name, "version": role.version,
+            "permissions": sorted(body.permissions)}
+
+
+class RoleUpdateRequest(BaseModel):
+    name: str | None = None
+    permissions: list[str]
+    expected_version: int = Field(ge=1)
+
+
+class RoleStateRequest(BaseModel):
+    active: bool
+    expected_version: int = Field(ge=1)
+
+
+@router.put("/v1/admin/roles/{code}")
+def admin_replace_role(
+    code: str,
+    body: RoleUpdateRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """Replace a role's permissions (not merge) under a version guard.
+
+    The last usable platform administrator cannot be stripped: revoking `admin.identity` from
+    every role that still grants it would lock the deployment out of its own management.
+    """
+    from factoryflow.identity import replace_role_permissions, role_permissions
+    from factoryflow.identity.permissions import assert_can_grant, assert_known
+
+    _require_admin(context)
+    assert_known(set(body.permissions))
+    assert_can_grant(set(context.permissions), set(body.permissions))
+    _guard_last_admin(db, code=code, requested=set(body.permissions))
+    role = replace_role_permissions(db, code=code, permissions=set(body.permissions),
+                                    expected_version=body.expected_version,
+                                    name=body.name,
+                                    actor=context.principal.principal_id)
+    record_audit(db, action="role.permissions_replaced", entity_type="app_role",
+                 entity_id=role.code, actor_id=context.principal.principal_id,
+                 metadata={"permissions": sorted(role_permissions(db, role))})
+    db.commit()
+    return {"code": role.code, "name": role.name, "version": role.version,
+            "permissions": sorted(role_permissions(db, role))}
+
+
+@router.post("/v1/admin/roles/{code}/state")
+def admin_set_role_state(
+    code: str,
+    body: RoleStateRequest,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """Disable or re-enable a role. A disabled role stops granting on the next request."""
+    from factoryflow.identity import role_permissions, set_role_active
+    from factoryflow.identity.permissions import known_permissions
+
+    _require_admin(context)
+    if not body.active:
+        held = _role_permission_codes(db, code)
+        _guard_last_admin(db, code=code, requested=held - {"admin.identity"})
+    role = set_role_active(db, code=code, active=body.active,
+                           expected_version=body.expected_version,
+                           actor=context.principal.principal_id)
+    record_audit(db, action=f"role.{'enabled' if body.active else 'disabled'}",
+                 entity_type="app_role", entity_id=role.code,
+                 actor_id=context.principal.principal_id, metadata={"active": body.active})
+    db.commit()
+    return {"code": role.code, "active": role.active, "version": role.version,
+            "known_permissions": len(known_permissions())}
+
+
+@router.get("/v1/admin/permissions")
+def admin_permission_catalog(
+    context: AuthorizationContext = Depends(get_context),
+) -> dict:
+    """The permission catalog the role editor shows: code, area and description."""
+    from factoryflow.identity.permissions import permission_catalog
+
+    _require_admin(context)
+    rows = permission_catalog()
+    return {"count": len(rows), "permissions": rows}
+
+
+def _role_permission_codes(db: Session, code: str) -> set[str]:
+    from factoryflow.identity import AppRole, role_permissions
+
+    role = db.scalar(select(AppRole).where(AppRole.code == code))
+    return set(role_permissions(db, role)) if role is not None else set()
+
+
+def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
+    """Refuse a change that would leave no usable platform administrator.
+
+    "Usable" means: an *active* principal, holding an *active* role that carries
+    `admin.identity`. The check is made against the state the change would leave behind, so it
+    covers role edits, role disabling and (through the same helper) principal disabling.
+    """
+    from sqlalchemy import select as _select
+
+    from factoryflow.errors import ConflictError
+    from factoryflow.identity import (
+        AppPrincipal,
+        AppPrincipalRole,
+        AppRole,
+        AppRolePermission,
+        role_permissions,
+    )
+
+    role = db.scalar(_select(AppRole).where(AppRole.code == code))
+    remaining = set(requested) if role is not None else set()
+    if role is None or not role.active:
+        return
+    if "admin.identity" in remaining:
+        return  # this role keeps the capability
+    # Does any *other* active role still grant it, and is that role held by an active principal?
+    other_roles = db.scalars(
+        _select(AppRole).where(AppRole.code != code, AppRole.active.is_(True))).all()
+    for other in other_roles:
+        if "admin.identity" not in set(role_permissions(db, other)):
+            continue
+        holders = db.scalars(
+            _select(AppPrincipal)
+            .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
+            .where(AppPrincipalRole.role_id == other.id)).all()
+        if any(holder.status == "active" for holder in holders):
+            return
+    raise ConflictError(
+        "this change would leave no usable platform administrator",
+        details={"rule": "last_admin_protection"})
+
 
 
 @router.get("/v1/admin/roles")
@@ -542,6 +693,7 @@ def admin_list_roles(
             AppRolePermission.role_id == role.id).order_by(
                 AppRolePermission.permission)).all()
         out.append({"code": role.code, "name": role.name, "is_admin": role.is_admin,
+                    "version": role.version, "active": role.active,
                     "permissions": list(permissions),
                     "principal_count": db.scalar(
                         select(func.count()).select_from(
@@ -665,6 +817,7 @@ def list_approvals(
     principal = context.principal.principal_id
     is_admin = ADMIN_PERMISSION in set(context.permissions)
     scope = DataScope.from_context(context)
+    can_decide = _can_decide(context)
 
     stmt = select(ApprovalRequestRow)
     participant = or_(
@@ -673,8 +826,20 @@ def list_approvals(
         ApprovalRequestRow.approved_for == principal,
         ApprovalRequestRow.requester_delegator == principal,
     )
-    if not is_admin:
+    if not is_admin and not can_decide:
         stmt = stmt.where(participant)
+    elif not is_admin and can_decide:
+        # An independent approver holds `approval.read` + `approval.decide`: it must see the
+        # pending requests it is expected to process, and nothing else. Visibility is a SQL
+        # predicate before counting and paging (P0007 rules §2.4): its own requests are excluded
+        # (separation of duty), and the whole proven scope must be covered.
+        decidable = and_(
+            ApprovalRequestRow.status.in_(("requested", "approved")),
+            ApprovalRequestRow.requested_by != principal,
+            or_(ApprovalRequestRow.requester_delegator.is_(None),
+                ApprovalRequestRow.requester_delegator != principal),
+        )
+        stmt = stmt.where(or_(participant, decidable))
     if not scope.is_global:
         # Same scope semantics as the detail endpoint, applied in SQL.
         stmt = stmt.where(
@@ -796,11 +961,25 @@ def _may_view_approval(row, context: AuthorizationContext) -> bool:
     """
     principal = context.principal.principal_id
     is_admin = ADMIN_PERMISSION in set(context.permissions)
-    if not is_admin and principal not in (
+    participant = principal in (
         row.requested_by, row.decided_by, row.approved_for, row.requester_delegator,
-    ):
-        return False
-    return _scope_covers_row(row, context)
+    )
+    if is_admin:
+        return _scope_covers_row(row, context)
+    if participant:
+        return _scope_covers_row(row, context)
+    if _can_decide(context) and row.status in ("requested", "approved"):
+        # Pending work the approver is expected to process - never its own request.
+        if principal in (row.requested_by, row.requester_delegator):
+            return False
+        return _scope_covers_row(row, context)
+    return False
+
+
+def _can_decide(context: AuthorizationContext) -> bool:
+    """`approval.read` + `approval.decide`: may see and decide pending approvals."""
+    permissions = set(context.permissions)
+    return {"approval.read", "approval.decide"} <= permissions
 
 
 def _scope_covers_row(row, context: AuthorizationContext) -> bool:

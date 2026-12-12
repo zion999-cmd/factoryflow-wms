@@ -1,0 +1,426 @@
+"""Product handlers for the foundation configuration surface (P0007 CAP-CFG-*).
+
+These handlers are thin on purpose: they authorise, call the existing services and shape the
+answer. The business rules live in `definition_service`, `partner_service` and
+`onboarding_service`; nothing here re-implements stock, capacity or identity logic.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from factoryflow.audit.security import audit_business
+from factoryflow.errors import ConflictError, NotFoundError, ValidationError
+from factoryflow.security import PermissionDenied, ScopeViolation
+from factoryflow.services import (
+    definition_service,
+    masterdata_service,
+    onboarding_service,
+    partner_service,
+)
+
+DEFAULT_LIMIT = 30
+MAX_LIMIT = 100
+
+
+def _actor_of(actor: str) -> str:
+    return actor or "system"
+
+
+def _version(payload: dict, key: str = "expected_version") -> int:
+    value = payload.get(key)
+    if value is None:
+        raise ValidationError(f"{key} is required for this action")
+    return int(value)
+
+
+def _paging(payload: dict) -> tuple[int, int]:
+    offset = int(payload.get("offset", 0) or 0)
+    limit = int(payload.get("limit", DEFAULT_LIMIT) or DEFAULT_LIMIT)
+    if offset < 0:
+        raise ValidationError("offset must be >= 0")
+    if limit < 1 or limit > MAX_LIMIT:
+        raise ValidationError(f"limit must be between 1 and {MAX_LIMIT}")
+    return offset, limit
+
+
+# --------------------------------------------------------------------------- master data reads
+
+def _structure_row(session: Session, entity: str, row) -> dict:
+    """One shape for the pickers: id, code, name, plus what the screen needs to filter."""
+    from factoryflow.domain.hu import Carrier, HuType
+    from factoryflow.domain.masterdata import LocationType, Owner, Site, Uom, Zone
+    from factoryflow.domain.models import Location, Product, Warehouse
+
+    base = {"entity": entity, "id": row.id, "code": getattr(row, "code", None),
+            "name": getattr(row, "name", None) or getattr(row, "sku", None),
+            "active": bool(getattr(row, "active", True))}
+    if isinstance(row, Product):
+        base.update({"sku": row.sku, "uom": row.uom, "owner_id": row.owner_id,
+                     "category": getattr(row, "category", None),
+                     "batch_tracked": row.batch_tracked,
+                     "serial_controlled": row.serial_controlled,
+                     "unit_net_weight_kg": None if row.unit_net_weight_kg is None
+                     else str(row.unit_net_weight_kg),
+                     "unit_volume_l": None if row.unit_volume_l is None
+                     else str(row.unit_volume_l)})
+    elif isinstance(row, Warehouse):
+        base.update({"site_id": row.site_id})
+    elif isinstance(row, Zone):
+        base.update({"warehouse_id": row.warehouse_id, "kind": row.kind,
+                     "promisable": row.promisable})
+    elif isinstance(row, Location):
+        base.update({"warehouse_id": row.warehouse_id, "zone_id": row.zone_id,
+                     "kind": row.kind, "mixing": row.mixing, "access": row.access,
+                     "location_type_id": row.location_type_id,
+                     "capacity": None if row.capacity is None else str(row.capacity),
+                     "capacity_uom": row.capacity_uom,
+                     "max_weight": None if row.max_weight is None else str(row.max_weight)})
+    elif isinstance(row, LocationType):
+        base.update({"kind": row.kind, "allocatable": row.allocatable})
+    elif isinstance(row, Uom):
+        base.update({"decimals_allowed": row.decimals_allowed})
+    elif isinstance(row, Site):
+        base.update({"timezone": row.timezone})
+    elif isinstance(row, Owner):
+        base.update({"code": row.code})
+    elif isinstance(row, Carrier):
+        base.update({"carrier_type": getattr(row, "carrier_type", None),
+                     "owner_id": getattr(row, "owner_id", None)})
+    elif isinstance(row, HuType):
+        base.update({"mixing_policy": row.mixing_policy, "status": row.status,
+                     "can_hold": row.can_hold})
+    return base
+
+
+#: Entities the read surface serves, with the permission each one needs beyond `masterdata.read`.
+_ENTITIES: dict[str, str] = {
+    "product": "masterdata.read", "owner": "masterdata.read", "uom": "masterdata.read",
+    "site": "masterdata.read", "warehouse": "masterdata.read", "zone": "masterdata.read",
+    "location": "masterdata.read", "location_type": "masterdata.read",
+    "hu_type": "masterdata.read", "carrier": "masterdata.read", "partner": "masterdata.read",
+}
+
+#: Entities whose rows are shared vocabulary and therefore readable without a data scope.
+_SHARED = frozenset({"owner", "uom", "site", "location_type"})
+
+
+def build_handlers(session: Session, *, scope, actor: str, permissions: set[str] | None = None):
+    granted = set(permissions or set())
+    actor_id = _actor_of(actor)
+
+    def _require(permission: str) -> None:
+        if permission not in granted:
+            raise PermissionDenied(f"this operation requires the {permission} permission")
+
+    def _require_global(what: str) -> None:
+        if not scope.is_global:
+            raise PermissionDenied(
+                f"{what} changes configuration shared by every warehouse; "
+                "it requires a global data scope")
+
+    def _assert_warehouse(warehouse_id: int | None, what: str = "warehouse") -> None:
+        if warehouse_id is None:
+            raise ValidationError(f"{what} is required")
+        try:
+            scope.assert_warehouse(int(warehouse_id))
+        except ScopeViolation as error:
+            raise PermissionDenied(f"{what} outside the authorised scope") from error
+
+    def _model_for(entity: str):
+        from factoryflow.domain.hu import Carrier, HuType
+        from factoryflow.domain.masterdata import LocationType, Owner, Site, Uom, Zone
+        from factoryflow.domain.models import Location, Product, Warehouse
+
+        return {"product": Product, "owner": Owner, "uom": Uom, "site": Site,
+                "warehouse": Warehouse, "zone": Zone, "location": Location,
+                "location_type": LocationType, "hu_type": HuType,
+                "carrier": Carrier}.get(entity)
+
+    # ---------------------------------------------------------------- CAP-CFG-001 definitions
+    def definitions(payload: dict) -> dict:
+        _require("masterdata.read")
+        action = payload["action"]
+        if action == "list_groups":
+            return {"action": action, "groups": definition_service.list_groups(session)}
+        if action == "list_items":
+            offset, limit = _paging(payload)
+            result = definition_service.list_items(
+                session, group=payload["group"], search=payload.get("search"),
+                active=payload.get("active"), offset=offset, limit=limit)
+            return {"action": action, **result}
+        if action == "describe":
+            row = definition_service.describe(session, group=payload["group"],
+                                              code=payload["code"])
+            return {"action": action, "item": row}
+        raise ValidationError(f"unknown action {action!r}")
+
+    # ---------------------------------------------------------------- CAP-CFG-002 definition writes
+    def definition_admin(payload: dict) -> dict:
+        _require("config.manage")
+        action = payload["action"]
+        group = payload["group"]
+        meta = definition_service.GROUP_BY_CODE.get(group)
+        if meta is None:
+            raise ValidationError(f"unknown definition group {group!r}")
+        # Every configurable group in this batch is installation-level: it is shared by all
+        # warehouses, so changing it needs a scope that covers all of them.
+        _require_global(f"definition group {group}")
+        if action == "create":
+            row = definition_service.create_item(
+                session, group=group, code=payload["code"], name=payload["name"],
+                description=payload.get("description", ""),
+                sort_order=int(payload.get("sort_order", 0) or 0), actor=actor_id)
+            return {"action": action, "item": row}
+        if action == "update":
+            row = definition_service.update_item(
+                session, group=group, code=payload["code"],
+                expected_version=_version(payload), name=payload.get("name"),
+                description=payload.get("description"),
+                sort_order=None if payload.get("sort_order") is None
+                else int(payload["sort_order"]), actor=actor_id)
+            return {"action": action, "item": row}
+        if action in ("disable", "enable"):
+            row = definition_service.set_active(
+                session, group=group, code=payload["code"],
+                expected_version=_version(payload), active=action == "enable",
+                actor=actor_id)
+            return {"action": action, "item": row}
+        raise ValidationError(f"unknown action {action!r}")
+
+    # ---------------------------------------------------------------- CAP-CFG-003 master data reads
+    def masterdata_read(payload: dict) -> dict:
+        _require("masterdata.read")
+        action = payload["action"]
+        entity = payload["entity"]
+        if entity not in _ENTITIES:
+            raise ValidationError(f"unknown master data entity {entity!r}",
+                                  details={"allowed": sorted(_ENTITIES)})
+        if entity == "partner":
+            if action == "list":
+                offset, limit = _paging(payload)
+                result = partner_service.list_partners(
+                    session, scope=scope, search=payload.get("search"),
+                    owner_id=payload.get("owner_id"), active=payload.get("active"),
+                    roles=payload.get("roles"), offset=offset, limit=limit)
+                return {"action": action, "entity": entity, **result}
+            if action == "describe":
+                row = partner_service.describe_partner(
+                    session, scope=scope, partner_id=payload.get("id"),
+                    code=payload.get("code"))
+                return {"action": action, "entity": entity, "row": row}
+            raise ValidationError(f"unknown action {action!r}")
+
+        model = _model_for(entity)
+        if model is None:
+            raise ValidationError(f"unknown master data entity {entity!r}")
+        if action == "describe":
+            row = None
+            if payload.get("id") is not None:
+                row = session.get(model, int(payload["id"]))
+            elif payload.get("code"):
+                code = str(payload["code"])
+                stmt = select(model).where(model.code == code)
+                if entity in ("zone", "location"):
+                    # A code is unique per warehouse, not globally: without the warehouse the
+                    # answer would be ambiguous, and guessing would edit another warehouse.
+                    warehouse_id = payload.get("warehouse_id")
+                    if warehouse_id is None:
+                        matches = session.scalars(stmt.limit(2)).all()
+                        if len(matches) > 1:
+                            raise ValidationError(
+                                f"{entity} code {code!r} exists in more than one warehouse; "
+                                "name the warehouse")
+                        row = matches[0] if matches else None
+                    else:
+                        stmt = stmt.where(model.warehouse_id == int(warehouse_id))
+                        row = session.scalar(stmt)
+                else:
+                    row = session.scalar(stmt)
+            if row is None:
+                raise NotFoundError(f"unknown {entity}")
+            _assert_row_visible(row, entity)
+            return {"action": action, "entity": entity, "row": _structure_row(
+                session, entity, row)}
+
+        if action != "list":
+            raise ValidationError(f"unknown action {action!r}")
+        offset, limit = _paging(payload)
+        stmt = select(model)
+        stmt = _apply_scope(stmt, model, entity, payload)
+        if payload.get("search"):
+            needle = f"%{str(payload['search']).strip()}%"
+            columns = [model.code]
+            if hasattr(model, "name"):
+                columns.append(model.name)
+            if entity == "product":
+                columns.append(model.sku)
+            stmt = stmt.where(or_(*[column.ilike(needle) for column in columns]))
+        if payload.get("active") is not None and hasattr(model, "active"):
+            stmt = stmt.where(model.active.is_(bool(payload["active"])))
+        if payload.get("warehouse_id") is not None and entity in ("zone", "location"):
+            _assert_warehouse(payload["warehouse_id"])
+        if payload.get("parent_id") is not None:
+            if entity == "location":
+                stmt = stmt.where(model.zone_id == int(payload["parent_id"]))
+            elif entity == "zone":
+                stmt = stmt.where(model.warehouse_id == int(payload["parent_id"]))
+        if entity == "product" and payload.get("owner_id") is not None:
+            stmt = stmt.where(model.owner_id == int(payload["owner_id"]))
+        total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        order = [model.id] if entity in ("location", "zone") else [
+            getattr(model, "code", model.id), model.id]
+        rows = session.scalars(stmt.order_by(*order).offset(offset).limit(limit)).all()
+        return {"action": action, "entity": entity, "total": int(total),
+                "offset": offset, "limit": limit,
+                "rows": [_structure_row(session, entity, row) for row in rows]}
+
+    def _assert_row_visible(row, entity: str) -> None:
+        if entity in _SHARED or scope.is_global:
+            return
+        if entity == "warehouse":
+            if row.id not in scope.warehouse_ids:
+                raise NotFoundError("unknown warehouse")
+            return
+        if entity in ("zone", "location"):
+            if row.warehouse_id not in scope.warehouse_ids:
+                raise NotFoundError(f"unknown {entity}")
+            return
+        if entity == "product":
+            if row.owner_id is not None and row.owner_id not in scope.owner_ids:
+                raise NotFoundError("unknown product")
+            return
+
+    def _apply_scope(stmt, model, entity: str, payload: dict):
+        """Scope first, in SQL, before any counting or paging."""
+        if entity in _SHARED:
+            return stmt
+        if scope.is_global:
+            if payload.get("warehouse_id") is not None and entity in ("zone", "location"):
+                stmt = stmt.where(model.warehouse_id == int(payload["warehouse_id"]))
+            return stmt
+        if entity == "warehouse":
+            return stmt.where(model.id.in_(sorted(scope.warehouse_ids) or [-1]))
+        if entity in ("zone", "location"):
+            warehouses = sorted(scope.warehouse_ids) or [-1]
+            stmt = stmt.where(model.warehouse_id.in_(warehouses))
+            if payload.get("warehouse_id") is not None:
+                stmt = stmt.where(model.warehouse_id == int(payload["warehouse_id"]))
+            return stmt
+        if entity == "product":
+            owners = sorted(scope.owner_ids) or [-1]
+            stmt = stmt.where(model.owner_id.in_(owners))
+            if payload.get("owner_id") is not None:
+                stmt = stmt.where(model.owner_id == int(payload["owner_id"]))
+            return stmt
+        # hu_type / carrier are shared configuration: reading them needs only the read
+        # permission, while writing them is guarded separately.
+        return stmt
+
+    # ---------------------------------------------------------------- CAP-CFG-004 impact preview
+    def impact_preview(payload: dict) -> dict:
+        entity = payload["entity"]
+        permission = {"location": "masterdata.write", "zone": "masterdata.write",
+                      "product": "masterdata.write", "hu_type": "hu.type.manage"}.get(entity)
+        if permission is None:
+            raise ValidationError(f"impact preview is not defined for {entity!r}")
+        _require(permission)
+        return {"action": "preview",
+                **onboarding_service.preview_change(
+                    session, scope=scope, entity=entity, entity_id=int(payload["id"]),
+                    changes=payload.get("changes") or {})}
+
+    # ---------------------------------------------------------------- CAP-CFG-005 templates
+    def templates(payload: dict) -> dict:
+        _require("masterdata.read")
+        action = payload["action"]
+        if action == "list_templates":
+            return {"action": action,
+                    "templates": onboarding_service.list_templates()}
+        if action == "preview":
+            _assert_warehouse(payload.get("warehouse_id"))
+            return {"action": action, **onboarding_service.preview_template(
+                session, scope=scope, template_code=payload["template_code"],
+                warehouse_id=int(payload["warehouse_id"]),
+                owner_id=payload.get("owner_id"),
+                area_codes=payload.get("area_codes"))}
+        if action == "check":
+            _assert_warehouse(payload.get("warehouse_id"))
+            return {"action": action, **onboarding_service.check_warehouse(
+                session, scope=scope, warehouse_id=int(payload["warehouse_id"]),
+                owner_id=payload.get("owner_id"))}
+        raise ValidationError(f"unknown action {action!r}")
+
+    # ---------------------------------------------------------------- CAP-CFG-006 template apply
+    def template_apply(payload: dict) -> dict:
+        _require("config.manage")
+        _require("masterdata.write")
+        _require_global("applying an initialisation template")
+        return {"action": "apply", **onboarding_service.apply_template(
+            session, scope=scope, template_code=payload["template_code"],
+            warehouse_id=int(payload["warehouse_id"]),
+            expected_digest=str(payload["expected_digest"]),
+            area_codes=payload.get("area_codes"), actor=actor_id)}
+
+    # ---------------------------------------------------------------- CAP-CFG-007 partners
+    def partners(payload: dict) -> dict:
+        """Partner maintenance only; reading a partner goes through CAP-CFG-003."""
+        action = payload["action"]
+        _require("masterdata.write")
+        if action == "create":
+            return {"action": action, "row": partner_service.create_partner(
+                session, code=payload["code"], name=payload["name"],
+                roles=payload.get("roles") or [],
+                owner_ids=payload.get("linked_owner_ids") or [],
+                actor=actor_id, scope=scope)}
+        if action == "update":
+            return {"action": action, "row": partner_service.update_partner(
+                session, scope=scope, partner_id=int(payload["id"]),
+                expected_version=_version(payload), name=payload.get("name"),
+                roles=payload.get("roles"), actor=actor_id)}
+        if action in ("enable", "disable"):
+            return {"action": action, "row": partner_service.set_partner_active(
+                session, scope=scope, partner_id=int(payload["id"]),
+                expected_version=_version(payload), active=action == "enable",
+                actor=actor_id)}
+        if action == "attach_owner":
+            return {"action": action, "row": partner_service.attach_owner(
+                session, scope=scope, partner_id=int(payload["id"]),
+                owner_id=int(payload["linked_owner_id"]),
+                expected_version=_version(payload),
+                actor=actor_id)}
+        if action == "detach_owner":
+            return {"action": action, "row": partner_service.detach_owner(
+                session, scope=scope, partner_id=int(payload["id"]),
+                owner_id=int(payload["linked_owner_id"]),
+                expected_version=_version(payload),
+                actor=actor_id)}
+        raise ValidationError(f"unknown action {action!r}")
+
+    # ---------------------------------------------------------------- CAP-CFG-008/009 imports
+    def import_preview(payload: dict) -> dict:
+        _require("masterdata.write")
+        return {"action": "preview", **onboarding_service.preview_import(
+            session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
+            actor=actor_id)}
+
+    def import_apply(payload: dict) -> dict:
+        _require("masterdata.write")
+        return {"action": "apply", **onboarding_service.apply_import(
+            session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
+            expected_digest=str(payload["expected_digest"]), actor=actor_id)}
+
+    return {
+        "CAP-CFG-001": definitions,
+        "CAP-CFG-002": definition_admin,
+        "CAP-CFG-003": masterdata_read,
+        "CAP-CFG-004": impact_preview,
+        "CAP-CFG-005": templates,
+        "CAP-CFG-006": template_apply,
+        "CAP-CFG-007": partners,
+        "CAP-CFG-008": import_preview,
+        "CAP-CFG-009": import_apply,
+    }

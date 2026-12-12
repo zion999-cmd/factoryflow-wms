@@ -5,6 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { readCapability, useSubmission, type SubmissionOutcome } from '../../api/submission';
+import { loadMasterDataPage } from '../../api/config';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
@@ -52,6 +53,9 @@ export function MasterDataPage() {
   const entities = useMemo(() => buildEntities(lookups), [lookups]);
   const [activeKey, setActiveKey] = useState<string>('owner');
   const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const pageSize = 30;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -76,12 +80,27 @@ export function MasterDataPage() {
     setLoading(true);
     setError(null);
     try {
+      if (entity.query) {
+        // Server-side paging: filter, count and page in SQL — a 2400-location warehouse must
+        // not be loaded into the browser to show thirty rows.
+        const result = await loadMasterDataPage(token, {
+          entity: entity.query, search: search.trim() || undefined,
+          warehouseId: entity.query === 'location' || entity.query === 'zone'
+            ? null : undefined,
+          offset: (page - 1) * pageSize, limit: pageSize,
+        });
+        if (seq !== loadSeq.current) return;
+        setRows((result.result.rows ?? []) as Row[]);
+        setTotal(result.result.total ?? 0);
+        return;
+      }
       const response = await readCapability(token, entity.capability, entity.list);
       if (seq !== loadSeq.current) return;   // a newer request owns the table now
       const payload = response.result as Record<string, unknown>;
       const nested = payload.result as Record<string, unknown> | undefined;
       const rowsValue = payload[entity.rowsKey] ?? nested?.[entity.rowsKey];
       setRows((rowsValue as Row[] | undefined) ?? []);
+      setTotal((rowsValue as Row[] | undefined)?.length ?? 0);
     } catch (cause) {
       if (seq !== loadSeq.current) return;
       setError(describeError(cause));
@@ -91,10 +110,12 @@ export function MasterDataPage() {
     }
   };
 
+  useEffect(() => { setPage(1); }, [activeKey, search]);
+
   useEffect(() => {
     void load(active);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeKey, token, refreshKey]);
+  }, [activeKey, token, refreshKey, page, search]);
 
   // A settled submission (recovered after an unknown outcome) must re-read the real facts
   // instead of leaving the screen on what it showed when the response was lost.
@@ -303,9 +324,13 @@ export function MasterDataPage() {
             size="small"
             rowKey={(row) => identityOf(row)}
             loading={loading}
-            dataSource={filtered}
+            dataSource={active.query ? rows : filtered}
             columns={columns}
-            pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
+            pagination={active.query ? {
+              current: page, pageSize, total, showSizeChanger: false,
+              onChange: (next) => setPage(next),
+              showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
+            } : { pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
             locale={{ emptyText: <EmptyState text={`还没有${active.title}数据`} /> }}
           />
         </div>

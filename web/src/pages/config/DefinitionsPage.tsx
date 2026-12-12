@@ -1,0 +1,181 @@
+/**
+ * Standard definitions (P0007): the vocabulary the whole product offers.
+ *
+ * The screen states the distinction that the data makes: fixed vocabulary is published by the
+ * application and cannot be edited (its codes switch validation and capacity rules); customer
+ * categories can be maintained, with a stable code and an explicit version. Nothing here lets a
+ * user invent behaviour — only labels.
+ */
+import { Alert, Button, Card, Input, Modal, Space, Switch, Table, Tabs, Tag,
+  Typography, message } from 'antd';
+import { useEffect, useMemo, useState } from 'react';
+import { Page } from '../../components/Page';
+import { useSession } from '../../app/session-context';
+import { useSubmission } from '../../api/submission';
+import { describeError } from '../../api/errors';
+import {
+  loadDefinitionGroups, loadDefinitionItems,
+  type DefinitionGroupRow, type DefinitionItemRow,
+} from '../../api/config';
+
+export function DefinitionsPage() {
+  const { token, session } = useSession();
+  const submit = useSubmission();
+  const canWrite = (session?.permissions ?? []).includes('config.manage');
+  const [groups, setGroups] = useState<DefinitionGroupRow[]>([]);
+  const [group, setGroup] = useState<string>('zone.kind');
+  const [rows, setRows] = useState<DefinitionItemRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState('');
+  const [activeOnly, setActiveOnly] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<DefinitionItemRow | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({ code: '', name: '', description: '' });
+
+  useEffect(() => {
+    if (!token) return;
+    void loadDefinitionGroups(token)
+      .then((result) => setGroups(result.result.groups))
+      .catch((cause) => setError(describeError(cause)));
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    setLoading(true);
+    void loadDefinitionItems(token, group, { search, active: activeOnly ? true : undefined,
+      limit: 100 })
+      .then((result) => {
+        setRows(result.result.rows);
+        setTotal(result.result.total);
+        setError(null);
+      })
+      .catch((cause) => setError(describeError(cause)))
+      .finally(() => setLoading(false));
+  }, [token, group, search, activeOnly]);
+
+  const current = useMemo(() => groups.find((row) => row.code === group),
+    [groups, group]);
+
+  const reload = () => {
+    if (!token) return;
+    void loadDefinitionItems(token, group, { search, limit: 100 })
+      .then((result) => { setRows(result.result.rows); setTotal(result.result.total); })
+      .catch((cause) => setError(describeError(cause)));
+    void loadDefinitionGroups(token)
+      .then((result) => setGroups(result.result.groups))
+      .catch(() => undefined);
+  };
+
+  const write = async (payload: Record<string, unknown>, label: string) => {
+    const outcome = await submit.write('CAP-CFG-002', payload);
+    if (outcome.kind === 'done' || outcome.kind === 'duplicate') {
+      message.success(`${label}：已完成`);
+      setEditing(null);
+      setCreating(false);
+      setForm({ code: '', name: '', description: '' });
+      reload();
+      return;
+    }
+    if (outcome.kind === 'refused') {
+      message.error(describeError(outcome.error));
+    }
+  };
+
+  const columns = [
+    { title: '代码', dataIndex: 'code', width: 200 },
+    { title: '名称', dataIndex: 'name', width: 220 },
+    { title: '说明', dataIndex: 'description', render: (value: string) => value || '—' },
+    { title: '状态', dataIndex: 'active', width: 100,
+      render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>
+        {value ? '启用' : '停用'}</Tag> },
+    { title: '来源', dataIndex: 'editable', width: 120,
+      render: (value: boolean) => <Tag>{value ? '可维护' : '系统固定'}</Tag> },
+    ...(canWrite ? [{
+      title: '操作', width: 200,
+      render: (_: unknown, row: DefinitionItemRow) => (row.editable ? (
+        <Space>
+          <Button size="small" onClick={() => {
+            setEditing(row);
+            setForm({ code: row.code, name: row.name, description: row.description });
+          }}>编辑</Button>
+          <Button size="small" danger={row.active} onClick={() => void write({
+            action: row.active ? 'disable' : 'enable', group: row.group, code: row.code,
+            expected_version: row.version,
+          }, row.active ? '停用该定义' : '启用该定义')}>
+            {row.active ? '停用' : '启用'}
+          </Button>
+        </Space>
+      ) : <Typography.Text type="secondary">由系统发布</Typography.Text>),
+    }] : []),
+  ];
+
+  return (
+    <Page title="标准定义" breadcrumb={['基础配置', '标准定义']}
+      description="系统固定词汇与客户可维护分类的唯一来源。固定词汇的代码直接决定校验与容量规则，不可修改；可维护分类只影响标签与筛选。">
+      {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
+      <Card size="small">
+        <Tabs
+          activeKey={group}
+          onChange={(key) => { setGroup(key); setSearch(''); }}
+          items={groups.map((row) => ({ key: row.code, label: row.name }))}
+        />
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Input.Search allowClear placeholder="搜索代码或名称" style={{ width: 240 }}
+            value={search} onChange={(event) => setSearch(event.target.value)} />
+          <Space size={4}>
+            <Typography.Text type="secondary">只显示启用</Typography.Text>
+            <Switch checked={activeOnly} onChange={setActiveOnly} size="small" />
+          </Space>
+          {canWrite && current?.editable && (
+            <Button type="primary" onClick={() => {
+              setCreating(true);
+              setForm({ code: '', name: '', description: '' });
+            }}>新增分类</Button>
+          )}
+          <Typography.Text type="secondary">共 {total} 项</Typography.Text>
+        </Space>
+        {current && !current.editable && (
+          <Alert type="info" showIcon style={{ marginBottom: 12 }}
+            message="该组由系统发布，只读"
+            description={current.description} />
+        )}
+        {current?.editable && (
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+            {current.description} 代码创建后不可修改；停用后历史引用仍可读，但不能用于新的业务操作。
+          </Typography.Paragraph>
+        )}
+        <Table size="small" rowKey={(row) => `${row.group}:${row.code}`} loading={loading}
+          dataSource={rows} columns={columns} pagination={false} />
+      </Card>
+
+      <Modal open={creating || editing !== null} destroyOnClose
+        title={editing ? `编辑 ${editing.code}` : '新增分类'}
+        onCancel={() => { setCreating(false); setEditing(null); }}
+        onOk={() => {
+          const payload: Record<string, unknown> = editing
+            ? { action: 'update', group: editing.group, code: editing.code,
+              name: form.name, description: form.description,
+              expected_version: editing.version }
+            : { action: 'create', group, code: form.code, name: form.name,
+              description: form.description };
+          void write(payload, editing ? '保存修改' : '新增分类');
+        }}
+        okText="提交" cancelText="取消">
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Input addonBefore="代码" placeholder="分类代码" value={form.code}
+            disabled={Boolean(editing)}
+            onChange={(event) => setForm({ ...form, code: event.target.value })} />
+          <Input addonBefore="名称" placeholder="分类名称" value={form.name}
+            onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          <Input.TextArea rows={2} placeholder="说明（可选）" value={form.description}
+            onChange={(event) => setForm({ ...form, description: event.target.value })} />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            分类只用于标签与筛选，不改变库存、容量或过账规则。
+          </Typography.Text>
+        </Space>
+      </Modal>
+    </Page>
+  );
+}

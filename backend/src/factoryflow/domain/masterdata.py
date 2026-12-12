@@ -62,6 +62,24 @@ LOCATION_TYPES = (
 
 QUALITY_STATUSES = ("AVAILABLE", "QUARANTINE", "BLOCKED", "SCRAPPED")
 
+#: Physical forms a location may declare, plus the functional kinds the receiving, shipping and
+#: transfer paths validate against. This is the *one* authority every write path uses
+#: (create/update/Designer/import): a value outside this set is refused instead of silently
+#: becoming a bulk location.
+LOCATION_KINDS = (
+    "bulk",
+    "pickface",
+    "shelf",
+    "rack",
+    "floor",
+    "dock",
+    "staging",
+    "line_side",
+    "in_transit",
+    "quarantine",
+    "scrap",
+)
+
 
 class Site(Base):
     __tablename__ = "site"

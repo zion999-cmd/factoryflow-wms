@@ -253,6 +253,721 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-CFG-001",
+    "name": "Business definitions (read)",
+    "description": "List definition groups, the items of one group and one item, with the business label, source and whether the value is maintainable. Fixed vocabularies come from the program; configurable categories come from customer rows. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list_groups",
+            "list_items",
+            "describe"
+          ]
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.read"
+    ],
+    "effects": [
+      "read:configuration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "not applicable (read)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-001-definitions.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-002",
+    "name": "Business definitions (maintain)",
+    "description": "Create, rename, re-sort, disable and enable codes in a configurable group. Fixed vocabulary has no writable path here; every change carries the version the caller saw.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "group",
+        "code"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "disable",
+            "enable"
+          ]
+        },
+        "group": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "sort_order": {
+          "type": "integer"
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "item"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "config.manage"
+    ],
+    "effects": [
+      "write:configuration"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document version and digest",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-002-definition-maintenance.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-003",
+    "name": "Master data query",
+    "description": "Page and describe master data (products, owners, units, sites, warehouses, zones, locations, location types, HU types, carriers, partners) under the caller's data scope, with a stable id or a complete business key. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "entity"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "describe"
+          ]
+        },
+        "entity": {
+          "type": "string",
+          "enum": [
+            "product",
+            "owner",
+            "uom",
+            "site",
+            "warehouse",
+            "zone",
+            "location",
+            "location_type",
+            "hu_type",
+            "carrier",
+            "partner"
+          ]
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "parent_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action",
+        "entity"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.read"
+    ],
+    "effects": [
+      "read:configuration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "not applicable (read)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-003-masterdata-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-004",
+    "name": "Configuration impact preview",
+    "description": "Answer whether a physical or behavioural configuration change is safe against the stock, HUs and open tasks that exist now, and return a digest the write must repeat. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity",
+        "id",
+        "changes"
+      ],
+      "properties": {
+        "entity": {
+          "type": "string",
+          "enum": [
+            "location",
+            "zone",
+            "product",
+            "hu_type"
+          ]
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "changes": {
+          "type": "object"
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "allowed",
+        "blockers",
+        "digest"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "read:configuration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "not applicable (read)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-004-impact-preview.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-005",
+    "name": "Initialisation templates and checks",
+    "description": "List structural templates, preview the zones a template would create in a real warehouse, and check whether a warehouse can start operating. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list_templates",
+            "preview",
+            "check"
+          ]
+        },
+        "template_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "area_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.read"
+    ],
+    "effects": [
+      "read:configuration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "not applicable (read)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-005-onboarding-templates.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-006",
+    "name": "Apply an initialisation template",
+    "description": "Create the selected functional zones in a real warehouse from a previewed digest. It creates no locations, capacity or stock: the Designer still draws the real warehouse.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template_code",
+        "warehouse_id",
+        "expected_digest"
+      ],
+      "properties": {
+        "template_code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_digest": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "area_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "created"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "config.manage",
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document version and digest",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-006-apply-template.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-007",
+    "name": "Business partners (maintain)",
+    "description": "Create, rename, enable/disable suppliers, customers and carriers and manage their per-owner links. Partners are not owners and never grant stock ownership; reading them is CFG-003.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "enable",
+            "disable",
+            "attach_owner",
+            "detach_owner"
+          ]
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "linked_owner_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "linked_owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "action"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document version and digest",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-007-partners.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-008",
+    "name": "Master data import preview",
+    "description": "Validate a normalised batch of master-data rows (products, partners, units, categories), report create/update/conflict/invalid per row and return the digest the apply must repeat. Read-only.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset",
+        "rows"
+      ],
+      "properties": {
+        "dataset": {
+          "type": "string",
+          "enum": [
+            "product",
+            "partner",
+            "uom",
+            "category"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "dataset",
+        "rows",
+        "summary",
+        "digest"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "read:configuration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "not applicable (read)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-008-import-preview.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CFG-009",
+    "name": "Master data import apply",
+    "description": "Apply a previewed batch atomically: every row or none, bound to the previewed digest.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset",
+        "rows",
+        "expected_digest"
+      ],
+      "properties": {
+        "dataset": {
+          "type": "string",
+          "enum": [
+            "product",
+            "partner",
+            "uom",
+            "category"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "expected_digest": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "command_ref": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "dataset",
+        "created",
+        "updated"
+      ]
+    },
+    "preconditions": [
+      "the caller holds the declared permission",
+      "the object is inside the caller's verified data scope"
+    ],
+    "permissions": [
+      "masterdata.write"
+    ],
+    "effects": [
+      "write:masterdata"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "by document version and digest",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cfg-009-import-apply.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-CNT-001",
     "name": "Open count plan (freezes the area)",
     "description": "Open a counting plan for a set of locations and freeze what it covers with stock holds. One active plan per location is enforced by a database index; a second claim is refused.",
@@ -4344,6 +5059,10 @@
         "code": {
           "type": "string",
           "maxLength": 64
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
         },
         "name": {
           "type": "string",

@@ -12,15 +12,21 @@ export interface NavItem {
   path: string;
   label: string;
   permission?: string;
-  group: 'overview' | 'masterdata' | 'operations' | 'platform' | 'intelligence';
+  group: 'overview' | 'configuration' | 'operations' | 'platform' | 'intelligence';
 }
 
 export const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', path: '/', label: t('nav.dashboard'), group: 'overview' },
   { key: 'masterdata', path: '/masterdata', label: t('nav.masterdata'),
-    permission: 'masterdata.write', group: 'masterdata' },
+    permission: 'masterdata.read', group: 'configuration' },
   { key: 'designer', path: '/designer', label: t('nav.designer'),
-    permission: 'designer.read', group: 'masterdata' },
+    permission: 'designer.read', group: 'configuration' },
+  { key: 'definitions', path: '/config/definitions', label: t('nav.definitions'),
+    permission: 'masterdata.read', group: 'configuration' },
+  { key: 'partners', path: '/config/partners', label: t('nav.partners'),
+    permission: 'masterdata.read', group: 'configuration' },
+  { key: 'onboarding', path: '/config/onboarding', label: t('nav.onboarding'),
+    permission: 'masterdata.read', group: 'configuration' },
   { key: 'inbound', path: '/inbound', label: t('nav.inbound'),
     permission: 'inbound.read', group: 'operations' },
   { key: 'putaway', path: '/inbound/putaway', label: t('nav.putaway'),
@@ -50,7 +56,7 @@ export const NAV_ITEMS: NavItem[] = [
 
 export const NAV_GROUPS: { key: NavItem['group']; label: string }[] = [
   { key: 'overview', label: '概览' },
-  { key: 'masterdata', label: '主数据与设计' },
+  { key: 'configuration', label: '基础配置' },
   { key: 'operations', label: '仓储作业' },
   { key: 'platform', label: '平台' },
   { key: 'intelligence', label: '分析与智能' },

@@ -270,16 +270,18 @@ function CreateTransfer({ onDone }: { onDone: () => void }) {
         { name: 'to_warehouse_id', label: '目标仓（跨仓时）', help: '必须是你有权限的仓库' },
         { name: 'reason', label: '原因（可选）' },
         { name: 'lines', label: '明细行', initialValue: [{ qty: '', uom: 'EA' }],
-          help: '库存身份从真实库存中选择；来源库位默认取该库存所在库位。',
-          render: () => <MovementLines /> },
+          help: '库存身份从真实库存中选择，来源库位取该库存所在库位；目标库位由你选择。',
+          render: () => <MovementLines crossWarehouse={crossWarehouse} /> },
       ]}
       payload={(values) => {
         const lines = ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
           identity_id: Number(line.identity_id),
           qty: String(line.qty),
           uom: line.uom || 'EA',
-          from_location_id: Number(line.from_location_id),
-          to_location_id: line.to_location_id ? Number(line.to_location_id) : undefined,
+          // Omitted, not null: the server derives the source from the stock identity, and a
+          // `null` id is not a valid location reference.
+          ...(line.from_location_id ? { from_location_id: Number(line.from_location_id) } : {}),
+          ...(line.to_location_id ? { to_location_id: Number(line.to_location_id) } : {}),
         }));
         return {
           order_no: values.order_no,
@@ -296,9 +298,35 @@ function CreateTransfer({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** Movement lines: a real stock identity plus a target location, no typed database ids. */
-function MovementLines() {
+/**
+ * The stock identity carries the source location: a move starts where the goods actually are,
+ * so the operator picks the stock and the screen fills the source from that fact. Only the
+ * destination is a decision, and it is chosen from the location picker.
+ */
+function IdentityWithSource({ fieldName }: { fieldName: number }) {
   const { scope } = useSession();
+  const form = Form.useFormInstance();
+  return (
+    <IdentityPicker warehouseId={scope.warehouseId} ownerId={scope.ownerId}
+      allocatableOnly placeholder="库存身份"
+      onChange={(identityId, row) => {
+        form.setFieldValue(['lines', fieldName, 'identity_id'], identityId);
+        form.setFieldValue(['lines', fieldName, 'from_location_id'],
+          row?.location_id ?? undefined);
+      }} />
+  );
+}
+
+/**
+ * Movement lines: a real stock identity plus a target location, no typed database ids.
+ *
+ * For an internal move the destination is in the same warehouse, so the picker stays inside it.
+ * A cross-warehouse transfer legitimately targets another warehouse the caller is authorised
+ * for, so the picker must not be narrowed to the current one.
+ */
+function MovementLines({ crossWarehouse }: { crossWarehouse: boolean }) {
+  const { scope } = useSession();
+  const targetWarehouseId = crossWarehouse ? null : scope.warehouseId;
   return (
     <Form.List name="lines">
       {(fields, { add, remove }) => (
@@ -307,8 +335,7 @@ function MovementLines() {
             <Space key={field.key} wrap align="baseline">
               <Form.Item name={[field.name, 'identity_id']}
                 rules={[{ required: true, message: '选择库存' }]} noStyle>
-                <IdentityPicker warehouseId={scope.warehouseId} ownerId={scope.ownerId}
-                  allocatableOnly placeholder="库存身份" />
+                <IdentityWithSource fieldName={field.name} />
               </Form.Item>
               <Form.Item name={[field.name, 'qty']}
                 rules={[{ required: true, message: '数量' }]} noStyle>
@@ -318,10 +345,13 @@ function MovementLines() {
                 <Input placeholder="单位" style={{ width: 80 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'from_location_id']} noStyle>
-                <Input placeholder="来源库位 id（可选）" style={{ width: 150 }} />
+                <ObjectPicker kind="location" placeholder="来源库位（自动取库存所在库位）"
+                  warehouseId={scope.warehouseId} style={{ width: 210 }} />
               </Form.Item>
-              <Form.Item name={[field.name, 'to_location_id']} noStyle>
-                <Input placeholder="目标库位 id（可选）" style={{ width: 150 }} />
+              <Form.Item name={[field.name, 'to_location_id']}
+                rules={[{ required: true, message: '选择目标库位' }]} noStyle>
+                <ObjectPicker kind="location" placeholder="目标库位"
+                  warehouseId={targetWarehouseId} style={{ width: 170 }} />
               </Form.Item>
               <Button size="small" danger type="link" onClick={() => remove(field.name)}>删除</Button>
             </Space>
