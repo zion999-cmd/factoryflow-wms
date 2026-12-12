@@ -234,3 +234,64 @@
 - 共享配置的“全部现存仓库”是在配置锁内取快照；多节点部署下锁由数据库保证，未做多实例压测。
 - `location_type` 与 `hu_type` 的 `status` 变更进入受保护字段后，旧的“直接置状态”路径不再可用，需带摘要。
 - 伙伴的货主选择仍是客户端过滤（受会话授权货主列表限制）；改为服务端搜索选择器列入后续整改。
+
+## 10. 最终验收收口（第三轮）
+
+基线 `dd42fe4`。本轮补齐复核提出的三项源码缺陷、四项配置体验与五项专项验收。
+
+### 10.1 源码缺陷（§A）
+
+| # | 问题 | 修复 | 证据 |
+|---|---|---|---|
+| A1 | `config_guard._write` 只分派部分字段，其余字段"成功返回但未写入" | 拆为五类实体的完整分派（location/zone/product/hu_type/location_type），**写入后逐字段回读比对**；不一致即 `ValidationError(configuration_write_not_applied)` | `tests/test_p0007_config_fields.py`（28 项，含显式清空、缺省不动、非法数值、回读、模拟丢字段） |
+| A2 | `CAP-RES-008 set_physical` 的 `length_cm/width_cm/height_cm` 绕过预览与摘要 | 三个尺寸与 mode/容量/重量/体积一并进入 `config_guard.apply_change`；**删除写入后的第二次 `set_location_physical` 调用**（不再有第二写入者）；契约补 `expected_version` | 同上 `test_set_physical_dimensions_need_the_previewed_digest`、`..._takes_the_guarded_path_not_a_second_writer`、`..._with_a_stale_digest_is_refused` |
+| A3 | 预览返回 `expected_version: 1` 常量 | `preview()` 统一从真实 `version` 列取值，覆盖 `onboarding_rules` 里四处置 1 的写法，并与摘要绑定值一致 | `test_preview_reports_the_real_version_the_digest_binds`（五实体）、`test_cfg_004_returns_the_version_it_expects_on_the_write` |
+
+### 10.2 配置实施体验（§B）
+
+| 项 | 实现 | 源码 |
+|---|---|---|
+| 向导岗位授权步骤 | 初始化向导新增「③ 岗位授权」，复用 `/v1/admin/principals`、`/v1/admin/roles`、`/v1/admin/principals/{code}/roles`（无第二套 IAM） | `web/src/pages/config/OnboardingPage.tsx` |
+| 配置检查含岗位/权限 | 新增 `REQUIRED_POSTS`（收货/上架/配置/审批）与 `_staffing_checks`：按**活动主体 + 活动角色 + 权限行**判定，未完成授权即阻断，`ready` 为假 | `backend/src/factoryflow/services/onboarding_service.py` |
+| 角色停用影响预览与确认 | 新增 `GET /v1/admin/roles/{code}/impact`（持有账号数、在用账号、权限数、是否承载 `admin.identity`、`blocked/reason`）；前端停用改为弹窗确认，保留最后管理员保护与版本检查 | `backend/src/factoryflow/api/capability_api.py`、`web/src/pages/admin/AdminPage.tsx`、`web/src/api/client.ts` |
+| 伙伴货主服务端作用域过滤 | 新建伙伴的货主改为 `ObjectPicker`（`CAP-WEB-008` 服务端 SQL 作用域过滤 + 分页），已选货主以标签呈现；客户端列表不再是边界 | `web/src/pages/config/PartnersPage.tsx` |
+
+### 10.3 专项验收（§C）
+
+| 项 | 证据 | 结果 |
+|---|---|---|
+| C1 2400 库位主数据 | `web/e2e/p0007-acceptance.spec.ts` P0007-C1：Designer 生成 2400 库位 → 主数据分页（页 1/页 2 内容不同、计数 2400）→ 搜索末页编码命中 1 条 → 跨页选择 31 项 → 回读（当前页 30 项来自服务端，另一页 1 项明确标注不可读）→ 导出 2401 行（表头 + 2400）且不含另一仓库 | PASS |
+| C2 端到端链路 | 同文件 P0007-C2/C3：空库 → 仓库/货主/单位 → 向导模板（只有库区、无库位）→ Designer（12 库位 + 月台）→ 主数据建物料（货主/单位经界面）→ 岗位授权 → 收货员登录建单/下发/到货/收货 → 仓管员登录建上架任务/确认执行/过账 → 库存查询 | PASS |
+| C3 两岗位协作 | 收货员 `recv-*`、仓管员 `stor-*` 两个真实账号（各自独立角色与作用域），截图 `screenshots/c3-clerk-receipt.png`、`c3-operator-putaway.png`、`c3-stock-query.png` | PASS |
+| C4 0043→0044 升级对账 | `tools/wms-ops/upgrade_reconcile.py`：独立库写入 0043 事实（仓库/库位/货主/物料/identity/库存/流水）→ 升级 → 逐行指纹比对；报告 `upgrade-0043-0044.json`、`upgrade-0043-0045.json` | PASS（facts identical，0044 新表为空、0045 五个 version 列默认 1 且非空） |
+| C5 配置变更 vs 首次入库交错 | `tests/test_p0007_review_concurrency.py` `test_i`（入库等配置锁）、`test_j`（配置改等入库并重新校验后拒绝）、`test_k`（空库同锁序） | PASS |
+
+### 10.4 回归（绑定本提交）
+
+| 项 | 结果 |
+|---|---|
+| 后端全量 `pytest` | **1789 passed / 0 failed** |
+| 契约套件 `tests/contract` | 83 passed |
+| `make capabilities` / `docs-check` | 111 契约 / PASS |
+| 前端 tsc / eslint / vitest / build | PASS / PASS / 26 / PASS |
+| 浏览器 P0007 验收 | `p0007-acceptance.spec.ts` 2 passed |
+| 浏览器 P0007 基础 | `p0007-foundation.spec.ts` 2 passed |
+| 控制台与痕迹套件 | console + outbound + tasks + movements + strategy + reports + ui-cleanliness **15 passed**（与验收 2 项同批共 17） |
+| P0006.1 / P0006.2 | 各自干净库 10 passed / 10 passed |
+
+### 10.5 本轮新增/变更的对外契约
+
+- `CAP-CFG-004` 输出新增 `expected_version`（必填），并与摘要中的版本一致；
+- `CAP-CFG-004` 输入 `entity` 枚举增加 `location_type`；
+- `CAP-RES-008` 输入新增 `expected_version`；
+- `CAP-MD-013` 输入新增 `expected_version`；
+- 新增管理端点 `GET /v1/admin/roles/{code}/impact`（`openapi_snapshot.json` 已同步）。
+
+### 10.6 仍未完成（据实）
+
+| 项 | 状态 |
+|---|---|
+| 多实例（多进程）并发压测 | **未做**；锁协议在多连接下已验证，未在多于一个应用实例下压测 |
+| 角色停用影响预览的浏览器断言 | 后端有专项测试；浏览器仅人工验证弹窗链路，未加入自动化断言（`p0007-acceptance` 未覆盖系统管理页停用流程） |
+| 装箱/封箱 ↔ 预占归属 | 仍为待业务决策项（P0006.3 §登记），本轮未改动 |
+| `factoryflow_trial` 升级 | 按禁令未迁移（仍 `0043`） |

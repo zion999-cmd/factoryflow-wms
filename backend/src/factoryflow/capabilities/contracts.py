@@ -577,6 +577,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "unit_net_weight_kg": {"type": ["string", "number", "null"]},
                     "unit_volume_l": {"type": ["string", "number", "null"]},
                     "impact_digest": {"type": "string", "maxLength": 128},
+                    "expected_version": {"type": "integer", "minimum": 1},
                 },
             },
             output_schema={
@@ -644,8 +645,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                                   "hu_type", "owner"]},
                     "ref_code": {"type": "string", "maxLength": 64},
                     "location_ids": {"type": "array", "items": {"type": "integer"}},
-                    # Digest of the caller's physical-impact preview (P0007 review §1).
+                    # Digest and version of the caller's physical-impact preview (P0007 §1).
                     "impact_digest": {"type": "string", "maxLength": 128},
+                    "expected_version": {"type": "integer", "minimum": 1},
                 },
             },
             output_schema={
@@ -4613,7 +4615,8 @@ def _config_schemas() -> dict[str, dict]:
             "required": ["entity", "id", "changes"],
             "properties": {
                 "entity": {"type": "string",
-                           "enum": ["location", "zone", "product", "hu_type"]},
+                           "enum": ["location", "zone", "product", "hu_type",
+                                    "location_type"]},
                 "id": {"type": "integer", "minimum": 1},
                 "changes": {"type": "object"},
                 "command_ref": {"type": "string", "maxLength": 64},
@@ -4691,7 +4694,10 @@ _CONFIG_OUTPUTS: dict[str, dict] = {
     "CAP-CFG-001": {"type": "object", "required": ["action"]},
     "CAP-CFG-002": {"type": "object", "required": ["action", "item"]},
     "CAP-CFG-003": {"type": "object", "required": ["action", "entity"]},
-    "CAP-CFG-004": {"type": "object", "required": ["allowed", "blockers", "digest"]},
+    # The version the caller must present on the write is part of the preview answer, and it is
+    # the number the digest binds (P0007 review §A3).
+    "CAP-CFG-004": {"type": "object",
+                    "required": ["allowed", "blockers", "digest", "expected_version"]},
     "CAP-CFG-005": {"type": "object", "required": ["action"]},
     "CAP-CFG-006": {"type": "object", "required": ["warehouse_id", "created"]},
     "CAP-CFG-007": {"type": "object", "required": ["action"]},
@@ -6138,25 +6144,20 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if action == "set_physical":
             from factoryflow.services import config_guard
 
-            # `set_physical` writes capacity, weight, volume, mixing and access: exactly the
-            # fields whose change can make existing stock or an open task illegal.
-            changes = {key: payload[key] for key in
-                       ("capacity", "capacity_uom", "max_weight", "max_volume_l",
-                        "storage_mode")
-                       if payload.get(key) is not None}
+            # Every physical field of a location - mode, capacity, weight, volume and the three
+            # dimensions - changes what may stand there, so every one of them goes through the
+            # previewed write. Nothing is applied here afterwards: a second writer would be able
+            # to move a limit the operator never approved.
+            fields = ("storage_mode", "capacity", "capacity_uom", "max_weight", "max_volume_l",
+                      "length_cm", "width_cm", "height_cm")
+            changes = {key: payload[key] for key in fields if key in payload}
             if changes:
                 config_guard.apply_change(
                     session, scope=scope, entity="location",
                     entity_id=int(payload["location_id"]), changes=changes,
-                    expected_digest=payload.get("impact_digest") or "", actor=_actor())
-            row = resource_service.set_location_physical(
-                session, location_id=payload["location_id"],
-                storage_mode=payload.get("storage_mode"),
-                capacity=payload.get("capacity"), capacity_uom=payload.get("capacity_uom"),
-                max_weight=payload.get("max_weight"),
-                max_volume_l=payload.get("max_volume_l"),
-                length_cm=payload.get("length_cm"), width_cm=payload.get("width_cm"),
-                height_cm=payload.get("height_cm"))
+                    expected_digest=payload.get("impact_digest") or "", actor=_actor(),
+                    expected_version=payload.get("expected_version"))
+            row = resource_service._location(session, int(payload["location_id"]))
             _audit_resource("resource.configured", "location", row.code,
                             {"storage_mode": row.storage_mode})
             return {"action": action, "location": _location_view(session, row)}
@@ -6619,7 +6620,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 config_guard.apply_change(
                     session, scope=scope, entity="product", entity_id=product.id,
                     changes=protected, expected_digest=payload.get("impact_digest") or "",
-                    actor=_actor())
+                    actor=_actor(), expected_version=payload.get("expected_version"))
             audit_business(session, action="product.updated", entity="product",
                            entity_id=product.id, actor=_actor(),
                            metadata={"fields": sorted(

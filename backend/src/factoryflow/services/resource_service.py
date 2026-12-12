@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 
 from decimal import Decimal
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -107,6 +107,11 @@ def place_location(session: Session, *, location_id: int, aisle_id: int | None =
     return location
 
 
+#: The measurements a location can carry. `None` means unknown, never zero.
+_PHYSICAL_FIELDS = frozenset({"capacity", "max_weight", "max_volume_l", "length_cm",
+                              "width_cm", "height_cm", "capacity_uom"})
+
+
 def set_location_physical(
     session: Session,
     *,
@@ -123,6 +128,7 @@ def set_location_physical(
     access: str | None = None,
     pick_sequence: int | None = None,
     location_type_id: int | None = None,
+    clear: Sequence[str] = (),
 ) -> Location:
     """Configure what a location can physically take. Unset values stay unknown.
 
@@ -132,6 +138,18 @@ def set_location_physical(
     those columns itself.
     """
     location = _location(session, location_id)
+    # An unset limit and "no limit" are different facts: `None` in the call means "not part of
+    # this change", while a field named in `clear` is explicitly returned to unknown. Zero is
+    # never a stand-in for either.
+    unknown = sorted(set(clear))
+    not_physical = [field for field in unknown if field not in _PHYSICAL_FIELDS]
+    if not_physical:
+        raise ValidationError(f"cannot unset {', '.join(not_physical)}",
+                             details={"allowed": sorted(_PHYSICAL_FIELDS)})
+    for field in unknown:
+        setattr(location, field, None)
+    if "capacity" in unknown and capacity_uom is None:
+        location.capacity_uom = None
     if storage_mode is not None:
         if storage_mode not in STORAGE_MODES:
             raise ValidationError(f"unknown storage mode {storage_mode!r}",

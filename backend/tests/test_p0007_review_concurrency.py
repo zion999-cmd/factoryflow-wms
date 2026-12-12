@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import os
 import threading
+from decimal import Decimal
 from typing import Callable
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.models import StockBalance, StockLedger
 from factoryflow.errors import AppError, ConflictError
 from factoryflow.identity import (
     AppPrincipal,
@@ -353,7 +355,7 @@ def test_e_disabling_the_last_administrator_is_refused(db):
 
 # --------------------------------------------------------------------------- deterministic interleavings
 
-def _location_fixture(db, code: str):
+def _location_fixture(db, code: str, *, stock: str | None = "10"):
     from decimal import Decimal as D
 
     from factoryflow.domain.masterdata import Owner
@@ -378,9 +380,10 @@ def _location_fixture(db, code: str):
                                 quality_status="AVAILABLE")
     db.add(identity)
     db.flush()
-    db.add(StockBalance(warehouse_id=warehouse.id, location_id=location.id,
-                        product_id=product.id, uom="EA", identity_id=identity.id,
-                        on_hand=D("10")))
+    if stock is not None:
+        db.add(StockBalance(warehouse_id=warehouse.id, location_id=location.id,
+                            product_id=product.id, uom="EA", identity_id=identity.id,
+                            on_hand=D(stock)))
     db.commit()
     return warehouse, owner, location, product, identity
 
@@ -478,3 +481,181 @@ def _scope_global(warehouse_id: int, owner_id: int):
 
     return _scope({"masterdata.write"}, warehouses={warehouse_id}, owners={owner_id},
                   global_scope=True)
+
+
+def _first_inbound(engine, warehouse_id: int, location_id: int, product_id: int,
+                   identity_id: int, qty) -> None:
+    """The stock write a receipt confirmation performs, under the lock it takes.
+
+    `inbound_service.confirm_receipt_line` holds `acquire_write_lock` (shared) for the warehouse
+    while it writes the balance; this helper holds the same lock so the interleaving is the real
+    one, not a simulation with a different protocol.
+    """
+    from datetime import datetime, timezone
+
+    from factoryflow.domain.models import StockBalance, StockLedger
+    from factoryflow.services.locks import acquire_write_lock
+
+    session = Session(engine)
+    try:
+        acquire_write_lock(session, warehouse_id)
+        balance = session.scalar(select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id))
+        if balance is None:
+            session.add(StockBalance(warehouse_id=warehouse_id, location_id=location_id,
+                                     product_id=product_id, uom="EA", identity_id=identity_id,
+                                     on_hand=qty))
+        else:
+            balance.on_hand = balance.on_hand + qty
+        session.add(StockLedger(warehouse_id=warehouse_id, location_id=location_id,
+                                product_id=product_id, qty_change=qty, uom="EA",
+                                movement_type="receipt", actor="tester",
+                                at=datetime.now(timezone.utc)))
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_i_first_inbound_waits_for_a_configuration_change(engine, db):
+    """Both sides use one warehouse lock: the receipt cannot slip into a half-approved change."""
+    import threading
+    import time
+
+    from factoryflow.domain.models import Location
+    from factoryflow.services import config_guard
+    from factoryflow.services.locks import acquire_config_lock
+
+    warehouse, owner, location, product, identity = _location_fixture(db, "I", stock=None)
+    scope = _scope_global(warehouse.id, owner.id)
+    preview = config_guard.preview(db, scope=scope, entity="location",
+                                   entity_id=location.id,
+                                   changes={"capacity": "40", "capacity_uom": "PLT"})
+    assert preview["allowed"] is True
+
+    # The change is applied while the receipt is already running; the receipt must wait for the
+    # change, then see the new configuration.
+    acquire_config_lock(db)
+    config_guard.apply_change(db, scope=scope, entity="location", entity_id=location.id,
+                              changes={"capacity": "40", "capacity_uom": "PLT"},
+                              expected_digest=preview["digest"], actor="tester")
+    reported: dict = {}
+
+    def receipt() -> None:
+        try:
+            _first_inbound(engine, warehouse.id, location.id, product.id, identity.id,
+                           Decimal("5"))
+            reported["result"] = "posted"
+        except Exception as error:          # noqa: BLE001 - recorded for the assertion
+            reported["result"] = f"failed: {error}"
+
+    thread = threading.Thread(target=receipt)
+    thread.start()
+    time.sleep(0.6)
+    assert thread.is_alive(), "the receipt did not wait for the configuration change"
+    db.commit()                             # the change lands
+    thread.join(20)
+    assert not thread.is_alive()
+    assert reported.get("result") == "posted", reported
+
+    db.expire_all()
+    assert db.get(Location, location.id).capacity == Decimal("40.0000")
+    assert db.scalar(select(func.sum(StockBalance.on_hand)).where(
+        StockBalance.location_id == location.id)) == Decimal("5")
+
+    # A preview taken before the receipt cannot be applied on top of it.
+    stale = config_guard.preview(db, scope=scope, entity="location", entity_id=location.id,
+                                 changes={"max_weight": "400"})
+    _first_inbound(engine, warehouse.id, location.id, product.id, identity.id, Decimal("1"))
+    with pytest.raises(ConflictError):
+        config_guard.apply_change(db, scope=scope, entity="location", entity_id=location.id,
+                                  changes={"max_weight": "400"},
+                                  expected_digest=stale["digest"], actor="tester")
+
+
+def test_j_configuration_change_waits_for_a_first_inbound_and_revalidates(engine, db):
+    """The other order: the receipt commits first, the change must then judge the new stock."""
+    import threading
+    import time
+    from datetime import datetime, timezone
+
+    from factoryflow.domain.models import Location
+    from factoryflow.services import config_guard
+    from factoryflow.services.locks import acquire_write_lock
+
+    warehouse, owner, location, product, identity = _location_fixture(db, "J", stock=None)
+    scope = _scope_global(warehouse.id, owner.id)
+    # 5 units at 10 kg each = 50 kg: legal against an empty location, illegal under a 40 kg limit.
+    preview = config_guard.preview(db, scope=scope, entity="location",
+                                   entity_id=location.id, changes={"max_weight": "40"})
+    assert preview["allowed"] is True
+
+    holder = Session(engine)
+    outcome: dict = {}
+    try:
+        acquire_write_lock(holder, warehouse.id)      # the receipt, in flight
+        holder.add(StockBalance(warehouse_id=warehouse.id, location_id=location.id,
+                                product_id=product.id, uom="EA", identity_id=identity.id,
+                                on_hand=Decimal("5")))
+        holder.add(StockLedger(warehouse_id=warehouse.id, location_id=location.id,
+                               product_id=product.id, qty_change=Decimal("5"), uom="EA",
+                               movement_type="receipt", actor="tester",
+                               at=datetime.now(timezone.utc)))
+        holder.flush()
+
+        def change() -> None:
+            session = Session(engine)
+            try:
+                config_guard.apply_change(session, scope=scope, entity="location",
+                                          entity_id=location.id, changes={"max_weight": "40"},
+                                          expected_digest=preview["digest"], actor="tester")
+                session.commit()
+                outcome["result"] = "applied"
+            except Exception as error:               # noqa: BLE001 - recorded
+                outcome["result"] = type(error).__name__
+                outcome["detail"] = str(error)
+                session.rollback()
+            finally:
+                session.close()
+
+        thread = threading.Thread(target=change)
+        thread.start()
+        time.sleep(0.6)
+        assert thread.is_alive(), "the change committed while a receipt held the warehouse lock"
+        holder.commit()          # the receipt lands
+        thread.join(20)
+        assert not thread.is_alive()
+    finally:
+        holder.close()
+
+    # It waited, then judged the new facts: 50 kg does not fit under a 40 kg limit.
+    assert outcome.get("result") in ("ValidationError", "ConflictError"), outcome
+    db.expire_all()
+    fresh = db.get(Location, location.id)
+    assert fresh.max_weight == Decimal("800.0000"), "the refused change must not have landed"
+    assert fresh.version == 1
+    assert db.scalar(select(func.sum(StockBalance.on_hand)).where(
+        StockBalance.location_id == location.id)) == Decimal("5")
+
+
+def test_k_an_empty_warehouse_still_takes_the_same_lock_order(db):
+    """No stock is not a shortcut: the guard takes the management lock, then the warehouse."""
+    from factoryflow.domain.models import Location
+    from factoryflow.services import config_guard
+    from factoryflow.services.locks import acquire_config_lock
+
+    warehouse, owner, location, _product, _identity = _location_fixture(db, "K", stock=None)
+    scope = _scope_global(warehouse.id, owner.id)
+    acquire_config_lock(db)          # held by the test: the write must not deadlock on it
+    preview = config_guard.apply_change(
+        db, scope=scope, entity="location", entity_id=location.id,
+        changes={"capacity": "40", "capacity_uom": "PLT"},
+        expected_digest=config_guard.preview(
+            db, scope=scope, entity="location", entity_id=location.id,
+            changes={"capacity": "40", "capacity_uom": "PLT"})["digest"],
+        actor="tester")
+    db.commit()
+    fresh = db.get(Location, location.id)
+    assert fresh.capacity == Decimal("40.0000")
+    assert fresh.version == 2
+    assert preview["applied"] == ["capacity", "capacity_uom"]

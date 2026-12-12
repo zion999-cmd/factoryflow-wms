@@ -271,6 +271,27 @@ export async function setRoleState(
   });
 }
 
+/** What disabling a role would do, before anyone confirms it (server computes the facts). */
+export interface RoleImpact {
+  code: string;
+  name: string;
+  version: number;
+  active: boolean;
+  principal_count: number;
+  active_principal_count: number;
+  principals: { code: string; status: string }[];
+  permissions: string[];
+  carries_admin: boolean;
+  blocked: boolean;
+  reason: string | null;
+}
+
+export async function roleImpact(token: string | null, code: string): Promise<RoleImpact> {
+  const { data } = await request<RoleImpact>(
+    `/v1/admin/roles/${encodeURIComponent(code)}/impact`, { token });
+  return data;
+}
+
 export async function listPermissionCatalog(token: string | null): Promise<PermissionCatalogRow[]> {
   const { data } = await request<{ permissions: PermissionCatalogRow[] }>(
     '/v1/admin/permissions', { token });

@@ -9,6 +9,7 @@ import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, Typograph
   from 'antd';
 import { useEffect, useState } from 'react';
 import { Page } from '../../components/Page';
+import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { useSession } from '../../app/session-context';
 import { useSubmission } from '../../api/submission';
 import { describeError } from '../../api/errors';
@@ -35,6 +36,11 @@ export function PartnersPage() {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PartnerRow | null>(null);
+  const ownerLabel = (id: number) => {
+    const row = owners.find((owner) => owner.id === id);
+    return row ? `${row.code} · ${row.name}` : `#${id}`;
+  };
+
   const [form, setForm] = useState<{ code: string; name: string; roles: string[];
     ownerIds: number[] }>({ code: '', name: '', roles: ['SUPPLIER'], ownerIds: [] });
 
@@ -146,14 +152,29 @@ export function PartnersPage() {
           {!editing && (
             <div>
               <Typography.Text type="secondary">
-                关联货主（至少一个；列表只包含你有权访问的货主）
+                关联货主（至少一个；只能选择你有权访问的货主）
               </Typography.Text>
-              <Select mode="multiple" style={{ width: '100%' }} value={form.ownerIds}
-                placeholder="选择货主" showSearch optionFilterProp="label"
-                options={owners.map((owner) => ({
-                  value: owner.id, label: `${owner.code} · ${owner.name}`,
-                }))}
-                onChange={(value) => setForm({ ...form, ownerIds: value })} />
+              <Space wrap style={{ marginTop: 4 }}>
+                {form.ownerIds.map((id) => (
+                  <Tag key={id} closable onClose={() => setForm({
+                    ...form, ownerIds: form.ownerIds.filter((value) => value !== id),
+                  })}>
+                    {ownerLabel(id)}
+                  </Tag>
+                ))}
+              </Space>
+              {/* The list comes from the server, already filtered to the caller's scope: a
+                  client-side filter over everything would be a display habit, not a boundary. */}
+              <ObjectPicker kind="owner" placeholder="搜索并添加货主"
+                value={null}
+                onChange={(value) => {
+                  if (!value) return;
+                  setForm({
+                    ...form,
+                    ownerIds: form.ownerIds.includes(value)
+                      ? form.ownerIds : [...form.ownerIds, value],
+                  });
+                }} />
             </div>
           )}
           {editing && (

@@ -140,6 +140,44 @@ export function loadMasterDataPage(token: string | null,
   });
 }
 
+//: How many rows one export page asks for. The server caps a page; the export loops until the
+//: server says there is nothing left, so the file covers the *whole* authorised range and not
+//: just what the screen was showing.
+//: The server caps a page at 100 rows; the loop below covers every page of the range.
+const EXPORT_PAGE = 100;
+
+/**
+ * Export the master data the caller is authorised to see, as CSV.
+ *
+ * The range is the filter, not the visible page: rows are read in pages from the server (which
+ * applies the data scope in SQL), so a scoped account exports its own warehouses' rows and never
+ * someone else's. Returns the CSV text and the row count for the confirmation message.
+ */
+export async function exportMasterDataCsv(token: string | null,
+                                          options: { entity: string; search?: string;
+                                            warehouseId?: number | null;
+                                            ownerId?: number | null; active?: boolean }) {
+  const rows: MasterDataRow[] = [];
+  let offset = 0;
+  let total = 0;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const page = await loadMasterDataPage(token, { ...options, offset, limit: EXPORT_PAGE });
+    const result = page.result;
+    total = result.total;
+    rows.push(...result.rows);
+    offset += result.rows.length;
+    if (result.rows.length === 0 || offset >= result.total) break;
+  }
+  const columns = ['entity', 'id', 'code', 'name', 'active'] as const;
+  const escape = (value: unknown) => {
+    const text = value === null || value === undefined ? '' : String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = [columns.join(','), ...rows.map((row) => columns
+    .map((column) => escape((row as unknown as Record<string, unknown>)[column])).join(','))];
+  return { csv: lines.join('\n'), rows: rows.length, total };
+}
+
 // --------------------------------------------------------------------------- partners
 
 /** Resolve one master-data record by its stable identity (id or complete business key). */

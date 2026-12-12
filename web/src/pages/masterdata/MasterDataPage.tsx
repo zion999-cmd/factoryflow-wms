@@ -5,7 +5,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { readCapability, useSubmission, type SubmissionOutcome } from '../../api/submission';
-import { loadMasterDataPage, previewImpact } from '../../api/config';
+import { describeMasterData, exportMasterDataCsv, loadMasterDataPage, previewImpact }
+  from '../../api/config';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
@@ -59,6 +60,13 @@ export function MasterDataPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  // Selection survives paging and searching: an operator assembling a batch across thirty-row
+  // pages cannot be expected to keep it in their head. The keys are ids; the *labels* shown in
+  // the read-back come from the server, never from this cached list.
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [unreadable, setUnreadable] = useState(0);
+  const [readBack, setReadBack] = useState<Row[] | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [detail, setDetail] = useState<Row | null>(null);
@@ -111,6 +119,58 @@ export function MasterDataPage() {
   };
 
   useEffect(() => { setPage(1); }, [activeKey, search]);
+
+  /** Resolve the selected ids from the server: a read-back, not a copy of what was on screen. */
+  const readSelected = async () => {
+    if (!token || !active.query) return;
+    const found: Row[] = [];
+    let missing = 0;
+    try {
+      for (const key of selectedKeys) {
+        const cached = rows.find((row) => identityOf(row) === key);
+        if (!cached) {
+          // Selected on a page that is no longer loaded: reported, never invented.
+          missing += 1;
+          continue;
+        }
+        const answer = await describeMasterData(token, active.query,
+          String(cached.code ?? key),
+          active.query === 'location' || active.query === 'zone'
+            ? Number(cached.warehouse_id) || null : null);
+        found.push(answer.result.row as unknown as Row);
+      }
+      setUnreadable(missing);
+      setReadBack(found);
+    } catch (cause) {
+      setError(describeError(cause));
+    }
+  };
+
+  /** Export the filtered, authorised range — every page of it, not the visible one. */
+  const exportRange = async () => {
+    if (!token || !active.query) return;
+    setExporting(true);
+    try {
+      const result = await exportMasterDataCsv(token, {
+        entity: active.query, search: search.trim() || undefined,
+        warehouseId: active.query === 'location' || active.query === 'zone' ? null : undefined,
+      });
+      const blob = new Blob([result.csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${active.query}-${result.rows}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${result.rows} 条（筛选范围内全部）`);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   useEffect(() => {
     void load(active);
@@ -336,6 +396,29 @@ export function MasterDataPage() {
     <Page title="主数据" breadcrumb={['主数据']}
       description="维护仓库结构、业务主体、物料与物流单元。每类数据有自己的生命周期动作，保存时由系统重新校验权限与业务约束。"
       extra={<Button onClick={() => void load(active)}>刷新</Button>}>
+      <Drawer open={Boolean(readBack)} width={520} title="已选数据（来自系统的实时回读）"
+        onClose={() => setReadBack(null)}>
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+          选择可以跨页累积；下面的内容是按标识重新读取的结果，不是页面上缓存的文字。
+        </Typography.Paragraph>
+        {unreadable > 0 && (
+          <Alert type="info" showIcon style={{ marginBottom: 8 }}
+            message={`另有 ${unreadable} 项在其他页选择，本次只回读了当前页的 ${readBack?.length ?? 0} 项`}
+            description="回到相应页再查看即可读取完整信息。" />
+        )}
+        <Table size="small" rowKey={(row) => identityOf(row)} pagination={false}
+          dataSource={readBack ?? []}
+          columns={[
+            { title: '代码', dataIndex: 'code', width: 180 },
+            { title: '名称', dataIndex: 'name' },
+            { title: '归属仓库', dataIndex: 'warehouse_id', width: 100,
+              render: (value: number | undefined) => value ?? '—' },
+            { title: '状态', dataIndex: 'active', width: 80,
+              render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>
+                {value ? '启用' : '停用'}</Tag> },
+          ]}
+          locale={{ emptyText: <EmptyState text="所选项不在当前页，请回到对应页再查看" /> }} />
+      </Drawer>
       <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
         <Menu
           id="masterdata-menu"
@@ -352,7 +435,17 @@ export function MasterDataPage() {
             <Button type="primary" onClick={() => { setCreating(true); form.resetFields(); }}>
               新建{active.title}
             </Button>
-            <Tag>{filtered.length} 条</Tag>
+            <Tag>{active.query ? total : filtered.length} 条</Tag>
+            {selectedKeys.length > 0 && (
+              <Button onClick={() => void readSelected()}>
+                查看已选 {selectedKeys.length} 项
+              </Button>
+            )}
+            {active.query && (
+              <Button loading={exporting} onClick={() => void exportRange()}>
+                导出当前范围
+              </Button>
+            )}
           </div>
           {active.note && (
             <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
@@ -363,6 +456,11 @@ export function MasterDataPage() {
           <Table
             size="small"
             rowKey={(row) => identityOf(row)}
+            rowSelection={active.query ? {
+              selectedRowKeys: selectedKeys as unknown as React.Key[],
+              preserveSelectedRowKeys: true,
+              onChange: (keys) => setSelectedKeys(keys.map(String)),
+            } : undefined}
             loading={loading}
             dataSource={active.query ? rows : filtered}
             columns={columns}

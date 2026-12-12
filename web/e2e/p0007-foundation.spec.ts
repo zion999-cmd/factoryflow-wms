@@ -65,7 +65,8 @@ test('P0007-A 标准定义、业务伙伴与初始化向导', async ({ page }) =
   // The owner link is a real choice: the partner belongs to specific owners, chosen by name.
   // The owner is searched on the server, like every other object picker.
   await searchPick(page, partnerDialog.locator('.ant-select').last(), `C3OWN${suffix}`);
-  await page.keyboard.press('Escape');
+  // The picker closes itself on selection; an extra Escape would close the dialog instead.
+  await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0, { timeout: 10_000 });
   await submitOperation(page, /新建伙伴：已完成/);
   await expect(page.getByRole('cell', { name: partnerCode })).toBeVisible({ timeout: 20_000 });
   // The owner link is a real row, not a property copied onto the partner.

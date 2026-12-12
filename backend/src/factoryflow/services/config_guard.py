@@ -40,18 +40,9 @@ from factoryflow.services import (
     resource_service,
 )
 
-#: Fields that can make existing stock, capacity or an open task illegal.
-_UNTIL_PROTECTED: dict[str, frozenset[str]] = {
-    "location": frozenset({"capacity", "capacity_uom", "max_weight", "max_volume_l",
-                           "mixing", "access", "storage_mode", "location_type_id", "kind",
-                           "allocatable_override"}),
-    "zone": frozenset({"kind", "mixing"}),
-    "product": frozenset({"unit_net_weight_kg", "unit_volume_l", "category"}),
-    "hu_type": frozenset({"mixing_policy", "can_hold", "max_weight_kg", "capacity_l",
-                          "tare_weight_kg", "max_bearing_weight_kg", "length_cm", "width_cm",
-                          "height_cm", "allowed_carrier_types", "status"}),
-    "location_type": frozenset({"kind", "allocatable", "status"}),
-}
+#: Fields that can make existing stock, capacity or an open task illegal. The vocabulary lives in
+#: the evaluation module, so "can be written" and "can be judged" are the same list.
+_UNTIL_PROTECTED: dict[str, frozenset[str]] = onboarding_rules.ALLOWED_CHANGES
 #: Editing these cannot change a rule, only a label, so they need no preview.
 UNPROTECTED_FIELDS = frozenset({"name"})
 
@@ -96,7 +87,11 @@ def preview(session: Session, *, scope, entity: str, entity_id: int,
     digest = onboarding_service.digest_of({
         "entity": entity, "id": int(entity_id), "version": version,
         "changes": changes, "current": current})
-    return {**result, "digest": digest, "version": version, "current": current}
+    # `expected_version` is the version the caller must present on the write, and it is the same
+    # number the digest binds: a preview that reports anything else cannot be honoured.
+    result.pop("expected_version", None)
+    return {**result, "digest": digest, "version": version,
+            "expected_version": version, "current": current}
 
 
 def _warehouse_set(session: Session, entity: str, row) -> list[int]:
@@ -205,62 +200,116 @@ def apply_change(session: Session, *, scope, entity: str, entity_id: int, change
             "warnings": fresh["warnings"], "applied": sorted(changes)}
 
 
+def _norm_decimal(value: Any) -> str | None:
+    """A measurement as the database will keep it: `None` is unknown, never zero."""
+    if value is None or value == "":
+        return None
+    number = onboarding_rules.dec(value, field="value")
+    return None if number is None else canonical_decimal(number)
+
+
+def canonical_decimal(number) -> str:
+    """`800` and `800.0000` are the same limit; compare them as one value."""
+    from decimal import Decimal
+
+    text = format(Decimal(number).normalize(), "f")
+    return text
+
+
+def _norm_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _norm_flag(value: Any) -> bool | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "1", "yes"):
+        return True
+    if isinstance(value, str) and value.lower() in ("false", "0", "no"):
+        return False
+    raise ValidationError(f"{value!r} is not a yes/no value")
+
+
+def _norm_codes(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple, set)):
+        raise ValidationError("this field is a list of codes")
+    return sorted(str(item).strip() for item in value if str(item).strip())
+
+
+#: Requested field -> how the value is compared before and after the write.
+_NORMALISE = {
+    "capacity": _norm_decimal, "max_weight": _norm_decimal,
+    "max_volume_l": _norm_decimal, "length_cm": _norm_decimal,
+    "width_cm": _norm_decimal, "height_cm": _norm_decimal,
+    "max_weight_kg": _norm_decimal, "capacity_l": _norm_decimal,
+    "tare_weight_kg": _norm_decimal, "max_bearing_weight_kg": _norm_decimal,
+    "unit_net_weight_kg": _norm_decimal, "unit_volume_l": _norm_decimal,
+    "kind": _norm_text, "mixing": _norm_text, "access": _norm_text,
+    "storage_mode": _norm_text, "capacity_uom": _norm_text,
+    "category": _norm_text, "mixing_policy": _norm_text, "status": _norm_text,
+    "can_hold": _norm_codes, "allowed_carrier_types": _norm_codes,
+    "allocatable": _norm_flag, "allocatable_override": _norm_flag,
+}
+
+#: Requested field -> the column it lands in (most are the same name).
+_COLUMN = {
+    "location": {"allocatable_override": "allocatable"},
+    "zone": {},
+    "product": {},
+    "hu_type": {},
+    "location_type": {"status": "active", "allocatable": "allocatable"},
+}
+
+
+def _normalise(field: str, value: Any) -> Any:
+    return _NORMALISE.get(field, _norm_text)(value)
+
+
+def _read_back(entity: str, row, field: str) -> Any:
+    column = _COLUMN.get(entity, {}).get(field, field)
+    value = getattr(row, column, None)
+    if field == "status" and entity == "location_type":
+        return "active" if value else "disabled"
+    if field in ("can_hold", "allowed_carrier_types"):
+        return _norm_codes(value or [])
+    if field in ("allocatable", "allocatable_override"):
+        return value
+    if field in ("kind", "mixing", "access", "storage_mode", "capacity_uom", "category",
+                 "mixing_policy", "status"):
+        return _norm_text(value)
+    if value is None:
+        return None
+    return canonical_decimal(value)
+
+
 def _write(session: Session, *, entity: str, row, changes: dict, actor: str, scope,
            digest: str, blockers: list) -> None:
-    before: dict[str, Any] = {}
-    for key in changes:
-        value = getattr(row, key, None)
-        before[key] = None if value is None else str(value) if not isinstance(
-            value, (int, bool, list)) else value
+    """Apply every protected field, then read it back and refuse a silent no-op.
+
+    The dispatch below is the only writer for these five entities, so a field that appears in
+    `PROTECTED_CHANGES` but not here would be reported as applied while staying unchanged. That
+    is exactly what this function must not allow, so the read-back comparison is part of the
+    write, not a separate test.
+    """
+    before = {field: _read_back(entity, row, field) for field in changes}
 
     if entity == "location":
-        resource_service.set_location_physical(
-            session, location_id=row.id,
-            storage_mode=changes.get("storage_mode"),
-            capacity=changes.get("capacity"),
-            capacity_uom=changes.get("capacity_uom"),
-            max_weight=changes.get("max_weight"),
-            max_volume_l=changes.get("max_volume_l"),
-            mixing=changes.get("mixing"),
-            access=changes.get("access"),
-            location_type_id=changes.get("location_type_id"))
-        if "kind" in changes:
-            masterdata_service.assert_location_kind(str(changes["kind"]))
-            row.kind = str(changes["kind"])
+        _apply_location(session, row, changes)
     elif entity == "zone":
-        if "kind" in changes:
-            row.kind = masterdata_service.assert_zone_kind(str(changes["kind"]))
-        if "mixing" in changes:
-            if str(changes["mixing"]) not in masterdata_service.MIXING_POLICIES:
-                raise ValidationError(f"unknown mixing rule {changes['mixing']!r}")
-            row.mixing = str(changes["mixing"])
-        if "name" in changes:
-            row.name = str(changes["name"]).strip() or row.name
+        _apply_zone(row, changes)
     elif entity == "product":
-        for key in ("unit_net_weight_kg", "unit_volume_l"):
-            if key in changes:
-                value = changes[key]
-                if value in (None, ""):
-                    setattr(row, key, None)      # "unknown", never zero
-                else:
-                    number = onboarding_rules.dec(value, field=key)
-                    setattr(row, key, number)
-        if "category" in changes:
-            row.category = changes["category"]
+        _apply_product(row, changes)
     elif entity == "hu_type":
-        if "mixing_policy" in changes:
-            from factoryflow.services.equipment_service import POLICIES
-
-            if str(changes["mixing_policy"]) not in POLICIES:
-                raise ValidationError(f"unknown mixing policy {changes['mixing_policy']!r}")
-            row.mixing_policy = str(changes["mixing_policy"])
-        if "can_hold" in changes:
-            row.can_hold = list(changes["can_hold"] or [])
-        for key in ("max_weight_kg", "capacity_l"):
-            if key in changes:
-                value = changes[key]
-                setattr(row, key, None if value in (None, "") else
-                        onboarding_rules.dec(value, field=key))
+        _apply_hu_type(session, row, changes)
+    elif entity == "location_type":
+        _apply_location_type(row, changes)
     else:
         raise ValidationError(f"configuration guard cannot write {entity!r}")
 
@@ -268,15 +317,123 @@ def _write(session: Session, *, entity: str, row, changes: dict, actor: str, sco
     if hasattr(row, "version"):
         row.version = int(getattr(row, "version", 1) or 1) + 1
     session.flush()
-    after = {}
-    for key in changes:
-        value = getattr(row, key, None)
-        after[key] = None if value is None else str(value) if not isinstance(
-            value, (int, bool, list)) else value
+
+    after = {field: _read_back(entity, row, field) for field in changes}
+    wrong = [field for field in changes
+             if after[field] != _normalise(field, changes[field])]
+    if wrong:
+        raise ValidationError(
+            f"{entity} did not accept the requested value(s): {', '.join(sorted(wrong))}",
+            details={"reason": "configuration_write_not_applied", "fields": sorted(wrong),
+                     "requested": {field: _normalise(field, changes[field])
+                                   for field in sorted(wrong)},
+                     "stored": {field: after[field] for field in sorted(wrong)}})
+
     audit_business(session, action="configuration.changed", entity=entity,
                    entity_id=row.id, actor=actor,
                    metadata={"before": before, "after": after, "digest": digest,
                              "blockers_checked": len(blockers)})
+
+
+def _apply_location(session: Session, row, changes: dict) -> None:
+    """Physical facts go through the existing resource service, never a second writer."""
+    physical = ("storage_mode", "capacity", "capacity_uom", "max_weight", "max_volume_l",
+                "length_cm", "width_cm", "height_cm", "mixing", "access")
+    present = {field: changes[field] for field in physical if field in changes}
+    values = {field: value for field, value in present.items() if value not in (None, "")}
+    cleared = [field for field, value in present.items() if value in (None, "")]
+    if values or cleared:
+        resource_service.set_location_physical(
+            session, location_id=row.id, clear=cleared,
+            storage_mode=values.get("storage_mode"), capacity=values.get("capacity"),
+            capacity_uom=values.get("capacity_uom"), max_weight=values.get("max_weight"),
+            max_volume_l=values.get("max_volume_l"), length_cm=values.get("length_cm"),
+            width_cm=values.get("width_cm"), height_cm=values.get("height_cm"),
+            mixing=values.get("mixing"), access=values.get("access"))
+    if "location_type_id" in changes:
+        row.location_type_id = _location_type_ref(session, changes["location_type_id"])
+    if "kind" in changes:
+        row.kind = masterdata_service.assert_location_kind(str(changes["kind"]))
+    if "allocatable_override" in changes:
+        row.allocatable = _norm_flag(changes["allocatable_override"])
+
+
+def _location_type_ref(session: Session, value) -> int | None:
+    if value in (None, ""):
+        return None
+    row = session.get(LocationType, int(value))
+    if row is None:
+        raise ValidationError(f"unknown location type {value}")
+    return row.id
+
+
+def _apply_zone(row, changes: dict) -> None:
+    if "kind" in changes:
+        row.kind = masterdata_service.assert_zone_kind(str(changes["kind"]))
+    if "mixing" in changes:
+        if str(changes["mixing"]) not in masterdata_service.MIXING_POLICIES:
+            raise ValidationError(f"unknown mixing rule {changes['mixing']!r}")
+        row.mixing = str(changes["mixing"])
+
+
+def _apply_product(row, changes: dict) -> None:
+    for field in ("unit_net_weight_kg", "unit_volume_l"):
+        if field in changes:
+            setattr(row, field, onboarding_rules.dec(changes[field], field=field))
+    if "category" in changes:
+        row.category = _norm_text(changes["category"])
+
+
+def _apply_hu_type(session: Session, row, changes: dict) -> None:
+    from factoryflow.services import equipment_service
+
+    if "mixing_policy" in changes:
+        policy = str(changes["mixing_policy"])
+        if policy not in equipment_service.POLICIES:
+            raise ValidationError(f"unknown mixing policy {policy!r}",
+                                  details={"allowed": list(equipment_service.POLICIES)})
+        row.mixing_policy = policy
+    if "can_hold" in changes:
+        codes = _norm_codes(changes["can_hold"] or []) or []
+        _assert_hu_type_codes(session, codes, field="can_hold")
+        row.can_hold = codes
+    if "allowed_carrier_types" in changes:
+        row.allowed_carrier_types = _norm_codes(changes["allowed_carrier_types"] or []) or []
+    for field in ("max_weight_kg", "capacity_l", "tare_weight_kg", "max_bearing_weight_kg",
+                  "length_cm", "width_cm", "height_cm"):
+        if field in changes:
+            setattr(row, field, onboarding_rules.dec(changes[field], field=field))
+    if "status" in changes:
+        status = str(changes["status"] or "")
+        if status not in ("active", "disabled"):
+            raise ValidationError(f"unknown status {status!r}",
+                                 details={"allowed": ["active", "disabled"]})
+        row.status = status
+
+
+def _assert_hu_type_codes(session: Session, codes: list[str], *, field: str) -> None:
+    if not codes:
+        return
+    known = set(session.scalars(select(HuType.code)).all())
+    unknown = sorted(set(codes) - known)
+    if unknown:
+        raise ValidationError(f"unknown container type(s) in {field}: {', '.join(unknown)}")
+
+
+def _apply_location_type(row, changes: dict) -> None:
+    if "kind" in changes:
+        row.kind = masterdata_service.assert_location_kind(str(changes["kind"]))
+    if "allocatable" in changes:
+        value = _norm_flag(changes["allocatable"])
+        if value is None:
+            raise ValidationError("allocatable must be yes or no")
+        row.allocatable = value
+    if "status" in changes:
+        status = str(changes["status"] or "")
+        if status not in ("active", "disabled"):
+            raise ValidationError(f"unknown status {status!r}",
+                                 details={"allowed": ["active", "disabled"]})
+        row.active = status == "active"
 
 
 def assert_change_is_safe(session: Session, *, scope, entity: str, entity_id: int,

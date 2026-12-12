@@ -106,6 +106,14 @@ def override_zone_promisable(
     return zone
 
 
+def assert_zone_kind(kind: str, *, field: str = "kind") -> str:
+    """A zone kind decides what the area is for; it is a fixed vocabulary, not free text."""
+    if kind not in ZONE_KINDS:
+        raise ValidationError(f"unknown zone kind {kind!r}",
+                             details={"allowed": list(ZONE_KINDS)})
+    return kind
+
+
 def assert_location_kind(kind: str, *, field: str = "kind") -> str:
     """One validation for every path that names a location kind.
 

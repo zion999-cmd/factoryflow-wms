@@ -329,6 +329,8 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
         else "物料单位都有定义",
         fix="补充计量单位" if missing_uom else None))
 
+    checks.extend(_staffing_checks(session))
+
     blockers = [item for item in checks if item["status"] == "blocker"]
     return {"warehouse": {"id": warehouse.id, "code": warehouse.code,
                           "name": warehouse.name},
@@ -337,6 +339,56 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
                         "warnings": len([c for c in checks if c["status"] == "warning"]),
                         "unknown": len([c for c in checks if c["status"] == "unknown"]),
                         "ready": not blockers}}
+
+
+#: The posts a warehouse needs before it can be called ready: who receives, who stores, and who
+#: maintains the configuration. Each is a permission held by an *active* principal through an
+#: *active* role - a role that exists but nobody holds authorises nothing.
+REQUIRED_POSTS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("post.receiving", "收货岗位", ("inbound.write", "inbound.receive"), "收货与到货登记"),
+    ("post.putaway", "上架岗位", ("task.execute",), "执行上架任务"),
+    ("post.configuration", "配置维护岗位", ("masterdata.write",), "维护库区、库位与主数据"),
+    ("post.approval", "独立审批岗位", ("approval.decide",), "处理需要审批的业务"),
+)
+
+
+def _staffing_checks(session: Session) -> list[dict]:
+    """Is anyone actually authorised to do the work this warehouse is being set up for?
+
+    This is the difference between "the roles exist" and "a person can receive goods tomorrow".
+    The answer is computed from principals that are active and roles that are active; a template
+    nobody is assigned to does not count.
+    """
+    from factoryflow.identity import (
+        AppPrincipal,
+        AppPrincipalRole,
+        AppRole,
+        AppRolePermission,
+    )
+    from factoryflow.identity.permissions import known_permissions
+
+    known = set(known_permissions())
+    holders: dict[str, set[str]] = {}
+    rows = session.execute(
+        select(AppRolePermission.permission, AppPrincipal.code)
+        .join(AppRole, AppRole.id == AppRolePermission.role_id)
+        .join(AppPrincipalRole, AppPrincipalRole.role_id == AppRole.id)
+        .join(AppPrincipal, AppPrincipal.id == AppPrincipalRole.principal_id)
+        .where(AppRole.active.is_(True), AppPrincipal.status == "active")).all()
+    for permission, principal_code in rows:
+        if permission in known:
+            holders.setdefault(permission, set()).add(principal_code)
+
+    checks: list[dict] = []
+    for key, label, permissions, what in REQUIRED_POSTS:
+        covered = sorted({code for permission in permissions
+                          for code in holders.get(permission, set())})
+        checks.append(_check(
+            key, label, "pass" if covered else "blocker",
+            (f"{len(covered)} 个账号可执行{what}：" + "、".join(covered[:4])) if covered
+            else f"还没有账号被授权{what}",
+            fix=None if covered else "在系统管理中为相应岗位分配角色"))
+    return checks
 
 
 # --------------------------------------------------------------------------- impact preview

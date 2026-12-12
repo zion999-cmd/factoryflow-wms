@@ -254,7 +254,9 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         stmt = _apply_scope(stmt, model, entity, payload)
         if payload.get("search"):
             needle = f"%{str(payload['search']).strip()}%"
-            columns = [model.code]
+            # A product has no code column: its business identity is the SKU. Searching a
+            # field the model does not have is an error, not an empty result.
+            columns = [getattr(model, "code", None) or model.sku]
             if hasattr(model, "name"):
                 columns.append(model.name)
             if entity == "product":

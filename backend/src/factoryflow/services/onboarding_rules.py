@@ -19,7 +19,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.hu import HandlingUnit, HuType
-from factoryflow.domain.masterdata import LocationRestriction, Zone
+from factoryflow.domain.masterdata import LocationRestriction, LocationType, Zone
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance
 from factoryflow.errors import NotFoundError, ValidationError
 from factoryflow.security import PermissionDenied
@@ -28,12 +28,19 @@ from factoryflow.services import resource_service
 OPEN_TASK_STATES = ("created", "assigned", "in_progress", "paused", "exception", "confirmed")
 
 #: Fields a change may address, per entity. Anything else is refused rather than ignored.
+#: Every field this module can evaluate. `config_guard.PROTECTED_CHANGES` is derived from it, so a
+#: field that can be written is always a field that can be judged — and the reverse.
 ALLOWED_CHANGES: dict[str, frozenset[str]] = {
     "location": frozenset({"capacity", "capacity_uom", "max_weight", "max_volume_l",
-                           "mixing", "access", "storage_mode", "location_type_id", "kind"}),
+                           "length_cm", "width_cm", "height_cm", "mixing", "access",
+                           "storage_mode", "location_type_id", "kind",
+                           "allocatable_override"}),
     "zone": frozenset({"kind", "mixing", "name"}),
     "product": frozenset({"unit_net_weight_kg", "unit_volume_l", "category"}),
-    "hu_type": frozenset({"mixing_policy", "can_hold", "max_weight_kg", "capacity_l"}),
+    "hu_type": frozenset({"mixing_policy", "can_hold", "max_weight_kg", "capacity_l",
+                          "tare_weight_kg", "max_bearing_weight_kg", "length_cm", "width_cm",
+                          "height_cm", "allowed_carrier_types", "status"}),
+    "location_type": frozenset({"kind", "allocatable", "status"}),
 }
 
 
@@ -58,7 +65,8 @@ def _check(code: str, detail: str, *, fix: str | None = None) -> dict:
 
 
 def _active_tasks(session: Session, *, location_id: int | None = None,
-                  zone_id: int | None = None) -> list[str]:
+                  zone_id: int | None = None,
+                  location_ids: list[int] | None = None) -> list[str]:
     from factoryflow.domain.task import TaskLine, WarehouseTask
 
     stmt = (select(WarehouseTask.task_no)
@@ -70,6 +78,11 @@ def _active_tasks(session: Session, *, location_id: int | None = None,
         stmt = stmt.where(or_(TaskLine.actual_to_location_id == location_id,
                               TaskLine.from_location_id == location_id,
                               TaskLine.suggested_location_id == location_id))
+    if location_ids is not None:
+        ids = sorted(set(int(value) for value in location_ids)) or [-1]
+        stmt = stmt.where(or_(TaskLine.actual_to_location_id.in_(ids),
+                              TaskLine.from_location_id.in_(ids),
+                              TaskLine.suggested_location_id.in_(ids)))
     if zone_id is not None:
         # A task influences a zone on **either** end: the stock may be leaving that zone or
         # arriving in it. Checking only the destination missed "move out of the zone" and would
@@ -130,6 +143,9 @@ def evaluate_change(session: Session, *, scope, entity: str, entity_id: int,
         return _evaluate_zone(session, scope=scope, entity_id=entity_id, changes=changes)
     if entity == "product":
         return _evaluate_product(session, scope=scope, entity_id=entity_id, changes=changes)
+    if entity == "location_type":
+        return _evaluate_location_type(session, scope=scope, entity_id=entity_id,
+                                       changes=changes)
     return _evaluate_hu_type(session, scope=scope, entity_id=entity_id, changes=changes)
 
 
@@ -240,7 +256,7 @@ def _evaluate_location(session: Session, *, scope, entity_id: int, changes: dict
     return {
         "entity": "location", "id": location.id, "allowed": not blockers,
         "blockers": blockers, "warnings": warnings,
-        "expected_version": int(getattr(location, "version", 1) or 1),
+        "expected_version": int(getattr(location, "version", 0) or 0),
         "current": {"code": location.code, "kind": location.kind,
                     "capacity": None if location.capacity is None else str(location.capacity),
                     "capacity_uom": location.capacity_uom,
@@ -295,7 +311,7 @@ def _evaluate_zone(session: Session, *, scope, entity_id: int, changes: dict) ->
     return {"entity": "zone", "id": zone.id, "allowed": not blockers, "blockers": blockers,
             "warnings": [{"code": "zone.locations", "fix": None,
                           "detail": f"该库区有 {len(locations)} 个库位"}] if locations else [],
-            "expected_version": 1,
+            "expected_version": int(getattr(zone, "version", 0) or 0),
             "current": {"code": zone.code, "kind": zone.kind, "promisable": zone.promisable,
                         "on_hand": str(stock["on_hand"]), "open_tasks": tasks}}
 
@@ -377,7 +393,7 @@ def _evaluate_product(session: Session, *, scope, entity_id: int, changes: dict)
 
     return {"entity": "product", "id": product.id, "allowed": not blockers,
             "blockers": blockers, "warnings": warnings,
-            "expected_version": 1,
+            "expected_version": int(getattr(product, "version", 0) or 0),
             "current": {"sku": product.sku,
                         "unit_net_weight_kg": None if product.unit_net_weight_kg is None
                         else str(product.unit_net_weight_kg),
@@ -386,6 +402,59 @@ def _evaluate_product(session: Session, *, scope, entity_id: int, changes: dict)
                         "category": getattr(product, "category", None),
                         "holdings": [{"location_id": row[0], "on_hand": str(row[1])}
                                      for row in holdings]}}
+
+
+def _evaluate_location_type(session: Session, *, scope, entity_id: int,
+                            changes: dict) -> dict:
+    """A location type carries behaviour for every location that names it.
+
+    Its kind must stay consistent with those locations, and a type that stops being allocatable
+    or is retired cannot still hold stock or be the target of an open task.
+    """
+    location_type = session.get(LocationType, int(entity_id))
+    if location_type is None:
+        raise NotFoundError(f"unknown location type {entity_id}")
+    query = select(Location).where(Location.location_type_id == location_type.id)
+    if not scope.is_global:
+        query = query.where(Location.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]))
+    locations = session.scalars(query.order_by(Location.id)).all()
+    location_ids = [row.id for row in locations]
+    stock = _stock_summary(session, location_ids=location_ids)
+    tasks = _active_tasks(session, location_ids=location_ids)
+    blockers: list[dict] = []
+    warnings: list[dict] = []
+
+    if "kind" in changes:
+        new_kind = str(changes["kind"])
+        from factoryflow.services import masterdata_service
+
+        masterdata_service.assert_location_kind(new_kind)
+        mismatched = [row for row in locations if row.kind != new_kind]
+        if mismatched:
+            blockers.append(_check(
+                "location_type.locations_mismatch",
+                f"这些库位仍按 {mismatched[0].kind} 使用该类型：" +
+                "、".join(sorted(row.code for row in mismatched)[:3]),
+                fix="先把这些库位改成新类型或另建类型"))
+
+    if str(changes.get("allocatable", True)) in ("False", "0", "false") and stock["on_hand"] > 0:
+        blockers.append(_check(
+            "location_type.not_allocatable_with_stock",
+            f"该类型下仍有 {stock['on_hand']} 的库存",
+            fix="先把库存移出这些库位"))
+    if str(changes.get("status", "active")) == "disabled" and (stock["on_hand"] > 0 or tasks):
+        blockers.append(_check(
+            "location_type.in_use",
+            f"该类型下仍有 {stock['on_hand']} 库存或 {len(tasks)} 个未完成任务",
+            fix="先清空并完成相关任务"))
+
+    return {"entity": "location_type", "id": location_type.id, "allowed": not blockers,
+            "blockers": blockers, "warnings": warnings,
+            "expected_version": int(getattr(location_type, "version", 0) or 0),
+            "current": {"code": location_type.code, "kind": location_type.kind,
+                        "allocatable": location_type.allocatable,
+                        "active": location_type.active,
+                        "locations": len(locations), "on_hand": str(stock["on_hand"])}}
 
 
 def _evaluate_hu_type(session: Session, *, scope, entity_id: int, changes: dict) -> dict:
@@ -422,6 +491,15 @@ def _evaluate_hu_type(session: Session, *, scope, entity_id: int, changes: dict)
                         fix="先清空该容器"))
                     break
 
+    if str(changes.get("status", "active")) == "disabled":
+        loaded = [hu for hu in hus if getattr(hu, "status", "active") == "active"]
+        if loaded:
+            blockers.append(_check(
+                "hu.status_in_use",
+                f"仍有 {len(loaded)} 个该类型的容器在使用中：" +
+                "、".join(sorted(hu.code for hu in loaded)[:3]),
+                fix="先停用或清空这些容器"))
+
     if "can_hold" in changes:
         allowed = changes["can_hold"]
         if allowed is None:
@@ -439,6 +517,7 @@ def _evaluate_hu_type(session: Session, *, scope, entity_id: int, changes: dict)
                 break
 
     return {"entity": "hu_type", "id": hu_type.id, "allowed": not blockers,
-            "blockers": blockers, "warnings": warnings, "expected_version": 1,
+            "blockers": blockers, "warnings": warnings,
+            "expected_version": int(getattr(hu_type, "version", 0) or 0),
             "current": {"code": hu_type.code, "mixing_policy": hu_type.mixing_policy,
                         "can_hold": hu_type.can_hold, "hus_in_scope": len(hus)}}

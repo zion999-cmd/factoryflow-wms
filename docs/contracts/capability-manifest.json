@@ -538,7 +538,8 @@
             "location",
             "zone",
             "product",
-            "hu_type"
+            "hu_type",
+            "location_type"
           ]
         },
         "id": {
@@ -559,7 +560,8 @@
       "required": [
         "allowed",
         "blockers",
-        "digest"
+        "digest",
+        "expected_version"
       ]
     },
     "preconditions": [
@@ -5243,6 +5245,10 @@
         "impact_digest": {
           "type": "string",
           "maxLength": 128
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -6628,6 +6634,10 @@
         "impact_digest": {
           "type": "string",
           "maxLength": 128
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

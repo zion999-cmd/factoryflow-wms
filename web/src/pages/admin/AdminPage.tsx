@@ -21,12 +21,14 @@ import {
   rotateCredential,
   setPrincipalScopes,
   setPrincipalStatus,
+  roleImpact,
   setRoleState,
   updateRole,
   type DelegationRow,
   type PrincipalDetail,
   type PermissionCatalogRow,
   type PrincipalRow,
+  type RoleImpact,
   type RoleRow,
 } from '../../api/client';
 import { describeError } from '../../api/errors';
@@ -58,6 +60,8 @@ export function AdminPage() {
   const [detail, setDetail] = useState<PrincipalDetail | null>(null);
   const [scopeTarget, setScopeTarget] = useState<PrincipalRow | null>(null);
   const [roleTarget, setRoleTarget] = useState<RoleRow | null>(null);
+  const [roleImpactRow, setRoleImpact] = useState<RoleImpact | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
   const [secret, setSecret] = useState<{ code: string; secret: string } | null>(null);
   const [creating, setCreating] = useState<'new' | 'service' | null>(null);
   const [form] = Form.useForm();
@@ -166,12 +170,39 @@ export function AdminPage() {
 
   async function toggleRole(row: RoleRow) {
     if (!token) return;
+    if (row.active) {
+      // Disabling a role takes rights away from people. Show what it would do — how many
+      // accounts hold it, whether it carries platform administration — and wait for a
+      // deliberate confirmation instead of removing it on one click.
+      try {
+        const impact = await roleImpact(token, row.code);
+        setRoleImpact(impact);
+      } catch (cause) {
+        message.error(describeError(cause));
+      }
+      return;
+    }
     try {
-      await setRoleState(token, row.code, !row.active, row.version);
-      message.success(row.active ? '角色已停用' : '角色已启用');
+      await setRoleState(token, row.code, true, row.version);
+      message.success('角色已启用');
       await load();
     } catch (cause) {
       message.error(describeError(cause));
+    }
+  }
+
+  async function confirmDisableRole() {
+    if (!token || !roleImpactRow) return;
+    setRoleBusy(true);
+    try {
+      await setRoleState(token, roleImpactRow.code, false, roleImpactRow.version);
+      message.success('角色已停用');
+      setRoleImpact(null);
+      await load();
+    } catch (cause) {
+      message.error(describeError(cause));
+    } finally {
+      setRoleBusy(false);
     }
   }
 
@@ -334,6 +365,30 @@ export function AdminPage() {
           ]}
         />
       )}
+
+      <Modal open={Boolean(roleImpactRow)} title={`停用角色 ${roleImpactRow?.code ?? ''}`}
+        okText="确认停用" cancelText="取消" okButtonProps={{ danger: true, loading: roleBusy }}
+        onCancel={() => setRoleImpact(null)} onOk={() => void confirmDisableRole()}>
+        {roleImpactRow && (
+          <Space direction="vertical" style={{ width: '100%' }}>
+            <Typography.Paragraph style={{ marginBottom: 0 }}>
+              该角色由 {roleImpactRow.principal_count} 个账号持有
+              （其中 {roleImpactRow.active_principal_count} 个在用），
+              授予 {roleImpactRow.permissions.length} 项权限。
+              停用后这些权限立即失效，已在进行的会话下次请求即被拒绝。
+            </Typography.Paragraph>
+            {roleImpactRow.principals.length > 0 && (
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
+                持有账号：{roleImpactRow.principals.map((row) => row.code).join('、')}
+              </Typography.Paragraph>
+            )}
+            {roleImpactRow.blocked && (
+              <Alert type="error" showIcon message={roleImpactRow.reason ?? '不能停用'}
+                description="平台必须始终保留一个可用的管理员，请先为其他账号授予管理员角色。" />
+            )}
+          </Space>
+        )}
+      </Modal>
 
       {tab === 'sessions' && (
         <Table size="small" rowKey="session_id" loading={loading} dataSource={sessions}

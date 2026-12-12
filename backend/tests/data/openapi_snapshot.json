@@ -213,6 +213,17 @@
         "security": "[]"
       }
     },
+    "/v1/admin/roles/{code}/impact": {
+      "GET": {
+        "parameters": [],
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Admin Role Impact V1 Admin Roles  Code  Impact Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      }
+    },
     "/v1/admin/roles/{code}/state": {
       "POST": {
         "parameters": [],

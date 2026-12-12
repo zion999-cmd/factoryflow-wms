@@ -608,6 +608,55 @@ def admin_replace_role(
             "permissions": sorted(role_permissions(db, role))}
 
 
+@router.get("/v1/admin/roles/{code}/impact")
+def admin_role_impact(
+    code: str,
+    context: AuthorizationContext = Depends(get_context),
+    db: Session = Depends(get_session),
+) -> dict:
+    """What disabling this role would do, before anyone confirms it.
+
+    The console shows this answer and asks for an explicit confirmation; the count is computed
+    from the principals that actually hold the role and the permissions it actually grants, not
+    from the role's name. Disabling a role that no usable administrator is left behind by is
+    reported as `blocked`, so the operator sees the reason before the button refuses.
+    """
+    _require_admin(context)
+    from factoryflow.errors import AppError, NotFoundError
+    from factoryflow.identity import (
+        AppPrincipal,
+        AppPrincipalRole,
+        AppRole,
+        role_permissions,
+    )
+
+    role = db.scalar(select(AppRole).where(AppRole.code == code))
+    if role is None:
+        raise NotFoundError("unknown role")
+    permissions = set(role_permissions(db, role))
+    holders = db.scalars(
+        select(AppPrincipal)
+        .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
+        .where(AppPrincipalRole.role_id == role.id)
+        .order_by(AppPrincipal.code)).all()
+    active_holders = [row for row in holders if row.status == "active"]
+    blocked: str | None = None
+    if role.active:
+        try:
+            _guard_last_admin(db, code=code, requested=permissions - {"admin.identity"})
+        except AppError as error:
+            blocked = getattr(error, "message", None) or str(error)
+    return {"code": role.code, "name": role.name, "version": role.version,
+            "active": role.active,
+            "principal_count": len(holders),
+            "active_principal_count": len(active_holders),
+            "principals": [{"code": row.code, "status": row.status} for row in holders],
+            "permissions": sorted(permissions),
+            "carries_admin": "admin.identity" in permissions,
+            "blocked": blocked is not None,
+            "reason": blocked}
+
+
 @router.post("/v1/admin/roles/{code}/state")
 def admin_set_role_state(
     code: str,

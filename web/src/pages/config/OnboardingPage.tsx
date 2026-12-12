@@ -16,6 +16,8 @@ import {
   checkWarehouse, loadTemplates, previewTemplate,
   type OnboardingTemplate, type TemplatePreview, type WarehouseCheckReport,
 } from '../../api/config';
+import { grantRole, listPrincipals, listRoles, type PrincipalRow, type RoleRow }
+  from '../../api/client';
 
 const STATUS_LABEL: Record<string, { text: string; colour: string }> = {
   pass: { text: '通过', colour: 'green' },
@@ -88,6 +90,42 @@ export function OnboardingPage() {
 
   const current = templates.find((item) => item.code === templateCode);
 
+  // ---- ④ 岗位授权: the same roles and principals the system-management page uses. The wizard
+  // guides the step; it does not build a second IAM.
+  const canAdmin = (session?.permissions ?? []).includes('admin.identity');
+  const [principals, setPrincipals] = useState<PrincipalRow[]>([]);
+  const [roles, setRoles] = useState<RoleRow[]>([]);
+  const [assignee, setAssignee] = useState<string | null>(null);
+  const [assignRoleCode, setAssignRoleCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!token || !canAdmin) return;
+    void listPrincipals(token).then(setPrincipals).catch(() => setPrincipals([]));
+    void listRoles(token).then(setRoles).catch(() => setRoles([]));
+  }, [token, canAdmin]);
+
+  const refreshReport = async () => {
+    if (!token || !warehouseId) return;
+    try {
+      const result = await checkWarehouse(token, warehouseId, scope.ownerId);
+      setReport(result.result);
+    } catch (cause) {
+      setError(describeError(cause));
+    }
+  };
+
+  const grant = async () => {
+    if (!token || !assignee || !assignRoleCode) return;
+    try {
+      await grantRole(token, assignee, assignRoleCode);
+      message.success('岗位授权：已完成');
+      setPrincipals(await listPrincipals(token));
+      await refreshReport();
+    } catch (cause) {
+      message.error(describeError(cause));
+    }
+  };
+
   return (
     <Page title="初始化向导" breadcrumb={['基础配置', '初始化向导']}
       description="按仓库建立功能区结构，并在开始运营前检查配置完整性。模板只建立库区；真实库位、容量与库存仍由仓库设计器和实际业务产生。">
@@ -140,7 +178,38 @@ export function OnboardingPage() {
         </Card>
       )}
 
-      <Card size="small" title="③ 上线前配置检查"
+      <Card size="small" title="③ 岗位授权" style={{ marginBottom: 12 }}>
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+          仓库要能运作，必须有人被授权收货、上架、维护配置和处理审批。这里只做引导，
+          角色与账号仍在「系统管理」中维护，不另设一套账号体系。
+        </Typography.Paragraph>
+        {!canAdmin && (
+          <Alert type="info" showIcon
+            message="当前账号没有身份管理权限"
+            description="请由平台管理员在「系统管理」中完成岗位授权，完成后回到本页重新检查。" />
+        )}
+        {canAdmin && (
+          <Space wrap>
+            <Select style={{ width: 220 }} placeholder="选择账号" value={assignee ?? undefined}
+              showSearch optionFilterProp="label" onChange={setAssignee}
+              options={principals.map((row) => ({
+                value: row.code, label: `${row.code}${row.display_name ? ` · ${row.display_name}` : ''}`,
+              }))} />
+            <Select style={{ width: 220 }} placeholder="选择岗位角色"
+              value={assignRoleCode ?? undefined} onChange={setAssignRoleCode}
+              options={roles.filter((row) => row.active).map((row) => ({
+                value: row.code, label: `${row.code} · ${row.name}`,
+              }))} />
+            <Button type="primary" disabled={!assignee || !assignRoleCode}
+              onClick={() => void grant()}>授权</Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              授权后下方检查会重新判定岗位是否齐备。
+            </Typography.Text>
+          </Space>
+        )}
+      </Card>
+
+      <Card size="small" title="④ 上线前配置检查"
         extra={report && (
           <Tag color={report.summary.ready ? 'green' : 'red'}>
             {report.summary.ready ? '可以开始运营'

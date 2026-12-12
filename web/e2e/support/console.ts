@@ -15,10 +15,35 @@ export const APPROVER = process.env.FFWMS_E2E_APPROVER ?? 'approver';
 
 export async function login(page: Page, code = ADMIN) {
   await page.goto('/app/');
-  await page.getByLabel('账号').fill(code);
-  await page.getByLabel('密码').fill(PASSWORD);
+  const account = page.getByLabel('账号');
+  const password = page.getByLabel('密码');
+  await expect(account).toBeVisible({ timeout: 20_000 });
+  // A sign-out re-renders the form; typing into it before that settles leaves the field empty,
+  // so the value is asserted and re-entered rather than assumed.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await account.fill(code);
+    await password.fill(PASSWORD);
+    if (await account.inputValue() === code && await password.inputValue() === PASSWORD) break;
+    await page.waitForTimeout(300);
+  }
   await page.getByRole('button', { name: /登\s*录/ }).click();
   await expect(page.getByRole('heading', { name: '运营工作台' })).toBeVisible({ timeout: 20_000 });
+}
+
+/**
+ * Sign out (whoever is signed in) and sign in as `code`.
+ *
+ * `relogin` above assumes the same account comes back; a scenario that hands the work to another
+ * post needs to leave the current session first.
+ */
+export async function switchUser(page: Page, code: string) {
+  await page.goto('/app/');
+  const trigger = page.locator('.ant-layout-header .ant-dropdown-trigger').first();
+  await expect(trigger).toBeVisible({ timeout: 20_000 });
+  await trigger.click();
+  await page.getByText(/退\s*出\s*登\s*录/).first().click();
+  await expect(page.getByLabel('账号')).toBeVisible({ timeout: 20_000 });
+  await login(page, code);
 }
 
 /** Sign out and in again: scope lists come from the sign-in response. */

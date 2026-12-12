@@ -76,3 +76,36 @@ cd web && FFWMS_EVIDENCE=p0007/foundation npx playwright test e2e/p0007-foundati
 - 角色停用的主体影响预览、初始化向导内的岗位授权步骤未实现。
 - 2400 库位在本批以 240 库位场景验证，2400 由 P0006.2 套件覆盖。
 - 试用库 `factoryflow_trial` 未迁移、未改数据。
+
+## 5. 最终验收证据（第三轮）
+
+| 项 | 文件 | 说明 |
+|---|---|---|
+| 2400 库位分页与跨页选择 | `screenshots/c1-masterdata-paging.png` | 搜索 `ACCZ<suffix>` 得 2400 条、每页 30 条、跨页选 31 项、回读当前页 30 项 |
+| 授权范围导出 | `screenshots/c1-masterdata-export.png` | 导出 2401 行（表头 + 2400），不含另一仓库的库位 |
+| 向导应用与岗位授权 | `screenshots/c2-onboarding-applied.png`、`screenshots/c2-post-authorisation.png` | 模板只建库区；③ 岗位授权步骤 + ④ 检查列出岗位状态 |
+| 两个岗位协作 | `screenshots/c3-clerk-receipt.png`、`screenshots/c3-operator-putaway.png`、`screenshots/c3-stock-query.png` | 收货员建单/到货/收货 → 仓管员建上架任务/确认/过账 → 库存查询 |
+| 0043→0044 / →head 升级对账 | `upgrade-0043-0044.json`、`upgrade-0043-0045.json` | 业务事实指纹前后一致；0044 新表为空；0045 五个 `version` 列 `NOT NULL DEFAULT 1` |
+
+复现命令：
+
+```bash
+bash web/e2e/prepare-db.sh
+cd web && FFWMS_EVIDENCE=p0007/foundation \
+  npx playwright test e2e/p0007-acceptance.spec.ts
+
+cd backend && PYTHONPATH=src .venv/bin/python ../tools/wms-ops/upgrade_reconcile.py \
+  --target 0044 --report ../docs/evidence/p0007/foundation/upgrade-0043-0044.json
+```
+
+第二轮记录的未完成项在本轮的去向：
+
+| 第二轮未完成项 | 本轮状态 |
+|---|---|
+| 初始化向导岗位授权步骤 | **已实现**（向导 ③ + 检查项） |
+| 角色停用影响预览与确认 | **已实现**（`GET /v1/admin/roles/{code}/impact` + 前端确认弹窗） |
+| 2400 库位主数据分页/搜索/跨页选择/回读/范围导出 | **已完成**（P0007-C1） |
+| 空库到库存可查的单条端到端链路 | **已完成**（P0007-C2/C3） |
+| 两种岗位浏览器协作 | **已完成**（收货员 + 仓管员） |
+| 0043→0044 专项对账 | **已完成**（`upgrade-0043-*.json`） |
+| 配置变更 vs 首次入库交错 | **已完成**（`test_i`/`test_j`/`test_k`） |
