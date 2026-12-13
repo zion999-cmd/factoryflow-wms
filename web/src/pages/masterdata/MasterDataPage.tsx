@@ -5,7 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { readCapability, useSubmission, type SubmissionOutcome } from '../../api/submission';
-import { describeMasterData, exportMasterDataCsv, loadMasterDataPage, previewImpact }
+import { exportMasterDataCsv, loadMasterDataByIds, loadMasterDataPage, previewImpact }
   from '../../api/config';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
@@ -63,8 +63,10 @@ export function MasterDataPage() {
   // Selection survives paging and searching: an operator assembling a batch across thirty-row
   // pages cannot be expected to keep it in their head. The keys are ids; the *labels* shown in
   // the read-back come from the server, never from this cached list.
+  // Selection identity is the database id, not a label: ids of structural entities are their
+  // own column and a product's label is its SKU, so a code string is not a stable identity.
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [unreadable, setUnreadable] = useState(0);
+  const [missingIds, setMissingIds] = useState<number[]>([]);
   const [readBack, setReadBack] = useState<Row[] | null>(null);
   const [exporting, setExporting] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -121,26 +123,15 @@ export function MasterDataPage() {
   useEffect(() => { setPage(1); }, [activeKey, search]);
 
   /** Resolve the selected ids from the server: a read-back, not a copy of what was on screen. */
+  /** Every selected id is re-read from the server, including the ones on other pages. */
   const readSelected = async () => {
-    if (!token || !active.query) return;
-    const found: Row[] = [];
-    let missing = 0;
+    if (!token || !active.query || selectedKeys.length === 0) return;
     try {
-      for (const key of selectedKeys) {
-        const cached = rows.find((row) => identityOf(row) === key);
-        if (!cached) {
-          // Selected on a page that is no longer loaded: reported, never invented.
-          missing += 1;
-          continue;
-        }
-        const answer = await describeMasterData(token, active.query,
-          String(cached.code ?? key),
-          active.query === 'location' || active.query === 'zone'
-            ? Number(cached.warehouse_id) || null : null);
-        found.push(answer.result.row as unknown as Row);
-      }
-      setUnreadable(missing);
-      setReadBack(found);
+      const answer = await loadMasterDataByIds(token, {
+        entity: active.query, ids: selectedKeys.map(Number),
+      });
+      setReadBack(answer.result.rows as unknown as Row[]);
+      setMissingIds(answer.result.missing ?? []);
     } catch (cause) {
       setError(describeError(cause));
     }
@@ -320,13 +311,18 @@ export function MasterDataPage() {
     setRefreshKey((value) => value + 1);
   }
 
+  // Reading master data needs `masterdata.read` only; a read-only account browses and exports
+  // exactly the records its scope covers. Missing `masterdata.write` removes the write
+  // affordances below, not the table itself.
+  const canWrite = can('masterdata.write') || active.capability === 'CAP-HU-008';
+
   const columns = [
     ...active.columns.map((column) => ({
       title: column.title,
       key: column.key,
       render: (_: unknown, row: Row) => cell(row, column),
     })),
-    {
+    ...(canWrite ? [{
       title: '操作',
       key: 'actions',
       width: 230,
@@ -367,16 +363,8 @@ export function MasterDataPage() {
             )}
         </Space>
       ),
-    },
+    }] : []),
   ];
-
-  if (!can('masterdata.write') && active.capability !== 'CAP-HU-008') {
-    return (
-      <Page title="主数据">
-        <Alert type="warning" showIcon message="当前账号没有对应主数据权限，无法维护。" />
-      </Page>
-    );
-  }
 
   const identityOf = (row: Row): string => {
     if (active.identityLabel) return active.identityLabel(row);
@@ -399,12 +387,16 @@ export function MasterDataPage() {
       <Drawer open={Boolean(readBack)} width={520} title="已选数据（来自系统的实时回读）"
         onClose={() => setReadBack(null)}>
         <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          选择可以跨页累积；下面的内容是按标识重新读取的结果，不是页面上缓存的文字。
+          选择可以跨页累积；下面的内容是按编号重新读取的结果，不是页面上缓存的文字。
         </Typography.Paragraph>
-        {unreadable > 0 && (
-          <Alert type="info" showIcon style={{ marginBottom: 8 }}
-            message={`另有 ${unreadable} 项在其他页选择，本次只回读了当前页的 ${readBack?.length ?? 0} 项`}
-            description="回到相应页再查看即可读取完整信息。" />
+        <Typography.Paragraph style={{ fontSize: 12, marginBottom: 8 }}>
+          已从系统重新读取 {readBack?.length ?? 0} 项
+          {missingIds.length > 0 ? `，${missingIds.length} 项不可读` : '，全部可读'}
+        </Typography.Paragraph>
+        {missingIds.length > 0 && (
+          <Alert type="warning" showIcon style={{ marginBottom: 8 }}
+            message={`${missingIds.length} 项未读到（已删除或超出你的可见范围）`}
+            description={`编号：${missingIds.join('、')}`} />
         )}
         <Table size="small" rowKey={(row) => identityOf(row)} pagination={false}
           dataSource={readBack ?? []}
@@ -432,9 +424,14 @@ export function MasterDataPage() {
           <div className="ffwms-toolbar">
             <Input.Search allowClear placeholder="搜索代码 / 名称" style={{ width: 260 }}
               onChange={(event) => setSearch(event.target.value)} />
-            <Button type="primary" onClick={() => { setCreating(true); form.resetFields(); }}>
-              新建{active.title}
-            </Button>
+            {canWrite && (
+              <Button type="primary" onClick={() => { setCreating(true); form.resetFields(); }}>
+                新建{active.title}
+              </Button>
+            )}
+            {!canWrite && (
+              <Tag color="default">只读：没有维护该主数据的权限</Tag>
+            )}
             <Tag>{active.query ? total : filtered.length} 条</Tag>
             {selectedKeys.length > 0 && (
               <Button onClick={() => void readSelected()}>
@@ -455,7 +452,7 @@ export function MasterDataPage() {
           {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
           <Table
             size="small"
-            rowKey={(row) => identityOf(row)}
+            rowKey={(row) => String(row.id ?? identityOf(row))}
             rowSelection={active.query ? {
               selectedRowKeys: selectedKeys as unknown as React.Key[],
               preserveSelectedRowKeys: true,

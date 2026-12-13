@@ -4594,11 +4594,16 @@ def _config_schemas() -> dict[str, dict]:
             "type": "object", "additionalProperties": False,
             "required": ["action", "entity"],
             "properties": {
-                "action": {"type": "string", "enum": ["list", "describe"]},
+                "action": {"type": "string",
+                           "enum": ["list", "describe", "by_ids"]},
                 "entity": {"type": "string",
                            "enum": ["product", "owner", "uom", "site", "warehouse", "zone",
                                     "location", "location_type", "hu_type", "carrier",
                                     "partner"]},
+                # Read-back of a selection made across pages: stable database ids, answered by
+                # the same scoped query (a row the caller may not see is reported, not shown).
+                "ids": {"type": "array", "items": {"type": "integer", "minimum": 1},
+                        "maxItems": 500},
                 "id": {"type": "integer", "minimum": 1},
                 "code": {"type": "string", "maxLength": 64},
                 "search": {"type": "string", "maxLength": 120},

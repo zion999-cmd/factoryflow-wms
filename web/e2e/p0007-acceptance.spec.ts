@@ -75,13 +75,13 @@ async function staff(page: import('@playwright/test').Page, auth: string,
   expect([200, 201], JSON.stringify(scoped.body)).toContain(scoped.status);
 }
 
-/** A rack block of `count` locations through the Designer (the product's own generator). */
+/** A rack block through the Designer (the product's own generator). */
 async function designRackBlock(page: import('@playwright/test').Page, auth: string,
                                warehouseId: number, suffix: string, grid: {
                                  aisles: number; racks: number; levels: number; slots: number;
-                               }) {
+                               }, zoneCode?: string) {
   const design = {
-    kind: 'rack_grid', warehouse_id: warehouseId, zone_code: `ACCZ${suffix}`,
+    kind: 'rack_grid', warehouse_id: warehouseId, zone_code: zoneCode ?? `ACCZ${suffix}`,
     aisles: grid.aisles, racks_per_aisle: grid.racks, levels_per_rack: grid.levels,
     slots_per_level: grid.slots,
     start_x_m: '0', start_y_m: '0', aisle_width_m: '3', rack_spacing_m: '0.2',
@@ -159,8 +159,11 @@ test('P0007-C1 2400 库位：分页、搜索、跨页选择、回读与授权范
   await page.locator('.ant-table-thead input[type="checkbox"]').first().check();
   await page.locator('.ant-pagination-item-2').click();
   await expect(page.locator('.ant-pagination-item-2.ant-pagination-item-active')).toBeVisible();
-  await page.locator('.ant-table-tbody tr.ant-table-row').first()
-    .locator('input[type="checkbox"]').check();
+  const page2Row = page.locator('.ant-table-tbody tr.ant-table-row').first();
+  await expect(page2Row).toBeVisible();
+  // The first cell is the selection checkbox; the code is the next one.
+  const lastCodeOnPage2 = (await page2Row.locator('td').nth(1).textContent() ?? '').trim();
+  await page2Row.locator('input[type="checkbox"]').check();
   await expect(page.getByRole('button', { name: /查看已选 31 项/ })).toBeVisible();
   await page.getByRole('button', { name: /查看已选 31 项/ }).click();
   const drawer = page.locator('.ant-drawer-content');
@@ -168,14 +171,20 @@ test('P0007-C1 2400 库位：分页、搜索、跨页选择、回读与授权范
   await expect(drawer.getByText(/来自系统的实时回读/)).toBeVisible();
   // The page-2 rows were selected elsewhere, so they are reported as not-on-this-page instead of
   // being rendered from stale memory; the page-1 rows are re-read from the server.
-  // Selection is 31 keys; the read-back covers the page whose rows are loaded and names the rest
-  // instead of inventing labels for them.
-  await expect(drawer.getByText(/另有 30 项在其他页选择/)).toBeVisible({ timeout: 20_000 });
-  const readBackRows = await drawer.locator('.ant-table-tbody tr.ant-table-row').count();
-  expect(readBackRows).toBe(1);
-  // The read-back row carries the code of the row that was selected on this page.
-  await expect(drawer.locator('.ant-table-tbody tr.ant-table-row').first())
-    .toContainText(`ACCZ${suffix}`);
+  // All 31 selected records are read back from the server by id: 30 picked on page 1 and 1 on
+  // page 2, answered in the order they were selected, with nothing reported as unreadable.
+  await expect(drawer.getByText(/已从系统重新读取 31 项，全部可读/))
+    .toBeVisible({ timeout: 20_000 });
+  await expect(drawer.getByText(/未读到/)).toHaveCount(0);
+  await expect.poll(async () => drawer.locator('.ant-table-tbody tr.ant-table-row').count(),
+    { timeout: 20_000 }).toBe(31);
+  const readBackCodes = await drawer.locator('.ant-table-tbody tr.ant-table-row td')
+    .evaluateAll((cells) => cells.filter((_, index) => index % 4 === 0)
+      .map((cell) => cell.textContent ?? ''));
+  expect(new Set(readBackCodes).size).toBe(31);
+  expect(readBackCodes.every((code) => code.startsWith(`ACCZ${suffix}`))).toBe(true);
+  // The last row is the one selected on page 2, so the order follows the selection.
+  expect(readBackCodes[30]).toBe(lastCodeOnPage2);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/c1-masterdata-paging.png`, fullPage: true });
   await page.keyboard.press('Escape');
   await closeOverlays(page);
@@ -371,4 +380,76 @@ test('P0007-C2/C3 空库到库存可查的完整链路（两个岗位协作）',
   expect(Number(sql(`select coalesce(sum(on_hand),0) from stock_balance
     where warehouse_id=${warehouseId}`))).toBe(8);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/c3-stock-query.png`, fullPage: true });
+});
+
+test('P0007-C1B 受限账号导出：同前缀下只导出自己仓库的记录', async ({ page }) => {
+  test.setTimeout(600_000);
+  await login(page);
+  let auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-5).toUpperCase();
+
+  await business(page, auth, 'CAP-MD-012', {
+    entity: 'owner', action: 'create', code: `SCOWN${suffix}`, name: '范围货主',
+  });
+  await business(page, auth, 'CAP-MD-012', {
+    entity: 'uom', action: 'create', code: 'EA', name: '件',
+  }).catch(() => undefined);
+  const mine = await business(page, auth, 'CAP-MD-012', {
+    entity: 'warehouse', action: 'create', code: `SCMINE${suffix}`, name: '我的仓库',
+  }) as { warehouse_id?: number; id?: number };
+  const mineId = Number(mine.warehouse_id ?? mine.id);
+  const theirs = await business(page, auth, 'CAP-MD-012', {
+    entity: 'warehouse', action: 'create', code: `SCTHEIR${suffix}`, name: '别人的仓库',
+  }) as { warehouse_id?: number; id?: number };
+  const theirId = Number(theirs.warehouse_id ?? theirs.id);
+
+  // The two blocks share one search prefix; only the last segment tells them apart.
+  const sharedPrefix = `SCZ${suffix}`;
+  await designRackBlock(page, auth, mineId, suffix, { aisles: 1, racks: 2, levels: 2, slots: 3 },
+    `${sharedPrefix}A`);
+  await designRackBlock(page, auth, theirId, suffix, { aisles: 1, racks: 2, levels: 2, slots: 3 },
+    `${sharedPrefix}B`);
+  const mineLocations = Number(sql(`select count(*) from location where warehouse_id=${mineId}`));
+  const theirLocations = Number(sql(`select count(*) from location where warehouse_id=${theirId}`));
+  expect(mineLocations).toBe(12);
+  expect(theirLocations).toBe(12);
+  // Same prefix, both warehouses: 24 locations match the search string.
+  expect(Number(sql(`select count(*) from location where code like '${sharedPrefix}%'`))).toBe(24);
+
+  // A real second account, scoped to one warehouse only — through the existing authority,
+  // not a special export permission.
+  await role(page, auth, `scope-${suffix}`, '受限查询',
+    ['masterdata.read', 'stock.read']);
+  const ownerId = Number(sql(`select id from owner where code='SCOWN${suffix}'`));
+  await staff(page, auth, `SCOPE${suffix}`, `scope-${suffix}`,
+    { warehouses: [mineId], owners: [ownerId] });
+
+  // The administrator sees both blocks; this is the baseline the scoped export is compared to.
+  await page.goto('/app/masterdata');
+  await page.getByRole('menuitem', { name: '库位', exact: true }).click();
+  await page.getByPlaceholder('搜索代码 / 名称').fill(sharedPrefix);
+  await expect(page.getByText('共 24 条（已按筛选条件统计）')).toBeVisible({ timeout: 30_000 });
+  const adminDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出当前范围' }).click();
+  const adminFile = readFileSync(await (await adminDownload).path(), 'utf8');
+  expect(adminFile.trim().split('\n').length).toBe(25);      // header + 24
+  expect(adminFile).toContain(`${sharedPrefix}A`);
+  expect(adminFile).toContain(`${sharedPrefix}B`);
+
+  // The scoped account: same search prefix, and the server decides what exists for it.
+  await switchUser(page, `SCOPE${suffix}`);
+  auth = await token(page);
+  expect(auth.length).toBeGreaterThan(0);
+  await page.goto('/app/masterdata');
+  await page.getByRole('menuitem', { name: '库位', exact: true }).click();
+  await page.getByPlaceholder('搜索代码 / 名称').fill(sharedPrefix);
+  await expect(page.getByText('共 12 条（已按筛选条件统计）')).toBeVisible({ timeout: 30_000 });
+  const scopedDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出当前范围' }).click();
+  const scopedFile = readFileSync(await (await scopedDownload).path(), 'utf8');
+  const scopedLines = scopedFile.trim().split('\n');
+  expect(scopedLines.length).toBe(13);                        // header + 12
+  expect(scopedFile).toContain(`${sharedPrefix}A`);
+  expect(scopedFile).not.toContain(`${sharedPrefix}B`);
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/c1b-scoped-export.png`, fullPage: true });
 });

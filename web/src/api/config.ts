@@ -178,6 +178,21 @@ export async function exportMasterDataCsv(token: string | null,
   return { csv: lines.join('\n'), rows: rows.length, total };
 }
 
+/**
+ * Read back a set of records by their database ids.
+ *
+ * A selection spans pages, so the rows cannot be taken from whatever the table currently holds.
+ * The server answers with the rows it can see *and* the ids it cannot (deleted, or outside the
+ * caller's scope) — a silent drop would make a batch look complete when it is not.
+ */
+export function loadMasterDataByIds(token: string | null,
+                                    options: { entity: string; ids: number[] }) {
+  return invokeRead<{ entity: string; requested: number; rows: MasterDataRow[];
+    missing: number[] }>(token, 'CAP-CFG-003', {
+    action: 'by_ids', entity: options.entity, ids: options.ids,
+  });
+}
+
 // --------------------------------------------------------------------------- partners
 
 /** Resolve one master-data record by its stable identity (id or complete business key). */

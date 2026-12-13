@@ -517,11 +517,111 @@ def _first_inbound(engine, warehouse_id: int, location_id: int, product_id: int,
         session.close()
 
 
-def test_i_first_inbound_waits_for_a_configuration_change(engine, db):
-    """Both sides use one warehouse lock: the receipt cannot slip into a half-approved change."""
-    import threading
+#: The two advisory namespaces under test, mirrored from `services/locks.py` for the evidence
+#: query. They are read-only constants here; the protocol itself is not duplicated.
+RESERVATION_NS = 0x5253
+CONFIG_NS = 0x4346
+
+
+def _lock_state(observer: Session, *, namespace: int, key: int) -> dict:
+    """PostgreSQL's own view of one advisory lock: who holds it, who is queued behind it."""
+    rows = observer.execute(text(
+        "select pid, granted from pg_locks where locktype = 'advisory' "
+        "and classid::bigint = :ns and objid::bigint = :key order by pid"),
+        {"ns": namespace, "key": key}).all()
+    return {"holders": [int(pid) for pid, granted in rows if granted],
+            "waiting": [int(pid) for pid, granted in rows if not granted]}
+
+
+def _wait_for_lock_wait(engine, *, namespace: int, key: int, holder_pid: int,
+                        timeout: float = 15.0) -> dict:
+    """Poll `pg_locks` until somebody is queued behind the lock `holder_pid` owns.
+
+    The timeout is a hang guard, never the evidence: success requires a *not granted* row in
+    PostgreSQL for the same key, with the holder named next to it.
+    """
     import time
 
+    observer = Session(engine)
+    try:
+        observer.execute(text("set transaction isolation level read committed"))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            observer.rollback()          # fresh snapshot for every look
+            state = _lock_state(observer, namespace=namespace, key=key)
+            if holder_pid in state["holders"] and state["waiting"]:
+                return state
+            time.sleep(0.05)
+        raise AssertionError(
+            f"nobody waited for advisory lock ({namespace:#x}, {key}) held by pid {holder_pid}")
+    finally:
+        observer.close()
+
+
+def _pid_of(session: Session) -> int:
+    return int(session.execute(text("select pg_backend_pid()")).scalar_one())
+
+
+def _start(action) -> tuple[threading.Thread, dict]:
+    """Start a worker and hand back a handle that reports *why* it stopped.
+
+    The worker announces "I am running" through a barrier-free event, and its outcome (including
+    the exception type) is captured so the test can assert on the refusal instead of on a timeout.
+    """
+    outcome: dict = {"started": threading.Event()}
+
+    def runner() -> None:
+        outcome["started"].set()
+        try:
+            outcome["value"] = action()
+            outcome["result"] = "ok"
+        except Exception as error:            # noqa: BLE001 - the assertion inspects the type
+            outcome["result"] = type(error).__name__
+            outcome["detail"] = str(error)
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    assert outcome["started"].wait(timeout=10), "the worker thread never started"
+    return thread, outcome
+
+
+def _receipt_worker(engine, *, warehouse_id: int, location_id: int, product_id: int,
+                    identity_id: int, qty, outcome: dict) -> None:
+    """A first receipt: shared warehouse lock, then the stock row the confirmation writes."""
+    from datetime import datetime, timezone
+
+    from factoryflow.services.locks import acquire_write_lock
+
+    session = Session(engine)
+    try:
+        acquire_write_lock(session, warehouse_id)
+        # The lock is held from here until commit, exactly as `confirm_receipt_line` holds it.
+        outcome["pid"] = _pid_of(session)
+        balance = session.scalar(select(StockBalance).where(
+            StockBalance.location_id == location_id,
+            StockBalance.identity_id == identity_id))
+        if balance is None:
+            session.add(StockBalance(warehouse_id=warehouse_id, location_id=location_id,
+                                     product_id=product_id, uom="EA", identity_id=identity_id,
+                                     on_hand=qty))
+        else:
+            balance.on_hand = balance.on_hand + qty
+        session.add(StockLedger(warehouse_id=warehouse_id, location_id=location_id,
+                                product_id=product_id, qty_change=qty, uom="EA",
+                                movement_type="receipt", actor="tester",
+                                at=datetime.now(timezone.utc)))
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_i_configuration_change_commits_first(engine, db):
+    """Order 1: the configuration change holds the locks, the first receipt waits for it.
+
+    The wait is proven from PostgreSQL's lock state, not from a sleep: the receipt's backend is
+    seen blocked on the reservation namespace while the change owns it. After the change commits
+    the receipt proceeds and sees the new configuration.
+    """
     from factoryflow.domain.models import Location
     from factoryflow.services import config_guard
     from factoryflow.services.locks import acquire_config_lock
@@ -533,37 +633,39 @@ def test_i_first_inbound_waits_for_a_configuration_change(engine, db):
                                    changes={"capacity": "40", "capacity_uom": "PLT"})
     assert preview["allowed"] is True
 
-    # The change is applied while the receipt is already running; the receipt must wait for the
-    # change, then see the new configuration.
     acquire_config_lock(db)
     config_guard.apply_change(db, scope=scope, entity="location", entity_id=location.id,
                               changes={"capacity": "40", "capacity_uom": "PLT"},
                               expected_digest=preview["digest"], actor="tester")
-    reported: dict = {}
+    change_pid = _pid_of(db)
+
+    holder: dict = {}
 
     def receipt() -> None:
-        try:
-            _first_inbound(engine, warehouse.id, location.id, product.id, identity.id,
-                           Decimal("5"))
-            reported["result"] = "posted"
-        except Exception as error:          # noqa: BLE001 - recorded for the assertion
-            reported["result"] = f"failed: {error}"
+        _receipt_worker(engine, warehouse_id=warehouse.id, location_id=location.id,
+                        product_id=product.id, identity_id=identity.id,
+                        qty=Decimal("5"), outcome=holder)
 
-    thread = threading.Thread(target=receipt)
-    thread.start()
-    time.sleep(0.6)
-    assert thread.is_alive(), "the receipt did not wait for the configuration change"
-    db.commit()                             # the change lands
+    thread, recorded = _start(receipt)
+    try:
+        # Wait until the receipt's backend is blocked on the warehouse advisory lock that the
+        # configuration transaction holds, and prove it is *this* transaction holding it.
+        state = _wait_for_lock_wait(engine, namespace=RESERVATION_NS, key=warehouse.id,
+                                    holder_pid=change_pid)
+        assert state["waiting"], "the receipt did not block on the warehouse lock"
+        assert thread.is_alive()
+    finally:
+        db.commit()                        # release: the change lands
     thread.join(20)
     assert not thread.is_alive()
-    assert reported.get("result") == "posted", reported
+    assert recorded.get("result") == "ok", recorded
 
     db.expire_all()
     assert db.get(Location, location.id).capacity == Decimal("40.0000")
     assert db.scalar(select(func.sum(StockBalance.on_hand)).where(
         StockBalance.location_id == location.id)) == Decimal("5")
 
-    # A preview taken before the receipt cannot be applied on top of it.
+    # And the receipt invalidates a preview that was taken before it.
     stale = config_guard.preview(db, scope=scope, entity="location", entity_id=location.id,
                                  changes={"max_weight": "400"})
     _first_inbound(engine, warehouse.id, location.id, product.id, identity.id, Decimal("1"))
@@ -573,10 +675,12 @@ def test_i_first_inbound_waits_for_a_configuration_change(engine, db):
                                   expected_digest=stale["digest"], actor="tester")
 
 
-def test_j_configuration_change_waits_for_a_first_inbound_and_revalidates(engine, db):
-    """The other order: the receipt commits first, the change must then judge the new stock."""
-    import threading
-    import time
+def test_j_first_inbound_commits_first_and_the_change_revalidates(engine, db):
+    """Order 2: the receipt commits first; the change waits, then refuses on the new facts.
+
+    The change's backend is seen blocked on the same warehouse lock the receipt holds, and once
+    released it re-evaluates against the stock that arrived — 50 kg does not fit under 40 kg.
+    """
     from datetime import datetime, timezone
 
     from factoryflow.domain.models import Location
@@ -585,15 +689,13 @@ def test_j_configuration_change_waits_for_a_first_inbound_and_revalidates(engine
 
     warehouse, owner, location, product, identity = _location_fixture(db, "J", stock=None)
     scope = _scope_global(warehouse.id, owner.id)
-    # 5 units at 10 kg each = 50 kg: legal against an empty location, illegal under a 40 kg limit.
     preview = config_guard.preview(db, scope=scope, entity="location",
                                    entity_id=location.id, changes={"max_weight": "40"})
     assert preview["allowed"] is True
 
     holder = Session(engine)
-    outcome: dict = {}
     try:
-        acquire_write_lock(holder, warehouse.id)      # the receipt, in flight
+        acquire_write_lock(holder, warehouse.id)          # the receipt, in flight
         holder.add(StockBalance(warehouse_id=warehouse.id, location_id=location.id,
                                 product_id=product.id, uom="EA", identity_id=identity.id,
                                 on_hand=Decimal("5")))
@@ -602,6 +704,7 @@ def test_j_configuration_change_waits_for_a_first_inbound_and_revalidates(engine
                                movement_type="receipt", actor="tester",
                                at=datetime.now(timezone.utc)))
         holder.flush()
+        receipt_pid = _pid_of(holder)
 
         def change() -> None:
             session = Session(engine)
@@ -610,32 +713,73 @@ def test_j_configuration_change_waits_for_a_first_inbound_and_revalidates(engine
                                           entity_id=location.id, changes={"max_weight": "40"},
                                           expected_digest=preview["digest"], actor="tester")
                 session.commit()
-                outcome["result"] = "applied"
-            except Exception as error:               # noqa: BLE001 - recorded
-                outcome["result"] = type(error).__name__
-                outcome["detail"] = str(error)
-                session.rollback()
             finally:
                 session.close()
 
-        thread = threading.Thread(target=change)
-        thread.start()
-        time.sleep(0.6)
-        assert thread.is_alive(), "the change committed while a receipt held the warehouse lock"
-        holder.commit()          # the receipt lands
+        thread, recorded = _start(change)
+        try:
+            # The configuration change waits on the warehouse lock held by the receipt.
+            state = _wait_for_lock_wait(engine, namespace=RESERVATION_NS, key=warehouse.id,
+                                        holder_pid=receipt_pid)
+            assert state["waiting"], "the configuration change did not block on the warehouse lock"
+            assert thread.is_alive()
+        finally:
+            holder.commit()                                # the receipt lands
         thread.join(20)
         assert not thread.is_alive()
     finally:
         holder.close()
 
-    # It waited, then judged the new facts: 50 kg does not fit under a 40 kg limit.
-    assert outcome.get("result") in ("ValidationError", "ConflictError"), outcome
+    # It waited, then judged the new facts.
+    assert recorded.get("result") in ("ValidationError", "ConflictError"), recorded
     db.expire_all()
     fresh = db.get(Location, location.id)
     assert fresh.max_weight == Decimal("800.0000"), "the refused change must not have landed"
     assert fresh.version == 1
     assert db.scalar(select(func.sum(StockBalance.on_hand)).where(
         StockBalance.location_id == location.id)) == Decimal("5")
+
+
+def test_j2_a_shared_configuration_change_waits_on_the_configuration_lock(engine, db):
+    """A second order for the other lock: warehouse creation and a shared change serialise."""
+    import time
+
+    from factoryflow.domain.models import Warehouse
+    from factoryflow.services.locks import acquire_config_lock
+
+    holder = Session(engine)
+    finished: dict = {}
+    try:
+        acquire_config_lock(holder)
+        holder_pid = _pid_of(holder)
+
+        def create() -> None:
+            from factoryflow.services import masterdata_service
+
+            session = Session(engine)
+            try:
+                masterdata_service.create_warehouse(session, code="WH-LOCK-WAIT",
+                                                    name="waits for the lock")
+                session.commit()
+            finally:
+                session.close()
+
+        thread, recorded = _start(create)
+        try:
+            state = _wait_for_lock_wait(engine, namespace=CONFIG_NS, key=0,
+                                        holder_pid=holder_pid)
+            assert state["waiting"], "warehouse creation did not block on the configuration lock"
+            assert thread.is_alive()
+        finally:
+            holder.commit()
+        thread.join(20)
+        assert not thread.is_alive()
+    finally:
+        holder.close()
+
+    assert recorded.get("result") == "ok", recorded
+    assert db.scalar(select(Warehouse).where(Warehouse.code == "WH-LOCK-WAIT")) is not None
+    time.sleep(0)      # no timing based assertion: the flow above is proven by pg_locks
 
 
 def test_k_an_empty_warehouse_still_takes_the_same_lock_order(db):

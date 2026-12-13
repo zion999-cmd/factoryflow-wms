@@ -295,3 +295,74 @@
 | 角色停用影响预览的浏览器断言 | 后端有专项测试；浏览器仅人工验证弹窗链路，未加入自动化断言（`p0007-acceptance` 未覆盖系统管理页停用流程） |
 | 装箱/封箱 ↔ 预占归属 | 仍为待业务决策项（P0006.3 §登记），本轮未改动 |
 | `factoryflow_trial` 升级 | 按禁令未迁移（仍 `0043`） |
+
+## 11. 最终复审定点整改（第四轮）
+
+基线 `4bb466a`。只改本任务指定的三处：跨页选择回读、受限范围导出证明、交错证据强度。
+
+### 11.1 跨页选择回读改为按数据库主键由服务端回答
+
+| 项 | 改动 | 位置 |
+|---|---|---|
+| 选择身份 | 表格 `rowKey` 改为稳定主键 `row.id`（不再用 `code`/SKU 之类的标签做键） | `web/src/pages/masterdata/MasterDataPage.tsx` |
+| 服务端按 id 回读 | `CAP-CFG-003` 新增 `action=by_ids`：`ids`（≤500）→ 同一 `_apply_scope` SQL 过滤 + 逐行可见性判定 → 返回调用者顺序的 `rows` 与不可读的 `missing` | `backend/src/factoryflow/capabilities/config_handlers.py`、`contracts.py` |
+| 授权 | 重新执行原有作用域规则（仓库/货主/站点/载具/无主物料），**未新增导出或回读专用权限** | `_assert_row_visible` + `_row_visible` |
+| 不可读记录 | 明确列出编号与数量（抽屉内「N 项不可读」+ 编号），不静默忽略、不用缓存冒充 | 同上 + 前端抽屉 |
+| 物料身份 | 物料以 `sku` 为业务标识、主键为 `id`：回读按主键，`describe` 仍按 `sku`；测试覆盖二者 | `tests/test_p0007_config_fields.py` |
+| 只读账号可浏览 | 主数据页不再对没有 `masterdata.write` 的账号整页拒绝：按 `masterdata.read` 浏览与导出，隐藏新建/编辑/状态动作并标注「只读」 | `web/src/pages/masterdata/MasterDataPage.tsx` |
+
+验收（P0007-C1）：第一页选 30 项、第二页选 1 项 → 「查看已选 31 项」→ 抽屉显示
+「已从系统重新读取 31 项，全部可读」，31 行代码互不相同、全部属于本仓库、最后一行即第二页所选，
+不再出现「30 项不可读」。
+
+### 11.2 受限范围导出用真实受限账号证明
+
+新增 P0007-C1B：
+
+1. 两个仓库各由 Designer 生成 12 个库位，库区代码分别是 `SCZ<suffix>A` 与 `SCZ<suffix>B`，
+   共用前缀 `SCZ<suffix>`；库内共 24 条匹配。
+2. 管理员导出：25 行（表头 + 24），同时包含 `A` 与 `B`——证明两条数据确实存在且前缀相同。
+3. 新建仅授予 `masterdata.read` + `stock.read`、作用域只含 A 仓的账号，登录后同一搜索前缀：
+   界面计数 12，导出 13 行，包含 `SCZ<suffix>A`、**不含** `SCZ<suffix>B`。
+4. 仍然复用 `CAP-CFG-003` 的服务端 SQL 作用域，没有新增导出权限体系。
+
+### 11.3 交错证据：用 PostgreSQL 锁状态证明"确实在等锁"
+
+保留 `test_i` / `test_j` / `test_k` 的业务不变量，改为可证明的交错：
+
+| 机制 | 实现 |
+|---|---|
+| 线程已启动 | `threading.Event` 在进入任务前 set，主线程 `assert wait(timeout=10)`；不再用 `sleep` 当作"应该已启动" |
+| 确实在等锁 | `pg_locks` 查询：同一 advisory key 上存在 `granted=false` 的等待者，且持有者是目标事务的 `pg_backend_pid()`；查询前 `rollback()` 取新快照 |
+| 顺序一（配置先提交） | `test_i`：配置事务持锁 → 证明入库后端在 `(0x5253, warehouse_id)` 上排队 → 提交后入库完成并看到新配置；先前的预览随后被拒 |
+| 顺序二（入库先提交） | `test_j`：入库事务持共享锁 → 证明配置改的后端在同一个 key 上排队 → 入库提交后配置改重算并拒绝（50kg > 40kg），版本未变 |
+| 另一把锁 | `test_j2`：建仓与共享配置变更在 `(0x4346, 0)` 上同样被观察到排队 |
+| 超时 | 只作挂起保护（15s 轮询上限），成功判据是 `pg_locks` 里出现等待者，不是"等到某时刻" |
+| 生产锁协议 | 未改动（`services/locks.py` 一行未改） |
+
+负向自检：查询写错时该断言会报 `never waited for an advisory lock`，说明它是活的判据而不是恒真。
+
+### 11.4 回归（绑定本提交）
+
+| 项 | 结果 |
+|---|---|
+| 后端全量 | **1794 passed / 0 failed** |
+| 契约套件 | 83 passed |
+| `make ci` | exit 0（lint + docs-check + capabilities + contract + check） |
+| 前端 tsc / eslint / vitest / build | PASS / PASS / **26** / PASS |
+| 浏览器 P0007 验收 | **3 passed**（C1 31 项回读、C1B 受限导出、C2/C3 链路） |
+| 浏览器 P0007 基础 + 控制台 + 痕迹 | **17 passed**（同批） |
+| P0006.1 / P0006.2 | 各自干净库 10 passed / 10 passed |
+
+### 11.5 契约变更
+
+- `CAP-CFG-003`：`action` 增加 `by_ids`，新增输入 `ids`（≤500），输出增加 `requested`/`missing`；
+  manifest 与 `docs/help/capabilities/cap-cfg-003-masterdata-query.md` 已同步，能力总数仍 111。
+
+### 11.6 仍未完成（据实，未扩大范围）
+
+| 项 | 状态 |
+|---|---|
+| 多实例（多进程）并发压测 | **未做**（锁协议在多连接下有 `pg_locks` 证据，未在多应用实例下压测） |
+| 角色停用确认的浏览器自动断言 | **未做**（后端有专项测试；弹窗为人工验证） |
+| A1–A3 / B1–B4 / C2–C4 | 按指示未重做，保持第三轮实现与结论 |

@@ -425,7 +425,8 @@
           "type": "string",
           "enum": [
             "list",
-            "describe"
+            "describe",
+            "by_ids"
           ]
         },
         "entity": {
@@ -443,6 +444,14 @@
             "carrier",
             "partner"
           ]
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxItems": 500
         },
         "id": {
           "type": "integer",

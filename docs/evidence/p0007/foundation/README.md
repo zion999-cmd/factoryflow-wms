@@ -109,3 +109,21 @@ cd backend && PYTHONPATH=src .venv/bin/python ../tools/wms-ops/upgrade_reconcile
 | 两种岗位浏览器协作 | **已完成**（收货员 + 仓管员） |
 | 0043→0044 专项对账 | **已完成**（`upgrade-0043-*.json`） |
 | 配置变更 vs 首次入库交错 | **已完成**（`test_i`/`test_j`/`test_k`） |
+
+## 6. 第四轮整改证据（跨页回读 / 受限导出 / 锁等待）
+
+| 项 | 证据 |
+|---|---|
+| 跨页选择 31 项全部由服务端回读 | `P0007-C1`：抽屉显示「已从系统重新读取 31 项，全部可读」，31 行代码唯一、末行为第二页所选；截图 `screenshots/c1-masterdata-paging.png` |
+| 受限账号导出（同前缀两仓库） | `P0007-C1B`：管理员 24 行（含 A、B）；受限账号 12 行（仅 A）；截图 `screenshots/c1b-scoped-export.png` |
+| 按主键回读的后端规则 | `tests/test_p0007_config_fields.py`：跨页 4 条按序回读、越权/不存在 id 进入 `missing`、物料按 `sku` 身份回读、空 `ids` 被拒 |
+| 锁等待的可证明交错 | `tests/test_p0007_review_concurrency.py`：`test_i`（配置先提交）、`test_j`（入库先提交）、`test_j2`（配置锁）——均以 `pg_locks` 的 `granted=false` 行 + 持有者 PID 为判据 |
+
+复现：
+
+```bash
+cd backend && FFWMS_TEST_DATABASE_URL=.../factoryflow_test \
+  .venv/bin/python -m pytest tests/test_p0007_review_concurrency.py tests/test_p0007_config_fields.py -q
+bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0007/foundation \
+  npx playwright test e2e/p0007-acceptance.spec.ts
+```

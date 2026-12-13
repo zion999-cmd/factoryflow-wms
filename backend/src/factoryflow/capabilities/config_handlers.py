@@ -213,6 +213,21 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
                     session, scope=scope, partner_id=payload.get("id"),
                     code=payload.get("code"))
                 return {"action": action, "entity": entity, "row": row}
+            if action == "by_ids":
+                ids = payload.get("ids")
+                if not isinstance(ids, list) or not ids:
+                    raise ValidationError("ids must be a non-empty list of records")
+                wanted = [int(value) for value in ids]
+                rows: list[dict] = []
+                missing: list[int] = []
+                for value in wanted:
+                    try:
+                        rows.append(partner_service.describe_partner(
+                            session, scope=scope, partner_id=value, code=None))
+                    except NotFoundError:
+                        missing.append(value)
+                return {"action": action, "entity": entity, "requested": len(wanted),
+                        "rows": rows, "missing": sorted(missing)}
             raise ValidationError(f"unknown action {action!r}")
 
         model = _model_for(entity)
@@ -247,6 +262,27 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
             return {"action": action, "entity": entity, "row": _structure_row(
                 session, entity, row)}
 
+        if action == "by_ids":
+            # Read-back for a selection made across pages: the caller names the rows it picked by
+            # their stable database id, and the server answers from the database, re-applying the
+            # same scope predicate. A row that is gone, or that the caller may not see, is
+            # reported by id instead of being silently dropped or rendered from a client cache.
+            ids = payload.get("ids")
+            if not isinstance(ids, list) or not ids:
+                raise ValidationError("ids must be a non-empty list of records")
+            wanted = [int(value) for value in ids]
+            stmt = select(model).where(model.id.in_(wanted))
+            stmt = _apply_scope(stmt, model, entity, payload)
+            found = session.scalars(stmt).all()
+            visible = [row for row in found if _row_visible(row, entity)]
+            missing = sorted(set(wanted) - {row.id for row in visible})
+            order = {row_id: index for index, row_id in enumerate(wanted)}
+            visible.sort(key=lambda row: order.get(row.id, len(order)))
+            return {"action": action, "entity": entity,
+                    "requested": len(wanted), "rows": [
+                        _structure_row(session, entity, row) for row in visible],
+                    "missing": missing}
+
         if action != "list":
             raise ValidationError(f"unknown action {action!r}")
         offset, limit = _paging(payload)
@@ -280,6 +316,14 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         return {"action": action, "entity": entity, "total": int(total),
                 "offset": offset, "limit": limit,
                 "rows": [_structure_row(session, entity, row) for row in rows]}
+
+    def _row_visible(row, entity: str) -> bool:
+        """Does the caller's scope cover this row? A single-row read refuses; a batch reports."""
+        try:
+            _assert_row_visible(row, entity)
+        except NotFoundError:
+            return False
+        return True
 
     def _assert_row_visible(row, entity: str) -> None:
         if entity in _SHARED or scope.is_global:

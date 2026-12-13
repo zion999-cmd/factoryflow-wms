@@ -459,3 +459,84 @@ def test_product_search_uses_the_sku_not_a_missing_code_column(db):
     assert [row["sku"] for row in found["rows"]] == ["CF-SRCH-1"]
     assert handlers["CAP-CFG-003"]({"action": "list", "entity": "product",
                                     "search": "nothing-matches"})["total"] == 0
+
+
+# --------------------------------------------------------------------------- selection read-back
+
+def test_selection_read_back_answers_every_id_across_pages(db):
+    """A selection spans pages: the server, not the table, answers for each id."""
+    warehouse, _owner, _zone, _location_, _lt = _location(db, "SEL")
+    for index in range(1, 6):
+        db.add(Location(warehouse_id=warehouse.id, code=f"SEL-{index:02d}",
+                        name=f"shelf {index}", kind="shelf"))
+    db.commit()
+    scope = _scope({"masterdata.read"}, warehouses={warehouse.id}, global_scope=True)
+    handlers = _handlers(db, scope, {"masterdata.read"})
+
+    first = handlers["CAP-CFG-003"]({"action": "list", "entity": "location",
+                                     "warehouse_id": warehouse.id, "limit": 2})
+    ids = [row["id"] for row in first["rows"]]
+    # A second "page": the rows the client never had in view.
+    second = handlers["CAP-CFG-003"]({"action": "list", "entity": "location",
+                                      "warehouse_id": warehouse.id, "limit": 2, "offset": 2})
+    ids += [row["id"] for row in second["rows"]]
+    assert len(ids) == 4 and len(set(ids)) == 4
+
+    answer = handlers["CAP-CFG-003"]({"action": "by_ids", "entity": "location", "ids": ids})
+    assert answer["requested"] == 4
+    assert answer["missing"] == []
+    assert [row["id"] for row in answer["rows"]] == ids      # the caller's order is preserved
+    assert all(row["warehouse_id"] == warehouse.id for row in answer["rows"])
+
+
+def test_selection_read_back_reports_unknown_and_out_of_scope_ids(db):
+    """Neither a deleted row nor another warehouse's row may be dropped silently."""
+    mine, _owner, _zone, location, _lt = _location(db, "SELM")
+    scope = _scope({"masterdata.read"}, warehouses={mine.id}, global_scope=True)
+    handlers = _handlers(db, scope, {"masterdata.read"})
+
+    from factoryflow.domain.models import Warehouse
+
+    other = Warehouse(code="WH-SEL-OTHER", name="other")
+    db.add(other)
+    db.flush()
+    stranger = Location(warehouse_id=other.id, code="L-SEL-OTHER", name="outside", kind="shelf")
+    db.add(stranger)
+    db.commit()
+
+    limited = _handlers(db, _scope({"masterdata.read"}, warehouses={mine.id}),
+                        {"masterdata.read"})
+    answer = limited["CAP-CFG-003"]({
+        "action": "by_ids", "entity": "location",
+        "ids": [location.id, stranger.id, 999_999]})
+    assert [row["id"] for row in answer["rows"]] == [location.id]
+    assert sorted(answer["missing"]) == sorted([stranger.id, 999_999])
+
+
+def test_selection_read_back_works_for_products_whose_identity_is_the_sku(db):
+    """A product has no `code`: its identity is the SKU, and the read-back is by id."""
+    warehouse, owner, _zone, _location_, _lt = _location(db, "SELP")
+    product = Product(sku="CF-SELP-1", name="pickable", uom="EA", owner_id=owner.id)
+    other = Product(sku="CF-SELP-2", name="other owner", uom="EA")
+    db.add_all([product, other])
+    db.commit()
+    # A warehouse-and-owner scope, not a global one: that is the case where a null owner must
+    # not be treated as a shared record.
+    handlers = _handlers(db, _scope({"masterdata.read"}, warehouses={warehouse.id},
+                                    owners={owner.id}), {"masterdata.read"})
+
+    answer = handlers["CAP-CFG-003"]({"action": "by_ids", "entity": "product",
+                                      "ids": [product.id, other.id]})
+    assert [row["sku"] for row in answer["rows"]] == ["CF-SELP-1"]
+    # The ownerless product is not "everybody's" (rules §3): its id is reported as missing.
+    assert answer["missing"] == [other.id]
+
+
+def test_selection_read_back_needs_a_real_id_list(db):
+    warehouse, _owner, _zone, _location_, _lt = _location(db, "SELE")
+    handlers = _handlers(db, _scope({"masterdata.read"}, warehouses={warehouse.id},
+                                   global_scope=True), {"masterdata.read"})
+    with pytest.raises(AppError):
+        handlers["CAP-CFG-003"]({"action": "by_ids", "entity": "location", "ids": []})
+    with pytest.raises(AppError):
+        handlers["CAP-CFG-003"]({"action": "by_ids", "entity": "location"})
