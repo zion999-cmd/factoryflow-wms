@@ -26,6 +26,7 @@ const LABELS: Record<string, string> = {
   short: '短量', short_picked: '短拣',
   // outbound
   allocated: '已分配', reserved: '已预占', picking: '拣货中', picked: '已拣货',
+  bound: '已绑定', fulfilled: '已履约', released: '已释放',
   staged: '已暂存', shipped: '已发运', shipped_partial: '部分发运',
   // approval
   requested: '待审批', approved: '已批准', revoked: '已撤销', consumed: '已核销',

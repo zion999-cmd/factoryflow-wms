@@ -918,6 +918,7 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
         StagingBinding,
     )
     from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+    from factoryflow.services.staging_pack_service import valid_binding, valid_slice
 
     order = session.get(OutboundOrder, order_id)
     if order is None:
@@ -971,7 +972,7 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
             for slice_row in session.execute(
                 select(ReservationAllocation).where(ReservationAllocation.group_id == group.id)
             ).scalars():
-                if slice_row.identity_id != allocation.identity_id:
+                if not valid_slice(session, allocation, slice_row):
                     raise ScopeViolation("reservation slice holds other stock")
                 slice_location = session.get(Location, slice_row.location_id)
                 if slice_location is None or slice_location.warehouse_id != order.warehouse_id:
@@ -989,7 +990,7 @@ def authorize_outbound_resources(session: Session, scope: DataScope, *, order_id
         allocation = session.get(OutboundAllocation, binding.allocation_id)
         if allocation is None or allocation.order_line_id not in line_ids:
             raise ScopeViolation("staging binding belongs to another order")
-        if allocation.identity_id != binding.identity_id:
+        if not valid_binding(session, allocation, binding):
             raise ScopeViolation("staging binding disagrees with its allocation")
         # F01: the binding must describe the *same* outbound line as its allocation.
         if binding.outbound_line_id != allocation.order_line_id:
@@ -1596,7 +1597,9 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
             allocation = session.get(OutboundAllocation, binding.allocation_id)
             if allocation is None or allocation.order_line_id != out_line.id:
                 raise ScopeViolation("staging binding allocation belongs elsewhere")
-            if allocation.identity_id != binding.identity_id:
+            from factoryflow.services.staging_pack_service import valid_binding
+
+            if allocation.identity_id != binding.identity_id and not valid_binding(session, allocation, binding):
                 raise ScopeViolation("staging binding disagrees with its allocation")
             staging = session.get(_Loc, binding.staging_location_id)
             if staging is None or staging.warehouse_id != origin.warehouse_id:
@@ -1605,7 +1608,7 @@ def authorize_return_receipt_resources(session: Session, scope: DataScope, *, or
             # HU must be authorised on its own (W4-4.1 final).
             if shipment_line.hu_id != binding.hu_id:
                 raise ScopeViolation("shipment line HU disagrees with its binding")
-            if allocation.hu_id != binding.hu_id:
+            if allocation.identity_id == binding.identity_id and allocation.hu_id != binding.hu_id:
                 raise ScopeViolation("allocation HU disagrees with its binding")
             if identity.hu_id != binding.hu_id:
                 raise ScopeViolation("staging binding HU disagrees with its identity")

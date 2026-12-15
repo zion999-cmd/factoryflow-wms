@@ -438,9 +438,15 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "type": "object",
                 "required": ["action"],
                 "additionalProperties": False,
+                "if": {"properties": {"action": {"enum": ["pack_staged", "unpack_staged"]}}},
+                "then": {"required": ["code", "order_id", "binding_id", "qty", "command_ref"]},
                 "properties": {
+                    "order_id": {"type": "integer", "minimum": 1},
+                    "binding_id": {"type": "integer", "minimum": 1},
+                    "qty": {"type": "string", "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"},
                     "action": {"type": "string",
                                "enum": ["open", "seal", "reopen", "unpack", "repack",
+                                        "pack_staged", "unpack_staged",
                                         "create_repack_task", "confirm_repack_task",
                                         "cancel_repack_task",
                                         "link_shipment", "cancel", "describe"]},
@@ -470,13 +476,13 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             permissions=("outbound.write",),
             effects=("write:outbound",),
             side_effect_level=SideEffect.WRITE,
-            idempotency="by packing unit code and state",
+            idempotency="by packing unit code and state, staged transitions by command_ref",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT"),
             audit_events=("packing_unit.opened", "packing_unit.sealed",
                           "packing_unit.reopened", "packing_unit.unpacked",
                           "packing_unit.repacked", "packing_unit.linked",
-                          "packing_unit.cancelled",
+                          "packing_unit.cancelled", "packing_unit.pack_staged", "packing_unit.unpack_staged",
                           "packing_unit.repack_task_created",
                           "packing_unit.repack_task_confirmed",
                           "packing_unit.repack_task_cancelled"),
@@ -2728,7 +2734,13 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "type": "object",
                 "required": ["shipment_id"],
                 "additionalProperties": False,
-                "properties": {"shipment_id": _RECEIPT_ID},
+                "properties": {
+                    "shipment_id": _RECEIPT_ID,
+                    "action": {"type": "string", "enum": ["ship", "cancel_draft"]},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": 500},
+                },
+                "if": {"required": ["action"], "properties": {"action": {"const": "cancel_draft"}}},
+                "then": {"required": ["reason"]},
             },
             output_schema={
                 "type": "object",
@@ -2751,7 +2763,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "TASK_STATE_INVALID",
                          "OUTBOUND_RULE_VIOLATION"),
-            audit_events=("shipment.shipped",),
+            audit_events=("shipment.shipped", "shipment.draft_cancelled"),
             documentation_ref="help/capabilities/cap-out-005-ship.md",
         )
     )
@@ -6722,6 +6734,30 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if action == "describe":
             return {"action": action,
                     "unit": packing_unit_service.describe(session, _unit(payload["code"]))}
+        from factoryflow.services.locks import acquire_scope_lock
+
+        if action in ("pack_staged", "unpack_staged"):
+            from factoryflow.services.staging_pack_service import change_staged
+
+            unit = _unit(payload["code"])
+            result = change_staged(
+                session, scope=scope, unit=unit, order_id=payload["order_id"],
+                binding_id=payload["binding_id"], qty=payload["qty"],
+                command_ref=payload["command_ref"], actor=_actor(), unload=action == "unpack_staged")
+            _audit_unit(f"packing_unit.{action}", unit, result)
+            return {"action": action, **result, "unit": packing_unit_service.describe(session, unit)}
+
+        if action in ("open", "seal", "reopen", "unpack", "repack", "link_shipment",
+                      "create_repack_task", "cancel"):
+            def subject():
+                return _hu_by_id(payload["hu_id"]) if action == "open" else _unit(payload["code"])
+
+            warehouse = subject().warehouse_id
+            acquire_scope_lock(session, warehouse)
+            session.flush()
+            session.expire_all()
+            if subject().warehouse_id != warehouse:
+                raise ValidationError("仓库已改变，请刷新后重试。")
         if action == "open":
             hu = _hu_by_id(payload["hu_id"])
             unit = packing_unit_service.open_unit(
@@ -8063,7 +8099,11 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if order is None:
             raise ScopeViolation("outbound order is not available")
         _authorize(order)
-        result = outbound_service.ship(session, payload["shipment_id"])
+        if payload.get("action") == "cancel_draft":
+            return outbound_service.cancel_shipment_draft(
+                session, shipment.id, reason=payload["reason"], actor=_actor(), scope=_require_scope())
+        result = outbound_service.ship(
+            session, payload["shipment_id"], actor=_actor(), scope=_require_scope())
         session.flush()
         return result
 
@@ -8077,7 +8117,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         result = outbound_service.cancel_outbound_order(
             session, payload["order_id"], reason=payload["reason"],
-            scope=_require_scope(),
+            scope=_require_scope(), actor=_actor(),
         )
         session.flush()
         return result

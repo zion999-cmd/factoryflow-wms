@@ -5926,7 +5926,34 @@
         "shipment_id": {
           "type": "integer",
           "minimum": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "ship",
+            "cancel_draft"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
         }
+      },
+      "if": {
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "const": "cancel_draft"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
       }
     },
     "output_schema": {
@@ -5970,7 +5997,8 @@
       "OUTBOUND_RULE_VIOLATION"
     ],
     "audit_events": [
-      "shipment.shipped"
+      "shipment.shipped",
+      "shipment.draft_cancelled"
     ],
     "documentation_ref": "help/capabilities/cap-out-005-ship.md",
     "contract_version": "1.0.0",
@@ -6108,7 +6136,38 @@
         "action"
       ],
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "pack_staged",
+              "unpack_staged"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "code",
+          "order_id",
+          "binding_id",
+          "qty",
+          "command_ref"
+        ]
+      },
       "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "binding_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+        },
         "action": {
           "type": "string",
           "enum": [
@@ -6117,6 +6176,8 @@
             "reopen",
             "unpack",
             "repack",
+            "pack_staged",
+            "unpack_staged",
             "create_repack_task",
             "confirm_repack_task",
             "cancel_repack_task",
@@ -6198,7 +6259,7 @@
       "write:outbound"
     ],
     "side_effect_level": "write",
-    "idempotency": "by packing unit code and state",
+    "idempotency": "by packing unit code and state, staged transitions by command_ref",
     "completion_semantics": "sync",
     "error_codes": [
       "VALIDATION_ERROR",
@@ -6212,6 +6273,8 @@
       "packing_unit.repacked",
       "packing_unit.linked",
       "packing_unit.cancelled",
+      "packing_unit.pack_staged",
+      "packing_unit.unpack_staged",
       "packing_unit.repack_task_created",
       "packing_unit.repack_task_confirmed",
       "packing_unit.repack_task_cancelled"

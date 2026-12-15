@@ -41,3 +41,9 @@ high
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 与 `services/outbound_service.py`。
+
+## 草稿调整与整箱发运
+
+省略 action 或使用 ship 执行发运。实装行要求核对同一订单、每个原分配的预占、实际容器、封箱、发运关联和整箱各身份数量。不能只发箱内部分货物。发运后按原发运行追溯。
+
+撤销未发草稿使用 cancel_draft，传 shipment_id 及非空 reason，记录操作人和原因。撤销解除发运关联，保留封箱、实物、暂存和预占。已发运的单据不能撤销。改配时可创建新草稿并重新绑定。

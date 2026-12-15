@@ -83,7 +83,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |---|---|---|---|---|---|---|
 |新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
 |业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|I/H2 仅证实强制审批，缺业务路径和待办|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|已有基础，需要产品化|
-|拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D 仅开箱后散发，E 覆盖部分执行|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|存在业务阻断|
+|拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D 仅开箱后散发，E 覆盖部分执行|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
 |收货检验与上架 §5.8、5.13|§2 + 待补收货对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|

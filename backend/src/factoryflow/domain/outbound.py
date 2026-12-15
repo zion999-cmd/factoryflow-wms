@@ -360,3 +360,26 @@ class PackingUnit(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class StagingPackEvent(Base):
+    """装箱和撤装的来源证明，数量事实仍以 Posting Core 两侧流水为准。"""
+
+    __tablename__ = "staging_pack_event"
+    __table_args__ = (
+        CheckConstraint("kind IN ('load','unload')", name="ck_staging_pack_kind"),
+        CheckConstraint("qty > 0 AND from_identity_id <> to_identity_id",
+                        name="ck_staging_pack_transition"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    binding_id: Mapped[int] = mapped_column(ForeignKey("staging_binding.id"), index=True)
+    allocation_id: Mapped[int] = mapped_column(ForeignKey("outbound_allocation.id"))
+    packing_unit_id: Mapped[int] = mapped_column(ForeignKey("packing_unit.id"), index=True)
+    command_id: Mapped[int] = mapped_column(ForeignKey("posting_command.id"), unique=True)
+    from_identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"))
+    to_identity_id: Mapped[int] = mapped_column(ForeignKey("inventory_identity.id"))
+    kind: Mapped[str] = mapped_column(String(16))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    actor: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

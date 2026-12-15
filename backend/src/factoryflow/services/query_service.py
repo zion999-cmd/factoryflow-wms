@@ -425,7 +425,7 @@ def outbound_documents(
                     StagingBinding.outbound_line_id.in_(line_ids))).all():
                 staging.setdefault(row.outbound_line_id, []).append(row)
             packing = dict(session.execute(
-                select(StagingBinding.outbound_line_id, func.count(PackingUnit.id))
+                select(StagingBinding.outbound_line_id, func.count(func.distinct(PackingUnit.id)))
                 .join(PackingUnit, PackingUnit.id == StagingBinding.packing_unit_id)
                 .where(StagingBinding.outbound_line_id.in_(line_ids))
                 .group_by(StagingBinding.outbound_line_id)).all())
@@ -443,6 +443,34 @@ def outbound_documents(
         if any(row.staging_location_id for row in orders) else {}
 
     rows = []
+    # 用本页已授权订单的暂存行精确取业务编码，不改变订单的计数和分页。
+    stage_ids = [b.id for items in staging.values() for b in items]
+    stage_info = {}
+    draft_for = {}
+    if stage_ids:
+        details = (select(StagingBinding.id, Location.code, HandlingUnit.code,
+                          PackingUnit.code, PackingUnit.state, Lot.code, Serial.serial_no)
+                   .select_from(StagingBinding)
+                   .join(OutboundLine, OutboundLine.id == StagingBinding.outbound_line_id)
+                   .join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
+                   .join(Location, (Location.id == StagingBinding.staging_location_id)
+                         & (Location.warehouse_id == OutboundOrder.warehouse_id))
+                   .join(InventoryIdentity, (InventoryIdentity.id == StagingBinding.identity_id)
+                         & (InventoryIdentity.owner_id == OutboundOrder.owner_id))
+                   .outerjoin(HandlingUnit, (HandlingUnit.id == StagingBinding.hu_id)
+                              & (HandlingUnit.owner_id == OutboundOrder.owner_id)
+                              & (HandlingUnit.warehouse_id == OutboundOrder.warehouse_id))
+                   .outerjoin(PackingUnit, (PackingUnit.id == StagingBinding.packing_unit_id)
+                              & (PackingUnit.hu_id == HandlingUnit.id))
+                   .outerjoin(Lot, Lot.id == InventoryIdentity.lot_id)
+                   .outerjoin(Serial, Serial.id == InventoryIdentity.serial_id)
+                   .where(StagingBinding.id.in_(stage_ids)))
+        for key, loc, hu, pack, state, lot, serial in session.execute(details):
+            stage_info[key] = dict(staging_code=loc, hu_code=hu, packing_code=pack,
+                                   packing_state=state, lot_code=lot, serial_no=serial)
+        draft_for = dict(session.execute(select(ShipmentLine.binding_id, Shipment.shipment_no)
+                         .join(Shipment).where(ShipmentLine.binding_id.in_(stage_ids),
+                         Shipment.outbound_order_id.in_(ids), Shipment.state == "draft")).all())
     for order in orders:
         order_lines = lines.get(order.id, [])
         row_lines = []
@@ -479,6 +507,8 @@ def outbound_documents(
                     "identity_id": bind.identity_id,
                     "hu_id": bind.hu_id,
                     "packing_unit_id": bind.packing_unit_id,
+                    **stage_info.get(bind.id, {}),
+                    "draft_no": draft_for.get(bind.id),
                     "qty": str(_qty(bind.qty) - _qty(bind.shipped_qty)),
                     "shipped_qty": str(bind.shipped_qty),
                     "state": bind.state,
@@ -514,6 +544,7 @@ def outbound_documents(
                 "shipped_at": _time(shipment.shipped_at),
                 "lines": [{
                     "line_no": line.line_no,
+                    "binding_id": line.binding_id,
                     "identity_id": line.identity_id,
                     "hu_id": line.hu_id,
                     "qty": str(line.qty),

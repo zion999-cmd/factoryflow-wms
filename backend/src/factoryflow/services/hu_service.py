@@ -450,9 +450,26 @@ def descendants(session: Session, hu: HandlingUnit) -> list[HandlingUnit]:
     return out
 
 
+def _guard_staged_boxes(session: Session, hu_ids: list[int]) -> None:
+    """跨位或嵌套会改变已核对的箱位关系，须先按原单撤装。"""
+    from factoryflow.domain.outbound import StagingBinding
+
+    if session.scalar(select(StagingBinding.id).where(
+            StagingBinding.hu_id.in_(hu_ids), StagingBinding.packing_unit_id.is_not(None),
+            StagingBinding.state.in_(("bound", "partially_shipped")))):
+        raise ConflictError("容器有已装箱的出库货物，请先按原单撤装。")
+
+
 def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str = "system") -> None:
     if hu.id == parent.id:
         raise ValidationError("a HU cannot contain itself")
+    if hu.warehouse_id != parent.warehouse_id:
+        raise ValidationError("a HU can only nest in the same warehouse")
+    locks.acquire_scope_lock(session, hu.warehouse_id)
+    session.flush()
+    session.refresh(hu)
+    session.refresh(parent)
+    _guard_staged_boxes(session, [hu.id, parent.id])
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
     from factoryflow.services import equipment_service
@@ -688,6 +705,7 @@ def move(
     locks.acquire_scope_lock(session, hu.warehouse_id)
 
     family = [hu, *descendants(session, hu)]
+    _guard_staged_boxes(session, [member.id for member in family])
     occupancy_rows = _balance_rows_for_hus(session, [m.id for m in family])
     pinned_allocations = _guard_occupancy(
         session,
@@ -843,7 +861,9 @@ def _identity_transition(
         lines=lines,
         conserving=True,
     )
-    return result.identity_ids[-1]
+    # Posting Core sorts by balance key for locking. Unloading into an older
+    # loose identity therefore posts the positive side *first*.
+    return next(row.identity_id for row in result.ledger_rows if row.qty_change > 0)
 
 
 def load(

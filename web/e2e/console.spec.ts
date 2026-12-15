@@ -402,14 +402,30 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await searchPick(page, openUnit.locator('.ant-select-selector').first(), packingHu);
   await submitOperation(page, /开箱.*：已完成/);
   expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('open');
-  // 封箱需要容器里真的有货，而暂存绑定仍被本单预占；把已预占的货装进容器会被服务端拒绝
-  // （CONFLICT · load refused: N of this stock is reserved）。这是真实产品缺口，已在
-  // P0006.3 §5 登记：装箱与预占的归属需要新的业务规则，本场景不伪造它。
   await expect(packing.getByText(/可包装暂存绑定/)).toBeVisible();
   await page.screenshot({ path: `${EVIDENCE}/screenshots/05b-packing-open.png`, fullPage: true });
 
-  // ship from the staged stock
-  await closeOverlays(page);
+  await packing.getByRole('button', { name: '核对并装箱' }).click();
+  await page.locator('.ant-modal-content').getByLabel('实装数量').fill('4');
+  await submitOperation(page, /装箱（.*：已完成/);
+  expect(sql(`select sb.on_hand,sb.reserved,b.qty,ra.qty
+    from packing_unit pu join staging_binding b on b.packing_unit_id=pu.id
+    join outbound_allocation a on a.id=b.allocation_id
+    join inventory_identity i on i.id=b.identity_id and i.hu_id=pu.hu_id
+    join stock_balance sb on sb.identity_id=i.id and sb.location_id=b.staging_location_id
+    join reservation_allocation ra on ra.group_id=a.reservation_group_id
+    and ra.identity_id=i.id and ra.location_id=sb.location_id
+    where pu.code='C3PCK${suffix}' and a.identity_id<>i.id`)).toBe('4.0000|4.0000|4.0000|4.0000');
+  await packing.getByRole('button', { name: /^封\s*箱$/ }).click();
+  await submitOperation(page, /封箱 C3PCK.*：已完成/);
+  expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('sealed');
+  await expect(packing.getByText('已封箱', { exact: true })).toBeVisible();
+  await expect(packing.getByRole('button', { name: '创建发运单' })).toBeVisible();
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/05c-packed.png`, fullPage: true });
+
+  // Explicitly close the drawer. A removed seal button cannot retain keyboard focus.
+  await packing.locator('.ant-drawer-close').click();
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
   await page.getByRole('menuitem', { name: '出库管理' }).click();
   await openRow(page, `C3OUT${suffix}`);
   const shipModalBase = page.locator('.ant-drawer');
@@ -418,6 +434,11 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await shipCreate.getByLabel('发运单号').fill(`C3SHP${suffix}`);
   await shipCreate.getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText(/从暂存创建发运单 .*：已完成/)).toBeVisible({ timeout: 20_000 });
+  await shipModalBase.getByRole('button', { name: `查看 C3PCK${suffix}` }).click();
+  await shipModalBase.getByRole('button', { name: '绑定发运单' }).click();
+  await submitOperation(page, /绑定发运单（.*：已完成/);
+  expect(sql(`select s.shipment_no from packing_unit pu join shipment s on s.id=pu.shipment_id
+    where pu.code='C3PCK${suffix}'`)).toBe(`C3SHP${suffix}`);
   await page.getByRole('button', { name: `发运 C3SHP${suffix}` }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText(/发运 .*：已完成/)).toBeVisible({ timeout: 20_000 });
@@ -428,7 +449,17 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   const remaining = (after.body.result as { rows: { on_hand: string }[] }).rows
     .reduce((sum, row) => sum + Number(row.on_hand), 0);
   expect(remaining).toBe(6);
+  expect(sql(`select pu.state,b.state,sb.on_hand,sb.reserved,ra.fulfilled_qty
+    from packing_unit pu join staging_binding b on b.packing_unit_id=pu.id
+    join outbound_allocation a on a.id=b.allocation_id
+    join stock_balance sb on sb.identity_id=b.identity_id and sb.location_id=b.staging_location_id
+    join reservation_allocation ra on ra.group_id=a.reservation_group_id
+    and ra.identity_id=b.identity_id and ra.location_id=sb.location_id
+    where pu.code='C3PCK${suffix}'`)).toBe('shipped|fulfilled|0.0000|0.0000|4.0000');
   expect(sql(`select state from shipment where shipment_no='C3SHP${suffix}'`)).toBe('shipped');
+  expect(sql(`select count(distinct e.action) from audit_event e
+    where e.entity_id='C3PCK${suffix}' and e.actor_id='admin'
+    and e.action in ('packing_unit.opened','packing_unit.pack_staged','packing_unit.sealed','packing_unit.linked')`)).toBe('4');
   await page.screenshot({ path: `${EVIDENCE}/screenshots/05-outbound-shipped.png`, fullPage: true });
 });
 

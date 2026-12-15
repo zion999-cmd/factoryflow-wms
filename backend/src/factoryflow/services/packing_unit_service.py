@@ -304,7 +304,7 @@ def _assert_unit_ships_with(session: Session, *, unit: PackingUnit,
                 f"packing unit {unit.code} holds identity {identity_id} which shipment "
                 f"{shipment.shipment_no} does not ship"
             )
-        if qty > covered:
+        if qty != covered:
             raise EquipmentError(
                 f"packing unit {unit.code} holds {qty} of identity {identity_id} but "
                 f"{shipment.shipment_no} only ships {covered}; a sealed box ships whole - "
@@ -334,6 +334,12 @@ def assert_shipment_packaging_consistent(session: Session, *, shipment: Shipment
     ).all()
     hus: dict[int, HandlingUnit] = {}
     for _line, binding in rows:
+        if binding.packing_unit_id is not None:
+            packed = session.get(PackingUnit, binding.packing_unit_id)
+            if not packed or packed.hu_id != binding.hu_id or packed.state != "sealed":
+                raise ConflictError("实装货物须先封箱才能发运。")
+            if packed.shipment_id != shipment.id:
+                raise ConflictError("实装货物未绑定当前发运单，请先绑定整箱。")
         if binding.hu_id is None:
             continue
         hu = session.get(HandlingUnit, binding.hu_id)
@@ -419,6 +425,12 @@ def cancel_unit(
     actor: str = "system",
 ) -> PackingUnit:
     """Cancel before shipment. Stock is untouched: the HU keeps whatever it holds."""
+    from factoryflow.domain.outbound import StagingBinding
+
+    if session.scalar(select(StagingBinding.id).where(
+            StagingBinding.packing_unit_id == unit.id,
+            StagingBinding.state.in_(("bound", "partially_shipped")))):
+        raise ConflictError("请先撤装本单暂存货物，再取消包装。")
     if unit.state not in TRYING_STATES:
         raise ValidationError(
             f"packing unit {unit.code} is {unit.state}; only open/sealed units cancel"
@@ -617,6 +629,11 @@ def describe(session: Session, unit: PackingUnit) -> dict[str, Any]:
     """Box-level trace: unit -> HU -> contents -> relations -> shipment."""
     hu = session.get(HandlingUnit, unit.hu_id) if unit.hu_id is not None else None
     contents = hu_service.contents(session, hu, include_nested=True) if hu else []
+    for item in contents:
+        product = session.get(Product, item["product_id"])
+        item["sku"] = product.sku if product else None
+        if item["first_at"] is not None:
+            item["first_at"] = item["first_at"].isoformat()
     relations = []
     if hu is not None:
         rows = session.scalars(
@@ -634,8 +651,11 @@ def describe(session: Session, unit: PackingUnit) -> dict[str, Any]:
     shipped_facts = _shipped_facts(session, unit=unit)
     return {
         "shipped_contents": shipped_facts,
+        "id": unit.id,
         "code": unit.code,
         "state": unit.state,
+        "sealed_at": unit.sealed_at.isoformat() if unit.sealed_at else None,
+        "sealed_by": unit.sealed_by,
         "warehouse_id": unit.warehouse_id,
         "hu": None if hu is None else {
             "id": hu.id, "code": hu.code, "hu_type": hu.hu_type,

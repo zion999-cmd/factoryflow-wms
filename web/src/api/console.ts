@@ -86,6 +86,13 @@ export interface AllocationRow {
 }
 
 export interface StagedRow {
+  staging_code?: string | null;
+  hu_code?: string | null;
+  lot_code?: string | null;
+  serial_no?: string | null;
+  packing_code?: string | null;
+  packing_state?: string | null;
+  draft_no?: string | null;
   id: number;
   staging_location_id: number;
   identity_id: number;
@@ -155,7 +162,7 @@ export interface ShipmentRow {
   carrier_ref: string | null;
   created_at: string | null;
   shipped_at: string | null;
-  lines: { line_no: number; identity_id: number; hu_id: number | null; qty: string; state: string }[];
+  lines: { line_no: number; binding_id: number; identity_id: number; hu_id: number | null; qty: string; state: string }[];
 }
 
 export interface OutboundOrderRow {

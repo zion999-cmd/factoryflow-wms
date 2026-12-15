@@ -11,7 +11,7 @@ import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag } from '../../components/StatusTag';
+import { StatusTag, stateLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
@@ -88,7 +88,7 @@ function OutboundOrders() {
                   query.apply({ status: next.length ? next : undefined,
                     search: search || undefined });
                 }}>
-                {value}
+                {value === 'open' ? '待分配' : stateLabel(value)}
               </Tag.CheckableTag>
             ))}
           </Space>
@@ -285,7 +285,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           />
         )}
         {canShip && <ShipmentPanel row={row} onChanged={onChanged} />}
-        {!['closed', 'cancelled'].includes(row.state) && (
+        {!['shipped', 'partially_shipped', 'closed', 'cancelled'].includes(row.state) &&
+          !row.shipments.some(shipment => shipment.state === 'draft') && (
           <OperationForm
             capabilityId="CAP-OUT-008"
             title={`取消 ${row.order_no}`}
@@ -346,13 +347,13 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
                 pagination={false}
                 dataSource={line.staged ?? []}
                 columns={[
-                  { title: '暂存绑定', dataIndex: 'id', width: 90 },
-                  { title: '暂存位', dataIndex: 'staging_location_id', width: 110 },
-                  { title: '库存身份', dataIndex: 'identity_id', width: 110 },
+                  { title: '批次', dataIndex: 'lot_code', width: 90 },
+                  { title: '暂存位', dataIndex: 'staging_code', width: 110 },
+                  { title: '容器', dataIndex: 'hu_code', width: 110 },
                   { title: '剩余', dataIndex: 'qty', width: 100 },
                   { title: '已发运', dataIndex: 'shipped_qty', width: 100 },
-                  { title: '包装单元', dataIndex: 'packing_unit_id', width: 110,
-                    render: (value: number | null) => value ?? '—' },
+                  { title: '包装单元', dataIndex: 'packing_code', width: 110,
+                    render: (value: string | null) => value ?? '—' },
                   { title: '状态', dataIndex: 'state', width: 110,
                     render: (value: string) => <StatusTag state={value} /> },
                 ]}
@@ -405,18 +406,31 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           />
           <div style={{ marginTop: 8 }}>
             <Space wrap>
-              {row.shipments.filter((shipment) => shipment.state !== 'shipped').map((shipment) => (
+              {row.shipments.filter((shipment) => shipment.state === 'draft').map((shipment) => (
+                <Space key={shipment.id}>
                 <OperationForm
-                  key={shipment.id}
                   capabilityId="CAP-OUT-005"
                   title={`发运 ${shipment.shipment_no}`}
                   buttonLabel={`发运 ${shipment.shipment_no}`}
                   buttonProps={{ type: 'primary', size: 'small' }}
                   base={{ shipment_id: shipment.id }}
-                  description="只有发运过账才减少在手库存；暂存余量会保留。"
+                  description={<>请逐项核对以下实物与发运单。发运后只能通过退货处理。
+                    {shipment.lines.map(item => {
+                      const line = row.lines.find(detail => detail.staged?.some(b => b.id === item.binding_id));
+                      const staged = line?.staged?.find(b => b.id === item.binding_id);
+                      return <div key={item.line_no}>{line?.sku} · {staged?.packing_code ?? staged?.hu_code ?? '散件'}
+                        {' · '}{item.qty} {line?.uom}</div>;
+                    })}</>}
                   fields={[]}
                   onDone={onChanged}
                 />
+                <OperationForm capabilityId="CAP-OUT-005" title={`撤销草稿 ${shipment.shipment_no}`}
+                  buttonLabel={`撤销草稿 ${shipment.shipment_no}`} buttonProps={{ size: 'small' }}
+                  base={{ action: 'cancel_draft', shipment_id: shipment.id }}
+                  description="撤销后解除发运关联，保留封箱和原订单预占。"
+                  fields={[{ name: 'reason', label: '原因', rules: [{ required: true }] }]}
+                  onDone={onChanged} />
+                </Space>
               ))}
             </Space>
           </div>
@@ -428,12 +442,13 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
 
 function ShipmentPanel({ row, onChanged }: { row: OutboundOrderRow; onChanged: () => void }) {
   const bindings = row.lines.flatMap((line) => (line.staged ?? [])
-    .filter((item) => item.state !== 'shipped' && Number(item.qty) > 0)
-    .map((item) => ({ ...item, line_no: line.line_no })));
+    .filter(item => ['bound', 'partially_shipped'].includes(item.state) && Number(item.qty) > 0 &&
+      !item.draft_no && (!item.packing_unit_id || item.packing_state === 'sealed'))
+    .map(item => ({ ...item, line_no: line.line_no, sku: line.sku, uom: line.uom })));
   if (bindings.length === 0) {
     return (
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        暂存完成后才能创建发运单（当前没有可发运的暂存绑定）。
+        暂无可发运货物，请确认拣货、封箱和已有发运草稿。
       </Typography.Text>
     );
   }
@@ -444,18 +459,24 @@ function ShipmentPanel({ row, onChanged }: { row: OutboundOrderRow; onChanged: (
       buttonLabel="创建发运单"
       buttonProps={{ size: 'small' }}
       base={{ order_id: row.id }}
-      description="发运单只从暂存绑定创建；创建本身不移动库存。"
+      description="请复核货物与数量。本次不发的行填 0，已封箱货物须整箱选择。创建后请绑定包装再发运。"
       fields={[
         { name: 'shipment_no', label: '发运单号',
           rules: [{ required: true, message: '需要发运单号' }] },
         { name: 'carrier_ref', label: '承运参考（可选）' },
+        ...bindings.map((item, index) => ({
+          name: `quantity_${item.id}`,
+          label: `第 ${index + 1} 份 · ${item.sku} · ${item.packing_code ?? item.hu_code ?? '散件'} · 可发 ${item.qty} ${item.uom}`,
+          initialValue: item.qty,
+          rules: [{ required: true, message: '请确认本次发运数量' }],
+        })),
       ]}
       payload={(values) => ({
         shipment_no: values.shipment_no,
         carrier_ref: values.carrier_ref || undefined,
-        lines: bindings.map((binding) => ({
+        lines: bindings.filter(item => Number(values[`quantity_${item.id}`]) !== 0).map(binding => ({
           binding_id: binding.id,
-          qty: binding.qty,
+          qty: String(values[`quantity_${binding.id}`]),
         })),
       })}
       onDone={onChanged}

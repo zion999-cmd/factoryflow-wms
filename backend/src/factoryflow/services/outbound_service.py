@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
@@ -48,6 +48,7 @@ from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
 from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.services import hu_service, inventory_service, reservation_service
+from factoryflow.services.staging_pack_service import transfer_claim, valid_binding
 from factoryflow.services.locks import acquire_scope_lock
 from factoryflow.services.task_service import TaskStateError, _now, _task
 
@@ -663,24 +664,8 @@ def _move_reservation_slice(
             raise OutboundError(
                 f"destination {to_location_id} has no balance row for identity {identity_id}"
             )
-        source_balance.reserved = _dec(source_balance.reserved) - take
-        target_balance.reserved = _dec(target_balance.reserved) + take
-        if take == _dec(alloc.qty):
-            # The whole slice moves: relocate the row instead of splitting it,
-            # which would leave an empty row behind (qty > 0 is enforced).
-            alloc.location_id = to_location_id
-        else:
-            alloc.qty = _dec(alloc.qty) - take
-            session.add(
-                ReservationAllocation(
-                    group_id=alloc.group_id,
-                    location_id=to_location_id,
-                    identity_id=identity_id,
-                    qty=take,
-                    fulfilled_qty=Decimal(0),
-                    state="open",
-                )
-            )
+        transfer_claim(session, source=source_balance, target=target_balance,
+                       qty=take, piece=alloc)
         moved += take
         remaining -= take
     session.flush()
@@ -1110,10 +1095,21 @@ def create_shipment(
     carrier_ref: str | None = None,
     note: str | None = None,
     actor: str = "system",
+    scope=None,
 ) -> Shipment:
     order = session.get(OutboundOrder, order_id)
     if order is None:
         raise ValidationError(f"unknown outbound order {order_id}")
+    warehouse_id = order.warehouse_id
+    acquire_scope_lock(session, warehouse_id)
+    session.flush()
+    session.expire_all()
+    if order.warehouse_id != warehouse_id or order.state in ("closed", "cancelled"):
+        raise ConflictError("出库单不可发运，请核对仓库和单据状态。")
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        authorize_outbound_resources(session, scope, order_id=order_id)
     if session.scalar(select(Shipment).where(Shipment.shipment_no == shipment_no)):
         raise ConflictError(f"shipment {shipment_no!r} already exists")
 
@@ -1128,15 +1124,36 @@ def create_shipment(
     session.add(shipment)
     session.flush()
     seq = 0
+    seen = set()
     for item in lines:
         seq += 1
+        if item["binding_id"] in seen:
+            raise ConflictError("同一暂存行不能重复加入发运单。")
+        seen.add(item["binding_id"])
         binding = session.get(StagingBinding, item["binding_id"])
         if binding is None:
             raise ValidationError(f"unknown staging binding {item['binding_id']}")
         _assert_binding_belongs(session, binding=binding, order=order)
-        qty = _dec(item["qty"])
-        if qty <= 0:
-            raise ValidationError("shipment qty must be positive")
+        try:
+            qty = _dec(item["qty"])
+        except InvalidOperation:
+            raise ValidationError("请核对发运数量。") from None
+        if not qty.is_finite() or qty <= 0 or qty.as_tuple().exponent < -4:
+            raise ValidationError("shipment qty must be positive with at most four decimals")
+        if binding.state == "released":
+            raise ConflictError("暂存已释放。")
+        if scope is not None and session.scalar(select(ShipmentLine.id).join(Shipment).where(
+                ShipmentLine.binding_id == binding.id, Shipment.state == "draft")):
+            raise ConflictError("该暂存行已在发运草稿中，请先完成或撤销原草稿。")
+        if binding.packing_unit_id is not None:
+            from factoryflow.domain.outbound import PackingUnit
+
+            unit = session.get(PackingUnit, binding.packing_unit_id)
+            if not unit or unit.state != "sealed" or qty != binding.remaining:
+                raise ConflictError("请先封箱，整箱加入发运单。")
+            if session.scalar(select(ShipmentLine.id).join(Shipment).where(
+                    ShipmentLine.binding_id == binding.id, Shipment.state == "draft")):
+                raise ConflictError("该包装已在发运草稿中。")
         if qty > binding.remaining:
             raise OutboundError(
                 f"binding {binding.id} has {binding.remaining} left; cannot ship {qty}"
@@ -1153,7 +1170,16 @@ def create_shipment(
                 state="draft",
             )
         )
+    if not seq:
+        raise ValidationError("请选择发运货物。")
     session.flush()
+    from factoryflow.domain.outbound import PackingUnit
+    from factoryflow.services.packing_unit_service import _assert_unit_ships_with
+
+    for packed in session.scalars(select(PackingUnit).join(
+            StagingBinding, StagingBinding.packing_unit_id == PackingUnit.id
+    ).where(StagingBinding.id.in_(seen))).unique():
+        _assert_unit_ships_with(session, unit=packed, shipment=shipment)
     record_audit(
         session,
         action="shipment.created",
@@ -1241,11 +1267,17 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
     planned_by_allocation: dict[int, Decimal] = {}
     plan: list[dict[str, Any]] = []
 
+    seen_bindings = set()
     for line in shipment.lines:
+        if line.binding_id in seen_bindings:
+            raise ConflictError("发运单重复引用同一暂存行。")
+        seen_bindings.add(line.binding_id)
         binding = session.get(StagingBinding, line.binding_id)
         if binding is None:
             raise ValidationError(f"unknown staging binding {line.binding_id}")
         _assert_binding_belongs(session, binding=binding, order=order, line=line)
+        if binding.hu_id != line.hu_id or binding.uom != line.uom or binding.state == "released":
+            raise ConflictError("发运容器、单位或暂存状态已改变，请重新复核。")
 
         identity = session.get(InventoryIdentity, binding.identity_id)
         if identity is None:
@@ -1273,7 +1305,7 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
             raise OutboundError(
                 f"allocation {allocation.id} is not for outbound line {out_line.line_no}"
             )
-        if allocation.identity_id != binding.identity_id:
+        if not valid_binding(session, allocation, binding):
             raise OutboundError(
                 f"allocation {allocation.id} holds identity {allocation.identity_id} but "
                 f"binding {binding.id} holds {binding.identity_id}"
@@ -1364,7 +1396,55 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
     return plan
 
 
-def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[str, Any]:
+def cancel_shipment_draft(session: Session, shipment_id: int, *, reason: str,
+                          actor: str, scope) -> dict[str, Any]:
+    """撤销未过账发运意图。封箱与本单预占均保留。"""
+    from factoryflow.domain.outbound import PackingUnit
+    from factoryflow.security.authorization import authorize_hu, authorize_outbound_resources
+
+    if not reason.strip():
+        raise ValidationError("请填写撤销发运草稿的原因。")
+    shipment = session.get(Shipment, shipment_id)
+    if not shipment:
+        raise ValidationError("未找到发运单。")
+    warehouse = shipment.warehouse_id
+    scope.assert_warehouse(warehouse)
+    acquire_scope_lock(session, warehouse)
+    session.flush()
+    session.expire_all()
+    order = authorize_outbound_resources(
+        session, scope, order_id=shipment.outbound_order_id)["order"]
+    if warehouse != shipment.warehouse_id or warehouse != order.warehouse_id:
+        raise ConflictError("发运仓库不匹配，请刷新。")
+    if shipment.state == "shipped":
+        raise ConflictError("已发运的货物请走退货流程。")
+    for line in shipment.lines:
+        binding = session.get(StagingBinding, line.binding_id)
+        if not binding or line.state == "shipped" or line.hu_id != binding.hu_id:
+            raise ConflictError("发运行与暂存状态不一致。")
+        _assert_binding_belongs(session, binding=binding, order=order, line=line)
+    if shipment.state == "cancelled":
+        return {"shipment_id": shipment_id, "state": shipment.state, "replayed": True}
+    units = session.scalars(select(PackingUnit).where(PackingUnit.shipment_id == shipment_id)).all()
+    for unit in units:
+        authorize_hu(session, scope, hu_id=unit.hu_id, expected_owner=order.owner_id,
+                     expected_warehouse=warehouse)
+        if unit.state != "sealed" or not any(line.hu_id == unit.hu_id for line in shipment.lines):
+            raise ConflictError("包装与发运单状态不一致，请先核对。")
+    for unit in units:
+        unit.shipment_id = None
+    for line in shipment.lines:
+        line.state = "cancelled"
+    shipment.state = "cancelled"
+    session.flush()
+    record_audit(session, action="shipment.draft_cancelled", entity_type="shipment",
+                 entity_id=shipment.id, actor_id=actor, reason_code="draft_cancelled",
+                 metadata={"reason": reason, "order_no": order.order_no,
+                           "shipment_no": shipment.shipment_no, "boxes": [u.code for u in units]})
+    return {"shipment_id": shipment_id, "state": shipment.state, "replayed": False}
+
+
+def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=None) -> dict[str, Any]:
     """Consume the staged stock. −q at STAGE only, never from a bin.
 
     Idempotent: a shipment already `shipped` returns its result without touching
@@ -1377,11 +1457,22 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
     shipment = session.get(Shipment, shipment_id)
     if shipment is None:
         raise ValidationError(f"unknown shipment {shipment_id}")
+    warehouse = shipment.warehouse_id
+    acquire_scope_lock(session, warehouse)
+    session.flush()
+    session.expire_all()
+    if shipment.warehouse_id != warehouse:
+        raise ConflictError("发运仓库发生变化，请刷新。")
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        scope.assert_warehouse(warehouse)
+        authorize_outbound_resources(session, scope, order_id=shipment.outbound_order_id)
     # Packaging facts are enforced here too, not only at link time: a sealed box that was
     # never linked, a partial quantity, or mismatched content refuses before any posting.
     from factoryflow.services import packing_unit_service
 
-    if shipment.state != "shipped":
+    if shipment.state == "draft":
         packing_unit_service.assert_shipment_packaging_consistent(
             session, shipment=shipment
         )
@@ -1398,8 +1489,6 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system") -> dict[s
     order = session.get(OutboundOrder, shipment.outbound_order_id)
     if order is None:
         raise ValidationError(f"unknown outbound order {shipment.outbound_order_id}")
-
-    acquire_scope_lock(session, shipment.warehouse_id)
 
     # --- phase 1: validate the whole set (no posting yet) -------------------
     plan = _prepare_shipment(session, shipment=shipment, order=order)
@@ -1592,6 +1681,14 @@ def cancel_outbound_order(
                 f"order {order.order_no} has shipped quantity; cancellation cannot undo it"
             )
 
+    if session.scalar(select(StagingBinding.id).join(OutboundLine).where(
+            OutboundLine.order_id == order.id, StagingBinding.state == "bound",
+            StagingBinding.packing_unit_id.is_not(None))):
+        raise ConflictError("仍有已装箱的货物，请先撤装再取消出库单。")
+
+    if scope is not None and session.scalar(select(Shipment.id).where(
+            Shipment.outbound_order_id == order.id, Shipment.state == "draft")):
+        raise ConflictError("请先撤销发运草稿，再取消出库单。")
     released_groups: list[int] = []
     returned: list[dict[str, Any]] = []
 
@@ -1638,16 +1735,7 @@ def cancel_outbound_order(
             qty=qty,
             group_id=allocation.reservation_group_id,
         )
-        if allocation.reservation_group_id is not None:
-            group = session.get(ReservationGroup, allocation.reservation_group_id)
-            if group is not None and group.state in ("open", "partially_fulfilled"):
-                # The stock is back and nobody is waiting for it any more.
-                reservation_service.release(
-                    session,
-                    group_id=group.id,
-                    command_ref=f"outbound-cancel:{order.order_no}:binding{binding.id}",
-                )
-                released_groups.append(group.id)
+        # A split binding may have siblings. Return them all before releasing the group.
         binding.state = "released"
         returned.append(
             {
@@ -1664,7 +1752,7 @@ def cancel_outbound_order(
         .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
         .where(
             OutboundLine.order_id == order.id,
-            OutboundAllocation.state.in_(("allocated", "reserved", "picking")),
+            OutboundAllocation.state.in_(("allocated", "reserved", "picking", "picked")),
         )
     ).all():
         if allocation.reservation_group_id is not None:

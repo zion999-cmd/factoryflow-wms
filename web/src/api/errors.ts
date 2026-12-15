@@ -58,6 +58,9 @@ export function describeError(error: unknown): string {
       case 'auth':
         return error.status === 401 ? '会话已失效，请重新登录。' : '没有权限执行该操作。';
       case 'validation':
+        if (error.code === 'EQUIPMENT_RULE_VIOLATION') {
+          return '容器或载具不符合要求，请核对混放规则、皮重、承重、容量和实际装载。';
+        }
         return error.message;
       case 'server':
         // the reference is what support needs to find the request; it is a number the

@@ -225,7 +225,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         shipment = outbound_service.create_shipment(
             session, order_id=order.id, shipment_no=payload["shipment_no"],
             lines=payload["lines"], carrier_ref=payload.get("carrier_ref"),
-            note=payload.get("note"), actor=actor())
+            note=payload.get("note"), actor=actor(), scope=scope)
         session.flush()
         return {"shipment_id": shipment.id, "shipment_no": shipment.shipment_no,
                 "state": shipment.state}
