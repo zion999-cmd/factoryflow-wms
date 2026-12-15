@@ -99,3 +99,21 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |司能及品牌对端 §14|需版本和客户接口|Adapter 边界|无现场授权|取得正式样本、测试环境及过账分工后再验证|真实联调需另行授权|外部依赖|
 |PDA 与 Copilot Runtime §9、15|共享契约|能力目录与对象上下文|P0006.4/5 未启动|保留发现及可解释性|无独立运行时变更|已冻结|
 |越库、组包、VAS、行业和大型平台 §5.21、15|按原范围归类|保留扩展边界|未另获批准|越库候选，组包及增值按需求，监管行业插件另决|不扩展为 ERP/MES、通用工作流或设备控制|暂缓或范围外|
+
+### 续查及代码核对（2026-12-15）
+
+|业务|正式产品参考与适用版本|现有事实、复用边界与还需验证的差异|
+|---|---|---|
+|超收及质检|[SAP SCM 7.0 EHP3 超收容差](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/7a6fc3d598d140b0988065937035fff6/80cbcb53ad377114e10000000a174cb4.html)按行校验。[Dynamics 365 SCM 在线版收货质检](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/quality-check)对未通过的容器转入后续检验|沿用 ReceiptLine.arrived_qty、accepted_qty、ReceiptVariance 及 PutawayDemand。差额不能一概当作拒收，待决超收、已拒收与短收须分别核实。待检数量来自质量身份和转换，转为可用后再看实际作业状态|
+|时点、库龄与流转|[Dynamics 365 SCM 在线版库龄示例](https://learn.microsoft.com/en-us/dynamics365/supply-chain/cost-management/inventory-aging-report)区分维度、日期与收发|按已授权 StockLedger.at、location_id、identity_id 和业务单位取时点余额。期初为开始前累计，期间用左闭右开，期末等于期初加净变动。仓内移动不能算生产消耗。received_at 可空，不能以最后移库日充当入库日。无法还原的历史预占、分类、库区与载具关系标记未知。query_service.stock_query 已复用 inventory_service.available，继续共用|
+|盘点复核|[Oracle WMS Cloud 26A 差异状态](https://docs.oracle.com/en/cloud/saas/warehouse-management/26a/owmol/cycle-count-adjustment-screen-statuses.html)区分无差异、待决与批准|CountResult、CountVariance、CountAdjustment 已分离，须验证权限、盲盘、复盘、复核结论与实际过账的先后。准确率按最终已决盘点项计算，同一项复盘不增加分母，零分母显示数据不足|
+|客户退货|[Dynamics 365 SCM 在线版销售退货](https://learn.microsoft.com/en-us/dynamics365/supply-chain/sales-marketing/sales-returns)保留原销售引用并按检验作处置|WMS 用真实 ShipmentLine 作来源，同一发运行并发部分退回不能超量，检验、恢复和报废追溯到原批序。未接财务流程。客户退货与供应商退货方向相反|
+|补货与调拨|§7 补货参照|replenishment_service.evaluate 已扣在途任务并保护来源，且会写 StrategyRun，不可被只读测算直接调用。场景 G 在 6 件中只证明原仓 2、在途 1、到达 3；尚须各自验证剩余到达、返回与损失|
+|集成|[Dynamics 365 SCM 在线版外部 ERP 仓储模式](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/wms-only-mode-external-erp)分别观察外部库存及仓库实物|现有 adapters/base.py 提供抽象，tests/contract 对应 RCS 测试合同。需要跨系统业务键、状态回执、事件与快照对账；保留 transport-execution 的标识分离与 reliability-backlog 的 RB-002 请求头检查|
+|契约标准|[OpenAPI 3.1.0](https://spec.openapis.org/oas/v3.1.0)、[JSON Schema 2020-12](https://json-schema.org/draft/2020-12)、[MESA B2MML V7 发布记录](https://github.com/MESAInternational/B2MML-BatchML/releases)|现有 OpenAPI 快照为 3.1.0，后端已有 jsonschema。优先复用现有校验库和独立业务 Schema。B2MML 仅核对版本与制造语义方向，未引入其模板、Schema 或源码，许可与互操作性未认定|
+
+## 装箱阻断复现（产品基线 38c4416，隔离测试设施 c794e02）
+
+以原场景 D 实测所得浏览器库只读回查，开箱记录仍为 open，shipment_id 为空，箱内流水净量 0。实际发运行为 shipped、数量 4，发运行 hu_id 与暂存绑定 packing_unit_id 均为空。D 成功只证明散件发运。
+
+另在专用库 factoryflow_test_codex_pack 复用真实登录、收货、上架、预占、拣货和包装能力。收货 10、预占并拣 4，开空箱后以现有 WEB-016 load 提交暂存身份、4 件和 allow_held，得到 HTTP 409，原因为 4 件已预占。操作前后实存 4、预占 4、流水总行数 5，源切片仍为 4，无 HU 归属，箱内为空，库存不变量无违规。应保留此反例，正例走单据绑定的受控操作。

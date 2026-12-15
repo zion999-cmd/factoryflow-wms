@@ -1,6 +1,6 @@
 # P0007 隔离基线验证
 
-2026-12-15，产品源码、Alembic、前端依赖锁与 38c44168a045b21f6bb97c2c92ac549755c90f5f 一致。授权归档 6615af73778810ec8545a787cd6c15b3f316db86。测试连接与截图路径有下述适配，业务断言未删改。此处只登记基线，不能用来证明后续业务实现。
+2026-12-15，产品源码、Alembic、前端依赖锁与 38c44168a045b21f6bb97c2c92ac549755c90f5f 一致。授权归档 6615af73778810ec8545a787cd6c15b3f316db86。测试连接与截图路径有下述适配，业务断言未删改。隔离设施提交 c794e027e17065e4d52062fe800dbcbc1fdfb456。用 AST 比对两份迁移测试函数，并逐文件比对浏览器首个 test 起的用例正文，与 38c4416 相同。此处只登记基线，不能用来证明后续业务实现。
 
 ## 运行条件与复现
 
@@ -27,7 +27,7 @@ bash web/e2e/prepare-db.sh
 |前端|make web-check web-build，类型、ESLint、Vitest 26/26、构建通过。保留大包和动态导入警告|
 |依赖|npm audit 全部 5 项，生产 --omit=dev 为 react-router 高、react-router-dom 中。开发链中 vitest、tinypool 严重，@vitest/mocker 中。审计建议涉及主版本，尚未升级，需验证兼容性|
 |文档与契约|make ci 中 C1–C26 检查通过，STANDARD 75，注册能力 111，manifest 生成无差异，合同 83 passed，TestClient 的 httpx 弃用警告 1 项|
-|后端全量|运行中，待记录终态|
+|后端全量|make ci 返回 0，1794 passed，14 warnings，1367.86 秒。警告含测试辅助类收集、依赖弃用、字段别名和 health 操作 ID 重复|
 |环境保护|只读事务查询 factoryflow_trial 为 0043、stock_balance 5 行，首次检查 8090 无监听且 /health 连接失败，未启停。原工作树干净且 main、p0006.3 仍在指定 SHA|
 
 ## 实际浏览器回归
@@ -37,7 +37,11 @@ bash web/e2e/prepare-db.sh
 |p0007-acceptance|3 passed，2400 库位、两岗位链路和受限导出|
 |p0007-foundation|2 passed，定义、伙伴、向导与分页选择|
 |web-console|10 passed，真实登录、库存、审批及数据范围|
-|designer|待完成|
-|console、console-outbound、console-movements、console-reports、console-strategy、console-tasks、ui-cleanliness|待完成|
+|designer|10 passed，包括 2400 库位、Excel、CAD、占用、权限与标签|
+|console、console-outbound、console-movements、console-reports、console-strategy、console-tasks、ui-cleanliness|依次 8、1、2、1、1、1、1 passed。11 文件合计 40 passed|
 
 Foundation 多实例压测、角色停用弹窗自动断言仍为原有两项非阻断记录。历史场景 D 只开箱，未证明预占装箱。
+
+逐文件检查服务端日志，ui-cleanliness 在未选仓库打开策略页时产生一次 KeyError（warehouse_id）。该场景此前只检查可见文案，成功不代表后台无错误。实际调用方 SlottingPanel 无条件发送 get_config，CAP-RES-013 契约只要求 action，slotting_admin 直接索引 warehouse_id。归入策略运行缺陷，补必填契约、空范围提示和真实浏览器错误断言。其余文件未见同类服务端异常。
+
+出库 D 的旧通过条件未覆盖装箱。复现与精确数量见[对标与差距](../../../research/P0007-product-benchmark.md) §7。76 张原始截图与浏览器日志在本机忽略目录 tmp/codex/baseline 留存，后续复测独立记录。

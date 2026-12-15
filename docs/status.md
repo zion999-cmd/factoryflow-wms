@@ -5,8 +5,8 @@
 ## 当前阶段（2026-12-15，P0007 DOING）
 
 项目负责人已签发[全周期任务书](proposals/P0007-codex.md)。Codex 在 `p0007-codex` 连续推进剩余授权范围，
-[交接](handoffs/P0007.md)记录基线和恢复步骤。已恢复项目上下文，正在执行[隔离基线回归](evidence/p0007/baseline/README.md)。
-[能力矩阵](research/P0007-product-benchmark.md) §7 和[单据及履约设计](product/P0007-documents-and-fulfilment.md)已建立，产品实现尚待执行。
+[交接](handoffs/P0007.md)记录基线和恢复步骤。已恢复项目上下文，已复现[隔离基线回归](evidence/p0007/baseline/README.md)。
+[能力矩阵](research/P0007-product-benchmark.md) §7 和[单据及履约设计](product/P0007-documents-and-fulfilment.md)已建立，已复现预占装箱拒绝及未选仓库的策略页错误。先按 D0020 接通装箱与发运，再推进单据审批和其余领域。
 完成后由 ChatGPT 独立技术审查，项目负责人验收。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
 
 ### Foundation 验收与原 Pi 授权记录（历史，最终结论以 Handoff §12 为准）
