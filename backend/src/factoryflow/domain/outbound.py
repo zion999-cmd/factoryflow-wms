@@ -94,6 +94,8 @@ class OutboundOrder(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    responsible: Mapped[str | None] = mapped_column(String(64))
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
     customer_ref: Mapped[str | None] = mapped_column(String(120))

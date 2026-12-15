@@ -6,7 +6,7 @@
 
 项目负责人已签发[全周期任务书](proposals/P0007-codex.md)。Codex 在 `p0007-codex` 连续推进剩余授权范围，
 [交接](handoffs/P0007.md)记录基线和恢复步骤。已恢复项目上下文，已复现[隔离基线回归](evidence/p0007/baseline/README.md)。
-[能力矩阵](research/P0007-product-benchmark.md) §7 和[单据及履约设计](product/P0007-documents-and-fulfilment.md)已建立，已复现预占装箱拒绝。未选仓库的策略页错误已修复并回归。D0020 按订单实装、撤装、封箱、绑定发运和已发退货已通过[专项实测](evidence/p0007/packing/README.md)。下一步落实 D0019 单据业务审批。剩余需求、短拣处理、履约分析和其他授权领域仍在推进。
+[能力矩阵](research/P0007-product-benchmark.md) §7 和[单据及履约设计](product/P0007-documents-and-fulfilment.md)已建立，已复现预占装箱拒绝。未选仓库的策略页错误已修复并回归。D0020 按订单实装、撤装、封箱、绑定发运和已发退货已通过[专项实测](evidence/p0007/packing/README.md)。D0019 已接入入库下发和出库首次分配，已验证[审批规则、岗位待办及并发](evidence/p0007/review/README.md)。下一步修复已复现的短拣后错误完结及同单重复计划，再继续履约分析、其他领域单据和剩余授权能力。
 完成后由 ChatGPT 独立技术审查，项目负责人验收。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
 
 ### Foundation 验收与原 Pi 授权记录（历史，最终结论以 Handoff §12 为准）

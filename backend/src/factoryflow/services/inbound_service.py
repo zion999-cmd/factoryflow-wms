@@ -246,6 +246,7 @@ def create_inbound_order(
     supplier_ref: str | None = None,
     note: str | None = None,
     actor: str = "system",
+    responsible: str | None = None,
 ) -> InboundOrder:
     if not order_no or len(order_no) > 64:
         raise ValidationError("order_no is required and must be ≤ 64 characters")
@@ -260,6 +261,7 @@ def create_inbound_order(
         raise ConflictError(f"inbound order {order_no!r} already exists")
 
     order = InboundOrder(
+        created_by=actor, responsible=responsible or actor,
         order_no=order_no,
         owner_id=owner_id,
         warehouse_id=warehouse_id,
@@ -309,9 +311,12 @@ def create_inbound_order(
     return order
 
 
-def dispatch_inbound_order(session: Session, order_id: int, *, actor: str = "system") -> InboundOrder:
+def dispatch_inbound_order(session: Session, order_id: int, *, actor: str = "system", scope=None) -> InboundOrder:
     """draft → open: the demand is now something we expect to receive."""
     order = _order(session, order_id)
+    from factoryflow.services.document_review_service import guard_release
+
+    guard_release(session, "inbound", order, actor, scope)
     _transition(order, "open", _ORDER_TRANSITIONS, "inbound order")
     order.dispatched_at = _now()
     session.flush()

@@ -164,6 +164,7 @@ def create_outbound_order(
     staging_location_id: int | None = None,
     note: str | None = None,
     actor: str = "system",
+    responsible: str | None = None,
 ) -> OutboundOrder:
     if not order_no or len(order_no) > 64:
         raise ValidationError("order_no is required and must be ≤ 64 characters")
@@ -175,6 +176,7 @@ def create_outbound_order(
         _assert_staging_location(session, staging_location_id, warehouse_id)
 
     order = OutboundOrder(
+        created_by=actor, responsible=responsible or actor,
         order_no=order_no,
         warehouse_id=warehouse_id,
         owner_id=owner_id,
@@ -252,6 +254,7 @@ def allocate_order(
     lines: Iterable[int] | None = None,
     serial_pins: Iterable[tuple[int, str]] | None = None,
     actor: str = "system",
+    scope=None,
 ) -> dict[str, Any]:
     """Decide which stock this demand will use. Never touches a balance.
 
@@ -316,7 +319,9 @@ def allocate_order(
         raise ValidationError(
             f"serial pins name lines {unknown} that this order does not have")
 
-    acquire_scope_lock(session, order.warehouse_id)
+    from factoryflow.services.document_review_service import guard_release
+
+    guard_release(session, "outbound", order, actor, scope)
     session.add(
         OutboundAllocationCommand(
             command_ref=command_ref,
@@ -1769,6 +1774,9 @@ def cancel_outbound_order(
     for line in order.lines:
         if line.state != "shipped":
             line.state = "cancelled"
+    from factoryflow.services.document_review_service import cancel_review
+
+    cancel_review(session, "outbound", order, actor)
     order.state = "cancelled"
     session.flush()
     record_audit(

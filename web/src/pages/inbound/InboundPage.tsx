@@ -13,6 +13,7 @@ import {
 } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag, stateLabel } from '../../components/StatusTag';
@@ -307,6 +308,7 @@ function LinesEditor() {
 }
 
 function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () => void }) {
+  const { can } = useSession();
   return (
     <>
       <StateFacts items={[
@@ -337,7 +339,8 @@ function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () =
         ]}
       />
       <Space style={{ marginTop: 12 }} wrap>
-        {row.state === 'draft' && (
+        <DocumentReview key={row.id + row.state} kind="inbound" id={row.id} eligible={row.state === 'draft'}>
+          {row.state === 'draft' && can('inbound.write') && (
           <OperationForm
             capabilityId="CAP-WEB-013"
             title={`下发送货单 ${row.order_no}`}
@@ -349,6 +352,7 @@ function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () =
             onDone={onChanged}
           />
         )}
+        </DocumentReview>
         <ArrivalForm row={row} onDone={onChanged} />
         <PrintHint />
       </Space>

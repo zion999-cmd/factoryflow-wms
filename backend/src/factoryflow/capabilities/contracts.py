@@ -4199,6 +4199,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     _register_product_surfaces(registry)
     _register_config_surfaces(registry)
+    from factoryflow.capabilities.document_review import register as register_reviews
+
+    register_reviews(registry)
     return registry
 
 
@@ -4924,7 +4927,7 @@ def _parse_moment(value):
 
 
 # ------------------------------------------------------------------ handlers
-def make_handlers(session: Session, *, scope=None, principal: str | None = None,
+def make_handlers(session: Session, *, scope=None, principal: str | None = None, context=None,
                   permissions: frozenset[str] | set[str] | None = None
                   ) -> dict[str, callable]:
     """Deterministic handlers used by the test client (no LLM involved).
@@ -7407,7 +7410,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _require_scope().assert_warehouse(payload["warehouse_id"])
         _require_scope().assert_owner(payload["owner_id"])
         order = inbound_service.create_inbound_order(
-            session,
+            session, actor=_actor(), responsible=getattr(getattr(context, "delegation", None),
+                                                         "delegator_id", None) or _actor(),
             order_no=payload["order_no"],
             owner_id=payload["owner_id"],
             warehouse_id=payload["warehouse_id"],
@@ -7426,7 +7430,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             ],
         )
         if payload.get("dispatch"):
-            inbound_service.dispatch_inbound_order(session, order.id)
+            inbound_service.dispatch_inbound_order(session, order.id, actor=_actor(), scope=_require_scope())
         session.flush()
         return {
             "inbound_order_id": order.id,
@@ -7992,7 +7996,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         from factoryflow.services import outbound_service
 
         order = outbound_service.create_outbound_order(
-            session,
+            session, actor=_actor(), responsible=getattr(getattr(context, "delegation", None),
+                                                         "delegator_id", None) or _actor(),
             order_no=payload["order_no"],
             warehouse_id=payload["warehouse_id"],
             owner_id=payload["owner_id"],
@@ -8027,7 +8032,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             raise ScopeViolation("outbound order is not available")
         _authorize(order)
         result = outbound_service.allocate_order(
-            session,
+            session, actor=_actor(), scope=_require_scope(),
             order_id=payload["order_id"],
             command_ref=payload["command_ref"],
             lines=payload.get("lines"),
@@ -8684,4 +8689,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
     handlers.update(_config_handlers(session, scope=scope, actor=_actor,
                                     permissions=permissions))
+    from factoryflow.capabilities.document_review import handlers as review_handlers
+
+    handlers.update(review_handlers(session, scope, context))
     return handlers

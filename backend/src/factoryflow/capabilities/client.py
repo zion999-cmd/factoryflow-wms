@@ -62,6 +62,14 @@ class CallContext:
 #: Effects a handler is allowed to have, per capability. Declared next to the
 #: contract and checked so the manifest cannot drift from the implementation.
 HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
+    "CAP-DOC-001": ("read:document_review",),
+    "CAP-DOC-002": ("write:document_review",),
+    "CAP-DOC-003": ("write:document_review",),
+    "CAP-DOC-004": ("write:document_review",),
+    "CAP-DOC-005": ("read:document_review",),
+    "CAP-DOC-006": ("write:configuration",),
+    "CAP-DOC-007": ("read:document_review",),
+    "CAP-DOC-008": ("read:document_review",),
     "CAP-MD-001": ("read:stock",),
     "CAP-INV-014": ("read:stock",),
     "CAP-HU-007": ("read:stock",),
@@ -262,7 +270,7 @@ class CapabilityClient:
         else:
             data_scope = None
         self.handlers = make_handlers(
-            session, scope=data_scope,
+            session, scope=data_scope, context=self.context,
             principal=(self.context.principal.principal_id
                        if self.context is not None else None),
             permissions=(self.context.permissions if self.context is not None else None),

@@ -282,7 +282,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ScopeViolation("inbound order is not available")
         scope.assert_warehouse(order.warehouse_id)
         scope.assert_owner(order.owner_id)
-        row = inbound_service.dispatch_inbound_order(session, order.id, actor=actor())
+        row = inbound_service.dispatch_inbound_order(session, order.id, actor=actor(), scope=scope)
         session.flush()
         return {"inbound_order_id": row.id, "state": row.state}
 

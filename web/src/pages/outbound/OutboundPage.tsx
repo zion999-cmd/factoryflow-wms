@@ -9,6 +9,7 @@
 import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
+import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag, stateLabel } from '../../components/StatusTag';
@@ -213,7 +214,7 @@ function OutboundLinesEditor() {
 }
 
 function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: () => void }) {
-  const { scope } = useSession();
+  const { scope, can } = useSession();
   const canAllocate = ['open', 'allocated', 'partially_allocated'].includes(row.state);
   const canReserve = ['allocated', 'partially_allocated'].includes(row.state);
   const canPick = ['allocated', 'partially_allocated', 'picking'].includes(row.state);
@@ -243,7 +244,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
       </Space>
 
       <Space wrap style={{ marginBottom: 12 }}>
-        {canAllocate && (
+        <DocumentReview key={row.id + row.state} kind="outbound" id={row.id} eligible={row.state === 'open'}>
+          {canAllocate && can('outbound.allocate') && (
           <OperationForm
             capabilityId="CAP-OUT-002"
             title={`分配 ${row.order_no}`}
@@ -255,6 +257,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             onDone={onChanged}
           />
         )}
+        </DocumentReview>
         {canReserve && (
           <OperationForm
             capabilityId="CAP-OUT-003"

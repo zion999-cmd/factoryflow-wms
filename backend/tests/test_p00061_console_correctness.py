@@ -133,6 +133,28 @@ def test_approval_total_counts_only_visible_rows(db, structure):
     assert set(seen) == {row.approval_id for row in mine}
 
 
+def test_independent_approver_needs_every_owner_in_pending_list(db, structure):
+    from factoryflow.domain.masterdata import Owner
+
+    other = Owner(code="OTHER-R", name="另一货主")
+    db.add(other)
+    db.flush()
+    row = request_approval(
+        db, capability_id="CAP-TASK-005", scope={"task_id": 1, "quantity": "1"},
+        requested_by="alice", warehouse_id=structure.warehouse.id, owner_id=None,
+        authorised_warehouse_ids={structure.warehouse.id},
+        authorised_owner_ids={structure.owner.id, other.id})
+    db.commit()
+    limited = _context_for(structure, principal="carol", permissions=("approval.read", "approval.decide"))
+    both = _context_for(structure, principal="carol", permissions=("approval.read", "approval.decide"),
+                        owners=(structure.owner.id, other.id))
+    for actor, ids in ((limited, []), (both, [row.approval_id])):
+        result = capability_api.list_approvals(
+            context=actor, db=db, status=None, capability_id=None, view="pending", limit=1, offset=0)
+        assert result["total"] == len(ids)
+        assert [item["approval_id"] for item in result["approvals"]] == ids
+
+
 def test_approval_list_never_exposes_another_principals_request(db, structure):
     """Holding `approval.read` is not permission to see somebody else's request."""
     _approval(db, structure, requested_by="alice", owner_id=structure.owner.id)

@@ -1,5 +1,6 @@
 import { Alert, Button, Descriptions, Drawer, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { ReviewCenter } from './DocumentReview';
 import { Link } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 import { decideApproval, getApproval, listApprovals, revokeApproval } from '../../api/client';
@@ -112,10 +113,10 @@ export function ApprovalListPage() {
   return (
     <Page title="审批中心" breadcrumb={['审批中心']}
       description="审批依据、审批决定与执行结果均以系统记录为准。"
-      extra={<Button onClick={() => void load()}>刷新</Button>}>
+      extra={<Space><ReviewCenter /><Button onClick={() => void load()}>刷新</Button></Space>}>
       {!canDecide && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
-          message="当前账号没有 approval.decide 权限：可以查看自己的申请，但不能审批他人请求。" />
+          message="当前账号可以查看本人申请，不能审批他人请求。" />
       )}
       <div className="ffwms-toolbar">
         <Segmented<View>

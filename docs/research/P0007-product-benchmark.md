@@ -82,7 +82,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |目标与 Proposal|参照|现有对象、接口与岗位入口|已有证据和差距|复用方案、依赖与风险|必须证明的结果|当前状态|
 |---|---|---|---|---|---|---|
 |新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
-|业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|I/H2 仅证实强制审批，缺业务路径和待办|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|已有基础，需要产品化|
+|业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销。其余领域待接入|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库首批已实现且已验证，其他领域需要产品化|
 |拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D 仅开箱后散发，E 覆盖部分执行|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
 |收货检验与上架 §5.8、5.13|§2 + 待补收货对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
@@ -117,3 +117,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 以原场景 D 实测所得浏览器库只读回查，开箱记录仍为 open，shipment_id 为空，箱内流水净量 0。实际发运行为 shipped、数量 4，发运行 hu_id 与暂存绑定 packing_unit_id 均为空。D 成功只证明散件发运。
 
 另在专用库 factoryflow_test_codex_pack 复用真实登录、收货、上架、预占、拣货和包装能力。收货 10、预占并拣 4，开空箱后以现有 WEB-016 load 提交暂存身份、4 件和 allow_held，得到 HTTP 409，原因为 4 件已预占。操作前后实存 4、预占 4、流水总行数 5，源切片仍为 4，无 HU 归属，箱内为空，库存不变量无违规。应保留此反例，正例走单据绑定的受控操作。
+
+### 短拣与余量（2026-12-16）
+
+[ SAP SCM 7.0 EHP2 的 EWM 部分拣货](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/81fc2f0699e14940918a410a336257af/c5cbcb53ad377114e10000000a174cb4.html?version=7.0.2)允许部分建任务，原始交货数量保留。[Dynamics 365 SCM 在线版短拣重新分配](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/tasks/set-up-short-picking-item-reallocation)以工作异常区分默认不重分、自动或人工选择其他可用位置。采用设计复用。沿用本项目确认实拣、独立过账、原单预占与暂停异常机制，缺口按后续授权补分配处理，不自动换位或推断损失。未引入第三方代码或依赖。详见[余量规则](../product/P0007-documents-and-fulfilment.md)。

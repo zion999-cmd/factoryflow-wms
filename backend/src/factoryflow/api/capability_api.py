@@ -17,7 +17,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -999,10 +1000,12 @@ def list_approvals(
         stmt = stmt.where(or_(participant, decidable))
     if not scope.is_global:
         # Same scope semantics as the detail endpoint, applied in SQL.
-        stmt = stmt.where(
-            ApprovalRequestRow.warehouse_id.in_(sorted(scope.warehouse_ids) or [-1]),
-            ApprovalRequestRow.owner_id.in_(sorted(scope.owner_ids) or [-1]),
-        )
+        for field, allowed in ((ApprovalRequestRow.warehouse_ids, scope.warehouse_ids),
+                               (ApprovalRequestRow.owner_ids, scope.owner_ids)):
+            # 多资源授权的单值列为空。列表与详情都必须覆盖全部真实对象。
+            proven = field.cast(JSONB)
+            stmt = stmt.where(func.jsonb_typeof(proven) == "array", proven != [],
+                              proven.contained_by(sorted(allowed)))
     if view == "mine":
         stmt = stmt.where(ApprovalRequestRow.requested_by == principal)
     elif view == "pending":

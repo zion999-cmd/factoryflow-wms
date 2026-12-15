@@ -160,11 +160,19 @@ def test_other_principal_cannot_read_or_revoke_the_approval(db, scene):
         "capability_id": "CAP-RET-004", "payload": _scrap_payload(scene, identity)})
     approval_id = created.json()["approval_id"]
 
-    stranger = operator(db, scene)
+    # 注册表包含业务审批后，全能力人员也有强制审批待办权。显式保持无签核权的同域经办人。
+    from test_p00051_capability_http_matrix import PERMISSIONS
+
+    stranger = operator(db, scene, permissions=set(PERMISSIONS) - {"approval.decide"})
     assert client.get(f"/v1/approvals/{approval_id}",
                       headers=stranger).status_code == 404
     assert client.post(f"/v1/approvals/{approval_id}/revoke",
                        headers=stranger).status_code in (403, 404)
+    approver = operator(db, scene, permissions={"approval.read", "approval.decide"})
+    assert client.get(f"/v1/approvals/{approval_id}", headers=approver).status_code == 200
+    listing = client.get("/v1/approvals?view=pending&limit=1", headers=approver)
+    assert listing.status_code == 200
+    assert listing.json()["total"] == 1 and listing.json()["approvals"][0]["approval_id"] == approval_id
     # The requester can still see its own request.
     assert client.get(f"/v1/approvals/{approval_id}",
                       headers=requester).status_code == 200
