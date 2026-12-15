@@ -273,3 +273,12 @@ def test_slotting_config_rejects_unknown_weights(db, scene):
         StrategyConfig.warehouse_id == scene["wh"].id))
     assert stored is not None and stored.version >= 1
     assert stored.params["weights"]["same_product"] == 40
+
+
+def test_slotting_contract_requires_warehouse_and_recommendation_context(db, scene):
+    client, headers = http(db), operator(db, scene)
+    for payload in ({"action": "get_config"}, {"action": "set_config"},
+                    {"action": "recommend", "warehouse_id": scene["wh"].id}):
+        response = call(client, headers, "CAP-RES-013", payload)
+        assert response.status_code == 400, response.text
+        assert response.json()["error"] == "contract_violation"

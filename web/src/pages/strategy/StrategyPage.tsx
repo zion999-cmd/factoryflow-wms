@@ -48,7 +48,7 @@ function SlottingPanel() {
   const [qty, setQty] = useState('1');
   const [uom, setUom] = useState('EA');
   const config = useCapabilityRead<Record<string, unknown>>(
-    'CAP-RES-013', { action: 'get_config', warehouse_id: scope.warehouseId ?? undefined });
+    'CAP-RES-013', scope.warehouseId ? { action: 'get_config', warehouse_id: scope.warehouseId } : null);
   // Recommendation uses the *real* product, quantity, unit and (when known) the stock identity:
   // a fixed qty=1/EA would describe a different load than the one being put away.
   // The recommendation is for a real warehouse, product, owner and load - not a synthetic query.
@@ -58,6 +58,9 @@ function SlottingPanel() {
       owner_id: productOwnerId ?? scope.ownerId ?? undefined, qty, uom,
       identity_id: identityId ?? undefined,
     } : null);
+  if (!scope.warehouseId) {
+    return <Alert type="info" showIcon message="请先选择仓库，再查看上架策略和推荐库位。" />;
+  }
   const envelope = recommend.data as
     { candidates?: Candi[]; rejected?: Rejected[] } | Candi[] | null;
   const rows: Candi[] = Array.isArray(envelope) ? envelope : (envelope?.candidates ?? []);

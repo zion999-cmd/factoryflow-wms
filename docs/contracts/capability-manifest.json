@@ -7158,8 +7158,22 @@
     "input_schema": {
       "type": "object",
       "required": [
-        "action"
+        "action",
+        "warehouse_id"
       ],
+      "if": {
+        "properties": {
+          "action": {
+            "const": "recommend"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "product_id",
+          "owner_id"
+        ]
+      },
       "additionalProperties": false,
       "properties": {
         "action": {

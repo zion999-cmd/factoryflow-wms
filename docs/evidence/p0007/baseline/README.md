@@ -45,3 +45,7 @@ Foundation 多实例压测、角色停用弹窗自动断言仍为原有两项非
 逐文件检查服务端日志，ui-cleanliness 在未选仓库打开策略页时产生一次 KeyError（warehouse_id）。该场景此前只检查可见文案，成功不代表后台无错误。实际调用方 SlottingPanel 无条件发送 get_config，CAP-RES-013 契约只要求 action，slotting_admin 直接索引 warehouse_id。归入策略运行缺陷，补必填契约、空范围提示和真实浏览器错误断言。其余文件未见同类服务端异常。
 
 出库 D 的旧通过条件未覆盖装箱。复现与精确数量见[对标与差距](../../../research/P0007-product-benchmark.md) §7。76 张原始截图与浏览器日志在本机忽略目录 tmp/codex/baseline 留存，后续复测独立记录。
+
+## 接管后策略缺陷复测
+
+基于 e6c3dfb 的独立修复提交，产品改动仅在上架推荐输入契约和策略面板。未选仓库不挂载策略操作。接口要求仓库，推荐同时要求物料和货主。首次新增反例预期 422，与现有网关对 JSON Schema 使用 400 不符，已明确锁定 400 和 contract_violation，未修改原断言。backend 下 .venv/bin/pytest -x -vv tests/test_p00054_space_abc_slotting.py 复跑 9 passed。make capabilities、make web-check web-build 通过（26 项单测）。沿用上文隔离条件，ui-cleanliness 增加空范围和全部页面零 5xx 断言，console-strategy 仍执行已选仓库的真实推荐及配置，分别 1 passed。以上均在产品迁移 0045 环境，不覆盖之后的装箱实现。

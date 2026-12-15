@@ -44,6 +44,11 @@ const SCREENS: { path: string; heading: string; shot: string }[] = [
 test('产品界面不出现开发过程痕迹', async ({ page }) => {
   test.setTimeout(180_000);
 
+  const failures: string[] = [];
+  page.on('response', response => {
+    if (response.status() >= 500) failures.push(new URL(response.url()).pathname);
+  });
+
   // --- the login screen, before any business data exists on the page
   await page.goto('/app');
   await expect(page.getByRole('button', { name: /登\s*录/ })).toBeVisible();
@@ -70,6 +75,9 @@ test('产品界面不出现开发过程痕迹', async ({ page }) => {
     await page.goto(screen.path);
     await expect(page.getByRole('heading', { name: screen.heading }).first())
       .toBeVisible({ timeout: 20_000 });
+    if (screen.path === '/app/strategy') {
+      await expect(page.getByText('请先选择仓库，再查看上架策略和推荐库位。')).toBeVisible();
+    }
     const text = await page.locator('main, .ffwms-page').first().innerText()
       .catch(async () => page.locator('body').innerText());
     for (const pattern of FORBIDDEN) {
@@ -77,4 +85,5 @@ test('产品界面不出现开发过程痕迹', async ({ page }) => {
     }
     await page.screenshot({ path: `${EVIDENCE}/${screen.shot}.png`, fullPage: true });
   }
+  expect(failures).toEqual([]);
 });

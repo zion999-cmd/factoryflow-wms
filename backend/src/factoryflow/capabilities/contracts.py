@@ -942,7 +942,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             ),
             input_schema={
                 "type": "object",
-                "required": ["action"],
+                "required": ["action", "warehouse_id"],
+                "if": {"properties": {"action": {"const": "recommend"}}},
+                "then": {"required": ["product_id", "owner_id"]},
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string", "enum": ["recommend", "get_config",
