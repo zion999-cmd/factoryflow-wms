@@ -42,6 +42,34 @@ def _ensure_database() -> None:
     eng.dispose()
 
 
+@pytest.fixture()
+def temp_databases():
+    """Use the same validated server as the suite, including its port and credentials."""
+    from uuid import uuid4
+
+    _test_database_name()
+    base = make_url(TEST_DATABASE_URL)
+    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    created: list[str] = []
+
+    def make(prefix: str) -> tuple[str, str]:
+        name = assert_safe_test_database(f"factoryflow_test_{prefix}_{uuid4().hex[:8]}")
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f'CREATE DATABASE "{name}"')
+        created.append(name)
+        return name, base.set(database=name).render_as_string(hide_password=False)
+
+    try:
+        yield make
+    finally:
+        try:
+            with admin.connect() as conn:
+                for name in created:
+                    conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        finally:
+            admin.dispose()
+
+
 @pytest.fixture(scope="session")
 def engine():
     _ensure_database()

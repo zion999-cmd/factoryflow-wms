@@ -1,0 +1,41 @@
+{
+  "database": "factoryflow_codex_upgrade_0044",
+  "started_at": "0043",
+  "target": "head",
+  "head": "0045",
+  "business_facts_identical": true,
+  "fingerprint_before": "efc42dc66d9be3e137235b8e5112b889b9c6623d12d766c6562da5e9a0b0048b",
+  "fingerprint_after": "efc42dc66d9be3e137235b8e5112b889b9c6623d12d766c6562da5e9a0b0048b",
+  "differences": [],
+  "new_tables": {
+    "definition_group": 0,
+    "definition_item": 0,
+    "partner": 0,
+    "partner_role": 0,
+    "partner_owner": 0
+  },
+  "version_columns": {
+    "hu_type": {
+      "default": "1",
+      "nullable": false
+    },
+    "location": {
+      "default": "1",
+      "nullable": false
+    },
+    "location_type": {
+      "default": "1",
+      "nullable": false
+    },
+    "product": {
+      "default": "1",
+      "nullable": false
+    },
+    "zone": {
+      "default": "1",
+      "nullable": false
+    }
+  },
+  "restored_revision": "0045",
+  "restored_fingerprint": "efc42dc66d9be3e137235b8e5112b889b9c6623d12d766c6562da5e9a0b0048b"
+}

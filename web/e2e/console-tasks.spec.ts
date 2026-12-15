@@ -11,7 +11,8 @@ import {
   stockOnShelf, submitOperation, token, api,
 } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0006.3';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
 test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ page }) => {
   test.setTimeout(300_000);

@@ -11,7 +11,8 @@ import {
   api, buildWarehouse, login, relogin, selectWarehouse, sql, stockOnShelf, token,
 } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0006.3';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
 test('L. 报表、流水追溯、完整筛选导出与对象联动', async ({ page }) => {
   test.setTimeout(300_000);

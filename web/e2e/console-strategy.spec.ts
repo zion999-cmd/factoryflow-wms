@@ -12,7 +12,8 @@ import {
   submitOperation, token,
 } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0006.3';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
 test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   test.setTimeout(360_000);

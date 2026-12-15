@@ -64,3 +64,38 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 
 ## 6. 交接
 本文件由 ChatGPT 直接归档，后续研究与专项设计亦直接提交 Git；工程实现和现场测试才由 Pi 执行。后续读取 P0007、AGENTS.md §2.6、本文件及 docs/status.md 恢复主线。P0007 仍 DRAFT；不改变既有验收状态，不合并 main。
+
+## 7. 2026-12-15 续查（Codex，任务书 §八）
+
+§6 保留原交接语境。现行授权见 [任务书](../proposals/P0007-codex.md)。下表接续 §3，按产品场景判断，独立于 D0011 的 Core 目录。链接访问日均为 2026-12-15。仅参考业务语义，未复制商业实现、引入 SDK 或再发行资料。
+
+- [Dynamics 365 Finance and Operations 审批配置](https://learn.microsoft.com/en-gb/dynamics365/fin-ops-core/fin-ops/organization-administration/configure-approval-process-workflow)（在线版）支持审批步骤、通知、末级审批与禁止申请人自批。这里固定职责分离，采用有限顺序角色，不引入通用流程建模。
+- [SAP S/4HANA EWM 2025 FPS02 工作中心包装](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/ec54c1ceebe744d788aa4800750aa4e0.html)按 HU 装拆、换装。订单减量与拣货撤销须协调。
+- [Dynamics 365 SCM 装箱](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/packing-containers)（在线版）将拣入包装区、实物核对、装入容器、关箱和放行分开。[Oracle WMS Cloud 26A](https://docs.oracle.com/en/cloud/saas/warehouse-management/26a/owmol/combine-one-source-to-another.html)支持出库容器间组合及分拆。两者均不能直接替代本地七维身份与预占切片。
+- [SAP EWM 9.5 FPS02 生产备料与消耗](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/a39aeb535cbb5d1ee10000000a441470.html)以生产物料请求组织备料与发料，结合 §7 的权威归属分别记录交接与消耗。
+- Dynamics 365 SCM 在线版的[补货](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/replenishment)、[循环盘点](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/cycle-counting)与[跨系统数据交换](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/wms-only-mode-exchange-data)分别提供水位和需求驱动、盘点工作与差异复核、主数据和业务消息分层的参照。未对任何品牌系统实测。
+
+### 持续能力矩阵与 §12 场景索引
+
+初始产品代码 38c4416。证据列的字母对应 [P0006.3 场景](../evidence/p0006.3/README.md)，历史证据仅证明该列所述操作。每次交付补充当前代码、命令、事实和状态。待核实行继续保留在交付范围。
+
+|目标与 Proposal|参照|现有对象、接口与岗位入口|已有证据和差距|复用方案、依赖与风险|必须证明的结果|当前状态|
+|---|---|---|---|---|---|---|
+|新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
+|业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|I/H2 仅证实强制审批，缺业务路径和待办|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|已有基础，需要产品化|
+|拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D 仅开箱后散发，E 覆盖部分执行|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|存在业务阻断|
+|收货检验与上架 §5.8、5.13|§2 + 待补收货对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
+|库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
+|移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|
+|任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
+|盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|H/H2，人员分派和模式待验证|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|已有基础，需要产品化|
+|异常损耗 §5.14|§2，专项待补|StockHold、ReverseDocument、IE/RET、质量和逆向页|I 只证实报废路径，未见独立调查闭环|复用隔离与核销，区分现场处置|损毁登记不扣账，调查恢复或批准报废，核销和实物分别确认|实际缺失（独立管理闭环）|
+|退货退料 §5.15|EWM 出库追溯，专项待补|ShipmentLine、ReturnOrder、RET、逆向页|I 未覆盖真实原发运退货|复用原始发运关联，防超退|客户部分退回检验、供应商退货、工单退料可对账|已有基础，需要产品化|
+|生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|111 项清单未列工单供料闭环|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|实际缺失（工单链）|
+|履约与经营情报 §6.1–4|§2 监控、PMR|query_service.report、RPT、报表页|L 的列表不能证明供应曲线和原因|统一指标目录，按单位分组，不重扣预占|突发订单与生产测算只读，缺口、积压、历史和损耗可解释|已有基础，需要产品化|
+|岗位工作台与预警 §6.5–6|§2 监控|overview_service、DashboardPage|状态计数缺风险处置记录|复用指标与业务入口，防越权及重复告警|发现、分派、处理、复查、解除，风险不自动改账|已有基础，需要产品化|
+|通用集成 §7–8|Dynamics 跨系统数据交换|CapabilityClient、API、RCS 合同工具|既有合同不证明可靠的生产需求接入|适配规范信封、映射、事务消息、对账，防重复记账|多格式、乱序、丢响应、离线、变更、取消及差异处置|已有基础，需要产品化|
+|共享授权与恢复 §9–10|D0010、D0013、D0016|API 命令、DataScope、submission|M 与 RP-01，新增路径须复验|复用网关与真实账号|收窄权限后重放拒绝，跨域越权整体失败，未知结果可查询|待核实（新增路径）|
+|司能及品牌对端 §14|需版本和客户接口|Adapter 边界|无现场授权|取得正式样本、测试环境及过账分工后再验证|真实联调需另行授权|外部依赖|
+|PDA 与 Copilot Runtime §9、15|共享契约|能力目录与对象上下文|P0006.4/5 未启动|保留发现及可解释性|无独立运行时变更|已冻结|
+|越库、组包、VAS、行业和大型平台 §5.21、15|按原范围归类|保留扩展边界|未另获批准|越库候选，组包及增值按需求，监管行业插件另决|不扩展为 ERP/MES、通用工作流或设备控制|暂缓或范围外|

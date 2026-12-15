@@ -16,7 +16,8 @@ import { api, buildWarehouse, closeOverlays, login, relogin, searchPick, selectW
   sql, stockOnShelf, submitOperation, token,
 } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0007/foundation/screenshots';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0007/foundation/screenshots';
 
 test('P0007-A 标准定义、业务伙伴与初始化向导', async ({ page }) => {
   test.setTimeout(300_000);

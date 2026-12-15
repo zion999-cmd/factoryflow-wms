@@ -4,7 +4,8 @@ import { expect, test } from '@playwright/test';
 const PASSWORD = process.env.FFWMS_E2E_PASSWORD ?? 'e2e-password-123';
 const ADMIN = process.env.FFWMS_E2E_ADMIN ?? 'admin';
 const APPROVER = process.env.FFWMS_E2E_APPROVER ?? 'approver';
-const EVIDENCE = '../docs/evidence/p0006.1';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.1';
 
 test.describe.configure({ mode: 'serial' });
 

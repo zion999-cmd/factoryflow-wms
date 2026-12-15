@@ -10,13 +10,14 @@
  * - the **assertions** read the database through the real read endpoints and through SQL where a
  *   business invariant (not a screen) is what matters.
  */
-import { execFileSync } from 'node:child_process';
+import { sql } from './support/console';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 const PASSWORD = process.env.FFWMS_E2E_PASSWORD ?? 'e2e-password-123';
 const ADMIN = process.env.FFWMS_E2E_ADMIN ?? 'admin';
-const EVIDENCE = '../docs/evidence/p0006.3';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -141,15 +142,6 @@ async function openRow(page: Page, code: string) {
   await page.getByRole('row', { name: new RegExp(code) }).first()
     .getByRole('cell').nth(1).click();
   await expect(page.locator('.ant-drawer-content')).toBeVisible();
-}
-
-/** Read a business fact straight from PostgreSQL (multi-line SQL is flattened first). */
-function sql(query: string): string {
-  const flat = query.replace(/\s+/g, ' ').trim();
-  return execFileSync('docker',
-    ['exec', '-i', 'postgres', 'psql', '-U', 'factoryflow', '-d', 'factoryflow_e2e',
-      '-tAc', flat],
-    { encoding: 'utf8' }).trim();
 }
 
 interface Fixture {

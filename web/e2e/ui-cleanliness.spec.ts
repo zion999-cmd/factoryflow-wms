@@ -9,7 +9,8 @@
 import { expect, test } from '@playwright/test';
 import { login, token } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0006.3/clean';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3/clean';
 
 /** Anything here would be a development artefact leaking into the product. */
 const FORBIDDEN = [

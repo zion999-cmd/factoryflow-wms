@@ -15,9 +15,7 @@ import os
 import subprocess
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
 
-import pytest
 from sqlalchemy import create_engine, text
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -35,20 +33,6 @@ STOCK_TABLES = (
     "warehouse_task",
     "reverse_document",
 )
-
-
-def _url(name: str) -> str:
-    return f"postgresql+psycopg://factoryflow:factoryflow@localhost:5433/{name}"
-
-
-def _admin(sql: str) -> None:
-    from psycopg import connect
-
-    with connect("host=localhost port=5433 dbname=postgres user=factoryflow "
-                 "password=factoryflow") as conn:  # noqa: S106 - local test server
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(sql)
 
 
 def _migrate(url: str, revision: str) -> None:
@@ -71,21 +55,6 @@ def _snapshot(url: str) -> dict[str, list[tuple]]:
             return out
     finally:
         engine.dispose()
-
-
-@pytest.fixture()
-def temp_databases():
-    created: list[str] = []
-
-    def make(prefix: str) -> tuple[str, str]:
-        name = f"factoryflow_test_{prefix}_{uuid4().hex[:8]}"
-        _admin(f'CREATE DATABASE "{name}" OWNER factoryflow')
-        created.append(name)
-        return name, _url(name)
-
-    yield make
-    for name in created:
-        _admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
 def test_empty_database_migrates_to_head(temp_databases):

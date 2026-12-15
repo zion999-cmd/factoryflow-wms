@@ -7,10 +7,18 @@
 set -euo pipefail
 
 DB_NAME="${FFWMS_E2E_DB:-factoryflow_e2e}"
+if [[ ! "$DB_NAME" =~ ^factoryflow_e2e(_[a-z0-9_]+)?$ || ${#DB_NAME} -gt 63 ]]; then
+  echo "Refusing to reset a non-E2E database" >&2
+  exit 2
+fi
 PGHOST="${FFWMS_PGHOST:-localhost}"
 PGPORT="${FFWMS_PGPORT:-5433}"
 PGUSER="${FFWMS_PGUSER:-factoryflow}"
 export FFWMS_DATABASE_URL="postgresql+psycopg://${PGUSER}:${FFWMS_PGPASSWORD:-factoryflow}@${PGHOST}:${PGPORT}/${DB_NAME}"
+if [[ -n "${FFWMS_E2E_DATABASE_URL:-}" && "$FFWMS_E2E_DATABASE_URL" != "$FFWMS_DATABASE_URL" ]]; then
+  echo "Browser and reset database targets differ" >&2
+  exit 2
+fi
 export FFWMS_TEST_DATABASE_URL="${FFWMS_DATABASE_URL}"
 export FFWMS_BOOTSTRAP_PASSWORD="${FFWMS_E2E_PASSWORD:-e2e-password-123}"
 

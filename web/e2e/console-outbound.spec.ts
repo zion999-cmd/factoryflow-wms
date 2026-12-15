@@ -11,7 +11,8 @@ import {
   selectWarehouse, sql, stockOnShelf, submitOperation, token,
 } from './support/console';
 
-const EVIDENCE = '../docs/evidence/p0006.3';
+const EVIDENCE = process.env.FFWMS_EVIDENCE
+  ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
 test('E. 出库异常：部分分配、短拣、部分发运与取消释放', async ({ page }) => {
   test.setTimeout(300_000);

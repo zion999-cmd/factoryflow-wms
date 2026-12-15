@@ -100,7 +100,8 @@ export async function business(page: Page, auth: string, capabilityId: string,
 export function sql(query: string): string {
   const flat = query.replace(/\s+/g, ' ').trim();
   return execFileSync('docker',
-    ['exec', '-i', 'postgres', 'psql', '-U', 'factoryflow', '-d', 'factoryflow_e2e',
+    ['exec', '-i', process.env.FFWMS_E2E_CONTAINER ?? 'postgres', 'psql', '-X',
+      '-U', process.env.FFWMS_PGUSER ?? 'factoryflow', '-d', process.env.FFWMS_E2E_DB ?? 'factoryflow_e2e',
       '-tAc', flat], { encoding: 'utf8' }).trim();
 }
 

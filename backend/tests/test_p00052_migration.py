@@ -5,10 +5,8 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
-from psycopg import connect
 from sqlalchemy import create_engine, text
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -21,14 +19,6 @@ LEGACY_HU_COLUMNS = ("id", "code", "sscc", "owner_id", "hu_type", "warehouse_id"
                      "created_at")
 
 
-def _admin(sql: str) -> None:
-    with connect("host=localhost port=5433 dbname=postgres user=factoryflow "
-                 "password=factoryflow") as conn:  # noqa: S106 - local test server
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(sql)
-
-
 def _migrate(url: str, revision: str) -> None:
     result = subprocess.run([ALEMBIC, "upgrade", revision], cwd=BACKEND,
                             env={**os.environ, "FFWMS_DATABASE_URL": url},
@@ -37,14 +27,8 @@ def _migrate(url: str, revision: str) -> None:
 
 
 @pytest.fixture()
-def fresh_db():
-    name = f"factoryflow_test_hu_{uuid4().hex[:8]}"
-    _admin(f'CREATE DATABASE "{name}" OWNER factoryflow')
-    url = f"postgresql+psycopg://factoryflow:factoryflow@localhost:5433/{name}"
-    try:
-        yield url
-    finally:
-        _admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+def fresh_db(temp_databases):
+    return temp_databases("hu")[1]
 
 
 def test_legacy_hu_types_are_mapped_and_stock_is_untouched(fresh_db):
