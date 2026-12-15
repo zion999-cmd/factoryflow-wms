@@ -375,7 +375,8 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await pickModal.getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText(/创建拣货任务 .*：已完成/)).toBeVisible({ timeout: 20_000 });
   await page.screenshot({ path: `${EVIDENCE}/screenshots/04-outbound-allocated.png`, fullPage: true });
-  await closeOverlays(page);
+  await drawer.locator('.ant-drawer-close').click();
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
 
   // confirm + post the pick in the task centre
   await page.getByRole('menuitem', { name: '任务中心' }).click();

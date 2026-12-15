@@ -63,7 +63,7 @@ from factoryflow.domain.outbound import (
     StagingBinding,
 )
 from factoryflow.domain.returns import ReturnLine, ReturnOrder, ReverseDocument, ReverseLine
-from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.domain.task import TASK_OPEN, TaskLine, WarehouseTask
 from factoryflow.domain.transfer import (
     TaskTransit,
     TransferLine,
@@ -412,6 +412,7 @@ def outbound_documents(
     staging: dict[int, list[StagingBinding]] = {}
     shipments: dict[int, list[Shipment]] = {}
     packing: dict[int, int] = {}
+    assigned: set[int] = set()
     if ids:
         for line in session.scalars(select(OutboundLine).where(
                 OutboundLine.order_id.in_(ids))).all():
@@ -421,6 +422,11 @@ def outbound_documents(
             for alloc in session.scalars(select(OutboundAllocation).where(
                     OutboundAllocation.order_line_id.in_(line_ids))).all():
                 allocations.setdefault(alloc.order_line_id, []).append(alloc)
+            assigned = set(session.scalars(
+                select(TaskLine.outbound_allocation_id).join(WarehouseTask)
+                .join(OutboundAllocation, OutboundAllocation.id == TaskLine.outbound_allocation_id)
+                .where(OutboundAllocation.order_line_id.in_(line_ids), WarehouseTask.kind == "pick",
+                       WarehouseTask.state.in_(TASK_OPEN), TaskLine.state.not_in(("posted", "cancelled")))))
             for row in session.scalars(select(StagingBinding).where(
                     StagingBinding.outbound_line_id.in_(line_ids))).all():
                 staging.setdefault(row.outbound_line_id, []).append(row)
@@ -477,6 +483,10 @@ def outbound_documents(
         for line in order_lines:
             line_allocations = allocations.get(line.id, [])
             line_staging = staging.get(line.id, [])
+            outstanding = sum((_qty(a.qty) - _qty(a.picked_qty) for a in line_allocations
+                               if a.state == "reserved"), ZERO)
+            ready = sum((_qty(a.qty) - _qty(a.picked_qty) for a in line_allocations
+                         if a.state == "reserved" and a.id not in assigned), ZERO)
             row_lines.append({
                 "line_no": line.line_no,
                 "product_id": line.product_id,
@@ -489,6 +499,9 @@ def outbound_documents(
                 "picked_qty": str(line.picked_qty),
                 "shipped_qty": str(line.shipped_qty),
                 "short_qty": str(line.short_qty),
+                "unallocated_qty": str(max(ZERO, _qty(line.qty) - _qty(line.allocated_qty))),
+                "unpicked_reserved_qty": str(outstanding),
+                "ready_to_pick_qty": str(ready),
                 "remaining_qty": str(max(ZERO, _qty(line.qty) - _qty(line.shipped_qty))),
                 "state": line.state,
                 "allocations": [{

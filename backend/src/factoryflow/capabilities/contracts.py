@@ -4456,7 +4456,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                          "allow_short": {"type": "boolean"},
                          "note": {"type": ["string", "null"], "maxLength": 200}}}),
         ("CAP-WEB-012", "Close a shipped outbound order",
-         "Close an outbound order that has been fully or partially shipped. Only closing: the "
+         "Close only after every demand line is fully shipped and reconciled. The "
          "stock was already reduced by shipping.",
          ("outbound.write",), "write:outbound",
          "help/capabilities/cap-web-012-close-outbound.md",

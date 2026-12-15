@@ -134,7 +134,10 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
 
   const orderState = sql(`select state from outbound_order
     where order_no='C3E10${suffix}'`);
-  expect(['partially_shipped', 'shipped']).toContain(orderState);
+  expect(orderState).toBe('partially_shipped');
+  await expect(drawer.getByRole('button', { name: '关闭单据' })).toHaveCount(0);
+  await expect(drawer.getByRole('button', { name: '补充分配' })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: '继续拣货' })).toBeVisible();
   expect(sql(`select state from shipment where shipment_no='C3ESHP${suffix}'`)).toBe('shipped');
   // the remaining 2 units stay in stock: shipping is the only step that reduces it
   const afterShip = await api(page).call(auth, 'CAP-WEB-003', {
@@ -142,6 +145,28 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   const rest = (afterShip.body.result as { rows: { on_hand: string }[] }).rows;
   expect(rest.reduce((sum, row) => sum + Number(row.on_hand), 0)).toBe(2);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/e1-partial-shipment.png`,
-    fullPage: true });
-
+    fullPage: true, animations: 'disabled' });
+  await drawer.getByRole('button', { name: '继续拣货' }).click();
+  await submitOperation(page, /创建拣货任务 .*：已完成/);
+  await expect(drawer.getByRole('button', { name: '继续拣货' })).toHaveCount(0);
+  const followUp = sql(`select t.task_no, l.qty from warehouse_task t join task_line l on l.task_id=t.id
+    join outbound_allocation a on a.id=l.outbound_allocation_id
+    join outbound_line ol on ol.id=a.order_line_id join outbound_order o on o.id=ol.order_id
+    where o.order_no='C3E10${suffix}' and t.state='created'`);
+  expect(followUp.split('|').slice(1)).toEqual(['2.0000']);
+  await drawer.locator('.ant-drawer-close').click();
+  await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
+  await page.getByRole('menuitem', { name: '任务中心' }).click();
+  const taskNo = followUp.split('|')[0];
+  await expandRow(page, new RegExp(taskNo));
+  await page.getByRole('button', { name: /拣货确认/ }).first().click();
+  await pick.locator('input[placeholder="实拣数量"]').fill('2');
+  await submitOperation(page, /拣货确认 .*：已完成/);
+  await expandRow(page, new RegExp(taskNo));
+  await page.getByRole('button', { name: '拣货过账' }).first().click();
+  await submitOperation(page, /拣货过账 .*：已完成/);
+  expect(sql(`select o.state, l.picked_qty, l.shipped_qty, l.short_qty from outbound_order o
+    join outbound_line l on l.order_id=o.id where o.order_no='C3E10${suffix}'`))
+    .toBe('partially_shipped|5.0000|3.0000|5.0000');
+  expect(sql(`select sum(reserved) from stock_balance where product_id=${fixture.productId}`)).toBe('2.0000');
 });

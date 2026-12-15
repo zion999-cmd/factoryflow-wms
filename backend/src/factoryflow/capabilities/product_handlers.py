@@ -260,7 +260,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             raise ScopeViolation("outbound order is not available")
         scope.assert_warehouse(order.warehouse_id)
         scope.assert_owner(order.owner_id)
-        row = outbound_service.close_outbound_order(session, order.id, actor=actor())
+        row = outbound_service.close_outbound_order(session, order.id, actor=actor(), scope=scope)
         session.flush()
         return {"order_id": row.id, "state": row.state}
 
@@ -310,7 +310,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         task = outbound_service.create_pick_task(
             session, order_id=order.id,
             staging_location_id=payload["staging_location_id"],
-            task_no=payload.get("task_no"), actor=actor())
+            task_no=payload.get("task_no"), actor=actor(), scope=scope)
         session.flush()
         return {"task_id": task.id, "task_no": task.task_no, "state": task.state}
 

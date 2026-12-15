@@ -423,9 +423,12 @@ def guard_release(session, kind, order, actor, scope=None):
         return
     for line in order.lines:
         session.refresh(line)
-    _, required, _, digest = _facts(session, kind, order)
+    _, required, snapshot, digest = _facts(session, kind, order)
     review = session.scalar(_review_query(kind, order).limit(1).execution_options(populate_existing=True))
     if review and review.state == "executed":
+        if kind == "outbound" and review.snapshot["staging_location_id"] is None:
+            # 原意图未指定暂存位，派工时按授权补定，补分配仍比对原业务字段。
+            digest = digest_scope({**snapshot, "staging_location_id": None})
         if review.digest != digest:
             raise ConflictError("已下达单据的业务意图已变更，须按原单处理。")
         return

@@ -46,7 +46,7 @@ from factoryflow.domain.outbound import (
 )
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
-from factoryflow.domain.task import TaskLine, WarehouseTask
+from factoryflow.domain.task import TASK_OPEN, TaskLine, WarehouseTask
 from factoryflow.services import hu_service, inventory_service, reservation_service
 from factoryflow.services.staging_pack_service import transfer_claim, valid_binding
 from factoryflow.services.locks import acquire_scope_lock
@@ -202,7 +202,7 @@ def create_outbound_order(
                 order_id=order.id,
                 line_no=line_no,
                 product_id=item["product_id"],
-                qty=qty,
+                qty=qty, short_qty=qty,
                 uom=item.get("uom") or product.uom,
                 lot_code=item.get("lot_code"),
                 state="open",
@@ -246,6 +246,32 @@ def _assert_staging_location(session: Session, location_id: int, warehouse_id: i
 # ---------------------------------------------------------------------------
 
 
+def _lock_order(session, order, scope):
+    """同一仓库串行核实订单、资源与当前阶段。"""
+    warehouse, owner = order.warehouse_id, order.owner_id
+    if scope is not None:
+        scope.assert_warehouse(warehouse)
+        scope.assert_owner(owner)
+    session.flush()
+    acquire_scope_lock(session, warehouse)
+    session.expire_all()
+    if (order.warehouse_id, order.owner_id) != (warehouse, owner):
+        raise ConflictError("单据归属已变化，请重新核实。")
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_outbound_resources
+
+        authorize_outbound_resources(session, scope, order_id=order.id)
+
+
+def _unreserved_plans(session, order):
+    # 同单重复物料行共享候选池。本表仅是计划，其他单据的承诺由库存可分配量处理。
+    return {(location, identity): _dec(qty) for location, identity, qty in session.execute(
+        select(OutboundAllocation.location_id, OutboundAllocation.identity_id,
+               func.sum(OutboundAllocation.qty)).join(OutboundLine)
+        .where(OutboundLine.order_id == order.id, OutboundAllocation.state == "allocated")
+        .group_by(OutboundAllocation.location_id, OutboundAllocation.identity_id))}
+
+
 def allocate_order(
     session: Session,
     *,
@@ -258,9 +284,8 @@ def allocate_order(
 ) -> dict[str, Any]:
     """Decide which stock this demand will use. Never touches a balance.
 
-    Allocation is idempotent per `command_ref` and per line: a line that already
-    has allocations is not allocated again, and a repeated command returns what
-    was already decided (CAP-OUT-007).
+    A repeated command returns its original allocations. New commands may
+    cover only unmet demand, excluding unreserved plans on the same order.
     """
     order = session.get(OutboundOrder, order_id)
     if order is None:
@@ -268,6 +293,7 @@ def allocate_order(
     if order.state in ("shipped", "closed", "cancelled"):
         raise TaskStateError(f"outbound order {order.order_no} is {order.state}")
 
+    _lock_order(session, order, scope)
     # Idempotency is a property of the *command*: one command may create several
     # allocations (60 from one bin, 40 from another), so it cannot live on a row.
     line_filter = sorted(set(lines)) if lines is not None else None
@@ -314,6 +340,10 @@ def allocate_order(
         }
 
     known_lines = {line.line_no for line in order.lines}
+    if line_filter is not None and (not line_filter or not set(line_filter) <= known_lines):
+        raise ValidationError("请选择本单的有效需求行。")
+    if line_filter is not None and any(n not in line_filter for n, _ in pins):
+        raise ValidationError("指定序列的需求行不在本次分配范围内。")
     unknown = sorted({line_no for line_no, _serial in pins} - known_lines)
     if unknown:
         raise ValidationError(
@@ -330,9 +360,9 @@ def allocate_order(
             allocations=0,
         )
     )
-    wanted_lines = set(lines) if lines is not None else None
+    wanted_lines = set(line_filter) if line_filter is not None else None
+    planned = _unreserved_plans(session, order)
     created: list[OutboundAllocation] = []
-    short_total = Decimal(0)
 
     for line in order.lines:
         if wanted_lines is not None and line.line_no not in wanted_lines:
@@ -343,8 +373,8 @@ def allocate_order(
                 OutboundAllocation.state != "released",
             )
         )
-        if _dec(already) > 0:
-            continue  # already allocated: never allocate the same line twice
+        if _dec(already) != _dec(line.allocated_qty):
+            raise ConflictError("当前需求与有效分配不符，请先核对单据。")
         need = _dec(line.qty) - _dec(line.allocated_qty)
         if need <= 0:
             continue
@@ -372,6 +402,7 @@ def allocate_order(
                 )
             )
             session.flush()
+            planned[(item.location_id, item.identity_id)] = Decimal(1)
             need -= Decimal(1)
             line.allocated_qty = _dec(line.allocated_qty) + Decimal(1)
 
@@ -379,14 +410,16 @@ def allocate_order(
             session,
             warehouse_id=order.warehouse_id,
             product_id=line.product_id,
-            qty=need,
+            qty=need + sum(planned.values(), Decimal(0)),
             owner_id=order.owner_id,
             lot_code=line.lot_code,
         )
         for candidate in candidates:
             if need <= 0:
                 break
-            take = min(candidate.allocatable, need)
+            key = (candidate.location_id, candidate.identity_id)
+            left = candidate.allocatable - planned.get(key, Decimal(0))
+            take = min(left, need)
             if take <= 0:
                 continue
             identity = session.get(InventoryIdentity, candidate.identity_id)
@@ -403,17 +436,22 @@ def allocate_order(
                 )
             )
             created.append(candidate)  # type: ignore[arg-type]
+            planned[key] = planned.get(key, Decimal(0)) + take
             need -= take
         allocated_now = _dec(line.qty) - _dec(line.allocated_qty) - need
         line.allocated_qty = _dec(line.allocated_qty) + allocated_now
         line.short_qty = need
-        short_total += need
-        line.state = "allocated" if need == 0 else "partially_allocated"
+        if not line.picked_qty and line.state != "picking":
+            line.state = "allocated" if need == 0 else "partially_allocated"
 
     session.flush()
+    for line in order.lines:
+        line.short_qty = _dec(line.qty) - _dec(line.allocated_qty)
+    short_total = sum((_dec(line.short_qty) for line in order.lines), Decimal(0))
     covered = any(_dec(ln.allocated_qty) > 0 for ln in order.lines)
     fully = all(_dec(ln.short_qty) == 0 for ln in order.lines)
-    order.state = "allocated" if fully else ("partially_allocated" if covered else "open")
+    if order.state in ("open", "partially_allocated", "allocated"):
+        order.state = "allocated" if fully else ("partially_allocated" if covered else "open")
 
     allocations = session.scalars(
         select(OutboundAllocation).where(OutboundAllocation.command_ref == command_ref)
@@ -694,27 +732,48 @@ def create_pick_task(
     staging_location_id: int,
     task_no: str | None = None,
     actor: str = "system",
+    scope=None,
 ) -> WarehouseTask:
     order = session.get(OutboundOrder, order_id)
     if order is None:
         raise ValidationError(f"unknown outbound order {order_id}")
+    _lock_order(session, order, scope)
+    if order.state in ("cancelled", "closed", "shipped"):
+        raise TaskStateError("已结束的出库单不能新建拣货任务。")
     _assert_staging_location(session, staging_location_id, order.warehouse_id)
+    if order.staging_location_id is not None and order.staging_location_id != staging_location_id:
+        raise ConflictError("请选择单据指定的暂存位。")
+    active = select(TaskLine.outbound_allocation_id).join(WarehouseTask).where(
+        WarehouseTask.kind == "pick", WarehouseTask.state.in_(TASK_OPEN),
+        TaskLine.outbound_allocation_id.is_not(None), TaskLine.state.not_in(("posted", "cancelled")))
     allocations = session.scalars(
         select(OutboundAllocation)
         .join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id)
         .where(
             OutboundLine.order_id == order.id,
             OutboundAllocation.state.in_(("reserved", "allocated")),
+            OutboundAllocation.picked_qty < OutboundAllocation.qty,
+            OutboundAllocation.id.not_in(active),
         )
         .order_by(OutboundAllocation.id)
     ).all()
     if not allocations:
         raise TaskStateError(f"order {order.order_no} has nothing to pick")
+    if scope is not None and any(alloc.state == "allocated" for alloc in allocations):
+        raise ConflictError("请先确认预占，再分派拣货。")
     if order.staging_location_id is None:
         order.staging_location_id = staging_location_id
 
+    if task_no is None:
+        prior = session.scalar(select(func.count()).select_from(WarehouseTask).where(
+            WarehouseTask.kind == "pick", WarehouseTask.source_type == "outbound_order",
+            WarehouseTask.source_id == str(order.id)))
+        suffix = f"-{order.id}-{prior + 1}" if prior or len(order.order_no) > 59 else ""
+        task_no = "PICK-" + order.order_no[:59 - len(suffix)] + suffix
+    if session.scalar(select(WarehouseTask.id).where(WarehouseTask.task_no == task_no)):
+        raise ConflictError("任务号已使用，请核对现有任务。")
     task = WarehouseTask(
-        task_no=task_no or f"PICK-{order.order_no}",
+        task_no=task_no,
         kind="pick",
         warehouse_id=order.warehouse_id,
         state="created",
@@ -732,7 +791,7 @@ def create_pick_task(
                 product_id=session.get(InventoryIdentity, allocation.identity_id).product_id,
                 identity_id=allocation.identity_id,
                 hu_id=allocation.hu_id,
-                qty=_dec(allocation.qty),
+                qty=_dec(allocation.qty) - _dec(allocation.picked_qty),
                 uom=allocation.uom,
                 from_location_id=allocation.location_id,
                 suggested_location_id=staging_location_id,
@@ -744,8 +803,10 @@ def create_pick_task(
             )
         )
         line = session.get(OutboundLine, allocation.order_line_id)
-        line.state = "picking"
-    order.state = "picking"
+        if not line.shipped_qty:
+            line.state = "picking"
+    if not any(line.shipped_qty for line in order.lines):
+        order.state = "picking"
     session.flush()
     record_audit(
         session,
@@ -948,6 +1009,7 @@ def post_pick_task(
         authorize_task(session, scope, task)
         authorize_task_outbound_resources(session, scope, task)
 
+    touched = set()
     posted: list[dict[str, Any]] = []
     for line in actionable:
         allocation = (
@@ -956,6 +1018,13 @@ def post_pick_task(
             else None
         )
         qty = _dec(line.confirmed_qty)
+        if allocation is not None:
+            parent = session.get(OutboundLine, allocation.order_line_id).order
+            if parent.state in ("closed", "cancelled", "shipped") or allocation.state == "released":
+                raise ConflictError("原出库单或分配已结束，不可过账。")
+            if qty > _dec(allocation.qty) - _dec(allocation.picked_qty):
+                raise ConflictError("实拣超过本次分配尚未拣出的数量。")
+            touched.add(parent)
         identity = session.get(InventoryIdentity, line.identity_id)
         staging_id = line.actual_to_location_id or line.suggested_location_id
         if staging_id is None:
@@ -1031,7 +1100,7 @@ def post_pick_task(
             allocation.state = "picked" if _dec(allocation.picked_qty) >= _dec(allocation.qty) else "reserved"
             out_line = session.get(OutboundLine, allocation.order_line_id)
             out_line.picked_qty = _dec(out_line.picked_qty) + qty
-            out_line.state = "staged"
+            out_line.state = "partially_shipped" if out_line.shipped_qty else "staged"
 
         line.posted_qty = qty
         line.posted_at = _now()
@@ -1052,11 +1121,8 @@ def post_pick_task(
         task.posted_at = _now()
     else:
         task.state = "partially_posted"
-    order = _order_for_task(session, task)
-    if order is not None and all(
-        ln.state in ("staged", "partially_shipped", "shipped") for ln in order.lines
-    ):
-        order.state = "staged"
+    for order in touched:
+        order.state = "partially_shipped" if any(ln.shipped_qty for ln in order.lines) else "staged"
     session.flush()
     record_audit(
         session,
@@ -1078,12 +1144,6 @@ def post_pick_task(
             hu_service.sync_position(session, hu)
 
     return {"task_id": task.id, "task_state": task.state, "posted_lines": posted}
-
-
-def _order_for_task(session: Session, task: WarehouseTask) -> OutboundOrder | None:
-    if task.source_type != "outbound_order" or task.source_id is None:
-        return None
-    return session.get(OutboundOrder, int(task.source_id))
 
 
 # ---------------------------------------------------------------------------
@@ -1272,17 +1332,17 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
     planned_by_allocation: dict[int, Decimal] = {}
     plan: list[dict[str, Any]] = []
 
-    seen_bindings = set()
+    if not shipment.lines:
+        raise ConflictError("空发运单不能过账。")
     for line in shipment.lines:
-        if line.binding_id in seen_bindings:
-            raise ConflictError("发运单重复引用同一暂存行。")
-        seen_bindings.add(line.binding_id)
         binding = session.get(StagingBinding, line.binding_id)
         if binding is None:
             raise ValidationError(f"unknown staging binding {line.binding_id}")
         _assert_binding_belongs(session, binding=binding, order=order, line=line)
-        if binding.hu_id != line.hu_id or binding.uom != line.uom or binding.state == "released":
-            raise ConflictError("发运容器、单位或暂存状态已改变，请重新复核。")
+        if binding.hu_id is not None:
+            hu = session.get(HandlingUnit, binding.hu_id)
+            if hu is None or hu.owner_id != order.owner_id or hu.warehouse_id != order.warehouse_id:
+                raise OutboundError("the shipment HU does not belong to order")
 
         identity = session.get(InventoryIdentity, binding.identity_id)
         if identity is None:
@@ -1337,19 +1397,6 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
                 f"reservation group {group_id} is {group.state}; nothing left to fulfil"
             )
 
-        if binding.hu_id is not None:
-            hu = session.get(HandlingUnit, binding.hu_id)
-            if hu is None:
-                raise OutboundError(
-                    f"staging binding {binding.id} names HU {binding.hu_id} that does not exist"
-                )
-            if hu.owner_id != order.owner_id or hu.warehouse_id != order.warehouse_id:
-                raise OutboundError(
-                    f"HU {hu.code} (owner {hu.owner_id}, warehouse {hu.warehouse_id}) does "
-                    f"not belong to order {order.order_no} "
-                    f"(owner {order.owner_id}, warehouse {order.warehouse_id})"
-                )
-
         staging = session.get(Location, binding.staging_location_id)
         if staging is None:
             raise ValidationError(f"unknown location {binding.staging_location_id}")
@@ -1387,6 +1434,8 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
                 f"order's reservation covers only {qty - remaining}"
             )
 
+        if binding.hu_id != line.hu_id or binding.uom != line.uom or binding.state == "released":
+            raise ConflictError("发运容器、单位或暂存状态已改变，请重新复核。")
         plan.append(
             {
                 "line": line,
@@ -1398,6 +1447,8 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
             }
         )
 
+    if len({item["binding"].id for item in plan}) != len(plan):
+        raise ConflictError("发运单重复引用同一暂存行。")
     return plan
 
 
@@ -1449,6 +1500,35 @@ def cancel_shipment_draft(session: Session, shipment_id: int, *, reason: str,
     return {"shipment_id": shipment_id, "state": shipment.state, "replayed": False}
 
 
+def _authorize_shipment_scope(session, scope, shipment):
+    """先核实受影响对象属于调用者可见范围，再判断这些对象是否属于同一订单。"""
+    from factoryflow.security import ScopeViolation
+    from factoryflow.security.authorization import authorize_hu
+
+    for row in shipment.lines:
+        binding = session.get(StagingBinding, row.binding_id)
+        if binding is None:
+            raise ScopeViolation("invalid shipment binding")
+        allocation = session.get(OutboundAllocation, binding.allocation_id)
+        if allocation is None:
+            raise ScopeViolation("invalid shipment allocation")
+        for line_id in {binding.outbound_line_id, allocation.order_line_id}:
+            origin = session.get(OutboundLine, line_id).order
+            scope.assert_warehouse(origin.warehouse_id)
+            scope.assert_owner(origin.owner_id)
+        for identity_id in {row.identity_id, binding.identity_id, allocation.identity_id}:
+            scope.assert_owner(session.get(InventoryIdentity, identity_id).owner_id)
+        for location_id in {binding.staging_location_id, allocation.location_id}:
+            scope.assert_warehouse(session.get(Location, location_id).warehouse_id)
+        if allocation.reservation_group_id is not None:
+            group = session.get(ReservationGroup, allocation.reservation_group_id)
+            for piece in group.allocations:
+                scope.assert_owner(session.get(InventoryIdentity, piece.identity_id).owner_id)
+                scope.assert_warehouse(session.get(Location, piece.location_id).warehouse_id)
+        for hu_id in {row.hu_id, binding.hu_id, allocation.hu_id} - {None}:
+            authorize_hu(session, scope, hu_id=hu_id)
+
+
 def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=None) -> dict[str, Any]:
     """Consume the staged stock. −q at STAGE only, never from a bin.
 
@@ -1472,7 +1552,13 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
         from factoryflow.security.authorization import authorize_outbound_resources
 
         scope.assert_warehouse(warehouse)
-        authorize_outbound_resources(session, scope, order_id=shipment.outbound_order_id)
+        current = session.get(OutboundOrder, shipment.outbound_order_id)
+        scope.assert_warehouse(current.warehouse_id)
+        scope.assert_owner(current.owner_id)
+        if shipment.state != "draft":
+            authorize_outbound_resources(session, scope, order_id=current.id)
+        else:
+            _authorize_shipment_scope(session, scope, shipment)
     # Packaging facts are enforced here too, not only at link time: a sealed box that was
     # never linked, a partial quantity, or mismatched content refuses before any posting.
     from factoryflow.services import packing_unit_service
@@ -1497,6 +1583,8 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
 
     # --- phase 1: validate the whole set (no posting yet) -------------------
     plan = _prepare_shipment(session, shipment=shipment, order=order)
+    if scope is not None:
+        authorize_outbound_resources(session, scope, order_id=order.id)
 
     # --- phase 2: post ------------------------------------------------------
     shipped: list[dict[str, Any]] = []
@@ -1546,7 +1634,7 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
         out_line.shipped_qty = _dec(out_line.shipped_qty) + qty
         out_line.state = (
             "shipped"
-            if _dec(out_line.shipped_qty) >= _dec(out_line.picked_qty or 0)
+            if _dec(out_line.shipped_qty) == _dec(out_line.qty)
             else "partially_shipped"
         )
         shipped.append(
@@ -1565,7 +1653,7 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
     from factoryflow.services import packing_unit_service
 
     packing_unit_service.mark_shipped(session, shipment=shipment, actor=actor)
-    if all(ln.state == "shipped" for ln in order.lines):
+    if all(_dec(ln.shipped_qty) == _dec(ln.qty) for ln in order.lines):
         order.state = "shipped"
     else:
         order.state = "partially_shipped"
@@ -1586,14 +1674,28 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
     }
 
 
-def close_outbound_order(session: Session, order_id: int, *, actor: str = "system") -> OutboundOrder:
+def close_outbound_order(session: Session, order_id: int, *, actor: str = "system", scope=None) -> OutboundOrder:
     order = session.get(OutboundOrder, order_id)
     if order is None:
         raise ValidationError(f"unknown outbound order {order_id}")
-    if order.state not in ("shipped", "partially_shipped"):
-        raise TaskStateError(
-            f"order {order.order_no} is {order.state}; only shipped work can be closed"
-        )
+    _lock_order(session, order, scope)
+    if order.state != "shipped" or not order.lines or any(
+            line.shipped_qty != line.qty or line.picked_qty != line.qty for line in order.lines):
+        raise TaskStateError("仍有未履约需求，请补分配、拣货并发运后再关闭。")
+    if session.scalar(select(Shipment.id).where(
+            Shipment.outbound_order_id == order.id, Shipment.state == "draft")):
+        raise ConflictError("请先核对未完成的发运草稿。")
+    shipped = dict(session.execute(
+        select(StagingBinding.outbound_line_id, func.sum(ShipmentLine.qty))
+        .join(ShipmentLine, ShipmentLine.binding_id == StagingBinding.id)
+        .join(Shipment, Shipment.id == ShipmentLine.shipment_id)
+        .where(Shipment.outbound_order_id == order.id, Shipment.state == "shipped",
+               ShipmentLine.state == "shipped").group_by(StagingBinding.outbound_line_id)).all())
+    if shipped != {line.id: line.qty for line in order.lines}:
+        raise ConflictError("发运行与原始需求不一致，请核对后关闭。")
+    if session.scalar(select(OutboundAllocation.id).join(OutboundLine).where(
+            OutboundLine.order_id == order.id, OutboundAllocation.state.not_in(("shipped", "released")))):
+        raise ConflictError("存在未履行的分配，请核对预占。")
     order.state = "closed"
     order.closed_at = _now()
     session.flush()

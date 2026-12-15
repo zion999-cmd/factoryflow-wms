@@ -56,6 +56,9 @@ export interface DocumentLine {
   picked_qty?: string;
   shipped_qty?: string;
   short_qty?: string;
+  unallocated_qty?: string;
+  unpicked_reserved_qty?: string;
+  ready_to_pick_qty?: string;
   remaining_qty?: string;
   from_code?: string | null;
   to_code?: string | null;

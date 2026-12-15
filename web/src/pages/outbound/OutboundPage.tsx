@@ -126,7 +126,7 @@ function OutboundOrders() {
           render: (rows2) => <QtyCell rows={rows2} /> },
         { title: '已发运', dataIndex: 'shipped_by_uom', width: 140,
           render: (rows2) => <QtyCell rows={rows2} /> },
-        { title: '短拣', dataIndex: 'short_by_uom', width: 120,
+        { title: '待分配', dataIndex: 'short_by_uom', width: 120,
           render: (rows2) => <QtyCell rows={rows2} /> },
         { title: '暂存位', dataIndex: 'staging_code', width: 130,
           render: (value: string | null) => value ?? '—' },
@@ -215,10 +215,14 @@ function OutboundLinesEditor() {
 
 function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: () => void }) {
   const { scope, can } = useSession();
-  const canAllocate = ['open', 'allocated', 'partially_allocated'].includes(row.state);
-  const canReserve = ['allocated', 'partially_allocated'].includes(row.state);
-  const canPick = ['allocated', 'partially_allocated', 'picking'].includes(row.state);
-  const canShip = ['staged', 'partially_shipped'].includes(row.state);
+  const live = !['shipped', 'closed', 'cancelled'].includes(row.state);
+  const canAllocate = live && row.lines.some(line => Number(line.unallocated_qty) > 0);
+  const needsReservation = row.lines.some(line => line.allocations?.some(a => a.state === 'allocated'));
+  const canReserve = live && needsReservation && can('outbound.reserve');
+  const canPick = live && !needsReservation && can('task.write') &&
+    row.lines.some(line => Number(line.ready_to_pick_qty) > 0);
+  const canShip = live && can('outbound.ship') && row.lines.some(line =>
+    line.staged?.some(b => Number(b.qty) > 0 && ['bound', 'partially_shipped'].includes(b.state)));
   return (
     <>
       <StateFacts items={[
@@ -249,10 +253,10 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           <OperationForm
             capabilityId="CAP-OUT-002"
             title={`分配 ${row.order_no}`}
-            buttonLabel="自动分配"
+            buttonLabel={row.state === 'open' ? '自动分配' : '补充分配'}
             buttonProps={{ type: 'primary', size: 'small' }}
             base={{ order_id: row.id }}
-            description="分配只选定库存候选，不锁定量；不足部分记录为短拣，不会凭空补足。"
+            description="只为未分配需求选择库存。分配后请确认预占，缺货部分可在到货后继续分配。"
             fields={[]}
             onDone={onChanged}
           />
@@ -274,7 +278,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           <OperationForm
             capabilityId="CAP-WEB-014"
             title={`创建拣货任务 ${row.order_no}`}
-            buttonLabel="创建拣货任务"
+            buttonLabel={row.lines.some(line => Number(line.picked_qty) > 0) ? '继续拣货' : '创建拣货任务'}
+            description="只派发已预占、尚未拣出且没有在办任务的数量。短拣后请先核实原库位实物。"
             buttonProps={{ size: 'small' }}
             base={{ order_id: row.id }}
             fields={[
@@ -301,7 +306,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             onDone={onChanged}
           />
         )}
-        {['shipped', 'partially_shipped'].includes(row.state) && (
+        {row.state === 'shipped' && can('outbound.write') && (
           <OperationForm
             capabilityId="CAP-WEB-012"
             title={`关闭 ${row.order_no}`}
@@ -318,6 +323,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
       <Table
         size="small"
         rowKey="line_no"
+        scroll={{ x: 1050 }}
         pagination={false}
         dataSource={row.lines}
         columns={[
@@ -328,6 +334,10 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             render: (_: unknown, line) => <Quantity value={line.qty} uom={line.uom} /> },
           { title: '已分配', width: 100,
             render: (_: unknown, line) => <Quantity value={line.allocated_qty} uom={line.uom} /> },
+          { title: '待分配', width: 100,
+            render: (_: unknown, line) => <Quantity value={line.unallocated_qty} uom={line.uom} /> },
+          { title: '预占未拣', width: 100,
+            render: (_: unknown, line) => <Quantity value={line.unpicked_reserved_qty} uom={line.uom} /> },
           { title: '已拣', width: 100,
             render: (_: unknown, line) => <Quantity value={line.picked_qty} uom={line.uom} /> },
           { title: '已发运', width: 100,

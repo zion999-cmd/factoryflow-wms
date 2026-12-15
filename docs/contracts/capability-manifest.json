@@ -10241,7 +10241,7 @@
   {
     "capability_id": "CAP-WEB-012",
     "name": "Close a shipped outbound order",
-    "description": "Close an outbound order that has been fully or partially shipped. Only closing: the stock was already reduced by shipping.",
+    "description": "Close only after every demand line is fully shipped and reconciled. The stock was already reduced by shipping.",
     "input_schema": {
       "type": "object",
       "required": [
