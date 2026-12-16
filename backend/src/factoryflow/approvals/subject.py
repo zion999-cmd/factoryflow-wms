@@ -22,6 +22,10 @@ def resolve_approval_scope(
     """The binding facts of `capability_id` for this payload (server-derived)."""
     if not isinstance(payload, dict) or not payload:
         raise ValidationError("a high-risk capability needs its business payload")
+    if capability_id == "CAP-IN-012":
+        from factoryflow.services.receipt_settlement import subject
+
+        return subject(session, payload)
     # Volatile request plumbing is not part of the business subject: binding it would
     # make every retry a different approval (and `post` is already carried by `mode`).
     volatile = {"command_ref", "request_id", "post"}

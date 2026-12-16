@@ -18,6 +18,7 @@ from factoryflow.errors import ValidationError
 
 #: Capabilities that take an approval and the business objects they bind.
 HIGH_RISK = {
+    "CAP-IN-012": "receipt_short",
     "CAP-IN-011": "receipt_variance",
     "CAP-CNT-009": "count_variance",
     "CAP-MV-002": "transfer_compensation",
@@ -88,6 +89,12 @@ def approval_objects(
         if balance is None:
             raise ValidationError("the approved stock is not at that location")
         return {location.warehouse_id}, {identity.owner_id}
+
+    if kind == "receipt_short":
+        from factoryflow.services.receipt_settlement import authorize
+
+        receipt, _ = authorize(session, payload["receipt_id"], scope)
+        return {receipt.warehouse_id}, {receipt.owner_id}
 
     if kind == "receipt_variance":
         variance_id = payload.get("variance_id")

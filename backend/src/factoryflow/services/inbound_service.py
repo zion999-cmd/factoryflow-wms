@@ -51,11 +51,12 @@ from factoryflow.domain.inbound import (
 from factoryflow.domain.masterdata import Owner
 from factoryflow.domain.models import Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
+from factoryflow.services import receipt_settlement as settlement
 from factoryflow.services.locks import acquire_command_lock, acquire_write_lock
 
 #: Capability that authorises accepting an over-receipt (high risk).
 OVER_RECEIPT_CAPABILITY = "CAP-IN-011"
-#: Capability that authorises deciding a difference, including closing short.
+#: 仅保留领域调用的历史短收许可。可信入口只接受独立的 CAP-IN-012。
 SHORT_RECEIPT_CAPABILITY = "CAP-IN-010"
 
 #: Allowed location kinds for receiving.
@@ -94,7 +95,7 @@ _ORDER_TRANSITIONS: dict[str, tuple[str, ...]] = {
 
 _RECEIPT_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "expected": ("arrived", "cancelled"),
-    "arrived": ("receiving", "variance_pending", "cancelled"),
+    "arrived": ("receiving", "received", "variance_pending", "cancelled"),
     "receiving": ("receiving", "received", "variance_pending", "cancelled"),
     "variance_pending": ("receiving", "received", "variance_pending", "cancelled"),
     "received": ("closed",),
@@ -148,6 +149,8 @@ def _effective_quality(session: Session, *, receipt_id: int, line_no: int,
         ReceiptLine.receipt_id == receipt_id, ReceiptLine.line_no == line_no))
     product = session.get(Product, line.product_id) if line is not None else None
     wanted = (requested or "").upper() or None
+    if wanted and wanted not in ("AVAILABLE", "QUARANTINE", "BLOCKED"):
+        raise ReceiptRuleError("请使用允许的收货质量状态。")
     if product is not None and product.inspection_required:
         if wanted is None:
             # Omission follows the master-data policy: the arrival is not sellable yet.
@@ -343,6 +346,11 @@ def _order(session: Session, order_id: int) -> InboundOrder:
 # ---------------------------------------------------------------------------
 
 
+def lock_receipt(session, receipt, scope=None):
+    acquire_write_lock(session, receipt.warehouse_id)
+    return settlement.lock_receipt_rows(session, receipt, scope)
+
+
 def create_receipt(
     session: Session,
     *,
@@ -358,6 +366,11 @@ def create_receipt(
     if not receipt_no or len(receipt_no) > 64:
         raise ValidationError("receipt_no is required and must be ≤ 64 characters")
     order = _order(session, inbound_order_id)
+    owner_id = order.owner_id
+    acquire_write_lock(session, order.warehouse_id)
+    order = settlement.lock_order_row(session, order.id, order.warehouse_id)
+    if owner_id != order.owner_id:
+        raise ConflictError("原单货主已变化，请重新登记。")
     if order.state == "draft":
         raise InboundStateError(
             f"inbound order {order.order_no} is still draft; dispatch it before receiving"
@@ -420,6 +433,7 @@ def register_arrival(
 ) -> Receipt:
     """expected → arrived: the truck is at the dock (a fact, not a stock movement)."""
     receipt = _receipt(session, receipt_id)
+    lock_receipt(session, receipt)
     _transition(receipt, "arrived", _RECEIPT_TRANSITIONS, "receipt")
     receipt.arrived_at = at or _now()
     session.flush()
@@ -523,8 +537,50 @@ def _request_digest(
             key=lambda item: (item["hu_id"] is None, item["hu_id"] or 0, item["qty"]),
         ),
     }
+    if payload["serials"] and len(payload["allocations"]) > 1:
+        # 序列按扫描顺序分入载具，交换两托不是同一个实物请求。
+        payload["scan_hus"] = [a.hu_id for a in allocations]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _guard_landing(session, receipt, line, allocations):
+    """同一到货位置与容器串行增载，检查整批身份和原有混放。"""
+    from factoryflow.services import equipment_service, hu_service, resource_service, stack_service
+
+    dock = session.scalar(select(Location).where(Location.id == receipt.dock_location_id)
+                          .with_for_update().execution_options(populate_existing=True))
+    if not dock or not dock.active or dock.warehouse_id != receipt.warehouse_id:
+        raise ReceiptRuleError("收货库位不可用，请核实月台。")
+    _check_dock(session, dock.id, receipt.warehouse_id)
+    loose = sum((a.qty for a in allocations if not a.hu_id), Decimal(0))
+    if loose:
+        resource_service.assert_location_accepts(session, location=dock, product_id=line.product_id,
+                                                 uom=line.uom, qty=loose, owner_id=receipt.owner_id)
+    containers = []
+    for key in sorted({a.hu_id for a in allocations if a.hu_id is not None}):
+        hu = session.scalar(select(HandlingUnit).where(HandlingUnit.id == key)
+                            .with_for_update().execution_options(populate_existing=True))
+        if (not hu or hu.owner_id != receipt.owner_id or hu.warehouse_id != receipt.warehouse_id
+                or hu.location_id not in (None, dock.id) or hu.status in ("retired", "in_transit", "sealed")):
+            raise ReceiptRuleError("请核实载具归属、当前位置及装载状态。")
+        if hu.parent_hu_id:
+            raise ReceiptRuleError("请先将待收货载具从上级载具取出。")
+        hu_service.assert_content_changeable(session, hu)
+        stack_service.assert_reachable(session, hu)
+        equipment_service.assert_hu_type_active(session, hu)
+        equipment_service.assert_mixing_allowed(session, hu=hu, identity_ids=[
+            a.identity_id for a in allocations if a.hu_id == key])
+        containers.append(hu)
+    return containers
+
+
+def _verify_load(session, containers):
+    from factoryflow.services import equipment_service
+
+    session.flush()
+    for hu in containers:
+        equipment_service.check_loaded_hu(session, hu)
 
 
 def confirm_receipt_line(
@@ -541,6 +597,7 @@ def confirm_receipt_line(
     actor: str = "system",
     note: str | None = None,
     at: datetime | None = None,
+    data_scope=None,
 ) -> ConfirmationResult:
     """Record a physical arrival and stock the acceptable part of it.
 
@@ -641,8 +698,21 @@ def confirm_receipt_line(
         )
 
     # F01/F02: the budget belongs to the demand line and is read under its lock.
-    acquire_write_lock(session, receipt.warehouse_id)
+    before = (line.receipt_id, line.inbound_line_id, line.product_id, line.line_no, line.lot_code, line.uom)
+    order = lock_receipt(session, receipt, data_scope)
+    session.refresh(line, with_for_update=True)
+    if before != (line.receipt_id, line.inbound_line_id, line.product_id, line.line_no, line.lot_code, line.uom):
+        raise ConflictError("收货行已改变，请重新核实。")
+    if receipt.state not in RECEIPT_RECEIVABLE or line.state in ("cancelled", "closed") or order.state in (
+            "closed", "cancelled"):
+        raise InboundStateError("本批次或原需求已结束，请刷新后核实。")
+    session.refresh(product)
+    if not product.active or product.uom != line.uom:
+        raise ReceiptRuleError("物料已停用或单位已变化，请核实。")
     demand_line = _locked_demand_line(session, line)
+    if demand_line and (demand_line.order_id != order.id or demand_line.product_id != line.product_id
+                        or demand_line.uom != line.uom or demand_line.state in ("cancelled", "closed")):
+        raise InboundStateError("原需求行已结束或与收货行不符。")
     remainder = _demand_remainder(line, demand_line)
     accepted_now = qty if qty <= remainder else remainder
     if accepted_now < 0:  # pragma: no cover - guarded by the clamp above
@@ -664,6 +734,7 @@ def confirm_receipt_line(
     ledger_rows = 0
     replayed = False
     if allocations:
+        containers = _guard_landing(session, receipt, line, allocations)
         posting_lines = [
             PostingLine(
                 location_id=receipt.dock_location_id,
@@ -689,6 +760,7 @@ def confirm_receipt_line(
             payload_hash=compute_payload_hash(posting_lines),
             lines=posting_lines,
         )
+        _verify_load(session, containers)
         ledger_rows = len(result.ledger_rows)
         replayed = result.replayed
 
@@ -967,6 +1039,14 @@ def _split_arrivals(
     for item, serial_no in pieces:
         item_lot = item.lot_code if item.lot_code is not None else lot_code
         item_quality = (item.quality_status or quality_status).upper()
+        if lot_code and item_lot != lot_code:
+            raise ReceiptRuleError("载具批次与本次确认不一致，请按批次分别收货。")
+        if product.batch_tracked and not (item_lot or "").strip():
+            raise ReceiptRuleError("请核实实物批次。")
+        if (item_quality not in ("AVAILABLE", "QUARANTINE", "BLOCKED")
+                or ((product.inspection_required or quality_status != "AVAILABLE") and item_quality == "AVAILABLE")
+                or (quality_status == "BLOCKED" and item_quality != "BLOCKED")):
+            raise ReceiptRuleError("载具明细不得放宽收货质量条件。")
         identity = resolve_identity(
             session,
             product_id=line.product_id,
@@ -1133,7 +1213,8 @@ def adjudicate_variance(
 
     # Both decisions — accepting and refusing — take the same warehouse lock and the
     # same row lock, so one decision cannot overwrite the other (W4-5 final).
-    acquire_write_lock(session, receipt.warehouse_id)
+    lock_receipt(session, receipt, data_scope)
+    locked_receipt_id = receipt.id
     session.scalar(
         select(ReceiptVariance).where(ReceiptVariance.id == variance_id).with_for_update()
     )
@@ -1143,6 +1224,12 @@ def adjudicate_variance(
     line = session.get(ReceiptLine, variance.receipt_line_id)
     if receipt is None or line is None:
         raise ReceiptRuleError("variance has no receipt line")
+    if receipt.id != locked_receipt_id or line.receipt_id != receipt.id:
+        from factoryflow.security import ScopeViolation
+
+        raise ScopeViolation("收货差异归属发生变化。")
+    if receipt.state in ("closed", "cancelled"):
+        raise InboundStateError("收货单已结束。")
     if variance.state != "open":
         raise InboundStateError(
             f"variance {variance_id} is already {variance.state}"
@@ -1205,10 +1292,12 @@ def adjudicate_variance(
 
             authorize_receipt_variance(session, data_scope, variance_id)
 
+        containers = _guard_landing(session, receipt, line, [variance])
         posting_lines = [
             PostingLine(
                 location_id=receipt.dock_location_id,
                 product_id=line.product_id,
+                identity_id=variance.identity_id,
                 qty_change=variance.qty,
                 uom=line.uom,
                 movement_type="receipt_over_accepted",
@@ -1228,6 +1317,7 @@ def adjudicate_variance(
             payload_hash=compute_payload_hash(posting_lines),
             lines=posting_lines,
         )
+        _verify_load(session, containers)
         line.accepted_qty = line.accepted_qty + variance.qty
         line.state = _line_state(line)
         variance.state = "accepted"
@@ -1309,6 +1399,9 @@ def close_receipt(
     grant: ApprovalGrant | None = None,
     actor: str = "system",
     allow_short: bool = True,
+    finish_batch: bool = False,
+    approved_digest: str | None = None,
+    data_scope=None,
     note: str | None = None,
 ) -> Receipt:
     """Finish a receipt: register any shortfall, then close it.
@@ -1319,8 +1412,18 @@ def close_receipt(
     is not a shortfall at all — the demand was met across both.
     """
     receipt = _receipt(session, receipt_id)
-    if receipt.state == "closed":
+    order = lock_receipt(session, receipt, data_scope)
+    if receipt.state == "closed" and approved_digest is None:
         return receipt
+    if order.state in ("closed", "cancelled") or receipt.state == "closed":
+        raise InboundStateError("原单或本次收货已结束。")
+    if not receipt.lines:
+        raise ReceiptRuleError("收货没有有效明细。")
+    for line in receipt.lines:
+        if line.inbound_line_id is not None and not any(
+                d.id == line.inbound_line_id and d.product_id == line.product_id and d.uom == line.uom
+                for d in order.lines):
+            raise ReceiptRuleError("收货行与原单不一致。")
     if receipt.state in ("expected", "cancelled"):
         raise InboundStateError(
             f"receipt {receipt.receipt_no} is {receipt.state}; nothing to close"
@@ -1338,21 +1441,33 @@ def close_receipt(
             "adjudicate them before closing"
         )
 
-    acquire_write_lock(session, receipt.warehouse_id)
-    shortfalls = _demand_shortfalls(session, receipt)
+    outstanding = any(d.received_qty < d.expected_qty and d.state not in ("closed", "cancelled")
+                      for d in order.lines)
+    if finish_batch and (not outstanding or not any(line.arrived_qty > 0 for line in receipt.lines)):
+        raise ReceiptRuleError("只有已实收且原单未收足时才能分批继续。")
+    shortfalls = [] if finish_batch else _demand_shortfalls(session, receipt)
+    if approved_digest is not None:
+        from factoryflow.services.document_review_service import _author
+
+        _author(session, actor, "inbound.receive", order.warehouse_id, order.owner_id)
+        expected = settlement.subject(session, {"receipt_id": receipt.id, "digest": approved_digest,
+                                                "reason": note or ""})
+        if (not shortfalls or not grant or grant.scope != expected
+                or not grant.covers(settlement.SHORT, expected) or grant.approver == actor):
+            raise ReceiptRuleError("短收审批依据不一致，请重新申请。")
     if shortfalls and not allow_short:
         raise ReceiptRuleError(
             f"receipt {receipt.receipt_no} would leave the demand short by "
             f"{sum(q for _, _, q in shortfalls)}"
         )
-    if shortfalls:
+    if shortfalls and approved_digest is None:
         if grant is None:
             raise ReceiptRuleError(
                 f"receipt {receipt.receipt_no} would leave the demand short by "
                 f"{sum(q for _, _, q in shortfalls)}; closing it needs an approval grant"
             )
         scope = {"receipt_id": receipt.id, "action": "close_short"}
-        if not grant.covers(SHORT_RECEIPT_CAPABILITY, scope):
+        if grant.scope != scope or not grant.covers(SHORT_RECEIPT_CAPABILITY, scope):
             raise ReceiptRuleError(
                 f"approval grant {grant.grant_id} does not cover closing this short receipt"
             )
@@ -1396,7 +1511,8 @@ def close_receipt(
                 Receipt.state.notin_(("closed", "cancelled")),
             )
         )
-        if not siblings_open:
+        if not siblings_open and not finish_batch and not any(
+                d.state not in ("closed", "cancelled") and d.received_qty < d.expected_qty for d in order.lines):
             for order_line in order.lines:
                 if order_line.state not in ("received", "closed", "cancelled"):
                     order_line.state = "closed"
@@ -1413,8 +1529,13 @@ def close_receipt(
         reason_code="short_receipt" if shortfalls else None,
         metadata={
             "receipt_no": receipt.receipt_no,
+            "finish_batch": finish_batch,
+            "note": note,
+            "approval_digest": approved_digest,
             "short_lines": len(shortfalls),
-            "short_total": str(sum((q for _, _, q in shortfalls), Decimal(0))),
+            "short_total": (str(sum((q for _, _, q in shortfalls), Decimal(0)))
+                            if len({r.uom for r, _, _ in shortfalls}) <= 1 else None),
+            "short_by_line": [{"line_no": r.line_no, "uom": r.uom, "qty": str(q)} for r, _, q in shortfalls],
             "grant": grant.grant_id if grant else None,
         },
     )
@@ -1583,6 +1704,9 @@ def open_variances(
             "state": v.state,
             "reason_code": v.reason_code,
             "approval_grant_id": v.approval_grant_id,
+            "note": v.note if v.state != "open" else None,
+            "decided_by": v.decided_by,
+            "lot_code": v.lot_code,
         }
         for v in session.scalars(stmt).all()
     ]

@@ -142,9 +142,8 @@ def request_approval(
         # when the stored scope is a narrow digest (P0005.1 third review §1 D).
         subject_facts = {key: value for key, value in payload.items()
                          if key not in ("command_ref", "request_id")}
-        scope = authoritative_scope(
-            session, capability_id=capability_id, payload=payload
-        )
+        if capability_id != "CAP-IN-012":
+            scope = authoritative_scope(session, capability_id=capability_id, payload=payload)
         if data_scope is None:
             raise ValidationError(
                 "an approval request needs the requester's verified data scope"
@@ -152,6 +151,9 @@ def request_approval(
         warehouses, owners = approval_objects(
             session, capability_id=capability_id, payload=payload, scope=data_scope
         )
+        if capability_id == "CAP-IN-012":
+            scope = authoritative_scope(session, capability_id=capability_id, payload=payload)
+            subject_facts = dict(scope)
         if not warehouses or not owners:
             # Unprovable subject: refuse rather than approve "nothing in particular".
             raise ValidationError(
@@ -248,7 +250,7 @@ def decide(
             )
         if recheck_payload.get("lines") or recheck_payload.get("variance_id") \
                 or recheck_payload.get("task_id") or recheck_payload.get("warehouse_id") \
-                or recheck_payload.get("doc_no"):
+                or recheck_payload.get("doc_no") or row.capability_id == "CAP-IN-012":
             warehouses, owners = approval_objects(
                 session, capability_id=row.capability_id,
                 payload=recheck_payload, scope=data_scope,
@@ -258,6 +260,14 @@ def decide(
                 raise ConflictError(
                     "the business facts changed since the approval was requested"
                 )
+            if row.capability_id == "CAP-IN-012":
+                from factoryflow.services.inbound_service import lock_receipt
+                from factoryflow.services.receipt_settlement import authorize, subject
+
+                receipt, _ = authorize(session, recheck_payload["receipt_id"], data_scope)
+                lock_receipt(session, receipt, data_scope)
+                if subject(session, recheck_payload) != row.scope:
+                    raise ConflictError("收货事实已变化，请重新核实。")
     row.status = "approved" if approve else "rejected"
     row.approved_for = approved_for if approve else None
     row.decided_by = approver

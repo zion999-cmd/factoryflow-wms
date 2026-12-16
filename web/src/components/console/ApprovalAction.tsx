@@ -179,6 +179,7 @@ export interface ApprovalActionProps {
   /** the operation executed once approved; it must send the approved payload */
   onExecute: (approvalToken: string, approvedPayload: Record<string, unknown>) => Promise<void> | void;
   executeLabel?: string;
+  resumeId?: string;
 }
 
 /**
@@ -188,14 +189,18 @@ export interface ApprovalActionProps {
  * fabricates an approval, and execution stays blocked until the server says it is executable.
  */
 export function ApprovalAction({
-  capabilityId, payload, label, description, onExecute, executeLabel = '执行',
+  capabilityId, payload, label, description, onExecute, executeLabel = '执行', resumeId,
 }: ApprovalActionProps) {
   const {
-    approval, error, busy, phase, request, decide, revoke, token: approvalToken, boundPayload,
+    approval, error, busy, phase, request, decide, revoke, refresh, token: approvalToken, boundPayload,
   } = useApproval(capabilityId, payload);
   const { session } = useSession();
 
+  useEffect(() => {
+    if (resumeId) void refresh(resumeId);
+  }, [resumeId, refresh]);
   if (payload === null) return null;
+  if (resumeId && !approval) return <Typography.Text>{error ?? '正在恢复本人申请…'}</Typography.Text>;
 
   return (
     <Space direction="vertical" size={6} style={{ width: '100%' }}>

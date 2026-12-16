@@ -13,6 +13,8 @@ import {
 } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { scannedSerials, suggestedReceipt } from './receiptFacts';
+import { ShortClose } from './ShortClose';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -28,7 +30,7 @@ import { useSubmission } from '../../api/submission';
 import { useSession } from '../../app/session-context';
 import {
   describeQty, loadInbound,
-  type InboundOrderRow, type ReceiptRow,
+  type DocumentLine, type InboundOrderRow, type ReceiptRow,
 } from '../../api/console';
 
 // The states the *service* actually moves through (`inbound_service._ORDER_TRANSITIONS`
@@ -180,7 +182,7 @@ export function InboundPage() {
             children: (
               <DocumentWorkbench<ReceiptRow>
                 title="收货单"
-                description="未过账数量 = 到货数量 − 已上架数量；收货成立不等于库存可用。"
+                description="到货包括本车验收、拒收和待判超收。原单待收按所有批次累计验收计算。待检库存须另行放行。"
                 filters={filters}
                 rows={data.receipts?.rows ?? []}
                 total={data.receipts?.total ?? 0}
@@ -204,9 +206,9 @@ export function InboundPage() {
                     render: (rows) => <QtyCell rows={rows} /> },
                   { title: '已收货', dataIndex: 'accepted_by_uom', width: 180,
                     render: (rows) => <QtyCell rows={rows} /> },
-                  { title: '未过账行', width: 110,
+                  { title: '待判行', width: 110,
                     render: (_: unknown, row: ReceiptRow) => row.lines
-                      .filter((line) => Number(line.unstocked_qty ?? 0) > 0).length },
+                      .filter((line) => Number(line.undecided_qty ?? 0) > 0).length },
                   { title: '待上架需求', dataIndex: 'pending_putaway', width: 110 },
                   { title: '未决差异', dataIndex: 'open_variances', width: 100,
                     render: (value: number) => value > 0 ? <Tag color="red">{value}</Tag> : '0' },
@@ -217,7 +219,7 @@ export function InboundPage() {
                 onSelect={(row) => setSubject(row ? { kind: 'receipt',
                   label: row.receipt_no, state: row.state } : null)}
                 detail={(row) => (
-                  <ReceiptDetail row={row} onChanged={() => void query.reload()} />
+                  <ReceiptDetail key={row.id} id={row.id} onChanged={() => void query.reload()} />
                 )}
               />
             ),
@@ -361,8 +363,8 @@ function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () =
 }
 
 function ArrivalForm({ row, onDone }: { row: InboundOrderRow; onDone: () => void }) {
-  const { scope } = useSession();
-  if (row.state === 'draft' || row.state === 'closed' || row.state === 'cancelled') {
+  const { can } = useSession();
+  if (!can('inbound.receive') || row.state === 'draft' || row.state === 'closed' || row.state === 'cancelled') {
     return null;
   }
   return (
@@ -377,7 +379,7 @@ function ArrivalForm({ row, onDone }: { row: InboundOrderRow; onDone: () => void
         { name: 'receipt_no', label: '收货单号',
           rules: [{ required: true, message: '需要收货单号' }] },
         { name: 'dock_location_id', label: '月台库位', rules: [{ required: true, message: '选择月台' }],
-          render: () => <ObjectPicker kind="location" warehouseId={scope.warehouseId}
+          render: () => <ObjectPicker kind="location" warehouseId={row.warehouse_id}
             placeholder="月台库位" /> },
         { name: 'supplier_ref', label: '供应商参考（可选）' },
       ]}
@@ -390,21 +392,36 @@ function PrintHint() {
   return null;
 }
 
-function ReceiptDetail({ row, onChanged }: { row: ReceiptRow; onChanged: () => void }) {
-  const closeable = ['arrived', 'receiving', 'received'].includes(row.state);
+function ReceiptDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
+  const { data, error, loading, reload } = useCapabilityRead<{ receipts: { rows: ReceiptRow[] } }>(
+    'CAP-WEB-001', { receipt_id: id },
+  );
+  const selected = data?.receipts.rows[0];
+  if (loading && !selected) return <Typography.Text>正在读取收货单…</Typography.Text>;
+  if (!selected || selected.id !== id || error) return <Alert type="warning" message={error ?? '收货单已不可用。'} />;
+  return <ReceiptFacts row={selected} onChanged={() => { void reload(); onChanged(); }} />;
+}
+
+function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => void }) {
+  const { can } = useSession();
+  const [showShort, setShowShort] = useState(false);
+  const active = ['arrived', 'receiving', 'received', 'variance_pending'].includes(row.state);
+  const closeable = active && !row.open_variances && can('inbound.receive');
+  const outstanding = row.lines.some(line => Number(line.remaining_qty) > 0);
+  const arrived = row.lines.some(line => Number(line.arrived_qty) > 0);
   return (
     <>
       <StateFacts items={[
         { label: '收货状态', value: <StatusTag state={row.state} /> },
-        { label: '入库单', value: row.inbound_order_id },
-        { label: '货主', value: row.owner_code ?? row.owner_id },
+        { label: '入库单', value: row.order_no },
+        { label: '货主', value: row.owner_code ?? '未知' },
         { label: '到货时间', value: row.arrived_at?.replace('T', ' ').slice(0, 19) },
         { label: '待上架需求', value: row.pending_putaway },
         { label: '未决差异', value: row.open_variances },
       ]} />
       <Table
         size="small"
-        rowKey="line_no"
+        rowKey="line_no" scroll={{ x: 1320 }}
         pagination={false}
         dataSource={row.lines}
         columns={[
@@ -415,21 +432,22 @@ function ReceiptDetail({ row, onChanged }: { row: ReceiptRow; onChanged: () => v
             render: (value: string | null) => value ?? '—' },
           { title: '需求', width: 110,
             render: (_: unknown, line) => <Quantity value={line.expected_qty} uom={line.uom} /> },
-          { title: '到货', width: 110,
+          { title: '本车到货', width: 110,
             render: (_: unknown, line) => <Quantity value={line.arrived_qty} uom={line.uom} /> },
-          { title: '已收', width: 110,
+          { title: '本车验收', width: 110,
             render: (_: unknown, line) => <Quantity value={line.accepted_qty} uom={line.uom} /> },
-          { title: '未过账', width: 110,
-            render: (_: unknown, line) => <Quantity value={line.unstocked_qty} uom={line.uom} /> },
+          { title: '待判', render: (_, line) => <Quantity value={line.undecided_qty} uom={line.uom} /> },
+          { title: '已拒收', render: (_, line) => <Quantity value={line.rejected_qty} uom={line.uom} /> },
+          { title: '累计验收', render: (_, line) => <Quantity value={line.cumulative_qty} uom={line.uom} /> },
+          { title: '原单待收', render: (_, line) => <Quantity value={line.remaining_qty} uom={line.uom} /> },
+          { title: '本批短收', render: (_, line) => <Quantity value={line.short_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
             render: (value: string) => <StatusTag state={value} /> },
           {
             title: '操作',
-            width: 130,
-            render: (_: unknown, line) => (
-              <ConfirmLineForm receiptId={row.id} lineNo={line.line_no}
-                qty={remainingQty(line)} onDone={onChanged} />
-            ),
+            width: 110, fixed: 'right',
+            render: (_: unknown, line) => active && can('inbound.receive') && row.state !== 'received'
+              ? <ConfirmLineForm row={row} line={line} onDone={onChanged} /> : null,
           },
         ]}
       />
@@ -442,38 +460,29 @@ function ReceiptDetail({ row, onChanged }: { row: ReceiptRow; onChanged: () => v
       </Space>
 
       <Space style={{ marginTop: 12 }} wrap>
-        {closeable && (
-          <OperationForm
-            capabilityId="CAP-WEB-011"
-            title={`关闭收货单 ${row.receipt_no}`}
-            buttonLabel="短收并关闭"
-            buttonProps={{ size: 'small' }}
-            base={{ receipt_id: row.id }}
-            description="关闭前会登记剩余短收；未决差异必须先裁决。"
-            fields={[
-              { name: 'note', label: '关闭说明（可选）' },
-            ]}
-            onDone={onChanged}
-          />
+        {closeable && (!outstanding || arrived) && (
+          <OperationForm capabilityId="CAP-WEB-011" title={outstanding ? '结束本批收货' : '正常关闭收货单'}
+            buttonLabel={outstanding ? '结束本批，继续到货' : '正常关闭'}
+            base={{ receipt_id: row.id, finish_batch: outstanding }}
+            description={outstanding ? '保留原单待收数量，后续车辆请另行登记。' : '原单已收足，关闭本次收货，不改变库存。'}
+            fields={[{ name: 'note', label: '关闭说明（可选）' }]} onDone={onChanged} />
         )}
-        <VarianceList receiptId={row.id} />
+        {closeable && outstanding && (
+          <Button onClick={() => setShowShort(!showShort)}>{showShort ? '收起核对' : '核对短收及申请'}</Button>
+        )}
+        {row.open_variances > 0 && <Alert type="warning" message="请先处理待判超收，再结束收货。" />}
       </Space>
+      {showShort && closeable && outstanding && <ShortClose receiptId={row.id} changed={onChanged} />}
+      <VarianceList key={row.state + row.open_variances} receiptId={row.id} onChanged={onChanged} />
     </>
   );
 }
 
-/** What is still expected on this line: the operator confirms a quantity, not a zero. */
-function remainingQty(line: { expected_qty?: string; accepted_qty?: string }): string {
-  const expected = Number(line.expected_qty ?? 0);
-  const accepted = Number(line.accepted_qty ?? 0);
-  const remaining = expected - accepted;
-  return remaining > 0 ? String(remaining) : String(expected || 0);
-}
-
-function ConfirmLineForm({
-  receiptId, lineNo, qty, onDone,
-}: { receiptId: number; lineNo: number; qty: string; onDone: () => void }) {
-  const [quality, setQuality] = useState('AVAILABLE');
+function ConfirmLineForm({ row, line, onDone }:
+{ row: ReceiptRow; line: DocumentLine; onDone: () => void }) {
+  const lineNo = line.line_no;
+  const receiptId = row.id;
+  const qty = suggestedReceipt(line.remaining_qty);
   return (
     <OperationForm
       capabilityId="CAP-IN-008"
@@ -481,25 +490,31 @@ function ConfirmLineForm({
       buttonLabel="收货确认"
       buttonProps={{ size: 'small', type: 'link' }}
       base={{ receipt_id: receiptId, line_no: lineNo }}
-      description="收货确认会真实过账到收货库位；同一 command_ref 重放不会重复入库。"
+      description="请核对本次实收，超过原单待收的实物须单独裁决。批次或载具不同请分次确认。"
       fields={[
         { name: 'qty', label: '本次收货数量', initialValue: qty,
           rules: [{ required: true, message: '需要数量' }] },
-        { name: 'quality_status', label: '质量状态', initialValue: 'AVAILABLE',
+        { name: 'quality_status', label: '质量状态', initialValue: line.inspection_required ? 'QUARANTINE' : 'AVAILABLE',
           render: () => (
-            <select className="ant-input" defaultValue={quality}
-              onChange={(event) => setQuality(event.target.value)}>
-              <option value="AVAILABLE">可用</option>
+            <select className="ant-input">
+              {!line.inspection_required && <option value="AVAILABLE">可用</option>}
               <option value="QUARANTINE">待检</option>
             </select>
           ) },
-        { name: 'lot_code', label: '批次（可选）' },
+        { name: 'lot_code', label: line.batch_tracked ? '批次' : '批次（可选）',
+          initialValue: line.lot_code ?? undefined, rules: [{ required: line.batch_tracked, message: '请扫描批次' }] },
+        { name: 'hu_id', label: '收货载具（散件留空）',
+          render: () => <ObjectPicker kind="hu" warehouseId={row.warehouse_id} ownerId={row.owner_id} /> },
+        ...(line.serial_controlled ? [{ name: 'serials', label: '逐件序列号（每行一个）',
+          render: () => <Input.TextArea rows={4} />, rules: [{ required: true, message: '请逐件扫描' }] }] : []),
       ]}
       payload={(values) => ({
         qty: String(values.qty),
         quality_status: values.quality_status,
         lot_code: values.lot_code || undefined,
-        hu_allocations: [{ qty: String(values.qty), lot_code: values.lot_code || undefined }],
+        serials: scannedSerials(values.serials),
+        hu_allocations: [{ qty: String(values.qty), hu_id: values.hu_id || undefined,
+          lot_code: values.lot_code || undefined }],
       })}
       onDone={onDone}
     />
@@ -509,25 +524,35 @@ function ConfirmLineForm({
 function VarianceDecision({ variance, onChanged }:
 { variance: Record<string, unknown>; onChanged: () => void }) {
   const { write } = useSubmission();
+  const { can } = useSession();
+  const [feedback, setFeedback] = useState('');
   const varianceId = Number(variance.id);
   if (variance.state !== 'open') {
-    return <Typography.Text type="secondary" style={{ fontSize: 12 }}>{String(variance.state)}</Typography.Text>;
+    return <Typography.Text type="secondary">已处理</Typography.Text>;
   }
   // Over-receipt is a high-risk decision: the acceptance is approved by somebody else, then
   // executed here. The approval is bound to this variance id, so it cannot be reused elsewhere.
   if (String(variance.kind) === 'over_receipt') {
     return (
-      <ApprovalAction
+      <Space direction="vertical">
+      {can('inbound.decide') && <OperationForm capabilityId="CAP-IN-010" title="拒收超出部分" buttonLabel="拒收超出部分"
+        base={{ variance_id: varianceId, reason_code: 'excess_refused' }}
+        fields={[{ name: 'note', label: '拒收依据', rules: [{ required: true, message: '请填写拒收依据' }] }]}
+        onDone={onChanged} />}
+      {can('inbound.decide.over_receipt') && <ApprovalAction
         capabilityId="CAP-IN-011"
-        payload={{ variance_id: varianceId, reason: 'over receipt accepted',
+        payload={{ variance_id: varianceId, reason: '现场核实超出部分，申请接受',
           note: String(variance.note ?? '') }}
         label="申请超收审批"
         executeLabel="批准后接受超收"
         onExecute={async (approvalToken, approved) => {
           const outcome = await write('CAP-IN-011', approved, { approvalToken });
           if (outcome.kind === 'done') onChanged();
+          else setFeedback(outcome.kind === 'refused' ? outcome.record.message ?? '请重新核实差异。' : '请查询待确认提交。');
         }}
-      />
+      />}
+      {feedback && <Alert type="warning" message={feedback} />}
+      </Space>
     );
   }
   return (
@@ -546,7 +571,7 @@ function VarianceDecision({ variance, onChanged }:
   );
 }
 
-function VarianceList({ receiptId }: { receiptId: number }) {
+function VarianceList({ receiptId, onChanged }: { receiptId: number; onChanged: () => void }) {
   const { data, error, reload } = useCapabilityRead<Record<string, unknown>[]>(
     'CAP-IN-009', { receipt_id: receiptId },
     (result) => ((result as { variances?: Record<string, unknown>[] }).variances ?? []),
@@ -565,15 +590,17 @@ function VarianceList({ receiptId }: { receiptId: number }) {
         pagination={false}
         dataSource={data}
         columns={[
-          { title: '类型', dataIndex: 'kind', width: 110 },
+          { title: '类型', dataIndex: 'kind', width: 110,
+            render: (value: string) => value === 'short_receipt' ? '短收' : '超收' },
           { title: '数量', dataIndex: 'qty', width: 100 },
           { title: '单位', dataIndex: 'uom', width: 80 },
           { title: '状态', dataIndex: 'state', width: 110,
             render: (value: string) => <StatusTag state={value} /> },
-          { title: '原因', dataIndex: 'reason_code', width: 130 },
+          { title: '批次', dataIndex: 'lot_code', width: 110 },
+          { title: '经办或审批人', dataIndex: 'decided_by', width: 130 },
           { title: '说明', dataIndex: 'note' },
           { title: '处置', width: 240, render: (_: unknown, row) => (
-            <VarianceDecision variance={row} onChanged={() => void reload()} />
+            <VarianceDecision variance={row} onChanged={() => { void reload(); onChanged(); }} />
           ) },
         ]}
       />

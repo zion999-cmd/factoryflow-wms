@@ -1,5 +1,6 @@
 import { Alert, Button, Descriptions, Drawer, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { ShortEvidence, type Evidence } from '../inbound/ShortClose';
 import { ReviewCenter } from './DocumentReview';
 import { Link } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
@@ -143,7 +144,8 @@ export function ApprovalListPage() {
               </Button>
             ),
           },
-          { title: '能力', dataIndex: 'capability_id' },
+          { title: '业务操作', dataIndex: 'capability_id',
+            render: (id: string) => id === 'CAP-IN-012' ? '入库短收' : id },
           { title: '状态', render: (_, row) => <StatusTag state={row.status} /> },
           {
             title: '可执行',
@@ -166,7 +168,7 @@ export function ApprovalListPage() {
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="审批号">{detail.approval_id}</Descriptions.Item>
-              <Descriptions.Item label="能力">{detail.capability_id}</Descriptions.Item>
+              <Descriptions.Item label="业务操作">{detail.capability_id === 'CAP-IN-012' ? '入库短收' : detail.capability_id}</Descriptions.Item>
               <Descriptions.Item label="状态"><StatusTag state={detail.status} /></Descriptions.Item>
               <Descriptions.Item label="申请人">{detail.requested_by}</Descriptions.Item>
               <Descriptions.Item label="审批人">{detail.decided_by ?? '—'}</Descriptions.Item>
@@ -176,7 +178,9 @@ export function ApprovalListPage() {
             </Descriptions>
             <div>
               <Typography.Title level={5}>审批依据</Typography.Title>
-              <JsonBlock value={detail.subject ?? {}} />
+              {detail.capability_id === 'CAP-IN-012' && detail.subject
+                ? <ShortEvidence facts={detail.subject as unknown as Evidence} />
+                : <JsonBlock value={detail.subject ?? {}} />}
             </div>
             {['requested', 'approved'].includes(detail.status) && canDecide && (
               <Space direction="vertical" style={{ width: '100%' }}>

@@ -162,6 +162,8 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-IN-007": ("write:receipt",),
     "CAP-IN-008": ("write:stock", "write:receipt"),
     "CAP-IN-009": ("read:inbound",),
+    "CAP-IN-012": ("write:inbound", "write:receipt_variance"),
+    "CAP-IN-013": ("read:inbound",),
     "CAP-IN-010": ("write:receipt_variance",),
     "CAP-IN-011": ("write:receipt_variance", "write:stock"),
     # P0004.2-B putaway/task surface.
@@ -478,6 +480,11 @@ class CapabilityClient:
                 f"{contract.capability_id} is high risk: a server-side approval token is required"
             )
         grant = self._verify_approval(approval)
+        if contract.capability_id == "CAP-IN-012" and self.context is not None:
+            from factoryflow.security.authorization import DataScope
+            from factoryflow.services.receipt_settlement import authorize
+
+            authorize(self.session, payload["receipt_id"], DataScope.from_context(self.context))
         # The request's scope is whatever the caller actually asked for: every
         # payload field, plus the historical rebuild aliases so an existing
         # grant keeps working. A grant may only constrain fields that appear

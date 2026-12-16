@@ -56,6 +56,12 @@ export interface DocumentLine {
   arrived_qty?: string;
   accepted_qty?: string;
   unstocked_qty?: string;
+  cumulative_qty?: string;
+  rejected_qty?: string;
+  undecided_qty?: string;
+  serial_controlled?: boolean;
+  inspection_required?: boolean;
+  batch_tracked?: boolean;
   qty?: string;
   allocated_qty?: string;
   picked_qty?: string;
@@ -141,6 +147,7 @@ export interface InboundOrderRow {
 }
 
 export interface ReceiptRow {
+  order_no: string;
   id: number;
   receipt_no: string;
   inbound_order_id: number;

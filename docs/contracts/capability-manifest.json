@@ -4662,6 +4662,176 @@
     ]
   },
   {
+    "capability_id": "CAP-IN-012",
+    "name": "批准后短收并关闭入库需求",
+    "description": "按原单所有批次累计实收核实缺口。短收不会增加库存。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "receipt_id",
+        "reason",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "receipt_no": {
+          "type": "string"
+        },
+        "state": {
+          "const": "closed"
+        }
+      },
+      "required": [
+        "receipt_id",
+        "receipt_no",
+        "state"
+      ]
+    },
+    "preconditions": [
+      "其他收货批次均已结束",
+      "未决差异已处理，需求仍未收足"
+    ],
+    "permissions": [
+      "inbound.receive"
+    ],
+    "effects": [
+      "write:inbound",
+      "write:receipt_variance"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "命令信封及一次性独立许可",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "RECEIPT_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "receipt.closed"
+    ],
+    "documentation_ref": "help/capabilities/receipt-short.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "receipt_id",
+      "digest",
+      "reason"
+    ]
+  },
+  {
+    "capability_id": "CAP-IN-013",
+    "name": "核对原单短收影响与本人申请",
+    "description": "按原单所有批次累计实收核实缺口。短收不会增加库存。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "receipt_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "receipt_no": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "order_no": {
+          "type": "string"
+        },
+        "pending": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "line_no",
+              "sku",
+              "lot_code",
+              "uom",
+              "expected",
+              "arrived",
+              "accepted",
+              "received",
+              "missing"
+            ]
+          }
+        }
+      },
+      "required": [
+        "receipt_id",
+        "receipt_no",
+        "digest",
+        "order_no",
+        "pending",
+        "items"
+      ]
+    },
+    "preconditions": [
+      "其他收货批次均已结束",
+      "未决差异已处理，需求仍未收足"
+    ],
+    "permissions": [
+      "inbound.receive"
+    ],
+    "effects": [
+      "read:inbound"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "RECEIPT_RULE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/receipt-short.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-INV-001",
     "name": "Business trace of stock facts",
     "description": "Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links are reported as unknown, not invented.",
@@ -10530,6 +10700,10 @@
         "owner_id": {
           "type": "integer"
         },
+        "receipt_id": {
+          "type": "integer",
+          "minimum": 1
+        },
         "order_status": {
           "type": "array",
           "items": {
@@ -11251,8 +11425,8 @@
   },
   {
     "capability_id": "CAP-WEB-011",
-    "name": "Close a receipt (short close)",
-    "description": "Close a receipt, registering any remaining shortfall against the demand line first. Refuses while variances are still open unless they were decided.",
+    "name": "结束本批收货或正常关闭",
+    "description": "有后续到货时仅结束本批，未决差异须先处理。终止缺口须另行申请短收审批。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -11265,6 +11439,9 @@
           "minimum": 1
         },
         "allow_short": {
+          "type": "boolean"
+        },
+        "finish_batch": {
           "type": "boolean"
         },
         "note": {

@@ -37,8 +37,8 @@
 契约是"可以被调用的一次操作"，能力是"一类业务功能"。二者不是同一单位，
 不得互相换算，也不得用契约数量抬高业务覆盖率。
 
-**当前可执行契约：126 个**（P0007 退拣 2 个，P0007 装卸复核 1 个，P0007 余量处置 2 个，P0007 出库履约 2 个，P0007 单据审批 8 个，P0007 基础配置专项新增 9 个 `CAP-CFG-*` 契约，独立计数；
-P0006.3 新增 17 个 `CAP-WEB-*` 控制台契约；P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003`、`CAP-IN-012`→ 见 §八；
+**当前可执行契约：128 个**（P0007 短收 2 个，P0007 退拣 2 个，P0007 装卸复核 1 个，P0007 余量处置 2 个，P0007 出库履约 2 个，P0007 单据审批 8 个，P0007 基础配置专项新增 9 个 `CAP-CFG-*` 契约，独立计数；
+P0006.3 新增 17 个 `CAP-WEB-*` 控制台契约；P0005.5 检查点 A/B 新增 7 个：`CAP-IE-002`、`CAP-IE-003` 等，见 §八；
 P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP-DSN-001..008`**
 ——Designer 是实施工具，其契约**独立计数**，不并入 75 项标准业务能力分母）
 （`make capabilities` 输出，另见 `docs/contracts/capability-manifest.json`）。
@@ -52,7 +52,7 @@ P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP
 | 控制台：Business object picker | `CAP-WEB-008` | CAP-WEB-008（P0006.3 控制台面） |
 | 控制台：Operational reports | `CAP-WEB-009` | CAP-WEB-009（P0006.3 控制台面） |
 | 控制台：Create shipment from staged bindings | `CAP-WEB-010` | CAP-WEB-010（P0006.3 控制台面） |
-| 控制台：Close a receipt (short close) | `CAP-WEB-011` | CAP-WEB-011（P0006.3 控制台面） |
+| 控制台：结束本批收货或正常关闭 | `CAP-WEB-011` | CAP-WEB-011（P0006.3 控制台面） |
 | 控制台：Close a shipped outbound order | `CAP-WEB-012` | CAP-WEB-012（P0006.3 控制台面） |
 | 控制台：Dispatch an inbound order | `CAP-WEB-013` | CAP-WEB-013（P0006.3 控制台面） |
 | 控制台：Create a pick task from reserved allocations | `CAP-WEB-014` | CAP-WEB-014（P0006.3 控制台面） |
@@ -83,6 +83,8 @@ P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP
 | 装卸复核 · 发运实物复核与装卸交接 | `CAP-OUT-019` | CAP-OUT-019（P0007 装卸复核） |
 | 退拣 · 核对退拣实物和原货位 | `CAP-OUT-020` | CAP-OUT-020（P0007 退拣） |
 | 退拣 · 退拣回原货位并保留原单预占 | `CAP-OUT-021` | CAP-OUT-021（P0007 退拣） |
+| 短收 · 批准后短收并关闭入库需求 | `CAP-IN-012` | CAP-IN-012（P0007 短收） |
+| 短收 · 核对原单短收影响与本人申请 | `CAP-IN-013` | CAP-IN-013（P0007 短收） |
 
 | 业务操作 | Capability Contract | 归属业务能力组 |
 |----------|--------------------|----------------|
@@ -139,7 +141,7 @@ P0006.1 新增 `CAP-RPT-001`；**P0006.2 新增 Designer 产品契约 8 个 `CAP
 | 到货登记 | `CAP-IN-007` | CAP-IN-001 |
 | 收货确认 | `CAP-IN-008` | CAP-IN-001 / CAP-IN-002 |
 | 差异查询 | `CAP-IN-009` | CAP-IN-003 |
-| 差异裁决（拒绝/关闭短收） | `CAP-IN-010` | CAP-IN-003 |
+| 差异裁决（拒收） | `CAP-IN-010` | CAP-IN-003 |
 | 超收接受（授权，high_risk） | `CAP-IN-011` | CAP-IN-003 |
 | 创建上架任务 | `CAP-PA-004` | CAP-PA-004 |
 | 分配任务 | `CAP-TASK-008` | CAP-TASK-008 |

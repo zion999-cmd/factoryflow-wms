@@ -84,6 +84,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
 |业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销。其余领域待接入|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库首批已实现且已验证，其他领域需要产品化|
 |拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D、[E 部分执行和补分配](../evidence/p0007/remaining/README.md)|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
+|分车到货、余量与短收 §5.7、5.8、5.13|下文入库部分收货与差异|Receipt、Variance、CAP-WEB-011、IN-012/013、入库和审批中心|[双账号及 PG](../evidence/p0007/receipt/README.md)，原先无合法短收许可|适配原强制审批及累计实收，核对序列和载重|跨车建议量、差异拒收、独立核销、过期拒绝及实收对账|已实现且已验证|
 |收货检验与上架 §5.8、5.13|§2 + 待补收货对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|
@@ -146,3 +147,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 ### 入库部分收货与差异（2026-12-16）
 
 [SAP EWM 2025 FPS02 入库交货](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/137a56665d27496185af54b47769936b.html)区分到达、入库过账、数量调整与上架完成。[Dynamics 365 SCM 在线版入库载荷](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/inbound-load-handling)以载荷登记部分到货并区分未收足处理。沿用前文超收及质检研究。设计复用分批实绩与原需求分离，保留项目对短收和超收接受的独立审批。直接复用原确认、差异和上架模型，适配关闭入口及跨收货单剩余量，无第三方代码或新依赖。[专项规则](../product/P0007-inbound.md)。
+
+### 收货后上架与现场确认（2026-12-16）
+
+[SAP S/4HANA EWM 按仓库订单上架](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/7c74fb53a544ef1ae10000000a441470.html)区分按产品和按载具核实来源及目标库位。[Dynamics 365 Supply Chain Management 库位指令](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/create-location-directive)支持将同一载具内容指向同一目标。采用设计复用，保留已有整托实际移动、逐行执行与过账规则。在界面明确实际行及原位，散件余量继续等待上架。没有新增依赖。

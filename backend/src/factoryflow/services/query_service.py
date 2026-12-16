@@ -142,6 +142,7 @@ def inbound_documents(
     owner_id: int | None = None,
     order_status: Sequence[str] | None = None,
     receipt_status: Sequence[str] | None = None,
+    receipt_id: int | None = None,
     search: str | None = None,
     offset: Any = 0,
     limit: Any = DEFAULT_LIMIT,
@@ -156,7 +157,14 @@ def inbound_documents(
     start, size = _page(offset, limit)
 
     order_stmt = select(InboundOrder)
-    receipt_stmt = select(Receipt)
+    receipt_stmt = select(Receipt).join(InboundOrder, and_(
+        Receipt.inbound_order_id == InboundOrder.id, Receipt.warehouse_id == InboundOrder.warehouse_id,
+        Receipt.owner_id == InboundOrder.owner_id))
+    if receipt_id is not None:
+        receipt_stmt = receipt_stmt.where(Receipt.id == receipt_id)
+        order_stmt = order_stmt.where(InboundOrder.id.in_(select(Receipt.inbound_order_id).where(
+            Receipt.id == receipt_id, Receipt.owner_id == InboundOrder.owner_id,
+            Receipt.warehouse_id == InboundOrder.warehouse_id)))
     if not scope.is_global:
         order_stmt = order_stmt.where(*scope.predicates(InboundOrder))
         receipt_stmt = receipt_stmt.where(*scope.predicates(Receipt))
@@ -175,6 +183,7 @@ def inbound_documents(
         pattern = _like(search)
         order_stmt = order_stmt.where(InboundOrder.order_no.ilike(pattern, escape="\\"))
         receipt_stmt = receipt_stmt.where(or_(
+            InboundOrder.order_no.ilike(pattern, escape="\\"),
             Receipt.receipt_no.ilike(pattern, escape="\\"),
             Receipt.supplier_ref.ilike(pattern, escape="\\")))
 
@@ -192,13 +201,23 @@ def inbound_documents(
     order_lines: dict[int, list[InboundLine]] = {}
     if orders:
         for line in session.scalars(select(InboundLine).where(
-                InboundLine.order_id.in_([row.id for row in orders]))).all():
+                InboundLine.order_id.in_([row.id for row in orders])).order_by(InboundLine.line_no)).all():
             order_lines.setdefault(line.order_id, []).append(line)
     receipt_lines: dict[int, list[ReceiptLine]] = {}
     if receipts:
         ids = [row.id for row in receipts]
+        order_ids = {row.inbound_order_id for row in receipts}
+        sources = {row.id: row for row in session.scalars(
+            select(InboundOrder).where(InboundOrder.id.in_(order_ids)))}
+        demands = {line.id: line for line in session.scalars(
+            select(InboundLine).where(InboundLine.order_id.in_(order_ids)))}
+        outcomes = {(line, kind, state): str(qty) for line, kind, state, qty in session.execute(
+            select(ReceiptVariance.receipt_line_id, ReceiptVariance.kind, ReceiptVariance.state,
+                   func.sum(ReceiptVariance.qty)).where(ReceiptVariance.receipt_id.in_(ids))
+            .group_by(ReceiptVariance.receipt_line_id, ReceiptVariance.kind, ReceiptVariance.state))}
+
         for line in session.scalars(select(ReceiptLine).where(
-                ReceiptLine.receipt_id.in_(ids))).all():
+                ReceiptLine.receipt_id.in_(ids)).order_by(ReceiptLine.line_no)).all():
             receipt_lines.setdefault(line.receipt_id, []).append(line)
         variance_counts = dict(session.execute(
             select(ReceiptVariance.receipt_id, func.count())
@@ -252,7 +271,14 @@ def inbound_documents(
     receipt_rows = []
     for receipt in receipts:
         lines = receipt_lines.get(receipt.id, [])
+        for line in lines:
+            source = demands.get(line.inbound_line_id)
+            if not source or source.order_id != receipt.inbound_order_id or source.product_id != line.product_id:
+                from factoryflow.security import ScopeViolation
+
+                raise ScopeViolation("原单与收货行不一致。")
         receipt_rows.append({
+            "order_no": sources[receipt.inbound_order_id].order_no,
             "id": receipt.id,
             "receipt_no": receipt.receipt_no,
             "inbound_order_id": receipt.inbound_order_id,
@@ -283,6 +309,16 @@ def inbound_documents(
                 "expected_qty": str(line.expected_qty),
                 "arrived_qty": str(line.arrived_qty),
                 "accepted_qty": str(line.accepted_qty),
+                "serial_controlled": products[line.product_id].serial_controlled,
+                "inspection_required": products[line.product_id].inspection_required,
+                "batch_tracked": products[line.product_id].batch_tracked,
+                "cumulative_qty": str(demands[line.inbound_line_id].received_qty),
+                "remaining_qty": str(max(Decimal(0), demands[line.inbound_line_id].expected_qty
+                                         - demands[line.inbound_line_id].received_qty))
+                if demands[line.inbound_line_id].state not in ("closed", "cancelled") else "0",
+                "short_qty": outcomes.get((line.id, "short_receipt", "closed"), "0"),
+                "rejected_qty": outcomes.get((line.id, "over_receipt", "rejected"), "0"),
+                "undecided_qty": outcomes.get((line.id, "over_receipt", "open"), "0"),
                 "unstocked_qty": str(_qty(line.arrived_qty) - _qty(line.accepted_qty)),
                 "state": line.state,
             } for line in lines],

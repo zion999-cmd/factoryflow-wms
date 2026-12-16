@@ -120,7 +120,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             session, scope=scope, warehouse_id=_int(payload, "warehouse_id"),
             owner_id=_int(payload, "owner_id"),
             order_status=_ids(payload, "order_status"),
-            receipt_status=_ids(payload, "receipt_status"),
+            receipt_id=_int(payload, "receipt_id"), receipt_status=_ids(payload, "receipt_status"),
             search=_text(payload, "search"), offset=payload.get("offset", 0),
             limit=payload.get("limit", query_service.DEFAULT_LIMIT))
 
@@ -244,7 +244,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             _authorize_location(session, scope, receipt.dock_location_id)
         row = inbound_service.close_receipt(
             session, receipt.id, actor=actor(),
-            allow_short=bool(payload.get("allow_short", True)),
+            allow_short=False, data_scope=scope, finish_batch=payload.get("finish_batch", False),
             note=payload.get("note"))
         session.flush()
         return {"receipt_id": row.id, "state": row.state,

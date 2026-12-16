@@ -4223,6 +4223,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities.putback import register as register_putback
 
     register_putback(registry)
+    from factoryflow.capabilities.receipt_close import register as register_close
+
+    register_close(registry)
     return registry
 
 
@@ -4302,6 +4305,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
     """Register the `CAP-WEB-*` console reads (P0006.3)."""
     schemas = {
         "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
+                                        "receipt_id": _RECEIPT_ID,
                                         # orders and receipts have different state machines
                                         "order_status": {"type": "array",
                                                          "items": {"type": "string"}},
@@ -4468,14 +4472,14 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                              "properties": {"binding_id": {"type": "integer", "minimum": 1},
                                             "qty": {"type": "string", "pattern":
                                                     "^[0-9]+(\\.[0-9]+)?$"}}}}}}),
-        ("CAP-WEB-011", "Close a receipt (short close)",
-         "Close a receipt, registering any remaining shortfall against the demand line first. "
-         "Refuses while variances are still open unless they were decided.",
+        ("CAP-WEB-011", "结束本批收货或正常关闭",
+         "有后续到货时仅结束本批，未决差异须先处理。终止缺口须另行申请短收审批。",
          ("inbound.receive",), "write:inbound",
          "help/capabilities/cap-web-011-close-receipt.md",
          {"type": "object", "required": ["receipt_id"], "additionalProperties": False,
           "properties": {"receipt_id": {"type": "integer", "minimum": 1},
                          "allow_short": {"type": "boolean"},
+                         "finish_batch": {"type": "boolean"},
                          "note": {"type": ["string", "null"], "maxLength": 200}}}),
         ("CAP-WEB-012", "Close a shipped outbound order",
          "Close only after every demand line is fully shipped and reconciled. The "
@@ -7480,14 +7484,14 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             raise ScopeViolation("dock location is not available")
         _authorize(dock)
         receipt = inbound_service.create_receipt(
-            session,
+            session, actor=_actor(),
             receipt_no=payload["receipt_no"],
             inbound_order_id=payload["inbound_order_id"],
             dock_location_id=payload["dock_location_id"],
             supplier_ref=payload.get("supplier_ref"),
             note=payload.get("note"),
         )
-        inbound_service.register_arrival(session, receipt.id)
+        inbound_service.register_arrival(session, receipt.id, actor=_actor())
         session.flush()
         return {
             "receipt_id": receipt.id,
@@ -7535,7 +7539,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             for item in payload.get("hu_allocations") or []
         ]
         result = inbound_service.confirm_receipt_line(
-            session,
+            session, actor=_actor(), data_scope=_require_scope(),
             receipt_id=payload["receipt_id"],
             line_no=payload["line_no"],
             qty=Decimal(payload["qty"]),
@@ -7603,7 +7607,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         variance = inbound_service.adjudicate_variance(
             session,
             payload["variance_id"],
-            accept=False,
+            accept=False, actor=_actor(), data_scope=_require_scope(),
             grant=None,
             reason_code=payload.get("reason_code"),
             note=payload.get("note"),
@@ -7623,7 +7627,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         variance = inbound_service.adjudicate_variance(
             session,
             payload["variance_id"],
-            accept=True,
+            accept=True, actor=_actor(),
             data_scope=_require_scope(),
             # The verified grant object, injected by CapabilityClient. A payload
             # string is never accepted as proof of authority.
@@ -8757,4 +8761,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.putback import handlers as putback_handlers
 
     handlers.update(putback_handlers(session, scope, context))
+    from factoryflow.capabilities.receipt_close import handlers as close_handlers
+
+    handlers.update(close_handlers(session, scope, context))
     return handlers

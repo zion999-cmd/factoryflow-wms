@@ -513,6 +513,8 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-RET-005",
         # W4-5 first batch, admitted after independent review (W4-5-ADMIT-1)
         "CAP-IN-011",
+        "CAP-IN-012",
+        "CAP-IN-013",
         "CAP-MV-002",
         # W4-5 second batch, admitted after independent review (W4-5-ADMIT-2)
         "CAP-RET-002",
