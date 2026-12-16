@@ -92,6 +92,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |异常损耗 §5.14|§2，专项待补|StockHold、ReverseDocument、IE/RET、质量和逆向页|I 只证实报废路径，未见独立调查闭环|复用隔离与核销，区分现场处置|损毁登记不扣账，调查恢复或批准报废，核销和实物分别确认|实际缺失（独立管理闭环）|
 |退货退料 §5.15|EWM 出库追溯，专项待补|ShipmentLine、ReturnOrder、RET、逆向页|I 未覆盖真实原发运退货|复用原始发运关联，防超退|客户部分退回检验、供应商退货、工单退料可对账|已有基础，需要产品化|
 |生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|111 项清单未列工单供料闭环|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|实际缺失（工单链）|
+|余量处置 §5.10、§6.3|SAP 数量缩减、Oracle 欠交|OUT-017/018、OutboundDisposition、原单处置|[部分终止、误完结恢复、抢占及回滚](../evidence/p0007/disposition/README.md)|按意图和实际占用摘要确认，禁止回滚实发|未发量可终止或继续处理，释放不扣减|无在办实物的场景已实现且已验证，实物退回待补|
 |出货占用 §6.3|本节 SAP、Dynamics 交期与履约|出库履约页、OUT-015/016、出库单、活动切片、跟进历史|[实装、部分发运、交期、处理及撤权](../evidence/p0007/fulfilment/README.md)|同一 SQL 快照，重叠上限不改变占用，后续接岗位预警|无重复扣减、历史未知、跨域隔离、回读原单|订单行分析已实现且已验证，跨业务影响需供需事实|
 |履约与经营情报 §6.1–4|§2 监控、PMR|query_service.report、RPT、报表页|L 的列表不能证明供应曲线和原因|统一指标目录，按单位分组，不重扣预占|突发订单与生产测算只读，缺口、积压、历史和损耗可解释|已有基础，需要产品化|
 |岗位工作台与预警 §6.5–6|§2 监控|overview_service、DashboardPage|状态计数缺风险处置记录|复用指标与业务入口，防越权及重复告警|发现、分派、处理、复查、解除，风险不自动改账|已有基础，需要产品化|
@@ -130,3 +131,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 ### 部分发运与数量缩减（2026-12-16）
 
 [SAP EWM 9.5 FPS02 Order Reduction](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/7c39fab4cc9e440e8b6b1e100b29c642.html)区分仓内处理开始前后的缩量和任务影响。[SAP EWM 7.0 拣货差异](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/f41048b9ca054326bb9774db1d46e866/88cdcb53ad377114e10000000a174cb4.html?version=7.0)将实拣与交货数量调整分离。[Oracle WMS Cloud 26A](https://docs.oracle.com/en/cloud/saas/warehouse-management/26a/owmol/determine-back-order-quantity-as-order-details-are-shipped.html)向上游区分原需求、发出和未履行。采用业务设计，不复制实现或增加依赖。保留原需求，已发不回退，未发部分保留续履行或据明确依据终止。未引入 ERP 自动变更或自动再下单。详见[余量处置](../product/P0007-documents-and-fulfilment.md)。
+
+### 复核、装车与确认（2026-12-16）
+
+[Oracle WMS Cloud 25D Outbound Audit](https://docs.oracle.com/en/cloud/saas/warehouse-management/25d/owmol/outbound-audit.html)按条件选取需要人工复核的物流单元。[Oracle 25D 装载校验](https://docs.oracle.com/en/cloud/saas/warehouse-management/25d/owmap/important-validations.html)可阻止待审单元装车或重复装车。[SAP EWM 7.0 EHP1 装卸](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/dc8e3ce481cc493aad2145b99e6c53eb/14c8cb53ad377114e10000000a174cb4.html)区分装车、卸车和发货过账。采用业务设计，复用任务执行、序列扫描、实物暂存、封箱及现有发运过账，不接入运输调度，不引入第三方依赖。短拣差异依据见本节前文。

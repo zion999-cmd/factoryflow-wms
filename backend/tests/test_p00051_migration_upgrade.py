@@ -64,14 +64,14 @@ def test_empty_database_migrates_to_head(temp_databases):
     try:
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            # 0046 增加装箱证据，0047 增加业务审批，0048 增加履约跟进。
-            assert version == "0048"
+            # 0046 增加装箱证据，0047 增加业务审批，0048 增加履约跟进，0049 登记余量处置。
+            assert version == "0049"
             tables = {row[0] for row in conn.execute(text(
                 "SELECT tablename FROM pg_tables WHERE schemaname='public'"))}
         assert {"app_principal", "user_session", "approval_request",
                 "api_command", "app_delegation"} <= tables
         assert {"stock_ledger", "stock_balance", "staging_pack_event",
-                "review_rule", "document_review", "review_action", "fulfilment_note"} <= tables
+                "review_rule", "document_review", "review_action", "fulfilment_note", "outbound_disposition"} <= tables
     finally:
         engine.dispose()
 
@@ -138,6 +138,8 @@ def test_upgrade_from_0017_preserves_every_stock_fact(temp_databases):
     assert _snapshot(url) == before
     _migrate(url, "0047")
     assert _snapshot(url) == before
+    _migrate(url, "0048")
+    assert _snapshot(url) == before
     _migrate(url, "head")
     after = _snapshot(url)
     for table in STOCK_TABLES:
@@ -147,7 +149,7 @@ def test_upgrade_from_0017_preserves_every_stock_fact(temp_databases):
     try:
         with engine.connect() as conn:
             assert conn.execute(text(
-                "SELECT version_num FROM alembic_version")).scalar() == "0048"
+                "SELECT version_num FROM alembic_version")).scalar() == "0049"
             # The new tables exist and are empty: identity facts are not back-filled
             # with guesses.
             for table in ("app_principal", "approval_request", "app_delegation", "staging_pack_event",

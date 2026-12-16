@@ -56,6 +56,7 @@ export interface DocumentLine {
   picked_qty?: string;
   shipped_qty?: string;
   short_qty?: string;
+  waived_qty?: string;
   unallocated_qty?: string;
   unpicked_reserved_qty?: string;
   ready_to_pick_qty?: string;
@@ -168,7 +169,16 @@ export interface ShipmentRow {
   lines: { line_no: number; binding_id: number; identity_id: number; hu_id: number | null; qty: string; state: string }[];
 }
 
+export interface RemainderLine {
+  line_no: number; sku: string; qty: string; uom: string; shipped: string;
+  remaining: string; unreserved: string; held: string;
+}
+
 export interface OutboundOrderRow {
+  dispositions: {
+    actor: string; at: string; action: 'stop' | 'reopen' | 'discard_plan';
+    previous_close: string | null; reason: string; lines: RemainderLine[];
+  }[];
   promised_at: string | null;
   priority: 'normal' | 'urgent';
   id: number;

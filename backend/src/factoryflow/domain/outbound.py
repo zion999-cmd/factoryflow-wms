@@ -35,6 +35,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     Numeric,
     String,
     UniqueConstraint,
@@ -121,6 +122,8 @@ class OutboundLine(Base):
     __table_args__ = (
         UniqueConstraint("order_id", "line_no", name="uq_outbound_line_no"),
         CheckConstraint("qty > 0", name="ck_outbound_line_qty"),
+        CheckConstraint("waived_qty >= 0 AND (waived_qty = 0 OR waived_qty + shipped_qty = qty)",
+                        name="ck_outbound_waived"),
         CheckConstraint("allocated_qty >= 0", name="ck_outbound_line_allocated"),
         CheckConstraint("short_qty >= 0", name="ck_outbound_line_short"),
         CheckConstraint("picked_qty >= 0", name="ck_outbound_line_picked"),
@@ -142,6 +145,7 @@ class OutboundLine(Base):
     lot_code: Mapped[str | None] = mapped_column(String(64))
     allocated_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     #: The uncovered remainder — a stored fact, never a silent rounding.
+    waived_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0), server_default="0")
     short_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     picked_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
@@ -404,4 +408,21 @@ class FulfilmentNote(Base):
     reason: Mapped[str] = mapped_column(String(24))
     note: Mapped[str] = mapped_column(String(500))
     actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OutboundDisposition(Base):
+    """出库剩余意图的明确处理，原需求和发出历史不变。"""
+    __tablename__ = "outbound_disposition"
+    __table_args__ = (
+        CheckConstraint("action IN ('stop','reopen','discard_plan')", name="ck_outbound_disposition_action"),
+        UniqueConstraint("order_id", "digest", name="uq_outbound_disposition_digest"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("outbound_order.id"), index=True)
+    action: Mapped[str] = mapped_column(String(24))
+    digest: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    actor: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

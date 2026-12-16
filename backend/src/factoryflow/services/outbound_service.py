@@ -1933,6 +1933,7 @@ def order_view(session: Session, order_id: int) -> dict[str, Any]:
                 "product_id": line.product_id,
                 "qty": str(line.qty),
                 "allocated_qty": str(line.allocated_qty),
+                "waived_qty": str(line.waived_qty),
                 "short_qty": str(line.short_qty),
                 "picked_qty": str(line.picked_qty),
                 "shipped_qty": str(line.shipped_qty),
@@ -2010,6 +2011,9 @@ def outbound_invariant_violations(session: Session) -> list[dict[str, Any]]:
     # I-D1: allocation never exceeds the demand line, and the stored shortfall
     # matches the arithmetic instead of being an opinion.
     for line in session.scalars(select(OutboundLine)).all():
+        if line.waived_qty and (line.state != "cancelled" or line.shipped_qty + line.waived_qty != line.qty
+                                or line.order.state != "closed"):
+            problems.append({"invariant": "I-D1-waiver-mismatch", "outbound_line_id": line.id})
         if line.state == "cancelled":
             # A cancelled line released its plan on purpose; the arithmetic of
             # "demand = allocated + short" only applies to live demand.

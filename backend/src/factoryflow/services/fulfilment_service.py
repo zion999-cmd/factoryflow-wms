@@ -210,7 +210,7 @@ def analyse(session, scope, payload):
         held, packed, events = held or ZERO, packed or ZERO, events or []
         current = events[0] if events and events[0]["reason"] != "resolved" else None
         live = order.state not in OUTBOUND_TERMINAL and line.qty > line.shipped_qty
-        anomaly = order.state in ("shipped", "closed") and line.shipped_qty < line.qty
+        anomaly = order.state in ("shipped", "closed") and line.shipped_qty + line.waived_qty < line.qty
         staged = line.picked_qty - line.shipped_qty if live or anomaly else ZERO
         missing = line.qty - line.allocated_qty if live else ZERO
         pending = line.allocated_qty - line.shipped_qty - held if live else ZERO
@@ -222,7 +222,7 @@ def analyse(session, scope, payload):
             line_no=line.line_no, uom=line.uom, state=order.state, priority=order.priority,
             promised_at=_time(order.promised_at), overdue=(
                 order.promised_at < now if live and order.promised_at else None),
-            qty=str(line.qty), shipped=str(line.shipped_qty), remaining=str(line.qty - line.shipped_qty if live else ZERO),
+            waived=str(line.waived_qty), qty=str(line.qty), shipped=str(line.shipped_qty), remaining=str(line.qty - line.shipped_qty if live else ZERO),
             unallocated=str(missing), awaiting_reservation=str(pending), reserved=str(held),
             unpicked=str(held - staged), staged=str(staged), packed=str(packed),
             first_reserved_at=_time(first), last_reserved_at=_time(last),

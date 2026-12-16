@@ -480,6 +480,14 @@ def outbound_documents(
         draft_for = dict(session.execute(select(ShipmentLine.binding_id, Shipment.shipment_no)
                          .join(Shipment).where(ShipmentLine.binding_id.in_(stage_ids),
                          Shipment.outbound_order_id.in_(ids), Shipment.state == "draft")).all())
+    from factoryflow.domain.outbound import OutboundDisposition
+
+    dispositions = {}
+    for event in session.scalars(select(OutboundDisposition).where(
+            OutboundDisposition.order_id.in_(ids)).order_by(OutboundDisposition.id.desc())):
+        dispositions.setdefault(event.order_id, []).append({
+            "action": event.action, "reason": event.reason, "actor": event.actor, "at": _time(event.created_at),
+            "previous_close": event.snapshot.get("previous_close"), "lines": event.snapshot["lines"]})
     for order in orders:
         order_lines = lines.get(order.id, [])
         row_lines = []
@@ -502,10 +510,11 @@ def outbound_documents(
                 "picked_qty": str(line.picked_qty),
                 "shipped_qty": str(line.shipped_qty),
                 "short_qty": str(line.short_qty),
-                "unallocated_qty": str(max(ZERO, _qty(line.qty) - _qty(line.allocated_qty))),
+                "waived_qty": str(line.waived_qty),
+                "unallocated_qty": str(max(ZERO, line.qty - line.allocated_qty - line.waived_qty)),
                 "unpicked_reserved_qty": str(outstanding),
                 "ready_to_pick_qty": str(ready),
-                "remaining_qty": str(max(ZERO, _qty(line.qty) - _qty(line.shipped_qty))),
+                "remaining_qty": str(max(ZERO, line.qty - line.shipped_qty - line.waived_qty)),
                 "state": line.state,
                 "allocations": [{
                     "id": alloc.id,
@@ -540,6 +549,7 @@ def outbound_documents(
             "customer_ref": order.customer_ref,
             "promised_at": order.promised_at.isoformat() if order.promised_at else None,
             "priority": order.priority,
+            "dispositions": dispositions.get(order.id, []),
             "state": order.state,
             "staging_location_id": order.staging_location_id,
             "staging_code": (locations[order.staging_location_id].code
@@ -551,7 +561,8 @@ def outbound_documents(
             "allocated_by_uom": _by_uom((line.uom, line.allocated_qty) for line in order_lines),
             "picked_by_uom": _by_uom((line.uom, line.picked_qty) for line in order_lines),
             "shipped_by_uom": _by_uom((line.uom, line.shipped_qty) for line in order_lines),
-            "short_by_uom": _by_uom((line.uom, line.short_qty) for line in order_lines),
+            "short_by_uom": _by_uom((line.uom, ZERO if line.waived_qty else line.short_qty)
+                                     for line in order_lines),
             "lines": row_lines,
             "shipments": [{
                 "id": shipment.id,

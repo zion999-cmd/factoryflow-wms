@@ -24,7 +24,7 @@ def register(registry):
         "order_id": ident, "order_no": text, "warehouse": text, "owner": text, "sku": {"type": "string"},
         "line_no": ident, "uom": text, "state": read["status"], "priority": read["priority"],
         **{key: moment for key in ("promised_at", "held_since", "first_reserved_at", "last_reserved_at")},
-        **{key: decimal for key in ("qty", "shipped", "remaining", "unallocated", "awaiting_reservation",
+        **{key: decimal for key in ("qty", "shipped", "waived", "remaining", "unallocated", "awaiting_reservation",
                                      "reserved", "unpicked", "staged", "packed", "other_unallocated", "review_ceiling")},
         "held_seconds": {"type": ["integer", "null"], "minimum": 0},
         "overdue": {"type": ["boolean", "null"]}, "awaiting_approval": {"type": "boolean"},

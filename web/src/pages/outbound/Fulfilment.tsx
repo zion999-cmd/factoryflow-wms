@@ -13,7 +13,7 @@ type Entry = { at: string; actor: string; reason: string; note: string; revision
 type Row = {
   order_id: number; order_no: string; warehouse: string; owner: string; sku: string; line_no: number;
   uom: string; state: string; priority: string; promised_at: string | null; overdue: boolean | null;
-  qty: string; shipped: string; remaining: string; unallocated: string; awaiting_reservation: string;
+  waived: string; qty: string; shipped: string; remaining: string; unallocated: string; awaiting_reservation: string;
   reserved: string; unpicked: string; staged: string; packed: string; first_reserved_at: string | null;
   last_reserved_at: string | null; held_since: string | null; held_seconds: number | null;
   review_ceiling: string; other_unallocated: string; awaiting_approval: boolean; reason: string | null; responsible: string | null;
@@ -96,7 +96,8 @@ export function Fulfilment({ detail, states }: { states: string[]; detail: (id: 
           { title: '出库单 / 行', fixed: 'left', render: (_, r) => <div>
             <Button type="link" size="small" onClick={() => setSelected(r.order_id)}>{r.order_no}</Button> · {r.line_no}
             <div>{r.priority === 'urgent' && <Tag color="red">紧急</Tag>}<StatusTag state={r.state} />
-              {r.awaiting_approval && <Tag>待审批</Tag>}{r.incomplete_terminal && <Tag color="red">已完结但未发足，请核查</Tag>}</div>
+              {r.awaiting_approval && <Tag>待审批</Tag>}
+              {Number(r.waived) > 0 && <Tag>已终止 <Quantity value={r.waived} uom={r.uom} /></Tag>}{r.incomplete_terminal && <Tag color="red">已完结但未发足，请核查</Tag>}</div>
           </div> },
           { title: '物料 / 单位', render: (_, r) => <>{r.sku} · {r.uom}<div>{r.warehouse} / {r.owner}</div></> },
           { title: '承诺发运', render: (_, r) => <>{local(r.promised_at)}{r.overdue && <div><Tag color="red">逾期</Tag></div>}</> },

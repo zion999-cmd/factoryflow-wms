@@ -7,6 +7,7 @@
  * browser - the numbers come from the server's lines.
  */
 import type { Dayjs } from 'dayjs';
+import { Disposition } from './Disposition';
 import { Fulfilment, priorities } from './Fulfilment';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { Alert, Button, Card, DatePicker, Drawer, Select, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
@@ -324,7 +325,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           />
         )}
         {canShip && <ShipmentPanel row={row} onChanged={onChanged} />}
-        {!['shipped', 'partially_shipped', 'closed', 'cancelled'].includes(row.state) &&
+        {can('outbound.cancel') && !['shipped', 'partially_shipped', 'closed', 'cancelled'].includes(row.state) &&
           !row.shipments.some(shipment => shipment.state === 'draft') && (
           <OperationForm
             capabilityId="CAP-OUT-008"
@@ -337,7 +338,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             onDone={onChanged}
           />
         )}
-        {row.state === 'shipped' && can('outbound.write') && (
+        {row.state === 'shipped' && row.lines.every(line => Number(line.remaining_qty) === 0) && can('outbound.write') && (
           <OperationForm
             capabilityId="CAP-WEB-012"
             title={`关闭 ${row.order_no}`}
@@ -351,6 +352,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
         )}
       </Space>
 
+      <Disposition key={row.id + row.state} row={row} onChanged={onChanged} />
       <Table
         size="small"
         rowKey="line_no"
@@ -373,10 +375,13 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             render: (_: unknown, line) => <Quantity value={line.picked_qty} uom={line.uom} /> },
           { title: '已发运', width: 100,
             render: (_: unknown, line) => <Quantity value={line.shipped_qty} uom={line.uom} /> },
+          { title: '已终止', width: 100,
+            render: (_: unknown, line) => <Quantity value={line.waived_qty} uom={line.uom} /> },
           { title: '剩余', width: 100,
             render: (_: unknown, line) => <Quantity value={line.remaining_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
-            render: (value: string) => <StatusTag state={value} /> },
+            render: (value: string, line) => Number(line.waived_qty) > 0 ?
+              <Tag>余量已终止</Tag> : <StatusTag state={value} /> },
           { title: '暂存', width: 90,
             render: (_: unknown, line) => (line.staged ?? []).length },
           { title: '包装单元', dataIndex: 'packing_units', width: 90,
