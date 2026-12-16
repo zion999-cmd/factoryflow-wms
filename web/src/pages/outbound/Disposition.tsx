@@ -1,4 +1,5 @@
 import { Alert, Button, Collapse, Space, Table, Typography } from 'antd';
+import { Putback, ReturnedItems } from './Putback';
 import { useState } from 'react';
 import type { OutboundOrderRow, RemainderLine } from '../../api/console';
 import { useSession } from '../../app/session-context';
@@ -6,7 +7,7 @@ import { Quantity } from '../../components/Quantity';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 
-const actionNames = { stop: '终止未发余量', discard_plan: '放弃未预占计划', reopen: '恢复误完结单据' };
+const actionNames = { putback: '退拣回原位', stop: '终止未发余量', discard_plan: '放弃未预占计划', reopen: '恢复误完结单据' };
 type Action = keyof typeof actionNames;
 const hints = {
   stop: '关闭原单，终止所有未发需求并释放相应未拣预占。原始需求和已发货物保持不变。',
@@ -24,7 +25,7 @@ function Impact({ lines }: { lines: RemainderLine[] }) {
   ]} scroll={{ x: 'max-content' }} />;
 }
 
-function Preview({ action, row, done }: { action: Action; row: OutboundOrderRow; done: () => void }) {
+function Preview({ action, row, done }: { action: Exclude<Action, 'putback'>; row: OutboundOrderRow; done: () => void }) {
   const { data, loading, error, reload } = useCapabilityRead<{
     lines: RemainderLine[]; digest: string; order_no: string;
   }>('CAP-OUT-017', { order_id: row.id, action });
@@ -56,19 +57,23 @@ export function Disposition({ row, onChanged }: { row: OutboundOrderRow; onChang
     if (['closed', 'shipped'].includes(row.state) && hasRemainder &&
         row.lines.some(line => Number(line.shipped_qty) > 0)) actions.push('reopen');
   }
+  if (live && hasStaged && ['outbound.read', 'outbound.cancel', 'task.execute', 'task.post'].every(p => can(p))
+      && !row.shipments.some(shipment => shipment.state === 'draft')) actions.push('putback');
   if (!actions.length && !row.dispositions?.length) return null;
   return <Space direction="vertical" style={{ width: '100%', marginBottom: 12 }}>
     {actions.length > 0 && <Space wrap>{actions.map(key =>
       <Button key={key} size="small" onClick={() => setAction(action === key ? undefined : key)}>
         {action === key ? '收起核对' : actionNames[key]}
       </Button>)}</Space>}
-    {action && actions.includes(action) && <Preview key={action} action={action} row={row}
+    {action === 'putback' && actions.includes(action) &&
+      <Putback orderId={row.id} done={() => { setAction(undefined); onChanged(); }} />}
+    {action && action !== 'putback' && actions.includes(action) && <Preview key={action} action={action} row={row}
       done={() => { setAction(undefined); onChanged(); }} />}
     {!!row.dispositions?.length && <Collapse size="small" items={row.dispositions.map((entry, index) => ({
       key: index, label: actionNames[entry.action] + ' · ' + entry.actor + ' · ' + new Date(entry.at).toLocaleString(),
       children: <><Typography.Paragraph>{entry.reason}</Typography.Paragraph>
         {entry.previous_close && <div>原关闭时间 {new Date(entry.previous_close).toLocaleString()}</div>}
-        <Impact lines={entry.lines} /></>,
+        {entry.action === 'putback' ? <ReturnedItems items={entry.returns} /> : <Impact lines={entry.lines} />}</>,
     }))} />}
   </Space>;
 }

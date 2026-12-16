@@ -492,11 +492,14 @@ def outbound_documents(
                 "action": event.action, "revision": event.revision, "actor": event.actor, "at": _time(event.at),
                 "transport_ref": event.transport_ref, "note": event.note, "observed": event.observed,
             })
+    from factoryflow.services.putback_service import public_item
+
     dispositions = {}
     for event in session.scalars(select(OutboundDisposition).where(
             OutboundDisposition.order_id.in_(ids)).order_by(OutboundDisposition.id.desc())):
         dispositions.setdefault(event.order_id, []).append({
             "action": event.action, "reason": event.reason, "actor": event.actor, "at": _time(event.created_at),
+            "returns": [public_item(row) for row in event.snapshot.get("returns", [])],
             "previous_close": event.snapshot.get("previous_close"), "lines": event.snapshot["lines"]})
     for order in orders:
         order_lines = lines.get(order.id, [])

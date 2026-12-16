@@ -7947,6 +7947,219 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-OUT-020",
+    "name": "核对退拣实物和原货位",
+    "description": "原单全部未发暂存实物退回原位。已发记录不变，仍由本单预占。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "order_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "line_no",
+              "sku",
+              "qty",
+              "uom",
+              "from_code",
+              "to_code",
+              "lot_code",
+              "hu_code",
+              "serial_no"
+            ]
+          }
+        }
+      },
+      "required": [
+        "order_no",
+        "digest",
+        "returns"
+      ]
+    },
+    "preconditions": [
+      "原单未结束，已撤销草稿和未发实物包装",
+      "无在办拣货，实际退回内容全部相符"
+    ],
+    "permissions": [
+      "outbound.read",
+      "outbound.cancel",
+      "task.execute",
+      "task.post"
+    ],
+    "effects": [
+      "read:outbound"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/outbound-putback.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-021",
+    "name": "退拣回原货位并保留原单预占",
+    "description": "原单全部未发暂存实物退回原位。已发记录不变，仍由本单预占。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "observed": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "step",
+              "to_code",
+              "qty"
+            ],
+            "properties": {
+              "step": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "to_code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+              },
+              "hu_code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "serial_no": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "order_id",
+        "digest",
+        "reason",
+        "observed"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "line_no",
+              "sku",
+              "qty",
+              "uom",
+              "from_code",
+              "to_code",
+              "lot_code",
+              "hu_code",
+              "serial_no"
+            ]
+          }
+        }
+      },
+      "required": [
+        "order_no",
+        "digest",
+        "returns"
+      ]
+    },
+    "preconditions": [
+      "原单未结束，已撤销草稿和未发实物包装",
+      "无在办拣货，实际退回内容全部相符"
+    ],
+    "permissions": [
+      "outbound.read",
+      "outbound.cancel",
+      "task.execute",
+      "task.post"
+    ],
+    "effects": [
+      "write:stock",
+      "write:outbound_order"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封和已核对的绑定摘要",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "outbound.putback"
+    ],
+    "documentation_ref": "help/capabilities/outbound-putback.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-PA-004",
     "name": "Create putaway task from demand",
     "description": "Turn pending receiving demand into putaway work: one task per receipt, one line per demand piece, each with a suggested location. Claims the demand; moves no stock.",

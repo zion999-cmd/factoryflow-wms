@@ -61,8 +61,8 @@ def _facts(session, scope, order, action):
             raise ConflictError("只有历史误完结单据允许恢复。")
     elif order.state in OUTBOUND_TERMINAL:
         raise ConflictError("单据已结束，请刷新。")
-    if action != "discard_plan" and not (any(line.shipped_qty > 0 for line in lines)
-                                         and any(line.shipped_qty < line.qty for line in lines)):
+    if action in ("stop", "reopen") and not (
+            any(line.shipped_qty > 0 for line in lines) and any(line.shipped_qty < line.qty for line in lines)):
         raise ConflictError("请核对原单，只有已发出部分货物且存在余量才可处理。")
     if action == "stop" and order.state != "partially_shipped":
         raise ConflictError("请先核实部分发运状态。")
@@ -72,13 +72,22 @@ def _facts(session, scope, order, action):
     actual, shipments = _shipment_totals(session, order, bindings)
     grouped = defaultdict(list)
     staged, sent = defaultdict(Decimal), defaultdict(Decimal)
+    pending = []
+    staged_claims = defaultdict(Decimal)
     for b in bindings.values():
         a = allocations.get(b.allocation_id)
         _verify(a and a.order_line_id == b.outbound_line_id and actual[b.id] == b.shipped_qty
                 and b.uom == a.uom and b.qty >= b.shipped_qty)
         if b.remaining:
-            raise ConflictError("现场仍有已拣未发货物，请先处理暂存、包装和实际发运。")
-        _verify(b.state == "fulfilled")
+            if action != "putback":
+                raise ConflictError("现场仍有已拣未发货物，请先处理暂存、包装和实际发运。")
+            _verify(b.state == ("partially_shipped" if b.shipped_qty else "bound") and a.reservation_group_id)
+            if b.packing_unit_id:
+                raise ConflictError("请先撤装未发货物，再退拣回库。")
+            pending.append(b)
+            staged_claims[(a.id, b.staging_location_id, b.identity_id)] += b.remaining
+        else:
+            _verify(b.state == "fulfilled")
         staged[a.id] += b.qty
         sent[a.id] += b.shipped_qty
     groups = {g.id: g for g in resources["groups"]}
@@ -95,16 +104,19 @@ def _facts(session, scope, order, action):
             continue
         group = groups.get(a.reservation_group_id)
         _verify(group and group.allocated_qty == a.qty)
-        for part in group.allocations:
+        for part in sorted(group.allocations, key=lambda row: row.id):
             pieces.append([part.id, part.identity_id, part.location_id, part.state,
                            str(part.qty), str(part.fulfilled_qty)])
             if part.state == "open":
                 _verify(group.state in ACTIVE_GROUP_STATES and part.remaining > 0
-                        and part.identity_id == a.identity_id and part.location_id == a.location_id)
+                        and part.identity_id == a.identity_id)
+                if part.location_id != a.location_id:
+                    _verify(staged_claims.pop((a.id, part.location_id, part.identity_id), None) == part.remaining)
                 held[a.id] += part.remaining
         _verify(held[a.id] + a.shipped_qty == a.qty)
         if action == "stop" and held[a.id]:
             targets.append(a)
+    _verify(not staged_claims)
     if action == "discard_plan" and not targets:
         raise ConflictError("没有可放弃的未预占计划，请刷新。")
     preview = []
@@ -117,7 +129,8 @@ def _facts(session, scope, order, action):
             identity = session.get(InventoryIdentity, a.identity_id)
             _verify(identity.product_id == line.product_id and identity.uom == a.uom == line.uom)
         _verify(sum((a.qty for a in rows), ZERO) == line.allocated_qty <= line.qty
-                and sum((a.shipped_qty for a in rows), ZERO) == line.shipped_qty == line.picked_qty)
+                and sum((a.shipped_qty for a in rows), ZERO) == line.shipped_qty
+                and sum((a.picked_qty for a in rows), ZERO) == line.picked_qty)
         preview.append(dict(line_no=line.line_no, sku=product.sku, uom=line.uom, qty=str(line.qty),
                             shipped=str(line.shipped_qty), remaining=str(line.qty - line.shipped_qty),
                             unreserved=str(sum((a.qty for a in rows if a.state == "allocated"), ZERO)),
@@ -125,7 +138,7 @@ def _facts(session, scope, order, action):
     snapshot = dict(action=action, order_id=order.id, intent=_snapshot("outbound", order),
                     state=order.state, previous_close=order.closed_at.isoformat() if order.closed_at else None,
                     shipments=shipments, stock=stock, pieces=pieces, lines=preview)
-    return snapshot, targets
+    return snapshot, pending if action == "putback" else targets
 
 
 def dispose(session, scope, actor, payload, *, apply):

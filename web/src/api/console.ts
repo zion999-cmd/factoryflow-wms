@@ -185,10 +185,15 @@ export interface RemainderLine {
   remaining: string; unreserved: string; held: string;
 }
 
+export type PutbackLine = {
+  step: number; line_no: number; sku: string; qty: string; uom: string;
+  from_code: string; to_code: string; hu_code: string | null; lot_code: string | null; serial_no: string | null;
+};
+
 export interface OutboundOrderRow {
   dispatch_mode: 'direct' | 'checked';
   dispositions: {
-    actor: string; at: string; action: 'stop' | 'reopen' | 'discard_plan';
+    actor: string; at: string; action: 'stop' | 'reopen' | 'discard_plan' | 'putback'; returns: PutbackLine[];
     previous_close: string | null; reason: string; lines: RemainderLine[];
   }[];
   promised_at: string | null;

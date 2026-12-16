@@ -417,7 +417,7 @@ class OutboundDisposition(Base):
     """出库剩余意图的明确处理，原需求和发出历史不变。"""
     __tablename__ = "outbound_disposition"
     __table_args__ = (
-        CheckConstraint("action IN ('stop','reopen','discard_plan')", name="ck_outbound_disposition_action"),
+        CheckConstraint("action IN ('stop','reopen','discard_plan','putback')", name="ck_outbound_disposition_action"),
         UniqueConstraint("order_id", "digest", name="uq_outbound_disposition_digest"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)

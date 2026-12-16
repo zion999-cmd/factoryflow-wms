@@ -4220,6 +4220,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities.dispatch import register as register_dispatch
 
     register_dispatch(registry)
+    from factoryflow.capabilities.putback import register as register_putback
+
+    register_putback(registry)
     return registry
 
 
@@ -8751,4 +8754,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.dispatch import handlers as dispatch_handlers
 
     handlers.update(dispatch_handlers(session, scope, context))
+    from factoryflow.capabilities.putback import handlers as putback_handlers
+
+    handlers.update(putback_handlers(session, scope, context))
     return handlers
