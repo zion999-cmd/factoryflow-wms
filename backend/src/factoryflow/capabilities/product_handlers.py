@@ -120,6 +120,8 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
             session, scope=scope, warehouse_id=_int(payload, "warehouse_id"),
             owner_id=_int(payload, "owner_id"),
             order_status=_ids(payload, "order_status"),
+            queue_search=_text(payload, "queue_search"), demand_id=_int(payload, "demand_id"),
+            queue_limit=payload.get("queue_limit", 200), queue_offset=payload.get("queue_offset", 0),
             receipt_id=_int(payload, "receipt_id"), receipt_status=_ids(payload, "receipt_status"),
             search=_text(payload, "search"), offset=payload.get("offset", 0),
             limit=payload.get("limit", query_service.DEFAULT_LIMIT))
@@ -145,6 +147,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
     def tasks(payload: dict) -> dict:
         return query_service.task_centre(
             session, scope=scope, warehouse_id=_int(payload, "warehouse_id"),
+            owner_id=_int(payload, "owner_id"),
             kind=_ids(payload, "kind"), status=_ids(payload, "status"),
             assigned_to=_text(payload, "assigned_to"),
             source_type=_text(payload, "source_type"), search=_text(payload, "search"),

@@ -143,6 +143,10 @@ def inbound_documents(
     order_status: Sequence[str] | None = None,
     receipt_status: Sequence[str] | None = None,
     receipt_id: int | None = None,
+    queue_search: str | None = None,
+    queue_offset: int = 0,
+    queue_limit: int = 200,
+    demand_id: int | None = None,
     search: str | None = None,
     offset: Any = 0,
     limit: Any = DEFAULT_LIMIT,
@@ -224,7 +228,7 @@ def inbound_documents(
             .where(ReceiptVariance.receipt_id.in_(ids), ReceiptVariance.state == "open")
             .group_by(ReceiptVariance.receipt_id)).all())
         demand_counts = dict(session.execute(
-            select(PutawayDemand.receipt_id, func.count())
+            _visible_demands(scope).with_only_columns(PutawayDemand.receipt_id, func.count())
             .where(PutawayDemand.receipt_id.in_(ids), PutawayDemand.state == "pending")
             .group_by(PutawayDemand.receipt_id)).all())
 
@@ -268,6 +272,7 @@ def inbound_documents(
             } for line in lines],
         })
 
+    progress = _putaway_progress(session, scope, ids) if receipts else {}
     receipt_rows = []
     for receipt in receipts:
         lines = receipt_lines.get(receipt.id, [])
@@ -309,6 +314,7 @@ def inbound_documents(
                 "expected_qty": str(line.expected_qty),
                 "arrived_qty": str(line.arrived_qty),
                 "accepted_qty": str(line.accepted_qty),
+                "putaway": _progress(line, progress),
                 "serial_controlled": products[line.product_id].serial_controlled,
                 "inspection_required": products[line.product_id].inspection_required,
                 "batch_tracked": products[line.product_id].batch_tracked,
@@ -332,8 +338,50 @@ def inbound_documents(
         # The putaway queue the receiving work created. It is the same read surface because
         # "what arrived but is not on a shelf yet" is the inbound screen's own question.
         "demand_queue": putaway_queue(session, scope=scope, warehouse_id=warehouse_id,
-                                      owner_id=owner_id, limit=200),
+                                      owner_id=owner_id, limit=queue_limit, offset=queue_offset,
+                                      search=queue_search, demand_id=demand_id),
     }
+
+
+def _visible_demands(scope):
+    """仓库、货主、来源及实物一致才允许进入计数、分页或汇总。"""
+    stmt = (select(PutawayDemand)
+            .join(Receipt, and_(Receipt.id == PutawayDemand.receipt_id,
+                                Receipt.warehouse_id == PutawayDemand.warehouse_id))
+            .join(ReceiptLine, and_(ReceiptLine.id == PutawayDemand.receipt_line_id,
+                                    ReceiptLine.receipt_id == Receipt.id))
+            .join(InventoryIdentity, and_(InventoryIdentity.id == PutawayDemand.identity_id,
+                                          InventoryIdentity.owner_id == Receipt.owner_id,
+                                          InventoryIdentity.product_id == ReceiptLine.product_id,
+                                          InventoryIdentity.hu_id.is_not_distinct_from(PutawayDemand.hu_id)))
+            .join(Location, and_(Location.id == PutawayDemand.location_id,
+                                 Location.warehouse_id == Receipt.warehouse_id)))
+    if not scope.is_global:
+        stmt = stmt.where(*scope.predicates(PutawayDemand), *scope.predicates(Receipt))
+    return stmt
+
+
+def _putaway_progress(session, scope, ids):
+    totals = {}
+    stmt = _visible_demands(scope).where(PutawayDemand.receipt_id.in_(ids))
+    posted = (select(TaskLine.putaway_demand_id.label("source"), func.sum(TaskLine.posted_qty).label("qty"))
+              .where(TaskLine.state == "posted", TaskLine.putaway_demand_id.in_(
+                  stmt.with_only_columns(PutawayDemand.id))).group_by(TaskLine.putaway_demand_id).subquery())
+    rows = stmt.add_columns(posted.c.qty).outerjoin(posted, posted.c.source == PutawayDemand.id)
+    for demand, qty in session.execute(rows):
+        values = totals.setdefault(demand.receipt_line_id, dict(pending=0, claimed=0, done=0))
+        if demand.state == "done" and qty != demand.qty:
+            values["unknown"] = True
+        elif demand.state in ("pending", "claimed", "done"):
+            values[demand.state] += demand.qty
+    return totals
+
+
+def _progress(line, totals):
+    values = totals.get(line.id, dict(pending=0, claimed=0, done=0))
+    if values.get("unknown") or sum(values.values()) != line.accepted_qty:
+        return None
+    return {key: str(value) for key, value in values.items()}
 
 
 def putaway_queue(
@@ -343,69 +391,57 @@ def putaway_queue(
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     limit: int = 200,
+    offset: int = 0,
+    search: str | None = None,
+    demand_id: int | None = None,
 ) -> dict[str, Any]:
-    """Pending putaway demand with the facts an operator needs to choose a location."""
-    _scope_warehouse(scope, warehouse_id)
-    _, size = _page(0, limit)
+    from factoryflow.services.task_service import suggest_placement
 
-    stmt = select(PutawayDemand).where(PutawayDemand.state == "pending")
-    if not scope.is_global:
-        stmt = stmt.where(*scope.predicates(PutawayDemand))
+    _scope_warehouse(scope, warehouse_id)
+    start, size = _page(offset, limit)
+    stmt = (_visible_demands(scope)
+            .join(Owner, Owner.id == Receipt.owner_id)
+            .join(Product, Product.id == InventoryIdentity.product_id)
+            .outerjoin(HandlingUnit, HandlingUnit.id == PutawayDemand.hu_id)
+            .outerjoin(Lot, and_(Lot.id == InventoryIdentity.lot_id, Lot.product_id == Product.id))
+            .outerjoin(Serial, and_(Serial.id == InventoryIdentity.serial_id, Serial.product_id == Product.id))
+            .where(PutawayDemand.state == "pending", or_(PutawayDemand.hu_id.is_(None), and_(
+                HandlingUnit.warehouse_id == Receipt.warehouse_id, HandlingUnit.owner_id == Receipt.owner_id))))
     if warehouse_id is not None:
         stmt = stmt.where(PutawayDemand.warehouse_id == int(warehouse_id))
     if owner_id is not None:
         scope.assert_owner(int(owner_id))
-        stmt = stmt.where(PutawayDemand.identity_id.in_(
-            select(InventoryIdentity.id).where(
-                InventoryIdentity.owner_id == int(owner_id))))
+        stmt = stmt.where(Receipt.owner_id == int(owner_id))
+    if demand_id is not None:
+        stmt = stmt.where(PutawayDemand.id == demand_id)
+    if search:
+        stmt = stmt.where(or_(*(column.ilike(_like(search), escape="\\") for column in (
+            Receipt.receipt_no, Product.sku, Product.name, HandlingUnit.code, Lot.code, Serial.serial_no))))
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    demands = session.scalars(stmt.order_by(PutawayDemand.id).limit(size)).all()
-
-    identities = {row.id: row for row in session.scalars(select(InventoryIdentity).where(
-        InventoryIdentity.id.in_({d.identity_id for d in demands}))).all()} if demands else {}
-    products = {row.id: row for row in session.scalars(select(Product).where(Product.id.in_(
-        {i.product_id for i in identities.values()}))).all()} if identities else {}
-    owners = {row.id: row for row in session.scalars(select(Owner).where(Owner.id.in_(
-        {i.owner_id for i in identities.values()}))).all()} if identities else {}
-    locations = {row.id: row for row in session.scalars(select(Location).where(Location.id.in_(
-        {d.location_id for d in demands if d.location_id}))).all()}         if any(d.location_id for d in demands) else {}
-    receipts = {row.id: row for row in session.scalars(select(Receipt).where(Receipt.id.in_(
-        {d.receipt_id for d in demands}))).all()} if demands else {}
-
-    return {
-        "total": int(total),
-        "rows": [{
-            "id": demand.id,
-            "receipt_id": demand.receipt_id,
-            "receipt_no": receipts[demand.receipt_id].receipt_no
-            if demand.receipt_id in receipts else None,
-            "receipt_line_id": demand.receipt_line_id,
-            "location_id": demand.location_id,
-            "location_code": (locations[demand.location_id].code
-                              if demand.location_id in locations else None),
-            "identity_id": demand.identity_id,
-            "product_id": identities[demand.identity_id].product_id
-            if demand.identity_id in identities else None,
-            "sku": (products[identities[demand.identity_id].product_id].sku
-                    if demand.identity_id in identities
-                    and identities[demand.identity_id].product_id in products else None),
-            "name": (products[identities[demand.identity_id].product_id].name
-                     if demand.identity_id in identities
-                     and identities[demand.identity_id].product_id in products else None),
-            "owner_id": identities[demand.identity_id].owner_id
-            if demand.identity_id in identities else None,
-            "owner_code": (owners[identities[demand.identity_id].owner_id].code
-                           if demand.identity_id in identities
-                           and identities[demand.identity_id].owner_id in owners else None),
-            "quality_status": identities[demand.identity_id].quality_status
-            if demand.identity_id in identities else None,
-            "hu_id": demand.hu_id,
-            "qty": str(demand.qty),
-            "uom": demand.uom,
-            "state": demand.state,
+    rows = []
+    page = stmt.add_columns(Receipt, ReceiptLine, InventoryIdentity, Owner, Product, Location,
+                            HandlingUnit.code, Lot.code, Serial.serial_no)
+    for demand, receipt, line, identity, owner, product, location, hu, lot, serial in session.execute(
+            page.order_by(PutawayDemand.created_at, PutawayDemand.id).offset(start).limit(size)):
+        suggestion = None
+        if demand_id is not None:
+            suggestion = suggest_placement(session, warehouse_id=demand.warehouse_id, identity=identity,
+                                           qty=demand.qty, exclude_location_ids={demand.location_id})
+        rows.append({
+            "id": demand.id, "warehouse_id": demand.warehouse_id,
+            "receipt_id": receipt.id, "receipt_no": receipt.receipt_no,
+            "receipt_line_id": line.id, "line_no": line.line_no,
+            "location_id": location.id, "location_code": location.code,
+            "identity_id": identity.id, "product_id": product.id, "sku": product.sku, "name": product.name,
+            "owner_id": owner.id, "owner_code": owner.code, "quality_status": identity.quality_status,
+            "hu_id": demand.hu_id, "hu_code": hu, "lot_code": lot, "serial_no": serial,
+            "qty": str(demand.qty), "uom": demand.uom, "state": demand.state,
             "created_at": _time(demand.created_at),
-        } for demand in demands],
-    }
+            "suggested_code": suggestion.code if suggestion else None,
+            "suggested_reason": ("按上架策略及容量、混放条件筛选" if suggestion.reason.startswith("strategy:")
+                                 else "按可用容量、占用及库位顺序筛选") if suggestion else None,
+        })
+    return {"total": int(total), "offset": start, "limit": size, "rows": rows}
 
 
 # --------------------------------------------------------------------------- outbound
@@ -787,6 +823,7 @@ def task_centre(
     *,
     scope,
     warehouse_id: int | None = None,
+    owner_id: int | None = None,
     kind: Sequence[str] | None = None,
     status: Sequence[str] | None = None,
     assigned_to: str | None = None,
@@ -805,6 +842,12 @@ def task_centre(
         stmt = stmt.where(*scope.predicates(WarehouseTask))
     if warehouse_id is not None:
         stmt = stmt.where(WarehouseTask.warehouse_id == int(warehouse_id))
+    if owner_id is not None:
+        scope.assert_owner(owner_id)
+        task_lines = select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id)
+        stmt = stmt.where(task_lines.exists(), ~task_lines.where(or_(
+            TaskLine.identity_id.is_(None), TaskLine.identity_id.not_in(
+                select(InventoryIdentity.id).where(InventoryIdentity.owner_id == owner_id)))).exists())
     if kind:
         stmt = stmt.where(WarehouseTask.kind.in_(list(kind)))
     if status:
@@ -845,8 +888,28 @@ def task_centre(
 
     from factoryflow.domain.task import TaskExecution
 
+    receipt_numbers = dict(session.execute(
+        select(Receipt.id, Receipt.receipt_no).where(Receipt.id.in_(
+            _visible_demands(scope).with_only_columns(PutawayDemand.receipt_id)
+            .where(PutawayDemand.id.in_(select(TaskLine.putaway_demand_id)
+                                        .where(TaskLine.task_id.in_(ids))))))).all())
+    putaway_items = {}
+    putaway_ids = [line.identity_id for task in tasks if task.kind == "putaway" for line in lines.get(task.id, [])]
+    if putaway_ids:
+        for identity, lot, serial, hu in session.execute(
+                select(InventoryIdentity, Lot.code, Serial.serial_no, HandlingUnit.code)
+                .outerjoin(Lot, and_(Lot.id == InventoryIdentity.lot_id,
+                                     Lot.product_id == InventoryIdentity.product_id))
+                .outerjoin(Serial, and_(Serial.id == InventoryIdentity.serial_id,
+                                        Serial.product_id == InventoryIdentity.product_id))
+                .outerjoin(HandlingUnit, and_(HandlingUnit.id == InventoryIdentity.hu_id,
+                                              HandlingUnit.owner_id == InventoryIdentity.owner_id,
+                                              HandlingUnit.warehouse_id.in_({task.warehouse_id for task in tasks})))
+                .where(InventoryIdentity.id.in_(putaway_ids))):
+            putaway_items[identity.id] = dict(quality_status=identity.quality_status, lot_code=lot,
+                                              serial_no=serial, hu_code=hu)
     picked = {}
-    picks = [line.id for task in tasks if task.kind == "pick" for line in lines.get(task.id, [])]
+    picks = [line.id for task in tasks if task.kind in ("pick", "putaway") for line in lines.get(task.id, [])]
     if picks:
         for item in session.scalars(select(TaskExecution).where(
                 TaskExecution.task_line_id.in_(picks), TaskExecution.kind == "confirm"
@@ -859,6 +922,7 @@ def task_centre(
             execution = picked.get(line.id)
             difference = line.qty - line.confirmed_qty if task.kind == "pick" and line.confirmed_at else None
             row_lines.append({
+                **(putaway_items.get(line.identity_id, {}) if task.kind == "putaway" else {}),
                 "pick_difference": str(difference) if difference is not None else None,
                 "short_reason": ((execution.short_reason if execution else None) or "unknown") if difference else None,
                 "confirmed_by": execution.actor if execution and execution.actor != "system" else None,
@@ -902,6 +966,8 @@ def task_centre(
             "warehouse_id": task.warehouse_id,
             "state": task.state,
             "priority": task.priority,
+            "receipt_no": receipt_numbers.get(int(task.source_id))
+            if task.kind == "putaway" and (task.source_id or "").isdigit() else None,
             "source_type": task.source_type,
             "source_id": task.source_id,
             "assigned_to": task.assigned_to,
@@ -1674,7 +1740,13 @@ def report(
     # quality: the quality-status transitions that actually happened
     from factoryflow.domain.masterdata import QualityTransition
 
-    stmt = select(QualityTransition)
+    stmt = (select(QualityTransition, Product.sku, Owner.code, Location.code)
+            .join(Product, Product.id == QualityTransition.product_id)
+            .join(Owner, Owner.id == QualityTransition.owner_id)
+            .join(Location, and_(Location.id == QualityTransition.location_id,
+                                 Location.warehouse_id == QualityTransition.warehouse_id)))
+    if location_id is not None:
+        stmt = stmt.where(QualityTransition.location_id == int(location_id))
     if not scope.is_global:
         stmt = stmt.where(QualityTransition.warehouse_id.in_(list(scope.warehouse_ids)),
                           QualityTransition.owner_id.in_(list(scope.owner_ids)))
@@ -1696,6 +1768,7 @@ def report(
         "owner_id": row.owner_id,
         "product_id": row.product_id,
         "location_id": row.location_id,
+        "sku": sku, "owner_code": owner_code, "location_code": location_code,
         "from_status": row.from_status,
         "to_status": row.to_status,
         "qty": str(row.qty),
@@ -1706,6 +1779,6 @@ def report(
         "reason": row.reason,
         "actor": row.actor,
         "created_at": _time(row.created_at),
-    } for row in session.scalars(
+    } for row, sku, owner_code, location_code in session.execute(
         stmt.order_by(QualityTransition.id.desc()).offset(start).limit(size)).all()]
     return {"kind": kind, "total": int(total), "offset": start, "limit": size, "rows": rows}

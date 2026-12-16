@@ -31,3 +31,7 @@
 
 - 页面—能力映射：`docs/product/p0006.3-console-capability-map.md`
 - 统一提交生命周期：`web/src/api/submission.ts`
+
+## 待上架队列
+
+`queue_search` 搜索收货单、物料、载具、批次和序列号。`queue_offset` 从零起，`queue_limit` 上限 200，独立于订单分页。以 `demand_id` 重读待作需求及建议库位。计数、分页与建议均受仓库和货主限制。收货行的 `putaway` 分待作、认领及实际已入位，历史过账与需求无法对平时返回空值。质量状态与上架进度交叉，不重复求和。

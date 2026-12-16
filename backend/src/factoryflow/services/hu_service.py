@@ -759,13 +759,15 @@ def move(
         lines.append(PostingLine(location_id=source_location, qty_change=-qty, **common))
         lines.append(PostingLine(location_id=to_location_id, qty_change=qty, **common))
         moved += qty
-    post(
+    movement = post(
         session,
         command_ref=command_ref,
         payload_hash=compute_payload_hash(lines),
         lines=lines,
         conserving=True,
     )
+    if movement_type == "putaway" and movement.replayed:
+        raise ConflictError("该载具已有上架流水，请核对实物与任务。")
     # Physical occupancy follows the move: the old position is released and the HU lands in
     # the target stack's first free position, so stack state cannot drift from HU position.
     stack_service.release(session, hu=hu)

@@ -10704,6 +10704,23 @@
           "type": "integer",
           "minimum": 1
         },
+        "demand_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "queue_search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "queue_offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
         "order_status": {
           "type": "array",
           "items": {
@@ -10923,6 +10940,9 @@
           "maximum": 200
         },
         "warehouse_id": {
+          "type": "integer"
+        },
+        "owner_id": {
           "type": "integer"
         },
         "kind": {

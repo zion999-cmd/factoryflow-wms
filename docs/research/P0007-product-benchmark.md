@@ -85,7 +85,8 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销。其余领域待接入|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库首批已实现且已验证，其他领域需要产品化|
 |拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D、[E 部分执行和补分配](../evidence/p0007/remaining/README.md)|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
 |分车到货、余量与短收 §5.7、5.8、5.13|下文入库部分收货与差异|Receipt、Variance、CAP-WEB-011、IN-012/013、入库和审批中心|[双账号及 PG](../evidence/p0007/receipt/README.md)，原先无合法短收许可|适配原强制审批及累计实收，核对序列和载重|跨车建议量、差异拒收、独立核销、过期拒绝及实收对账|已实现且已验证|
-|收货检验与上架 §5.8、5.13|§2 + 待补收货对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
+|实收入位、部分放行与未作余量 §5.8、5.13|下文收货后上架与现场确认|PutawayDemand、TaskLine、QualityTransition、PA-004/005、TASK-010、WEB-001/004/009、上架与待检页|[实测](../evidence/p0007/putaway/README.md)，旧版部分结清与命令重复|适配任务锁、整托约束、受控质量转换和过账引用|多行分次入位、两种质量、锁竞争、失败原子性、按授权分页|已实现且已验证|
+|收货检验与上架 §5.8、5.13|下文收货与上架对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|
 |任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
@@ -151,3 +152,8 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 ### 收货后上架与现场确认（2026-12-16）
 
 [SAP S/4HANA EWM 按仓库订单上架](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/7c74fb53a544ef1ae10000000a441470.html)区分按产品和按载具核实来源及目标库位。[Dynamics 365 Supply Chain Management 库位指令](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/create-location-directive)支持将同一载具内容指向同一目标。采用设计复用，保留已有整托实际移动、逐行执行与过账规则。在界面明确实际行及原位，散件余量继续等待上架。没有新增依赖。
+
+### 到货预约与实到分离（2026-12-17）
+
+- [SAP EWM 2025 FPS02，Dock Appointment Scheduling](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/b01229f30240482f9a1acd4ac553bb8a.html) 按装卸点安排收发车时段并识别负荷。此处采用独立月台按时间窗校验冲突的业务语义。
+- [Dynamics 365 Supply Chain Management，2025-12-30 修订](https://learn.microsoft.com/en-us/dynamics365/supply-chain/transportation/tasks/register-driver-check-check-out-appointment) 区分预先安排和实际签到，能够比较约定与实到。适配原下达、到达及差异服务，补独立预计数量、预约版本和原单关联。仅设计复用，无外部代码和依赖。原 InboundOrder 只有需求，CAP-IN-007 直接生成已到收货单，不能回答预计哪车何时到达。

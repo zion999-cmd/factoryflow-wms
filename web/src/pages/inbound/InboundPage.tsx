@@ -421,7 +421,7 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
       ]} />
       <Table
         size="small"
-        rowKey="line_no" scroll={{ x: 1320 }}
+        rowKey="line_no" scroll={{ x: 1620 }}
         pagination={false}
         dataSource={row.lines}
         columns={[
@@ -440,6 +440,9 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
           { title: '已拒收', render: (_, line) => <Quantity value={line.rejected_qty} uom={line.uom} /> },
           { title: '累计验收', render: (_, line) => <Quantity value={line.cumulative_qty} uom={line.uom} /> },
           { title: '原单待收', render: (_, line) => <Quantity value={line.remaining_qty} uom={line.uom} /> },
+          { title: '待上架 / 已认领 / 已上架', width: 212, render: (_, line) => line.putaway ?
+            <span>{line.putaway.pending} / {line.putaway.claimed} / {line.putaway.done} {line.uom}</span>
+            : '历史实绩不足' },
           { title: '本批短收', render: (_, line) => <Quantity value={line.short_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
             render: (value: string) => <StatusTag state={value} /> },

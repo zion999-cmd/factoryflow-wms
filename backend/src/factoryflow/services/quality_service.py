@@ -127,6 +127,7 @@ def convert(
     approval=None,
     reason: str | None = None,
     approval_verifier=None,
+    scope=None,
 ) -> dict[str, Any]:
     """Convert part of an identity's stock to another quality status, conserving quantity."""
     from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
@@ -137,6 +138,22 @@ def convert(
     location = session.get(Location, location_id)
     if location is None:
         raise ValidationError(f"unknown location {location_id}")
+    from factoryflow.services.locks import acquire_scope_lock
+    from factoryflow.services.putaway_service import apply_quality, quality_plan
+    from factoryflow.security.authorization import authorize_object
+
+    warehouse_id = location.warehouse_id
+    identity_id = identity.id
+    acquire_scope_lock(session, warehouse_id)
+    session.flush()
+    session.expire_all()
+    location = session.get(Location, location_id)
+    identity = session.get(InventoryIdentity, identity_id)
+    if location is None or location.warehouse_id != warehouse_id or identity is None:
+        raise ConflictError("检验库存或库位已变化，请重新查询。")
+    if scope is not None:
+        authorize_object(session, scope, identity)
+        authorize_object(session, scope, location)
     configured = rules_of(session, warehouse_id=location.warehouse_id)
     assert_transition(identity.quality_status, to_status,
                       configured["transitions"])
@@ -161,6 +178,7 @@ def convert(
             "reserved or frozen stock cannot change quality status; release it first"
         )
 
+    plan = quality_plan(session, balance, quantity, quarantine=to_status == "QUARANTINE")
     lot = (session.get(__import__("factoryflow.domain.masterdata",
                                  fromlist=["Lot"]).Lot, identity.lot_id).code
            if identity.lot_id else None)
@@ -181,48 +199,22 @@ def convert(
     result = post(session, command_ref=command_ref,
                   payload_hash=compute_payload_hash(lines), lines=lines,
                   conserving=True)
-    to_identity = _identity_after(session, lines[-1], location_id=location.id,
-                                  to_status=to_status)
+    to_identity_id = apply_quality(session, plan, result, actor)
     record = QualityTransition(
         warehouse_id=location.warehouse_id, owner_id=identity.owner_id,
         product_id=identity.product_id, from_identity_id=identity.id,
-        to_identity_id=to_identity.id, location_id=location.id,
+        to_identity_id=to_identity_id, location_id=location.id,
         from_status=identity.quality_status, to_status=to_status,
         qty=quantity, uom=balance.uom, approval_id=approval, command_ref=command_ref,
         reason=reason, actor=actor,
     )
     session.add(record)
     session.flush()
-    return {"from_identity_id": identity.id, "to_identity_id": to_identity.id,
+    return {"from_identity_id": identity.id, "to_identity_id": to_identity_id,
             "from_status": identity.quality_status, "to_status": to_status,
             "qty": str(quantity), "uom": balance.uom,
             "command_id": result.command_id, "transition_id": record.id,
             "approval_used": approval}
-
-
-def _identity_after(session: Session, line, *, location_id: int,
-                    to_status: str) -> InventoryIdentity:
-    lot_id = (session.scalar(select(__import__("factoryflow.domain.masterdata",
-                                              fromlist=["Lot"]).Lot.id).where(
-        __import__("factoryflow.domain.masterdata", fromlist=["Lot"]).Lot.code
-        == line.batch)) if line.batch else None)
-    serial_id = (session.scalar(select(__import__("factoryflow.domain.masterdata",
-                                                 fromlist=["Serial"]).Serial.id).where(
-        __import__("factoryflow.domain.masterdata", fromlist=["Serial"]).Serial.serial_no
-        == line.serial_no)) if line.serial_no else None)
-    row = session.scalar(select(InventoryIdentity).where(
-        InventoryIdentity.product_id == line.product_id,
-        InventoryIdentity.owner_id == line.owner_id,
-        InventoryIdentity.uom == line.uom,
-        InventoryIdentity.lot_id.is_(None) if lot_id is None
-        else InventoryIdentity.lot_id == lot_id,
-        InventoryIdentity.serial_id.is_(None) if serial_id is None
-        else InventoryIdentity.serial_id == serial_id,
-        InventoryIdentity.quality_status == to_status,
-        InventoryIdentity.hu_id == line.hu_id))
-    if row is None:  # pragma: no cover - the posting creates it
-        raise ConflictError("the converted identity was not created by the posting")
-    return row
 
 
 def available_quantity(session: Session, *, identity: InventoryIdentity) -> Decimal:

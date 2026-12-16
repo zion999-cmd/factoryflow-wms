@@ -599,6 +599,8 @@ def release_quarantine(
             "stock at this location is held or reserved; a quality change would "
             "break the claim"
         )
+    from factoryflow.services.putaway_service import apply_quality, quality_plan
+    plan = quality_plan(session, balance, amount)
     target_quality = "AVAILABLE" if approve else "BLOCKED"
     lines = [
         PostingLine(
@@ -636,9 +638,7 @@ def release_quarantine(
         lines=lines,
         conserving=True,
     )
-    new_identity_id = next(
-        (row.identity_id for row in result.ledger_rows if _dec(row.qty_change) > 0), None
-    )
+    new_identity_id = apply_quality(session, plan, result, actor)
     # The quality history is the business record of this decision, not just an audit line: without
     # it the release cannot be traced from the stock balance back to the inspection. `convert`
     # already writes this row for the same kind of transition; this path must not be the exception.

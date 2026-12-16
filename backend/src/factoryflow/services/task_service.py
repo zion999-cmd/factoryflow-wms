@@ -23,6 +23,7 @@ The business shape this file is written against:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable
@@ -208,6 +209,17 @@ def suggest_placement(
     """
     from factoryflow.services import resource_service, slotting_service
 
+    hu = session.get(HandlingUnit, identity.hu_id) if identity.hu_id is not None else None
+    contents = [identity]
+    if hu is not None:
+        load = session.execute(select(InventoryIdentity, StockBalance.on_hand)
+                               .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
+                               .where(InventoryIdentity.hu_id == hu.id, StockBalance.on_hand > 0)).all()
+        if not load or any(item.owner_id != identity.owner_id for item, _ in load):
+            return None
+        contents = [item for item, _ in load]
+        qty = sum(amount for _, amount in load)
+
     # The recommendation the business actually sees is the scored one: legality first,
     # then the configured strategy. If the strategy layer is unavailable for any reason,
     # the plain deterministic ordering below still applies.
@@ -215,7 +227,7 @@ def suggest_placement(
         scored = slotting_service.recommend(
             session, warehouse_id=warehouse_id, product_id=identity.product_id,
             owner_id=identity.owner_id, qty=qty, uom=identity.uom, lot_id=identity.lot_id,
-            limit=1,
+            limit=1, hu=hu, exclude_location_ids=exclude_location_ids,
         )
     except Exception:  # noqa: BLE001 - a broken strategy must not block putaway
         import os
@@ -225,8 +237,8 @@ def suggest_placement(
     recommended = scored.get("recommended")
     if recommended is not None and recommended["location_id"] not in set(exclude_location_ids):
         location = session.get(Location, recommended["location_id"])
-        if location is not None and _mixing_allows(session, location=location,
-                                                   identities=identity):
+        if (location is not None and location.kind in STORAGE_KINDS and
+                _mixing_allows(session, location=location, identities=contents)):
             ok, _ = _capacity_allows(session, location=location, qty=qty)
             if ok and masterdata_service.location_is_allocatable(session, location):
                 reason = "; ".join(recommended.get("explanation") or []) or "strategy score"
@@ -240,7 +252,7 @@ def suggest_placement(
         item["location_id"] for item in resource_service.legal_candidates(
             session, warehouse_id=warehouse_id,
             product_id=identity.product_id, owner_id=identity.owner_id,
-            qty=qty, uom=identity.uom,
+            qty=qty, uom=identity.uom, hu=hu,
         )
     }
     stmt = (
@@ -259,7 +271,7 @@ def suggest_placement(
             continue
         if not masterdata_service.location_is_allocatable(session, location):
             continue
-        if not _mixing_allows(session, location=location, identities=identity):
+        if not _mixing_allows(session, location=location, identities=contents):
             continue
         ok, _ = _capacity_allows(session, location=location, qty=qty)
         if not ok:
@@ -325,6 +337,8 @@ def _next_task_no(session: Session, prefix: str, receipt_no: str) -> str:
     generations cannot pick the same `n` for the same receipt.
     """
     base = f"{prefix}-{receipt_no}"
+    if len(base) > 52:
+        base = base[:35] + "-" + sha256(base.encode()).hexdigest()[:16]
     taken = set(
         session.scalars(
             select(WarehouseTask.task_no).where(
@@ -390,16 +404,19 @@ def create_putaway_tasks(
     # so there is no second lock to acquire in the opposite order (no deadlock).
     acquire_scope_lock(session, warehouse_id)
 
+    session.flush()
+    session.expire_all()
+    requested = list(demand_ids) if demand_ids is not None else None
     stmt = select(PutawayDemand).where(
         PutawayDemand.warehouse_id == warehouse_id,
         PutawayDemand.state == "pending",
     )
-    if demand_ids is not None:
-        stmt = stmt.where(PutawayDemand.id.in_(list(demand_ids)))
+    if requested is not None:
+        stmt = stmt.where(PutawayDemand.id.in_(requested))
     # Row locks on the demands themselves: belt-and-braces under the advisory lock,
     # and it also documents the row set the claim is about to mutate.
     demands = session.scalars(
-        stmt.order_by(PutawayDemand.id).with_for_update()
+        stmt.order_by(PutawayDemand.id).with_for_update().execution_options(populate_existing=True)
     ).all()
     if not demands:
         return []
@@ -413,6 +430,9 @@ def create_putaway_tasks(
         from factoryflow.security.authorization import authorize_putaway_demand_rows
 
         authorize_putaway_demand_rows(session, scope, demands)
+
+    if requested is not None and len(requested) != len(demands):
+        raise ConflictError("部分需求重复或已不在当前待上架队列，请刷新后重新选择。")
 
     by_receipt: dict[int, list[PutawayDemand]] = {}
     for demand in demands:
@@ -505,12 +525,43 @@ def _line(session: Session, task_id: int, line_no: int) -> TaskLine:
     return line
 
 
+def lock_putaway_task(session: Session, task_id: int, scope) -> WarehouseTask:
+    task = _task(session, task_id)
+    if task.kind != "putaway":
+        return task
+    warehouse_id = task.warehouse_id
+    acquire_scope_lock(session, warehouse_id)
+    session.flush()
+    session.expire_all()
+    task = _task(session, task_id)
+    if task.kind != "putaway" or task.warehouse_id != warehouse_id:
+        raise TaskStateError("任务归属已变化，请重新查询。")
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_task
+        authorize_task(session, scope, task)
+    return task
+
+
+def _check_claim(session: Session, task: WarehouseTask, line: TaskLine) -> None:
+    if line.putaway_demand_id is None:
+        return
+    demand = session.get(PutawayDemand, line.putaway_demand_id)
+    if (demand is None or demand.state != "claimed"
+            or demand.warehouse_id != task.warehouse_id
+            or demand.identity_id != line.identity_id or demand.hu_id != line.hu_id
+            or demand.location_id != line.from_location_id
+            or demand.qty != line.qty or demand.uom != line.uom
+            or str(demand.receipt_id) != task.source_id):
+        raise TaskStateError("上架任务与当前认领实物不一致，请核对收货单及任务。")
+
+
 def assign_task(
     session: Session, task_id: int, *, assignee: str, device: str | None = None,
     actor: str = "system",
+    scope=None,
 ) -> WarehouseTask:
     """Hand the work to an executor. Deliberately blind to what the executor is."""
-    task = _task(session, task_id)
+    task = lock_putaway_task(session, task_id, scope)
     if task.state == "created":
         _transition(task, "assigned")
     elif task.state not in ("assigned", "in_progress"):
@@ -577,6 +628,7 @@ def confirm_task_line(
     device: str | None = None,
     evidence: Iterable[tuple[str, str]] = (),
     note: str | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Record what the operator did — **without touching stock**.
 
@@ -584,7 +636,7 @@ def confirm_task_line(
     posting: capacity, mixing, and identity consistency. If the operator picked a
     location the system would have refused, this is where it is refused.
     """
-    task = _task(session, task_id)
+    task = lock_putaway_task(session, task_id, scope)
     if task.kind == "pick" and any(line.outbound_allocation_id is not None for line in task.lines):
         raise TaskStateError("出库拣货须使用拣货确认和拣货过账，不能通过通用上架入口执行。")
     if task.state not in ("created", "assigned", "in_progress"):
@@ -635,6 +687,7 @@ def confirm_task_line(
                 f"identity {identity.id} is not owned by HU {hu.code}"
             )
 
+    _check_claim(session, task, line)
     line.actual_to_location_id = target.id
     line.confirmed_qty = confirmed
     line.confirmed_at = _now()
@@ -995,7 +1048,8 @@ def _lock_target_locations(session: Session, location_ids: Iterable[int]) -> Non
 
 
 def post_task(
-    session: Session, task_id: int, *, actor: str = "system", command_ref: str | None = None
+    session: Session, task_id: int, *, actor: str = "system", command_ref: str | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Move the stock for every confirmed line of this task.
 
@@ -1012,7 +1066,7 @@ def post_task(
       posting, and each destination row is locked before the capacity/mixing
       rules are re-evaluated, so two tasks cannot both fit into one free slot.
     """
-    task = _task(session, task_id)
+    task = lock_putaway_task(session, task_id, scope)
     if task.kind == "pick" and any(line.outbound_allocation_id is not None for line in task.lines):
         raise TaskStateError("出库拣货须使用拣货确认和拣货过账，不能通过通用上架入口执行。")
     if task.state not in ("confirmed", "in_progress", "created", "assigned"):
@@ -1029,7 +1083,9 @@ def post_task(
     # it shared and then upgrading makes two posting sessions wait for each
     # other → `DeadlockDetected`. Taking the strong level once avoids the upgrade
     # entirely and also serialises the capacity decision per warehouse.
-    acquire_scope_lock(session, task.warehouse_id)
+    if task.kind != "putaway":
+        raise TaskStateError("只能通过上架入口处理上架任务。")
+    _assert_own_demand_claims(session, task)
 
     destinations = [
         (line.actual_to_location_id or line.suggested_location_id) for line in actionable
@@ -1037,6 +1093,8 @@ def post_task(
     _lock_target_locations(session, destinations)
 
     hu_groups = _plan_hu_moves(session, actionable, task_no=task.task_no)
+    for line in actionable:
+        _check_claim(session, task, line)
     posted_lines: list[dict[str, Any]] = []
     handled: set[int] = set()
 
@@ -1070,7 +1128,7 @@ def post_task(
             session,
             hu=group.hu,
             to_location_id=group.to_location_id,
-            command_ref=command_ref or f"putaway:{task.task_no}:hu{hu_id}",
+            command_ref=f"putaway:{task.id}:hu:{hu_id}",
             actor=actor,
             reason=f"putaway {task.task_no}",
             movement_type="putaway",
@@ -1098,7 +1156,7 @@ def post_task(
         if line.hu_id is not None:
             assert line.hu_id in handled
             continue
-        ref = command_ref or f"putaway:{task.task_no}:{line.line_no}"
+        ref = f"putaway:{task.id}:line:{line.id}"
         target_id = line.actual_to_location_id or line.suggested_location_id
         target = session.get(Location, target_id)
         identity = session.get(InventoryIdentity, line.identity_id)
@@ -1121,13 +1179,15 @@ def post_task(
             PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),
             PostingLine(location_id=target.id, qty_change=qty, **common),
         ]
-        post(
+        movement = post(
             session,
             command_ref=ref,
             payload_hash=compute_payload_hash(lines),
             lines=lines,
             conserving=True,
         )
+        if movement.replayed:
+            raise TaskStateError("该行已有库存移动，请核对历史流水。")
         posted_lines.append(
             _mark_line_posted(
                 session,
@@ -1153,6 +1213,7 @@ def post_task(
             "task_no": task.task_no,
             "lines": len(posted_lines),
             "hu_moves": len(hu_groups),
+            "request_ref": command_ref,
             "state": task.state,
         },
     )
@@ -1189,6 +1250,9 @@ def _mark_line_posted(
     if line.putaway_demand_id is not None:
         demand = session.get(PutawayDemand, line.putaway_demand_id)
         if demand is not None:
+            if qty < demand.qty:
+                from factoryflow.services.putaway_service import split_pending
+                split_pending(session, demand, keep=qty, actor=actor)
             demand.state = "done"
     return {
         "line_no": line.line_no,
@@ -1240,6 +1304,7 @@ def cancel_task(
     reason: str,
     actor: str = "system",
     release_demand: bool = True,
+    scope=None,
 ) -> WarehouseTask:
     """Give up on the work — allowed right up to (but excluding) posting.
 
@@ -1247,7 +1312,7 @@ def cancel_task(
     operator's statement is void, which is why `cancelled_from_state` is stored
     and audited instead of being silently overwritten.
     """
-    task = _task(session, task_id)
+    task = lock_putaway_task(session, task_id, scope)
     if task.state == "cancelled":
         return task
     if task.state not in TASK_CANCELLABLE:
@@ -1264,15 +1329,16 @@ def cancel_task(
     if release_demand:
         _assert_own_demand_claims(session, task)
 
+    for line in task.lines:
+        if line.state == "posted":
+            raise TaskStateError("已有过账行，不能取消，请核对实物后处理剩余任务。")
+        if release_demand:
+            _check_claim(session, task, line)
     task.cancelled_from_state = previous
     task.cancel_reason = reason
     task.cancelled_at = _now()
     _transition(task, "cancelled")
     for line in task.lines:
-        if line.state == "posted":
-            raise TaskStateError(
-                f"line {line.line_no} is posted; reverse the movement instead of cancelling"
-            )
         line.state = "cancelled"
         session.add(
             TaskExecution(

@@ -17,16 +17,36 @@ import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
-import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { qualityName } from './putawayFacts';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { useSession } from '../../app/session-context';
-import { loadStock, type StockRow } from '../../api/console';
+import { loadReport, loadStock, type StockRow } from '../../api/console';
 
 const PENDING_STATES = ['QUARANTINE', 'BLOCKED'];
 
 export function InspectionPage() {
+  const { scopeGeneration } = useSession();
+  return <InspectionWork key={scopeGeneration} />;
+}
+
+function InspectionWork() {
   const { scope, can } = useSession();
-  const [selected, setSelected] = useState<StockRow | null>(null);
+  const [key, setKey] = useState<string>();
+  const queryHistory = useConsoleQuery(
+    (token, filters) => loadReport(token, 'quality', { ...filters, owner_id: scope.ownerId }),
+    { pageSize: 15 },
+  );
+  const refresh = () => {
+    setKey(undefined);
+    void query.reload();
+    void queryHistory.reload();
+  };
+  const query = useConsoleQuery(
+    (token, filters) => loadStock(token, { ...filters, owner_id: scope.ownerId, quality_status: PENDING_STATES }),
+    { pageSize: 50 },
+  );
+  const rows = query.rows.rows ?? [];
+  const selected = rows.find(row => row.identity_id + '-' + row.location_id === key);
   usePageBusinessContext({
     module: 'inspection',
     warehouseId: scope.warehouseId,
@@ -36,11 +56,6 @@ export function InspectionPage() {
       state: selected.quality_status } : undefined,
   });
 
-  const query = useConsoleQuery(
-    (token, filters) => loadStock(token, { ...filters, quality_status: PENDING_STATES }),
-    { pageSize: 50 },
-  );
-  const rows = (query.rows as { rows?: StockRow[] }).rows ?? [];
 
   return (
     <Page
@@ -51,7 +66,7 @@ export function InspectionPage() {
       <Card
         size="small"
         title={`待检队列（${query.total}）`}
-        extra={<Button size="small" onClick={() => void query.reload()}>刷新</Button>}
+        extra={<Button size="small" onClick={refresh}>刷新</Button>}
       >
         {query.error && <Alert type="error" showIcon message={query.error} />}
         <Table<StockRow>
@@ -69,7 +84,7 @@ export function InspectionPage() {
           rowSelection={{
             type: 'radio',
             selectedRowKeys: selected ? [`${selected.identity_id}-${selected.location_id}`] : [],
-            onChange: (_keys, selectedRows) => setSelected(selectedRows[0] ?? null),
+            onChange: keys => setKey(String(keys[0])),
           }}
           columns={[
             { title: '物料', width: 170, render: (_: unknown, row) => row.sku ?? row.product_id },
@@ -81,34 +96,34 @@ export function InspectionPage() {
               render: (value: string | null) => value ?? '散货' },
             { title: '质量状态', dataIndex: 'quality_status', width: 130,
               render: (value: string | null) => (
-                <Tag color={value === 'QUARANTINE' ? 'gold' : 'red'}>{value ?? '—'}</Tag>
+                <Tag color={value === 'QUARANTINE' ? 'gold' : 'red'}>{qualityName(value)}</Tag>
               ) },
             { title: '数量', width: 130,
               render: (_: unknown, row) => <Quantity value={row.on_hand} uom={row.uom} /> },
             { title: '可分配', width: 110,
               render: (_: unknown, row) => <Quantity value={row.allocatable} uom={row.uom} /> },
-            { title: '身份', dataIndex: 'identity_id', width: 90 },
+            { title: '序列号', dataIndex: 'serial_no', width: 130, render: value => value ?? '—' },
           ]}
         />
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-          待检库存不会显示为可用库存：`可分配` 为 0 是质量门禁的结果，不是数据缺失。
+          待检及隔离库存不可分配。请按实物检验结论办理。
         </Typography.Paragraph>
       </Card>
 
-      {selected && (
+      {selected && !query.loading && (
         <Card size="small" style={{ marginTop: 12 }}
           title={`处置 ${selected.sku ?? selected.product_id} · ${selected.location_code ?? ''}`}>
-          <QualityDecisionPanel row={selected} onChanged={() => void query.reload()} />
+          <QualityDecisionPanel row={selected} onChanged={refresh} />
         </Card>
       )}
 
       <Card size="small" style={{ marginTop: 12 }} title="质量转换记录">
-        <QualityHistory />
+        <QualityHistory query={queryHistory} />
       </Card>
 
       {!can('return.quality') && (
         <Alert style={{ marginTop: 12 }} type="info" showIcon
-          message="当前账号没有质检权限（return.quality）"
+          message="当前账号没有质检权限"
           description="可以查看待检队列与历史，但不能做出质量决定。" />
       )}
     </Page>
@@ -116,7 +131,8 @@ export function InspectionPage() {
 }
 
 function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: () => void }) {
-  const open = row.quality_status === 'QUARANTINE';
+  const { can } = useSession();
+  const open = can('return.quality') && row.quality_status === 'QUARANTINE';
   return (
     <Space direction="vertical" style={{ width: '100%' }} size={8}>
       <Space wrap size={16}>
@@ -125,7 +141,7 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
         <Typography.Text>可分配 <Quantity value={row.allocatable} uom={row.uom} /></Typography.Text>
       </Space>
       <Space wrap>
-        {open ? (
+        {open && (
           <OperationForm
             capabilityId="CAP-RET-005"
             title={`部分放行 ${row.sku ?? row.product_id}`}
@@ -140,16 +156,14 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
             payload={(values) => ({
               identity_id: row.identity_id,
               location_id: row.location_id,
-              qty: String(values.qty),
+              qty: String(values.qty || row.on_hand),
               approve: true,
               reason: values.reason,
             })}
             onDone={onChanged}
           />
-        ) : (
-          <Typography.Text type="secondary">该库存已不是待检状态。</Typography.Text>
         )}
-        <OperationForm
+        {open && <OperationForm
           capabilityId="CAP-RET-005"
           title={`维持隔离 ${row.sku ?? row.product_id}`}
           buttonLabel="拒绝并维持隔离"
@@ -157,7 +171,7 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
           base={{ identity_id: row.identity_id, location_id: row.location_id, approve: false }}
           description="拒绝不会改变数量，也不会释放库存；不合格品随后进入供应商退货、冻结或报废流程。"
           fields={[
-            { name: 'qty', label: '数量', initialValue: row.on_hand },
+            { name: 'qty', label: '数量', initialValue: row.on_hand, rules: [{ required: true }] },
             { name: 'reason', label: '不合格原因', rules: [{ required: true, message: '需要原因' }] },
           ]}
           payload={(values) => ({
@@ -168,13 +182,13 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
             reason: values.reason,
           })}
           onDone={onChanged}
-        />
-        <OperationForm
+        />}
+        {can('count.write') && <OperationForm
           capabilityId="CAP-IE-002"
           title="冻结不合格库存"
           buttonLabel="冻结"
           buttonProps={{ size: 'small' }}
-          base={{ action: 'freeze', scope: 'identity', identity_id: row.identity_id,
+          base={{ action: 'freeze', freeze_scope: 'identity', identity_id: row.identity_id,
             location_id: row.location_id }}
           description="冻结建立真实占用，防止不合格品被误分配。"
           fields={[
@@ -185,10 +199,10 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
             { name: 'responsible', label: '责任人', rules: [{ required: true, message: '需要责任人' }] },
           ]}
           payload={(values) => ({ ...values, qty: String(values.qty), action: 'freeze',
-            scope: 'identity', identity_id: row.identity_id,
+            freeze_scope: 'identity', identity_id: row.identity_id,
             location_id: row.location_id })}
           onDone={onChanged}
-        />
+        />}
       </Space>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         不合格品的后续处置：供应商退货或报废（逆向物流页，需独立审批），或冻结后等待质量决定。
@@ -197,37 +211,35 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
   );
 }
 
-function QualityHistory() {
-  const [identityId, setIdentityId] = useState<number | null>(null);
-  const { data, error } = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-003', identityId ? { action: 'history', identity_id: identityId } : null,
-    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { transitions?: Record<string, unknown>[] }).transitions ?? [])),
-  );
+function QualityHistory({ query }: {
+  query: ReturnType<typeof useConsoleQuery<Awaited<ReturnType<typeof loadReport>>>>;
+}) {
   return (
     <>
-      <Space style={{ marginBottom: 8 }}>
-        <Typography.Text type="secondary">按库存身份查看转换记录：</Typography.Text>
-        <ObjectPicker kind="product" placeholder="先选物料" />
-        <input className="ant-input" style={{ width: 160 }} placeholder="库存身份编号"
-          onChange={(event) => setIdentityId(event.target.value ? Number(event.target.value) : null)} />
-      </Space>
-      {error && <Alert type="warning" showIcon message={error} />}
-      <Table
+      <ObjectPicker kind="product" placeholder="按物料筛选转换记录" style={{ width: 320 }}
+        value={query.applied.product_id as number | null}
+        onChange={product => query.apply({ product_id: product })} />
+      {query.error && <Alert type="warning" showIcon message={query.error} />}
+      <Table<Record<string, unknown>>
         size="small"
-        rowKey={(row) => String(row.id)}
-        pagination={false}
-        dataSource={data ?? []}
+        rowKey={row => String(row.id)}
+        loading={query.loading}
+        scroll={{ x: 1150 }}
+        pagination={{ current: query.page + 1, pageSize: query.pageSize, total: query.total,
+          showSizeChanger: false, onChange: page => query.setPage(page - 1) }}
+        dataSource={query.rows.rows ?? []}
         columns={[
-          { title: '时间', dataIndex: 'created_at', width: 170,
+          { title: '时间', dataIndex: 'created_at', width: 165,
             render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
-          { title: '从', dataIndex: 'from_status', width: 120 },
-          { title: '到', dataIndex: 'to_status', width: 120 },
-          { title: '数量', dataIndex: 'qty', width: 100 },
-          { title: '单位', dataIndex: 'uom', width: 70 },
-          { title: '来源', dataIndex: 'source_type', width: 120 },
-          { title: '审批', dataIndex: 'approval_id', width: 100,
-            render: (value: number | null) => value ?? '—' },
+          { title: '物料', dataIndex: 'sku' },
+          { title: '货主', dataIndex: 'owner_code' },
+          { title: '库位', dataIndex: 'location_code' },
+          { title: '原状态', dataIndex: 'from_status', render: qualityName },
+          { title: '新状态', dataIndex: 'to_status', render: qualityName },
+          { title: '数量', dataIndex: 'qty' },
+          { title: '单位', dataIndex: 'uom', width: 65 },
+          { title: '经办人', dataIndex: 'actor', render: actor => actor === 'system' ? '未知' : actor },
+          { title: '审批依据', dataIndex: 'approval_id', render: value => value ? '已关联' : '—' },
           { title: '原因', dataIndex: 'reason' },
         ]}
       />

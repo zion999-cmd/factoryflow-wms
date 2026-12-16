@@ -4306,6 +4306,10 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
     schemas = {
         "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
                                         "receipt_id": _RECEIPT_ID,
+                                        "demand_id": {"type": "integer", "minimum": 1},
+                                        "queue_search": {"type": "string", "maxLength": 120},
+                                        "queue_offset": {"type": "integer", "minimum": 0},
+                                        "queue_limit": {"type": "integer", "minimum": 1, "maximum": 200},
                                         # orders and receipts have different state machines
                                         "order_status": {"type": "array",
                                                          "items": {"type": "string"}},
@@ -4327,7 +4331,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                                            "items": {"type": "string"}},
                                         "uom": {"type": "string"},
                                         "include_empty": {"type": "boolean"}}),
-        "CAP-WEB-004": _surface_schema({"kind": {"type": "array", "items": {"type": "string"}},
+        "CAP-WEB-004": _surface_schema({**_OWNER_FILTER, "kind": {"type": "array", "items": {"type": "string"}},
                                         "status": {"type": "array", "items": {"type": "string"}},
                                         "assigned_to": {"type": "string"},
                                         "source_type": {"type": "string"},
@@ -5263,7 +5267,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                         f"{grant.scope.get(field)!r}, actual {value!r}")
             verifier.consume(grant, executor=_actor())
         result = quality_service.convert(
-            session, identity=identity, location_id=payload["location_id"],
+            session, identity=identity, location_id=payload["location_id"], scope=scope,
             qty=payload["qty"], to_status=target_status,
             command_ref=payload.get("command_ref") or f"quality:{identity.id}",
             actor=_actor(), approval=None if grant is None else grant.grant_id,
@@ -7658,6 +7662,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         )
         tasks = task_service.create_putaway_tasks(
             session,
+            actor=_actor(),
             warehouse_id=payload["warehouse_id"],
             demand_ids=payload.get("demand_ids"),
             # The service re-authorises the actual candidate set under its lock, so the
@@ -7689,7 +7694,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _authorize_task(task)
         task = task_service.assign_task(
             session,
-            payload["task_id"],
+            actor=_actor(),
+            scope=_require_scope(),
+            task_id=payload["task_id"],
             assignee=payload["assignee"],
             device=payload.get("device"),
         )
@@ -7739,6 +7746,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return result
         result = task_service.confirm_task_line(
             session,
+            actor=_actor(),
+            scope=_require_scope(),
             task_id=payload["task_id"],
             line_no=payload["line_no"],
             to_location_id=payload.get("to_location_id"),
@@ -7764,9 +7773,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             raise ScopeViolation("task is not available")
         # Every line's owner, source, determined target and HU is checked (W3-F03).
         _authorize_task(task)
+        if task.kind != "putaway":
+            raise task_service.TaskStateError("只能过账上架任务，拣货、调拨等任务请从原业务办理。")
         result = task_service.post_task(
             session,
-            payload["task_id"],
+            actor=_actor(),
+            scope=_require_scope(),
+            task_id=payload["task_id"],
             command_ref=payload.get("command_ref"),
         )
         session.flush()
@@ -7801,7 +7814,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             # be a false blocker (W4-2B.3 F01.3).
             task = task_service.cancel_task(
                 session,
-                payload["task_id"],
+                actor=_actor(),
+                scope=_require_scope(),
+                task_id=payload["task_id"],
                 reason=payload["reason"],
                 release_demand=payload.get("release_demand", True),
             )
@@ -7840,7 +7855,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         task = task_service.cancel_task(
             session,
-            payload["task_id"],
+            actor=_actor(),
+            scope=_require_scope(),
+            task_id=payload["task_id"],
             reason=payload["reason"],
             release_demand=payload.get("release_demand", True),
         )
@@ -7963,7 +7980,17 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _authorize_task(task)
 
         action = payload["action"]
-        task_id = payload["task_id"]
+        if task.kind == "putaway":
+            from factoryflow.services import task_service
+
+            task = task_service.lock_putaway_task(session, task_id, _require_scope())
+            if action == "takeover":
+                if not (payload.get("to_actor") or "").strip() or not (payload.get("reason") or "").strip():
+                    raise ValidationError("接管上架任务需要新的执行人和交接原因。")
+                if payload.get("from_actor") and task.assigned_to != payload["from_actor"]:
+                    raise task_service.TaskStateError("任务执行人已变化，请刷新并核对原执行人。")
+            if action == "recover":
+                raise task_service.TaskStateError("上架任务请通过恢复或人工接管处理。")
         if action == "recover":
             # Found again: the protection is released and the movement continues. No stock
             # changes here, so this is a recovery decision, not a loss decision.
@@ -7974,16 +8001,17 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                     "assigned_to": task.assigned_to, "recovered": result["recovered"]}
         if action == "pause":
             task = transfer_service.pause_task(
-                session, task_id, reason=payload.get("reason") or "paused"
+                session, task_id, reason=payload.get("reason") or "paused", actor=_actor()
             )
         elif action == "resume":
             task = transfer_service.resume_task(
-                session, task_id, reason=payload.get("reason")
+                session, task_id, reason=payload.get("reason"), actor=_actor()
             )
         elif action == "exception":
             task = transfer_service.mark_exception(
                 session,
                 task_id,
+                actor=_actor(),
                 reason_code=payload.get("reason_code") or "task_exception",
                 note=payload.get("reason"),
             )
@@ -7991,7 +8019,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             task = transfer_service.takeover_task(
                 session,
                 task_id,
-                from_actor=payload.get("from_actor") or "unknown",
+                actor=_actor(),
+                from_actor=payload.get("from_actor") or task.assigned_to or "unknown",
                 to_actor=payload.get("to_actor") or "unassigned",
                 reason=payload.get("reason") or "manual takeover",
             )
@@ -8484,6 +8513,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         result = return_service.release_quarantine(
             session,
+            actor=_actor(),
             location_id=payload["location_id"],
             identity_id=payload["identity_id"],
             qty=Decimal(payload["qty"]),

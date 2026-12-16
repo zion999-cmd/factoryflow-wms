@@ -39,6 +39,9 @@ function clean(filters: Filters): Record<string, unknown> {
 
 // ------------------------------------------------------------------ documents
 export interface DocumentLine {
+  quality_status?: string | null;
+  serial_no?: string | null;
+  hu_code?: string | null;
   confirmed_by?: string | null;
   confirmation_note?: string | null;
   serial_required?: boolean;
@@ -55,6 +58,7 @@ export interface DocumentLine {
   received_qty?: string;
   arrived_qty?: string;
   accepted_qty?: string;
+  putaway?: { pending: string; claimed: string; done: string } | null;
   unstocked_qty?: string;
   cumulative_qty?: string;
   rejected_qty?: string;
@@ -227,6 +231,13 @@ export interface OutboundOrderRow {
 }
 
 export interface PutawayDemandRow {
+  warehouse_id: number;
+  line_no: number;
+  hu_code: string | null;
+  lot_code: string | null;
+  serial_no: string | null;
+  suggested_code: string | null;
+  suggested_reason: string | null;
   id: number;
   receipt_id: number | null;
   receipt_no: string | null;
@@ -310,6 +321,7 @@ export async function loadStock(token: string | null, filters: Filters): Promise
 
 // ------------------------------------------------------------------ tasks
 export interface TaskRow {
+  receipt_no?: string | null;
   id: number;
   task_no: string;
   kind: string;
