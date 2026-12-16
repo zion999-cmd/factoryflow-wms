@@ -302,6 +302,15 @@ test('A. 通过界面完成入库、收货、上架并核对库存', async ({ pa
 
 // ------------------------------------------------------------------ D. outbound full loop
 test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) => {
+  await outboundJourney(page, false);
+});
+
+test('发运逐行复核、装车、卸车、重验后再次装车并发运', async ({ page }) => {
+  await outboundJourney(page, true);
+});
+
+async function outboundJourney(page: Page, checked: boolean) {
+  const evidence = checked ? EVIDENCE + '/dispatch' : EVIDENCE;
   test.setTimeout(240_000);
   await login(page);
   let auth = await token(page);
@@ -353,6 +362,10 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   // selects in order: owner, staging location, then the line's product picker
   await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('4');
+  if (checked) {
+    await create.locator('.ant-form-item').filter({ hasText: '发运要求' }).locator('.ant-select-selector').click();
+    await page.locator('.ant-select-dropdown:visible').getByText('逐行复核装车', { exact: true }).click();
+  }
   await create.getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText('新建出库单：已完成')).toBeVisible({ timeout: 20_000 });
 
@@ -374,7 +387,7 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await searchPick(page, pickModal.locator('.ant-select-selector').first(), staging.code);
   await pickModal.getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText(/创建拣货任务 .*：已完成/)).toBeVisible({ timeout: 20_000 });
-  await page.screenshot({ path: `${EVIDENCE}/screenshots/04-outbound-allocated.png`, fullPage: true });
+  await page.screenshot({ path: `${evidence}/screenshots/04-outbound-allocated.png`, fullPage: true });
   await drawer.locator('.ant-drawer-close').click();
   await expect(page.locator('.ant-drawer-open')).toHaveCount(0);
 
@@ -404,7 +417,7 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await submitOperation(page, /开箱.*：已完成/);
   expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('open');
   await expect(packing.getByText(/可包装暂存绑定/)).toBeVisible();
-  await page.screenshot({ path: `${EVIDENCE}/screenshots/05b-packing-open.png`, fullPage: true });
+  await page.screenshot({ path: `${evidence}/screenshots/05b-packing-open.png`, fullPage: true });
 
   await packing.getByRole('button', { name: '核对并装箱' }).click();
   await page.locator('.ant-modal-content').getByLabel('实装数量').fill('4');
@@ -422,7 +435,7 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   expect(sql(`select state from packing_unit where code='C3PCK${suffix}'`)).toBe('sealed');
   await expect(packing.getByText('已封箱', { exact: true })).toBeVisible();
   await expect(packing.getByRole('button', { name: '创建发运单' })).toBeVisible();
-  await page.screenshot({ path: `${EVIDENCE}/screenshots/05c-packed.png`, fullPage: true });
+  await page.screenshot({ path: `${evidence}/screenshots/05c-packed.png`, fullPage: true });
 
   // Explicitly close the drawer. A removed seal button cannot retain keyboard focus.
   await packing.locator('.ant-drawer-close').click();
@@ -440,6 +453,47 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   await submitOperation(page, /绑定发运单（.*：已完成/);
   expect(sql(`select s.shipment_no from packing_unit pu join shipment s on s.id=pu.shipment_id
     where pu.code='C3PCK${suffix}'`)).toBe(`C3SHP${suffix}`);
+  if (checked) {
+    const ship = shipModalBase.getByRole('button', { name: '发运 C3SHP' + suffix, exact: true });
+    const verify = shipModalBase.getByRole('button', { name: '实物复核 C3SHP' + suffix });
+    const load = shipModalBase.getByRole('button', { name: '确认装车 C3SHP' + suffix });
+    const unload = shipModalBase.getByRole('button', { name: '确认卸车 C3SHP' + suffix });
+    const modal = page.locator('.ant-modal-content');
+    const ledger = () => sql('select count(*) from stock_ledger');
+    const before = ledger();
+    for (const ref of ['TR-A', 'TR-B']) {
+      await expect(verify).toBeVisible();
+      await expect(ship).toHaveCount(0);
+      await verify.click();
+      await expect(modal.getByLabel('第 1 行实数')).toHaveValue('');
+      await modal.getByLabel('第 1 行物料编码').fill(fixture.sku);
+      await modal.getByLabel('第 1 行实数').fill('4');
+      await modal.getByLabel('第 1 行箱号').fill('C3PCK' + suffix);
+      await modal.getByLabel('第 1 行载具编码').fill(packingHu);
+      await submitOperation(page, /实物复核 .*：已完成/);
+      await expect(load).toBeVisible();
+      await expect(ship).toHaveCount(0);
+      await load.click();
+      await modal.getByLabel('运输交接标识').fill(ref);
+      await submitOperation(page, /确认装车 .*：已完成/);
+      await expect(unload).toBeVisible();
+      await expect(ship).toBeVisible();
+      await expect(shipModalBase.getByRole('button', { name: /撤销草稿/ })).toHaveCount(0);
+      if (ref === 'TR-A') {
+        await unload.click();
+        await modal.getByLabel('运输交接标识').fill(ref);
+        await modal.getByLabel('卸车原因').fill('车辆更换，整箱已卸回');
+        await submitOperation(page, /确认卸车 .*：已完成/);
+      }
+      expect(ledger()).toBe(before);
+    }
+    expect(sql(`select string_agg(c.action||'/'||c.actor,',' order by c.revision)
+      from shipment_check c join shipment s on s.id=c.shipment_id where s.shipment_no='C3SHP${suffix}'`))
+      .toBe('verify/admin,load/admin,unload/admin,verify/admin,load/admin');
+    await expect(page.locator('.ant-message-notice')).toHaveCount(0);
+    await ship.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: evidence + '/screenshots/loaded.png', fullPage: true, animations: 'disabled' });
+  }
   await page.getByRole('button', { name: `发运 C3SHP${suffix}` }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
   await expect(page.getByText(/发运 .*：已完成/)).toBeVisible({ timeout: 20_000 });
@@ -461,8 +515,8 @@ test('D. 通过界面完成分配、预占、拣货、发运', async ({ page }) 
   expect(sql(`select count(distinct e.action) from audit_event e
     where e.entity_id='C3PCK${suffix}' and e.actor_id='admin'
     and e.action in ('packing_unit.opened','packing_unit.pack_staged','packing_unit.sealed','packing_unit.linked')`)).toBe('4');
-  await page.screenshot({ path: `${EVIDENCE}/screenshots/05-outbound-shipped.png`, fullPage: true });
-});
+  await page.screenshot({ path: `${evidence}/screenshots/05-outbound-shipped.png`, fullPage: true });
+}
 
 // ------------------------------------------------------------------ H. counting
 test('H. 盘点：范围内冻结、实盘录入、取消并释放', async ({ page }) => {

@@ -165,6 +165,12 @@ export interface ReceiptRow {
 }
 
 export interface ShipmentRow {
+  checks: {
+    action: 'verify' | 'load' | 'unload'; actor: string; at: string; revision: number;
+    note: string | null; transport_ref: string | null;
+    observed: { line_no: number; sku: string; qty: string; packing_code?: string;
+      hu_code?: string; lot_code?: string; serial_no?: string }[] | null;
+  }[];
   id: number;
   shipment_no: string;
   state: string;
@@ -180,6 +186,7 @@ export interface RemainderLine {
 }
 
 export interface OutboundOrderRow {
+  dispatch_mode: 'direct' | 'checked';
   dispositions: {
     actor: string; at: string; action: 'stop' | 'reopen' | 'discard_plan';
     previous_close: string | null; reason: string; lines: RemainderLine[];

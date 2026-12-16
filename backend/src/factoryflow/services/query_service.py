@@ -60,6 +60,7 @@ from factoryflow.domain.outbound import (
     PackingUnit,
     Shipment,
     ShipmentLine,
+    ShipmentCheck,
     StagingBinding,
 )
 from factoryflow.domain.returns import ReturnLine, ReturnOrder, ReverseDocument, ReverseLine
@@ -482,6 +483,15 @@ def outbound_documents(
                          Shipment.outbound_order_id.in_(ids), Shipment.state == "draft")).all())
     from factoryflow.domain.outbound import OutboundDisposition
 
+    checks = {}
+    shipment_ids = [s.id for group in shipments.values() for s in group]
+    if shipment_ids:
+        for event in session.scalars(select(ShipmentCheck).where(
+                ShipmentCheck.shipment_id.in_(shipment_ids)).order_by(ShipmentCheck.revision)):
+            checks.setdefault(event.shipment_id, []).append({
+                "action": event.action, "revision": event.revision, "actor": event.actor, "at": _time(event.at),
+                "transport_ref": event.transport_ref, "note": event.note, "observed": event.observed,
+            })
     dispositions = {}
     for event in session.scalars(select(OutboundDisposition).where(
             OutboundDisposition.order_id.in_(ids)).order_by(OutboundDisposition.id.desc())):
@@ -548,6 +558,7 @@ def outbound_documents(
             "owner_code": owners.get(order.owner_id).code if owners.get(order.owner_id) else None,
             "customer_ref": order.customer_ref,
             "promised_at": order.promised_at.isoformat() if order.promised_at else None,
+            "dispatch_mode": order.dispatch_mode,
             "priority": order.priority,
             "dispositions": dispositions.get(order.id, []),
             "state": order.state,
@@ -567,6 +578,7 @@ def outbound_documents(
             "shipments": [{
                 "id": shipment.id,
                 "shipment_no": shipment.shipment_no,
+                "checks": checks.get(shipment.id, []),
                 "state": shipment.state,
                 "carrier_ref": shipment.carrier_ref,
                 "created_at": _time(shipment.created_at),

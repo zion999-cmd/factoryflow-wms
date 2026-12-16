@@ -17,8 +17,9 @@ def ok(client, auth, cap, payload):
     return response.json()["result"]
 
 
-def pick(db, scene, client, auth, stage, qty):
+def pick(db, scene, client, auth, stage, qty, *, dispatch_mode=None):
     order_id = ok(client, auth, "CAP-OUT-001", {
+        **({"dispatch_mode": dispatch_mode} if dispatch_mode else {}),
         "order_no": uniq("OUT"), "warehouse_id": scene["wh"].id,
         "owner_id": scene["ox"].id, "staging_location_id": stage.id,
         "lines": [{"product_id": scene["product"].id, "qty": str(qty)}],

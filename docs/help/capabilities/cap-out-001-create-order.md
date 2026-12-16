@@ -44,3 +44,7 @@ medium
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 与 `services/outbound_service.py`。
+
+## 发运要求
+
+直接发运保留既有流程。制单指定逐行复核装车后，所有批次均需[实际复核与装车](outbound-dispatch.md)，未装车不能过账。装车后撤销草稿前须先登记实际卸车。

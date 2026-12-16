@@ -7,6 +7,7 @@
  * browser - the numbers come from the server's lines.
  */
 import type { Dayjs } from 'dayjs';
+import { CheckTrace, DispatchOperations } from './DispatchOperations';
 import { Disposition } from './Disposition';
 import { Fulfilment, priorities } from './Fulfilment';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
@@ -182,6 +183,10 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
           render: () => <OutboundLinesEditor /> },
         { name: 'priority', label: '优先级', initialValue: 'normal',
           render: () => <Select options={priorities} /> },
+        { name: 'dispatch_mode', label: '发运要求', initialValue: 'direct',
+          rules: [{ required: true, message: '请确认发运要求' }],
+          render: () => <Select options={[{ value: 'direct', label: '直接发运' },
+            { value: 'checked', label: '逐行复核装车' }]} /> },
         { name: 'promised_at', label: '承诺发运时间（本地时间，可选）',
           render: () => <DatePicker showTime placeholder="未约定" /> },
       ]}
@@ -191,7 +196,7 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
         warehouse_id: scope.warehouseId ?? undefined,
         staging_location_id: values.staging_location_id || undefined,
         customer_ref: values.customer_ref || undefined,
-        priority: values.priority,
+        priority: values.priority, dispatch_mode: values.dispatch_mode,
         promised_at: (values.promised_at as Dayjs | undefined)?.toISOString(),
         lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
           product_id: line.product_id,
@@ -259,6 +264,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
         { label: '单据状态', value: <StatusTag state={row.state} /> },
         { label: '货主', value: row.owner_code ?? '未知' },
         { label: '优先级', value: row.priority === 'urgent' ? '紧急' : '普通' },
+        { label: '发运要求', value: row.dispatch_mode === 'checked' ? '逐行复核装车' : '直接发运' },
         { label: '承诺发运', value: row.promised_at ? new Date(row.promised_at).toLocaleString() : '未知' },
         { label: '暂存位', value: row.staging_code ?? '未指定' },
         { label: '需求/已发运',
@@ -449,37 +455,16 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
                 render: (value: string | null) => value ?? '—' },
               { title: '行数', width: 80,
                 render: (_: unknown, shipment) => shipment.lines.length },
+              { title: '现场记录', render: (_: unknown, shipment) => row.dispatch_mode === 'checked'
+                ? <CheckTrace shipment={shipment} /> : '直接发运' },
               { title: '发运时间', dataIndex: 'shipped_at', width: 170,
                 render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
             ]}
           />
           <div style={{ marginTop: 8 }}>
             <Space wrap>
-              {row.shipments.filter((shipment) => shipment.state === 'draft').map((shipment) => (
-                <Space key={shipment.id}>
-                <OperationForm
-                  capabilityId="CAP-OUT-005"
-                  title={`发运 ${shipment.shipment_no}`}
-                  buttonLabel={`发运 ${shipment.shipment_no}`}
-                  buttonProps={{ type: 'primary', size: 'small' }}
-                  base={{ shipment_id: shipment.id }}
-                  description={<>请逐项核对以下实物与发运单。发运后只能通过退货处理。
-                    {shipment.lines.map(item => {
-                      const line = row.lines.find(detail => detail.staged?.some(b => b.id === item.binding_id));
-                      const staged = line?.staged?.find(b => b.id === item.binding_id);
-                      return <div key={item.line_no}>{line?.sku} · {staged?.packing_code ?? staged?.hu_code ?? '散件'}
-                        {' · '}{item.qty} {line?.uom}</div>;
-                    })}</>}
-                  fields={[]}
-                  onDone={onChanged}
-                />
-                <OperationForm capabilityId="CAP-OUT-005" title={`撤销草稿 ${shipment.shipment_no}`}
-                  buttonLabel={`撤销草稿 ${shipment.shipment_no}`} buttonProps={{ size: 'small' }}
-                  base={{ action: 'cancel_draft', shipment_id: shipment.id }}
-                  description="撤销后解除发运关联，保留封箱和原订单预占。"
-                  fields={[{ name: 'reason', label: '原因', rules: [{ required: true }] }]}
-                  onDone={onChanged} />
-                </Space>
+              {live && can('outbound.ship') && row.shipments.filter(shipment => shipment.state === 'draft').map(shipment => (
+                <DispatchOperations key={shipment.id} row={row} shipment={shipment} onChanged={onChanged} />
               ))}
             </Space>
           </div>

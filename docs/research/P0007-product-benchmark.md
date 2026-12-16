@@ -92,6 +92,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |异常损耗 §5.14|§2，专项待补|StockHold、ReverseDocument、IE/RET、质量和逆向页|I 只证实报废路径，未见独立调查闭环|复用隔离与核销，区分现场处置|损毁登记不扣账，调查恢复或批准报废，核销和实物分别确认|实际缺失（独立管理闭环）|
 |退货退料 §5.15|EWM 出库追溯，专项待补|ShipmentLine、ReturnOrder、RET、逆向页|I 未覆盖真实原发运退货|复用原始发运关联，防超退|客户部分退回检验、供应商退货、工单退料可对账|已有基础，需要产品化|
 |生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|111 项清单未列工单供料闭环|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|实际缺失（工单链）|
+|发运现场复核与装卸 §5.10、5.18|Oracle 25D、SAP EWM 装卸|发运要求、ShipmentCheck、OUT-019/005、单据与审批页|[箱内实物、换车与并发](../evidence/p0007/dispatch/README.md)|沿用发运整批校验，现场版本绑定交接与过账|逐行匹配、重复装车被拒、卸车失效、仅最终发运扣减|已实现且已验证|
 |拣货实绩 §5.10、5.18|SAP 部分拣货、Dynamics 短拣|OUT-004、TaskExecution、任务中心和出库页|[真实经办人、多行与序列回归](../evidence/p0007/picking/README.md)|复用行确认和过账，防通用任务旁路|未拣预占不丢，逐行可追溯，部分过账可续拣|已实现且已验证|
 |余量处置 §5.10、§6.3|SAP 数量缩减、Oracle 欠交|OUT-017/018、OutboundDisposition、原单处置|[部分终止、误完结恢复、抢占及回滚](../evidence/p0007/disposition/README.md)|按意图和实际占用摘要确认，禁止回滚实发|未发量可终止或继续处理，释放不扣减|无在办实物的场景已实现且已验证，实物退回待补|
 |出货占用 §6.3|本节 SAP、Dynamics 交期与履约|出库履约页、OUT-015/016、出库单、活动切片、跟进历史|[实装、部分发运、交期、处理及撤权](../evidence/p0007/fulfilment/README.md)|同一 SQL 快照，重叠上限不改变占用，后续接岗位预警|无重复扣减、历史未知、跨域隔离、回读原单|订单行分析已实现且已验证，跨业务影响需供需事实|
@@ -136,3 +137,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 ### 复核、装车与确认（2026-12-16）
 
 [Oracle WMS Cloud 25D Outbound Audit](https://docs.oracle.com/en/cloud/saas/warehouse-management/25d/owmol/outbound-audit.html)按条件选取需要人工复核的物流单元。[Oracle 25D 装载校验](https://docs.oracle.com/en/cloud/saas/warehouse-management/25d/owmap/important-validations.html)可阻止待审单元装车或重复装车。[SAP EWM 7.0 EHP1 装卸](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/dc8e3ce481cc493aad2145b99e6c53eb/14c8cb53ad377114e10000000a174cb4.html)区分装车、卸车和发货过账。采用业务设计，复用任务执行、序列扫描、实物暂存、封箱及现有发运过账，不接入运输调度，不引入第三方依赖。短拣差异依据见本节前文。
+
+### 已拣实物退回（2026-12-16）
+
+[SAP EWM 2025 FPS02 取消拣货](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/4f414373dd89535be10000000a421937.html)将取消拣货、释放和退回仓库作业区分，支持按请求行或 HU 核实实物。采用设计复用。本项目原取消已使用 pick_reverse，但只允许未发整单。已发余量需保留原预占直至明确终止，不能把退拣误作解除订单占用。沿用既有移库约束、过账与预占切片迁移，无新增依赖。

@@ -6240,6 +6240,12 @@
             "urgent"
           ]
         },
+        "dispatch_mode": {
+          "enum": [
+            "direct",
+            "checked"
+          ]
+        },
         "note": {
           "type": "string",
           "maxLength": 500
@@ -6641,6 +6647,10 @@
             "cancel_draft"
           ]
         },
+        "check_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "reason": {
           "type": "string",
           "minLength": 1,
@@ -6686,6 +6696,7 @@
     },
     "preconditions": [
       "the shipment is draft",
+      "逐行复核装车的草稿须提供当前现场记录版本，发运前须已装车",
       "every line is within its binding's remaining quantity"
     ],
     "permissions": [
@@ -7781,6 +7792,156 @@
       "outbound.reopen"
     ],
     "documentation_ref": "help/capabilities/outbound-disposition.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-019",
+    "name": "发运实物复核与装卸交接",
+    "description": "逐行核实现场实物，装车填写交接标识，卸车核对原标识并记录原因。库存仅在正式发运时扣减。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "shipment_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "action": {
+          "enum": [
+            "verify",
+            "load",
+            "unload"
+          ]
+        },
+        "observed": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "line_no",
+              "sku",
+              "qty"
+            ],
+            "properties": {
+              "line_no": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+              },
+              "sku": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "hu_code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "packing_code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "lot_code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "serial_no": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        "transport_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "revision",
+        "shipment_id"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "shipment_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "action": {
+          "enum": [
+            "verify",
+            "load",
+            "unload"
+          ]
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "shipment_no",
+        "revision",
+        "action",
+        "actor",
+        "at"
+      ]
+    },
+    "preconditions": [
+      "有权查看和发运整单的本人",
+      "按单要求现场复核的发运草稿"
+    ],
+    "permissions": [
+      "outbound.read",
+      "outbound.ship"
+    ],
+    "effects": [
+      "write:outbound"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封及每批次的现场记录版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "shipment.verify",
+      "shipment.load",
+      "shipment.unload"
+    ],
+    "documentation_ref": "help/capabilities/outbound-dispatch.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

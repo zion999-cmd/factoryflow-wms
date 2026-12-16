@@ -2534,6 +2534,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "staging_location_id": _LOCATION_ID,
                     "promised_at": {"type": "string", "minLength": 1, "maxLength": 48},
                     "priority": {"enum": ["normal", "urgent"]},
+                    "dispatch_mode": {"enum": ["direct", "checked"]},
                     "note": {"type": "string", "maxLength": 500},
                     "lines": _outbound_line_schema(),
                 },
@@ -2743,6 +2744,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "properties": {
                     "shipment_id": _RECEIPT_ID,
                     "action": {"type": "string", "enum": ["ship", "cancel_draft"]},
+                    "check_revision": {"type": "integer", "minimum": 0},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 500},
                 },
                 "if": {"required": ["action"], "properties": {"action": {"const": "cancel_draft"}}},
@@ -2760,6 +2762,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             },
             preconditions=(
                 "the shipment is draft",
+                "逐行复核装车的草稿须提供当前现场记录版本，发运前须已装车",
                 "every line is within its binding's remaining quantity",
             ),
             permissions=("outbound.ship",),
@@ -4214,6 +4217,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities.disposition import register as register_disposition
 
     register_disposition(registry)
+    from factoryflow.capabilities.dispatch import register as register_dispatch
+
+    register_dispatch(registry)
     return registry
 
 
@@ -8031,6 +8037,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             staging_location_id=payload.get("staging_location_id"),
             promised_at=_parse_moment(payload.get("promised_at")),
             priority=payload.get("priority", "normal"),
+            dispatch_mode=payload.get("dispatch_mode", "direct"),
             note=payload.get("note"),
             lines=[
                 {
@@ -8135,11 +8142,23 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if order is None:
             raise ScopeViolation("outbound order is not available")
         _authorize(order)
+        actor_type = "user" if context and context.principal.principal_type.value == "user" else "service"
+        if order.dispatch_mode == "checked" and actor_type == "user":
+            from factoryflow.services.locks import acquire_admin_lock
+            from factoryflow.services.document_review_service import _author
+
+            acquire_admin_lock(session)
+            outbound_service._lock_order(session, order, _require_scope())
+            _author(session, _actor(), "outbound.ship", order.warehouse_id, order.owner_id)
+            if shipment.outbound_order_id != order.id:
+                raise ScopeViolation("发运单归属发生变化。")
         if payload.get("action") == "cancel_draft":
             return outbound_service.cancel_shipment_draft(
-                session, shipment.id, reason=payload["reason"], actor=_actor(), scope=_require_scope())
+                session, shipment.id, reason=payload["reason"], actor=_actor(), scope=_require_scope(),
+                actor_type=actor_type, check_revision=payload.get("check_revision"))
         result = outbound_service.ship(
-            session, payload["shipment_id"], actor=_actor(), scope=_require_scope())
+            session, payload["shipment_id"], actor=_actor(), scope=_require_scope(),
+            actor_type=actor_type, check_revision=payload.get("check_revision"))
         session.flush()
         return result
 
@@ -8729,4 +8748,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.disposition import handlers as disposition_handlers
 
     handlers.update(disposition_handlers(session, scope, context))
+    from factoryflow.capabilities.dispatch import handlers as dispatch_handlers
+
+    handlers.update(dispatch_handlers(session, scope, context))
     return handlers

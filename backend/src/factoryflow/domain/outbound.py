@@ -87,6 +87,7 @@ class OutboundOrder(Base):
     __tablename__ = "outbound_order"
     __table_args__ = (
         UniqueConstraint("order_no", name="uq_outbound_order_no"),
+        CheckConstraint("dispatch_mode IN ('direct','checked')", name="ck_outbound_dispatch"),
         CheckConstraint("priority IN ('normal','urgent')", name="ck_outbound_priority"),
         CheckConstraint(
             "state IN ('" + "','".join(OUTBOUND_STATES) + "')",
@@ -102,6 +103,7 @@ class OutboundOrder(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
     customer_ref: Mapped[str | None] = mapped_column(String(120))
     promised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispatch_mode: Mapped[str] = mapped_column(String(12), default="direct", server_default="direct")
     priority: Mapped[str] = mapped_column(String(12), default="normal", server_default="normal")
     state: Mapped[str] = mapped_column(String(24), default="draft", index=True)
     #: Where picked stock waits before shipping. Must be a staging location.
@@ -426,3 +428,23 @@ class OutboundDisposition(Base):
     actor: Mapped[str] = mapped_column(String(64))
     reason: Mapped[str] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ShipmentCheck(Base):
+    """按发运单追加现场复核与实际装卸证据。"""
+    __tablename__ = "shipment_check"
+    __table_args__ = (
+        UniqueConstraint("shipment_id", "revision", name="uq_shipment_check_revision"),
+        CheckConstraint("revision > 0 AND action IN ('verify','load','unload')", name="ck_shipment_check_action"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shipment_id: Mapped[int] = mapped_column(ForeignKey("shipment.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(12))
+    actor: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())
+    digest: Mapped[str] = mapped_column(String(64))
+    observed: Mapped[list | None] = mapped_column(JSON)
+    transport_ref: Mapped[str | None] = mapped_column(String(120))
+    note: Mapped[str | None] = mapped_column(String(500))

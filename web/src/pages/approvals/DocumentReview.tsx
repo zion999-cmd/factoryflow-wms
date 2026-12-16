@@ -9,7 +9,7 @@ import { canRelease, reviewLabels, type Progress } from './review';
 type Kind = 'inbound' | 'outbound';
 type Review = {
   id: number; kind: Kind; document_no: string; revision: number; rule_version: number;
-  promised_at?: string | null; priority?: string | null;
+  dispatch_mode?: string | null; promised_at?: string | null; priority?: string | null;
   applicant: string; creator: string; digest: string; state: string; step: number;
   role_names: string[]; owner: string; warehouse: string;
   lines: { line_no: number; sku: string; qty: string; uom: string; lot_code?: string }[];
@@ -27,7 +27,7 @@ function Trace({ item }: { item: Review }) {
   return <Space direction="vertical">
     <Typography.Text>第 {item.revision} 次申请 · 规则第 {item.rule_version} 版 · 制单人 {item.creator} · 申请人 {item.applicant}</Typography.Text>
     {item.kind === 'outbound' && <Typography.Text>
-      {item.priority === 'urgent' ? '紧急' : '普通'} · 承诺发运 {item.promised_at ? new Date(item.promised_at).toLocaleString() : '未知'}
+      {item.dispatch_mode === 'checked' ? '逐行复核装车' : '直接发运'} · {item.priority === 'urgent' ? '紧急' : '普通'} · 承诺发运 {item.promised_at ? new Date(item.promised_at).toLocaleString() : '未知'}
     </Typography.Text>}
     <Typography.Text>审批顺序 {item.role_names.join(' → ')}</Typography.Text>
     {item.history.map((e, i) => <div key={i}>

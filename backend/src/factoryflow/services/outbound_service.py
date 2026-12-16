@@ -163,6 +163,7 @@ def create_outbound_order(
     customer_ref: str | None = None,
     promised_at: datetime | None = None,
     priority: str = "normal",
+    dispatch_mode: str = "direct",
     staging_location_id: int | None = None,
     note: str | None = None,
     actor: str = "system",
@@ -181,7 +182,10 @@ def create_outbound_order(
         raise ValidationError("承诺发运时间需要明确时区。")
     if priority not in ("normal", "urgent"):
         raise ValidationError("请选择普通或紧急优先级。")
+    if dispatch_mode not in ("direct", "checked"):
+        raise ValidationError("请选择直接发运或现场复核装车。")
     order = OutboundOrder(
+        dispatch_mode=dispatch_mode,
         promised_at=promised_at, priority=priority,
         created_by=actor, responsible=responsible or actor,
         order_no=order_no,
@@ -1481,7 +1485,7 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
 
 
 def cancel_shipment_draft(session: Session, shipment_id: int, *, reason: str,
-                          actor: str, scope) -> dict[str, Any]:
+                          actor: str, scope, check_revision=None, actor_type="service") -> dict[str, Any]:
     """撤销未过账发运意图。封箱与本单预占均保留。"""
     from factoryflow.domain.outbound import PackingUnit
     from factoryflow.security.authorization import authorize_hu, authorize_outbound_resources
@@ -1500,6 +1504,12 @@ def cancel_shipment_draft(session: Session, shipment_id: int, *, reason: str,
         session, scope, order_id=shipment.outbound_order_id)["order"]
     if warehouse != shipment.warehouse_id or warehouse != order.warehouse_id:
         raise ConflictError("发运仓库不匹配，请刷新。")
+    if order.dispatch_mode == "checked" and shipment.state == "draft":
+        from factoryflow.services.dispatch_service import require_revision
+
+        event = require_revision(session, shipment, check_revision)
+        if event and event.action == "load":
+            raise ConflictError("已有装车记录，请先核实卸车并登记原因。")
     if shipment.state == "shipped":
         raise ConflictError("已发运的货物请走退货流程。")
     for line in shipment.lines:
@@ -1522,7 +1532,7 @@ def cancel_shipment_draft(session: Session, shipment_id: int, *, reason: str,
     shipment.state = "cancelled"
     session.flush()
     record_audit(session, action="shipment.draft_cancelled", entity_type="shipment",
-                 entity_id=shipment.id, actor_id=actor, reason_code="draft_cancelled",
+                 entity_id=shipment.id, actor_id=actor, actor_type=actor_type, reason_code="draft_cancelled",
                  metadata={"reason": reason, "order_no": order.order_no,
                            "shipment_no": shipment.shipment_no, "boxes": [u.code for u in units]})
     return {"shipment_id": shipment_id, "state": shipment.state, "replayed": False}
@@ -1557,7 +1567,8 @@ def _authorize_shipment_scope(session, scope, shipment):
             authorize_hu(session, scope, hu_id=hu_id)
 
 
-def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=None) -> dict[str, Any]:
+def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=None,
+         check_revision: int | None = None, actor_type: str = "service") -> dict[str, Any]:
     """Consume the staged stock. −q at STAGE only, never from a bin.
 
     Idempotent: a shipment already `shipped` returns its result without touching
@@ -1613,6 +1624,11 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
     plan = _prepare_shipment(session, shipment=shipment, order=order)
     if scope is not None:
         authorize_outbound_resources(session, scope, order_id=order.id)
+
+    if order.dispatch_mode == "checked":
+        from factoryflow.services.dispatch_service import assert_loaded
+
+        assert_loaded(session, shipment, plan, check_revision)
 
     # --- phase 2: post ------------------------------------------------------
     shipped: list[dict[str, Any]] = []
@@ -1692,7 +1708,8 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
         entity_type="shipment",
         entity_id=shipment.id,
         actor_id=actor,
-        metadata={"shipment_no": shipment.shipment_no, "lines": shipped},
+        actor_type=actor_type,
+        metadata={"shipment_no": shipment.shipment_no, "lines": shipped, "check_revision": check_revision},
     )
     return {
         "shipment_id": shipment.id,

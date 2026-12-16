@@ -71,7 +71,7 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('10');
   await expect(create.getByPlaceholder('基本单位')).toHaveValue('EA');
-  await create.locator('.ant-select-selector').last().click();
+  await create.locator('.ant-form-item').filter({ hasText: '优先级' }).locator('.ant-select-selector').click();
   await page.locator('.ant-select-dropdown:visible').getByText('紧急', { exact: true }).click();
   const promise = create.getByPlaceholder('未约定');
   await promise.fill('2020-07-01 08:00:00');
