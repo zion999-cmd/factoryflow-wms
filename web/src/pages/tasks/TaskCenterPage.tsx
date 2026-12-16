@@ -22,7 +22,7 @@ const KINDS = ['putaway', 'pick', 'move', 'transfer', 'replenishment', 'removal'
 // `task_service._TRANSITIONS` plus the pause/exception side states: the screen filters by the
 // service's own vocabulary instead of inventing one.
 const STATES = ['created', 'assigned', 'in_progress', 'paused', 'exception', 'confirmed',
-  'posted', 'closed', 'cancelled'];
+  'partially_posted', 'posted', 'closed', 'cancelled', 'abandoned'];
 
 export function TaskCenterPage() {
   const { scope } = useSession();

@@ -6522,6 +6522,17 @@
           "type": "string",
           "maxLength": 500
         },
+        "short_reason": {
+          "type": "string",
+          "enum": [
+            "missing",
+            "damage",
+            "quality",
+            "inaccessible",
+            "other",
+            "unknown"
+          ]
+        },
         "evidence": {
           "type": "array",
           "items": {

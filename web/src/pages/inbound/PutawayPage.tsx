@@ -6,6 +6,8 @@
  * the two can never be confused, and a confirmed-but-unposted task looks exactly like one - because
  * that is the state in which a stock error is usually introduced.
  */
+import { PickConfirmation } from '../outbound/PickConfirmation';
+import { shortReasons } from '../outbound/pickEvidence';
 import { Alert, Button, Card, InputNumber, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
@@ -226,6 +228,13 @@ export function TaskLines({ row }: { row: TaskRow }) {
             render: (_: unknown, line) => <Quantity value={line.confirmed_qty} uom={line.uom} /> },
           { title: '已过账', width: 110,
             render: (_: unknown, line) => <Quantity value={line.posted_qty} uom={line.uom} /> },
+          ...(row.kind === 'pick' ? [
+            { title: '实拣人', render: (_: unknown, line: TaskRow['lines'][number]) =>
+              line.confirmed_by ?? (line.pick_difference == null ? '—' : '未知') },
+            { title: '短拣与说明', render: (_: unknown, line: TaskRow['lines'][number]) =>
+              <Space wrap>{line.short_reason && <Tag color="gold">{shortReasons[line.short_reason]}
+                {' '}<Quantity value={line.pick_difference} uom={line.uom} /></Tag>}{line.confirmation_note}</Space> },
+          ] : []),
           { title: '来源库位', dataIndex: 'from_code', width: 140,
             render: (value: string | null) => value ?? '—' },
           { title: '建议库位', dataIndex: 'suggested_code', width: 140,
@@ -244,6 +253,8 @@ export function TaskLines({ row }: { row: TaskRow }) {
  * offered only in the states the service accepts (otherwise the operator gets a refusal for a
  * button the console should not have shown). */
 export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: () => void }) {
+  const { can } = useSession();
+  const mayPick = can('task.execute') && can('task.post');
   const open = !['posted', 'closed', 'cancelled'].includes(task.state);
   const confirmed = task.lines.some((line) => line.confirmed_qty && Number(line.confirmed_qty) > 0);
   const canAssign = ['created', 'assigned'].includes(task.state);
@@ -351,30 +362,10 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
           onDone={onChanged}
         />
       )}
-      {canConfirm && isPick && (
-        <OperationForm
-          capabilityId="CAP-OUT-004"
-          title={`拣货确认 ${task.task_no}`}
-          buttonLabel="拣货确认"
-          buttonProps={{ size: 'small' }}
-          base={{ task_id: task.id }}
-          description="确认一条拣货任务行的实拣数量；库存转入暂存位是随后独立的过账动作。"
-          fields={[
-            { name: 'line_no', label: '任务行', initialValue: task.lines[0]?.line_no ?? 1,
-              rules: [{ required: true, message: '需要任务行' }] },
-            { name: 'qty', label: '实拣数量', initialValue: task.lines[0]?.qty,
-              rules: [{ required: true, message: '需要数量' }],
-              render: () => <InputNumber min={0.0001} placeholder="实拣数量"
-                style={{ width: 160 }} /> },
-            { name: 'note', label: '说明（可选）' },
-          ]}
-          // decimals travel as strings on the wire (the contract's decimal shape)
-          payload={(values) => ({ ...values, qty: String(values.qty),
-            note: values.note || undefined })}
-          onDone={onChanged}
-        />
-      )}
-      {isPick && task.confirmed_lines > 0 && task.state !== 'posted' && (
+      {mayPick && isPick && (canConfirm || task.state === 'partially_posted') &&
+        <PickConfirmation task={task} onDone={onChanged} />}
+      {mayPick && isPick && ['created', 'assigned', 'in_progress', 'confirmed', 'partially_posted'].includes(task.state)
+        && task.lines.some(line => line.state === 'confirmed') && (
         <OperationForm
           capabilityId="CAP-OUT-004"
           title={`拣货过账 ${task.task_no}`}

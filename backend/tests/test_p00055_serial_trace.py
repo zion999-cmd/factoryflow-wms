@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.config import settings
-from factoryflow.domain.masterdata import Serial
+from factoryflow.domain.masterdata import Serial, Uom
 from factoryflow.domain.models import (
     InventoryIdentity,
     PostingCommand,
@@ -48,6 +48,12 @@ PERMS = ("stock.read", "masterdata.write", "inbound.receive", "inbound.write",
 # --------------------------------------------------------------------- helpers
 def serial_product(db, scene, *, sku_prefix="SER", policy="single_piece"):
     """A serial-controlled product created through the master-data capability."""
+    # 单文件执行也须满足物料的受控基本单位前提，不依赖其他文件先建立 EA。
+    if db.scalar(select(Uom.id).where(Uom.code == "EA")) is None:
+        from factoryflow.services.masterdata_service import create_uom
+
+        create_uom(db, code="EA", name="件")
+        db.commit()
     client, headers = http(db), operator(db, scene, permissions=PERMS)
     created = call(client, headers, "CAP-MD-013", {
         "action": "create", "sku": uniq(sku_prefix), "name": "Serialised widget",

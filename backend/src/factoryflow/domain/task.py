@@ -81,6 +81,8 @@ LINE_STATES = ("pending", "in_progress", "confirmed", "posted", "cancelled")
 
 EXECUTION_KINDS = ("assign", "start", "confirm", "retry", "cancel", "post", "close")
 
+SHORT_REASONS = ("missing", "damage", "quality", "inaccessible", "other", "unknown")
+
 EVIDENCE_KINDS = ("scan", "weight", "photo", "manual")
 
 
@@ -196,10 +198,14 @@ class TaskExecution(Base):
             "kind IN ('" + "','".join(EXECUTION_KINDS) + "')",
             name="ck_task_execution_kind",
         ),
+        CheckConstraint(
+            "short_reason IS NULL OR (kind='confirm' AND short_reason IN ('"
+            + "','".join(SHORT_REASONS) + "'))", name="ck_task_execution_short_reason"),
         Index("ix_task_execution_line", "task_line_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    short_reason: Mapped[str | None] = mapped_column(String(24))
     task_line_id: Mapped[int] = mapped_column(
         ForeignKey("task_line.id", ondelete="CASCADE"), index=True
     )

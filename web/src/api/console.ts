@@ -39,6 +39,11 @@ function clean(filters: Filters): Record<string, unknown> {
 
 // ------------------------------------------------------------------ documents
 export interface DocumentLine {
+  confirmed_by?: string | null;
+  confirmation_note?: string | null;
+  serial_required?: boolean;
+  pick_difference?: string | null;
+  short_reason?: string | null;
   line_no: number;
   product_id: number;
   sku: string | null;

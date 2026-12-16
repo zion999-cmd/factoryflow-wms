@@ -109,8 +109,15 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await page.getByRole('button', { name: /拣货确认/ }).first().click();
   const pick = page.locator('.ant-modal-content');
   await pick.locator('input[placeholder="实拣数量"]').fill('3');
+  await pick.locator('.ant-select-selector').last().click();
+  await page.locator('.ant-select-dropdown:visible').getByText('现场短少', { exact: true }).click();
+  await pick.getByLabel('现场说明（可选）').fill('现场核实短少两件');
   await submitOperation(page, /拣货确认 .*：已完成/);
   await expandRow(page, /PICK-/);
+  await expect(page.getByText('现场核实短少两件')).toBeVisible();
+  expect(sql(`select e.actor,e.short_reason,e.qty from task_execution e join task_line l on e.task_line_id=l.id
+    join warehouse_task t on t.id=l.task_id where t.warehouse_id=${fixture.warehouseId}
+    and t.kind='pick' and e.kind='confirm'`)).toBe('admin|missing|3.0000');
   await page.getByRole('button', { name: '拣货过账' }).first().click();
   await submitOperation(page, /拣货过账 .*：已完成/);
 

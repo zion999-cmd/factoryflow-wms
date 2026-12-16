@@ -21,11 +21,12 @@ from sqlalchemy.orm import Session
 from factoryflow.domain.hu import HandlingUnit, HuType
 from factoryflow.domain.masterdata import LocationRestriction, LocationType, Zone
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance
+from factoryflow.domain.task import TASK_OPEN
 from factoryflow.errors import NotFoundError, ValidationError
 from factoryflow.security import PermissionDenied
 from factoryflow.services import resource_service
 
-OPEN_TASK_STATES = ("created", "assigned", "in_progress", "paused", "exception", "confirmed")
+OPEN_TASK_STATES = TASK_OPEN
 
 #: Fields a change may address, per entity. Anything else is refused rather than ignored.
 #: Every field this module can evaluate. `config_guard.PROTECTED_CHANGES` is derived from it, so a

@@ -79,7 +79,7 @@ ZERO = Decimal(0)
 
 #: Task states that mean "still being worked on". Taken from `task_service._TRANSITIONS` and the
 #: pause/exception helpers, not from a guess: `created` and `in_progress` are the real names.
-OPEN_TASK_STATES = ("created", "assigned", "in_progress", "paused", "exception", "confirmed")
+OPEN_TASK_STATES = TASK_OPEN
 
 
 def _qty(value: Any) -> Decimal:
@@ -792,11 +792,28 @@ def task_centre(
     locations = {row.id: row for row in session.scalars(select(Location).where(
         Location.id.in_(location_ids - {None}))).all()} if location_ids - {None} else {}
 
+    from factoryflow.domain.task import TaskExecution
+
+    picked = {}
+    picks = [line.id for task in tasks if task.kind == "pick" for line in lines.get(task.id, [])]
+    if picks:
+        for item in session.scalars(select(TaskExecution).where(
+                TaskExecution.task_line_id.in_(picks), TaskExecution.kind == "confirm"
+        ).order_by(TaskExecution.id)):
+            picked[item.task_line_id] = item
     rows = []
     for task in tasks:
         row_lines = []
         for line in lines.get(task.id, []):
+            execution = picked.get(line.id)
+            difference = line.qty - line.confirmed_qty if task.kind == "pick" and line.confirmed_at else None
             row_lines.append({
+                "pick_difference": str(difference) if difference is not None else None,
+                "short_reason": ((execution.short_reason if execution else None) or "unknown") if difference else None,
+                "confirmed_by": execution.actor if execution and execution.actor != "system" else None,
+                "confirmation_note": execution.note if execution else None,
+                "serial_required": bool(task.kind == "pick" and products.get(line.product_id)
+                                        and products[line.product_id].serial_controlled),
                 "line_no": line.line_no,
                 "product_id": line.product_id,
                 "sku": products[line.product_id].sku if line.product_id in products else None,

@@ -585,6 +585,8 @@ def confirm_task_line(
     location the system would have refused, this is where it is refused.
     """
     task = _task(session, task_id)
+    if task.kind == "pick" and any(line.outbound_allocation_id is not None for line in task.lines):
+        raise TaskStateError("出库拣货须使用拣货确认和拣货过账，不能通过通用上架入口执行。")
     if task.state not in ("created", "assigned", "in_progress"):
         raise TaskStateError(
             f"task {task.task_no} is {task.state}; a confirmation needs one of "
@@ -1011,6 +1013,8 @@ def post_task(
       rules are re-evaluated, so two tasks cannot both fit into one free slot.
     """
     task = _task(session, task_id)
+    if task.kind == "pick" and any(line.outbound_allocation_id is not None for line in task.lines):
+        raise TaskStateError("出库拣货须使用拣货确认和拣货过账，不能通过通用上架入口执行。")
     if task.state not in ("confirmed", "in_progress", "created", "assigned"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; nothing to post")
     actionable = [ln for ln in task.lines if ln.state == "confirmed"]

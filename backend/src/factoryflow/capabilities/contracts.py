@@ -2660,6 +2660,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    from factoryflow.domain.task import SHORT_REASONS
+
     registry.register(
         CapabilityContract(
             capability_id="CAP-OUT-004",
@@ -2678,6 +2680,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "line_no": {"type": "integer", "minimum": 1},
                     "qty": _OUT_QTY,
                     "note": {"type": "string", "maxLength": 500},
+                    "note": {"type": "string", "maxLength": 500},
+                    "short_reason": {"type": "string", "enum": list(SHORT_REASONS)},
                     "evidence": {
                         "type": "array",
                         "items": {
@@ -8096,9 +8100,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             raise ScopeViolation("task is not available")
         _authorize_task(task)
 
+        actor_type = "user" if context and context.principal.principal_type.value == "user" else "service"
+        if payload.get("line_no") is None and set(payload) != {"task_id"}:
+            raise ValidationError("请指定拣货行再提交确认信息。")
         if payload.get("line_no") is not None:
             result = outbound_service.confirm_pick_line(
-                session,
+                session, actor=_actor(), actor_type=actor_type, short_reason=payload.get("short_reason"),
                 task_id=payload["task_id"],
                 line_no=payload["line_no"],
                 qty=payload.get("qty"),
@@ -8111,7 +8118,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             )
         else:
             result = outbound_service.post_pick_task(
-                session, payload["task_id"], scope=_require_scope()
+                session, payload["task_id"], actor=_actor(), actor_type=actor_type, scope=_require_scope()
             )
         session.flush()
         return result

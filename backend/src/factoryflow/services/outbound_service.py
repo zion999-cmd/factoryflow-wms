@@ -46,7 +46,7 @@ from factoryflow.domain.outbound import (
 )
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
-from factoryflow.domain.task import TASK_OPEN, TaskLine, WarehouseTask
+from factoryflow.domain.task import SHORT_REASONS, TASK_OPEN, TaskLine, WarehouseTask
 from factoryflow.services import hu_service, inventory_service, reservation_service
 from factoryflow.services.staging_pack_service import transfer_claim, valid_binding
 from factoryflow.services.locks import acquire_scope_lock
@@ -879,7 +879,7 @@ def _assert_serial_scan(session, *, line, evidence, qty: Decimal) -> None:
     if not scanned:
         raise OutboundError(
             f"a serialised pick needs a scan of {expected!r}; none was recorded")
-    if expected not in scanned:
+    if scanned != [expected]:
         raise OutboundError(
             f"scanned {scanned} but the allocated piece is {expected!r}")
 
@@ -894,6 +894,8 @@ def confirm_pick_line(
     actor: str = "system",
     device: str | None = None,
     note: str | None = None,
+    short_reason: str | None = None,
+    actor_type: str = "service",
     scope=None,
 ) -> dict[str, Any]:
     """Record the physical pick. Still no stock movement (CAP-TASK-003 rule)."""
@@ -926,6 +928,8 @@ def confirm_pick_line(
         if line is None:
             raise ValidationError(f"task {task.task_no} has no line {line_no}")
         authorize_task_outbound_resources(session, scope, task)
+    if task.kind != "pick" or task.state not in ("created", "assigned", "in_progress", "partially_posted", "confirmed"):
+        raise TaskStateError("请先恢复拣货任务，再确认现场数量。")
     line = session.scalar(
         select(TaskLine).where(TaskLine.task_id == task_id, TaskLine.line_no == line_no)
     )
@@ -943,11 +947,23 @@ def confirm_pick_line(
             "over-picking needs a new allocation"
         )
 
+    _assert_pick_reachable(session, line)
+    if line.outbound_allocation_id is not None:
+        allocation = session.get(OutboundAllocation, line.outbound_allocation_id)
+        if (allocation is None or allocation.state == "released" or
+                session.get(OutboundLine, allocation.order_line_id).order.state in ("shipped", "closed", "cancelled")):
+            raise TaskStateError("原单或分配已结束，请核实任务来源。")
+    if short_reason is not None and (short_reason not in SHORT_REASONS or picked == line.qty):
+        raise ValidationError("只有短拣时可以填写短拣原因。")
+    if picked < line.qty and short_reason is None:
+        short_reason = "unknown"
+    evidence = list(evidence)
     _assert_serial_scan(session, line=line, evidence=evidence, qty=picked)
     line.confirmed_qty = picked
     line.confirmed_at = _now()
     line.state = "confirmed"
     execution = TaskExecution(
+        short_reason=short_reason,
         task_line_id=line.id,
         kind="confirm",
         actor=actor,
@@ -971,7 +987,8 @@ def confirm_pick_line(
         entity_type="task_line",
         entity_id=line.id,
         actor_id=actor,
-        metadata={"task_no": task.task_no, "line_no": line_no, "qty": str(picked)},
+        actor_type=actor_type,
+        metadata={"task_no": task.task_no, "line_no": line_no, "qty": str(picked), "short_reason": short_reason},
     )
     return {
         "task_id": task.id,
@@ -984,7 +1001,7 @@ def confirm_pick_line(
 
 
 def post_pick_task(
-    session: Session, task_id: int, *, actor: str = "system", scope=None
+    session: Session, task_id: int, *, actor: str = "system", scope=None, actor_type: str = "service"
 ) -> dict[str, Any]:
     """Move picked stock BIN → STAGE and bind it to its outbound line.
 
@@ -1016,6 +1033,8 @@ def post_pick_task(
         authorize_task(session, scope, task)
         authorize_task_outbound_resources(session, scope, task)
 
+    if task.kind != "pick" or task.state not in ("confirmed", "partially_posted", "created", "assigned", "in_progress"):
+        raise TaskStateError("请先恢复拣货任务，再执行过账。")
     touched = set()
     posted: list[dict[str, Any]] = []
     for line in actionable:
@@ -1083,6 +1102,7 @@ def post_pick_task(
                 entity_type="task_line",
                 entity_id=line.id,
                 actor_id=actor,
+                actor_type=actor_type,
                 metadata={
                     "qty": str(moved_reserved),
                     "from_location_id": line.from_location_id,
@@ -1137,6 +1157,7 @@ def post_pick_task(
         entity_type="warehouse_task",
         entity_id=task.id,
         actor_id=actor,
+        actor_type=actor_type,
         metadata={"task_no": task.task_no, "kind": "pick", "lines": len(posted)},
     )
     # A pallet picked as a whole physically sits at the stage now, so its position follows
