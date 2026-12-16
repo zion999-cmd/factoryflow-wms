@@ -6,7 +6,10 @@
  * when the server's own state allows it, and no column is ever computed by subtracting in the
  * browser - the numbers come from the server's lines.
  */
-import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import type { Dayjs } from 'dayjs';
+import { Fulfilment, priorities } from './Fulfilment';
+import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { Alert, Button, Card, DatePicker, Drawer, Select, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { DocumentReview } from '../approvals/DocumentReview';
@@ -32,7 +35,22 @@ function QtyCell({ rows }: { rows: { uom: string; qty: string }[] }) {
   return <span>{describeQty(rows)}</span>;
 }
 
+function OriginalOrder({ id, close, refresh }: { id: number; close: () => void; refresh: () => void }) {
+  const { scope } = useSession();
+  const { data, loading, error, reload } = useCapabilityRead<{ rows: OutboundOrderRow[] }>('CAP-WEB-002', {
+    order_id: id, warehouse_id: scope.warehouseId ?? undefined, owner_id: scope.ownerId ?? undefined,
+  });
+  const row = data?.rows.find(order => order.id === id);
+  return <Drawer open width={960} title={row ? '出库单 ' + row.order_no : '出库单'} onClose={close}>
+    {error && <Alert type="error" message={error} />}
+    {loading && '正在核实原单'}
+    {!loading && data && !row && <Alert type="warning" message="当前范围内没有该单据，请刷新履约列表。" />}
+    {row && <OutboundDetail row={row} onChanged={() => { void reload(); refresh(); }} />}
+  </Drawer>;
+}
+
 export function OutboundPage() {
+  const { scopeGeneration, can } = useSession();
   const [tab, setTab] = useState('orders');
   return (
     <Page
@@ -46,6 +64,9 @@ export function OutboundPage() {
         items={[
           { key: 'orders', label: '出库单', children: <OutboundOrders /> },
           { key: 'pick', label: '拣货任务', children: <PickTasks /> },
+          ...(can('outbound.read') ? [{ key: 'fulfilment', label: '履约与积压',
+            children: tab === 'fulfilment' && <Fulfilment states={STATES} key={scopeGeneration} detail={(id, close, refresh) =>
+              <OriginalOrder key={id} id={id} close={close} refresh={refresh} />} /> }] : []),
         ]}
       />
     </Page>
@@ -64,7 +85,7 @@ function OutboundOrders() {
   });
   const [state, setState] = useState<string[]>([]);
   const [search, setSearch] = useState('');
-  const query = useConsoleQuery((token, filters) => loadOutbound(token, filters),
+  const query = useConsoleQuery((token, filters) => loadOutbound(token, { ...filters, owner_id: scope.ownerId }),
     { pageSize: 25 });
   const data = query.rows as { rows?: OutboundOrderRow[] };
   const rows = data.rows ?? [];
@@ -155,9 +176,13 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
           render: () => <ObjectPicker kind="location" placeholder="暂存库位" /> },
         { name: 'customer_ref', label: '客户参考（可选）' },
         { name: 'lines', label: '需求行',
-          initialValue: [{ product_id: undefined, qty: 1, uom: 'EA', lot_code: '' }],
-          help: '每行选择物料并填写数量与单位；批次要求可选。',
+          initialValue: [{ product_id: undefined, qty: 1, lot_code: '' }],
+          help: '数量使用所选物料的基本单位，可指定批次。',
           render: () => <OutboundLinesEditor /> },
+        { name: 'priority', label: '优先级', initialValue: 'normal',
+          render: () => <Select options={priorities} /> },
+        { name: 'promised_at', label: '承诺发运时间（本地时间，可选）',
+          render: () => <DatePicker showTime placeholder="未约定" /> },
       ]}
       payload={(values) => ({
         order_no: values.order_no,
@@ -165,10 +190,12 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
         warehouse_id: scope.warehouseId ?? undefined,
         staging_location_id: values.staging_location_id || undefined,
         customer_ref: values.customer_ref || undefined,
+        priority: values.priority,
+        promised_at: (values.promised_at as Dayjs | undefined)?.toISOString(),
         lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
           product_id: line.product_id,
           qty: String(line.qty),
-          uom: line.uom || 'EA',
+          lot_code: String(line.lot_code ?? '').trim() || undefined,
         })),
       })}
       onDone={onDone}
@@ -178,7 +205,8 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
 
 /** Demand lines: AntD's own list binding, one row per requested product. */
 function OutboundLinesEditor() {
-  const { scope } = useSession();
+  const form = Form.useFormInstance();
+  const owner = Form.useWatch('owner_id', form);
   return (
     <Form.List name="lines">
       {(fields, { add, remove }) => (
@@ -187,14 +215,15 @@ function OutboundLinesEditor() {
             <Space key={field.key} wrap align="baseline">
               <Form.Item name={[field.name, 'product_id']}
                 rules={[{ required: true, message: '选择物料' }]} noStyle>
-                <ObjectPicker kind="product" ownerId={scope.ownerId} placeholder="物料" />
+                <ObjectPicker kind="product" ownerId={owner} placeholder="物料" disabled={!owner}
+                  onChange={(_, product) => form.setFieldValue(['lines', field.name, 'uom'], product?.uom)} />
               </Form.Item>
               <Form.Item name={[field.name, 'qty']}
                 rules={[{ required: true, message: '数量' }]} noStyle>
                 <InputNumber min={0.0001} step={1} placeholder="数量" style={{ width: 110 }} />
               </Form.Item>
-              <Form.Item name={[field.name, 'uom']} noStyle initialValue="EA">
-                <Input placeholder="单位" style={{ width: 90 }} />
+              <Form.Item name={[field.name, 'uom']} noStyle>
+                <Input readOnly placeholder="基本单位" style={{ width: 90 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'lot_code']} noStyle>
                 <Input placeholder="批次（可选）" style={{ width: 130 }} />
@@ -204,7 +233,7 @@ function OutboundLinesEditor() {
               </Button>
             </Space>
           ))}
-          <Button size="small" onClick={() => add({ qty: 1, uom: 'EA', lot_code: '' })}>
+          <Button size="small" onClick={() => add({ qty: 1, lot_code: '' })}>
             增加一行
           </Button>
         </Space>
@@ -227,7 +256,9 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
     <>
       <StateFacts items={[
         { label: '单据状态', value: <StatusTag state={row.state} /> },
-        { label: '货主', value: row.owner_code ?? row.owner_id },
+        { label: '货主', value: row.owner_code ?? '未知' },
+        { label: '优先级', value: row.priority === 'urgent' ? '紧急' : '普通' },
+        { label: '承诺发运', value: row.promised_at ? new Date(row.promised_at).toLocaleString() : '未知' },
         { label: '暂存位', value: row.staging_code ?? '未指定' },
         { label: '需求/已发运',
           value: `${describeQty(row.demand_by_uom)} / ${describeQty(row.shipped_by_uom)}` },

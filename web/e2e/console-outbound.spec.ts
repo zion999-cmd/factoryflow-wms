@@ -70,6 +70,13 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   await searchPick(page, create.locator('.ant-select-selector').first(), `C3OWN${suffix}`);
   await searchPick(page, create.locator('.ant-select-selector').nth(2), fixture.sku);
   await create.locator('input[placeholder="数量"]').fill('10');
+  await expect(create.getByPlaceholder('基本单位')).toHaveValue('EA');
+  await create.locator('.ant-select-selector').last().click();
+  await page.locator('.ant-select-dropdown:visible').getByText('紧急', { exact: true }).click();
+  const promise = create.getByPlaceholder('未约定');
+  await promise.fill('2020-07-01 08:00:00');
+  await promise.press('Enter');
+  await expect(promise).toHaveValue('2020-07-01 08:00:00');
   await submitOperation(page, /新建出库单：已完成/);
 
   await openRow(page, `C3E10${suffix}`);
@@ -168,5 +175,40 @@ test('E. 出库异常：部分分配、短拣、部分发运与取消释放', as
   expect(sql(`select o.state, l.picked_qty, l.shipped_qty, l.short_qty from outbound_order o
     join outbound_line l on l.order_id=o.id where o.order_no='C3E10${suffix}'`))
     .toBe('partially_shipped|5.0000|3.0000|5.0000');
+  expect(sql(`select sum(reserved) from stock_balance where product_id=${fixture.productId}`)).toBe('2.0000');
+  await page.goto('/app/outbound');
+  await selectWarehouse(page, fixture.warehouseCode);
+  await page.setViewportSize({ width: 1800, height: 960 });
+  await page.getByRole('tab', { name: '履约与积压' }).click();
+  const panel = page.getByRole('tabpanel', { name: '履约与积压' });
+  await panel.getByPlaceholder('单号 / 客户参考 / 物料').fill(`C3E10${suffix}`);
+  await panel.getByRole('button', { name: '查询履约' }).click();
+  const entry = panel.getByRole('row').filter({ hasText: `C3E10${suffix}` });
+  await expect(entry).toContainText('紧急');
+  await expect(entry).toContainText('逾期');
+  await expect(entry.locator('td').last()).toHaveText('0');
+  const cells = (await entry.locator('td').allTextContents()).slice(-9);
+  expect(cells).toEqual(['10', '3', '7', '5', '0', '2', '0', '2', '0']);
+  await entry.locator('.ant-table-row-expand-icon').click();
+  for (const [label, note] of [['运输延误', '已联系承运人改约'], ['已解除', '承运人已确认新时间']]) {
+    await panel.getByRole('button', { name: '登记跟进' }).click();
+    const modal = page.locator('.ant-modal-content');
+    await modal.locator('.ant-select-selector').click();
+    await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click();
+    await modal.locator('textarea').fill(note);
+    await submitOperation(page, /跟进出库单 .*：已完成/);
+    await expect(panel.getByText(note, { exact: false }).first()).toBeVisible();
+    if (label === '运输延误') {
+      await expect(entry).toContainText(label);
+      await expect(page.locator('.ant-message-notice')).toHaveCount(0);
+      await page.screenshot({ path: `${EVIDENCE}/screenshots/e3-fulfilment.png`, fullPage: true, animations: 'disabled' });
+    }
+  }
+  await expect(entry).not.toContainText('运输延误');
+  await entry.getByRole('button', { name: `C3E10${suffix}` }).click();
+  await expect(drawer).toContainText('紧急');
+  await expect(drawer.getByRole('button', { name: '补充分配' })).toBeVisible();
+  expect(sql(`select string_agg(n.reason, ',' order by n.revision) from fulfilment_note n
+    join outbound_order o on n.order_id=o.id where o.order_no='C3E10${suffix}'`)).toBe('transport,resolved');
   expect(sql(`select sum(reserved) from stock_balance where product_id=${fixture.productId}`)).toBe('2.0000');
 });

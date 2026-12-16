@@ -169,6 +169,8 @@ export interface ShipmentRow {
 }
 
 export interface OutboundOrderRow {
+  promised_at: string | null;
+  priority: 'normal' | 'urgent';
   id: number;
   order_no: string;
   warehouse_id: number;

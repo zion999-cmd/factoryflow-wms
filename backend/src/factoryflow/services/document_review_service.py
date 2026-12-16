@@ -1,4 +1,5 @@
 """P0007 单据下达。每种单据保留自己的生命周期，签核不进行库存过账。"""
+from datetime import timezone
 from decimal import Decimal
 
 from sqlalchemy import exists, func, select
@@ -62,7 +63,12 @@ def _rule(session, kind, warehouse, owner):
 
 def _snapshot(kind, order):
     fields = ("supplier_ref", "kind") if kind == "inbound" else ("customer_ref", "staging_location_id")
-    return {"document_no": order.order_no, "warehouse_id": order.warehouse_id,
+    # 兼容 0047 既有审批摘要。非默认承诺和优先级必须重新签核。
+    commitment = {}
+    if kind == "outbound" and (order.promised_at or order.priority != "normal"):
+        commitment = {"priority": order.priority, "promised_at": (
+            order.promised_at.astimezone(timezone.utc).isoformat() if order.promised_at else None)}
+    return {**commitment, "document_no": order.order_no, "warehouse_id": order.warehouse_id,
             "owner_id": order.owner_id, "kind": kind, "note": order.note,
             "creator": order.created_by, "responsible": order.responsible,
             **{field: getattr(order, field) for field in fields},
@@ -255,6 +261,8 @@ def _view(session, review):
             "rule_version": review.rule_version, "step": review.step, "state": review.state,
             "applicant": review.applicant, "creator": review.creator, "digest": review.digest,
             "role_names": _roles(session, review.role_ids), "history": _history(session, review),
+            "priority": review.snapshot.get("priority", "normal") if review.kind == "outbound" else None,
+            "promised_at": review.snapshot.get("promised_at"),
             "created_at": review.created_at.isoformat()}
 
 

@@ -86,6 +86,7 @@ class OutboundOrder(Base):
     __tablename__ = "outbound_order"
     __table_args__ = (
         UniqueConstraint("order_no", name="uq_outbound_order_no"),
+        CheckConstraint("priority IN ('normal','urgent')", name="ck_outbound_priority"),
         CheckConstraint(
             "state IN ('" + "','".join(OUTBOUND_STATES) + "')",
             name="ck_outbound_order_state",
@@ -99,6 +100,8 @@ class OutboundOrder(Base):
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
     customer_ref: Mapped[str | None] = mapped_column(String(120))
+    promised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    priority: Mapped[str] = mapped_column(String(12), default="normal", server_default="normal")
     state: Mapped[str] = mapped_column(String(24), default="draft", index=True)
     #: Where picked stock waits before shipping. Must be a staging location.
     staging_location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
@@ -385,3 +388,20 @@ class StagingPackEvent(Base):
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     actor: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+
+class FulfilmentNote(Base):
+    """订单级原因与跟进历史。该行永不代替库存或发运事实。"""
+    __tablename__ = "fulfilment_note"
+    __table_args__ = (
+        UniqueConstraint("order_id", "revision", name="uq_fulfilment_revision"),
+        CheckConstraint("revision > 0", name="ck_fulfilment_revision"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("outbound_order.id"))
+    revision: Mapped[int]
+    reason: Mapped[str] = mapped_column(String(24))
+    note: Mapped[str] = mapped_column(String(500))
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -161,6 +161,8 @@ def create_outbound_order(
     owner_id: int,
     lines: Iterable[dict[str, Any]],
     customer_ref: str | None = None,
+    promised_at: datetime | None = None,
+    priority: str = "normal",
     staging_location_id: int | None = None,
     note: str | None = None,
     actor: str = "system",
@@ -175,7 +177,12 @@ def create_outbound_order(
     if staging_location_id is not None:
         _assert_staging_location(session, staging_location_id, warehouse_id)
 
+    if promised_at is not None and promised_at.utcoffset() is None:
+        raise ValidationError("承诺发运时间需要明确时区。")
+    if priority not in ("normal", "urgent"):
+        raise ValidationError("请选择普通或紧急优先级。")
     order = OutboundOrder(
+        promised_at=promised_at, priority=priority,
         created_by=actor, responsible=responsible or actor,
         order_no=order_no,
         warehouse_id=warehouse_id,

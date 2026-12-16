@@ -2532,6 +2532,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "owner_id": _IDENTITY_ID,
                     "customer_ref": {"type": "string", "maxLength": 120},
                     "staging_location_id": _LOCATION_ID,
+                    "promised_at": {"type": "string", "minLength": 1, "maxLength": 48},
+                    "priority": {"enum": ["normal", "urgent"]},
                     "note": {"type": "string", "maxLength": 500},
                     "lines": _outbound_line_schema(),
                 },
@@ -4201,7 +4203,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     _register_config_surfaces(registry)
     from factoryflow.capabilities.document_review import register as register_reviews
 
+    from factoryflow.capabilities.fulfilment import register as register_fulfilment
+
     register_reviews(registry)
+    register_fulfilment(registry)
     return registry
 
 
@@ -4288,6 +4293,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                                            "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
         "CAP-WEB-002": _surface_schema({**_OWNER_FILTER,
+                                        "order_id": {"type": "integer", "minimum": 1},
                                         "status": {"type": "array", "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
         "CAP-WEB-003": _surface_schema({**_OWNER_FILTER,
@@ -7995,6 +8001,19 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _require_scope().assert_owner(payload["owner_id"])
         from factoryflow.services import outbound_service
 
+        from factoryflow.domain.models import Location, Product
+        from factoryflow.security import ScopeViolation
+
+        if payload.get("staging_location_id"):
+            location = session.get(Location, payload["staging_location_id"])
+            if not location or location.warehouse_id != payload["warehouse_id"]:
+                raise ScopeViolation("暂存位不在当前仓库。")
+        for line in payload["lines"]:
+            product = session.get(Product, line["product_id"])
+            if not product or product.owner_id not in (None, payload["owner_id"]):
+                raise ScopeViolation("物料不在当前货主范围。")
+            if not product.active or (line.get("uom") and line["uom"] != product.uom):
+                raise ValidationError("请选择有效物料并使用其基本单位。")
         order = outbound_service.create_outbound_order(
             session, actor=_actor(), responsible=getattr(getattr(context, "delegation", None),
                                                          "delegator_id", None) or _actor(),
@@ -8003,6 +8022,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             owner_id=payload["owner_id"],
             customer_ref=payload.get("customer_ref"),
             staging_location_id=payload.get("staging_location_id"),
+            promised_at=_parse_moment(payload.get("promised_at")),
+            priority=payload.get("priority", "normal"),
             note=payload.get("note"),
             lines=[
                 {
@@ -8691,5 +8712,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                                     permissions=permissions))
     from factoryflow.capabilities.document_review import handlers as review_handlers
 
+    from factoryflow.capabilities.fulfilment import handlers as fulfilment_handlers
+
     handlers.update(review_handlers(session, scope, context))
+    handlers.update(fulfilment_handlers(session, scope, context))
     return handlers

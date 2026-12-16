@@ -376,6 +376,7 @@ def outbound_documents(
     session: Session,
     *,
     scope,
+    order_id: int | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     status: Sequence[str] | None = None,
@@ -390,6 +391,8 @@ def outbound_documents(
     stmt = select(OutboundOrder)
     if not scope.is_global:
         stmt = stmt.where(*scope.predicates(OutboundOrder))
+    if order_id is not None:
+        stmt = stmt.where(OutboundOrder.id == order_id)
     if warehouse_id is not None:
         stmt = stmt.where(OutboundOrder.warehouse_id == int(warehouse_id))
     if owner_id is not None:
@@ -535,6 +538,8 @@ def outbound_documents(
             "owner_id": order.owner_id,
             "owner_code": owners.get(order.owner_id).code if owners.get(order.owner_id) else None,
             "customer_ref": order.customer_ref,
+            "promised_at": order.promised_at.isoformat() if order.promised_at else None,
+            "priority": order.priority,
             "state": order.state,
             "staging_location_id": order.staging_location_id,
             "staging_code": (locations[order.staging_location_id].code

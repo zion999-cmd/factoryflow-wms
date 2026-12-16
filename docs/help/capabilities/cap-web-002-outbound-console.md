@@ -29,3 +29,5 @@
 
 - 页面—能力映射：`docs/product/p0006.3-console-capability-map.md`
 - 统一提交生命周期：`web/src/api/submission.ts`
+
+从履约分析打开原单时，使用 order_id 在授权范围内按稳定身份重新查询。交期未知的单据不显示推算日期。

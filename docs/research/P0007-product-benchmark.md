@@ -92,6 +92,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |异常损耗 §5.14|§2，专项待补|StockHold、ReverseDocument、IE/RET、质量和逆向页|I 只证实报废路径，未见独立调查闭环|复用隔离与核销，区分现场处置|损毁登记不扣账，调查恢复或批准报废，核销和实物分别确认|实际缺失（独立管理闭环）|
 |退货退料 §5.15|EWM 出库追溯，专项待补|ShipmentLine、ReturnOrder、RET、逆向页|I 未覆盖真实原发运退货|复用原始发运关联，防超退|客户部分退回检验、供应商退货、工单退料可对账|已有基础，需要产品化|
 |生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|111 项清单未列工单供料闭环|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|实际缺失（工单链）|
+|出货占用 §6.3|本节 SAP、Dynamics 交期与履约|出库履约页、OUT-015/016、出库单、活动切片、跟进历史|[实装、部分发运、交期、处理及撤权](../evidence/p0007/fulfilment/README.md)|同一 SQL 快照，重叠上限不改变占用，后续接岗位预警|无重复扣减、历史未知、跨域隔离、回读原单|订单行分析已实现且已验证，跨业务影响需供需事实|
 |履约与经营情报 §6.1–4|§2 监控、PMR|query_service.report、RPT、报表页|L 的列表不能证明供应曲线和原因|统一指标目录，按单位分组，不重扣预占|突发订单与生产测算只读，缺口、积压、历史和损耗可解释|已有基础，需要产品化|
 |岗位工作台与预警 §6.5–6|§2 监控|overview_service、DashboardPage|状态计数缺风险处置记录|复用指标与业务入口，防越权及重复告警|发现、分派、处理、复查、解除，风险不自动改账|已有基础，需要产品化|
 |通用集成 §7–8|Dynamics 跨系统数据交换|CapabilityClient、API、RCS 合同工具|既有合同不证明可靠的生产需求接入|适配规范信封、映射、事务消息、对账，防重复记账|多格式、乱序、丢响应、离线、变更、取消及差异处置|已有基础，需要产品化|
@@ -125,3 +126,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 ### 履约口径（2026-12-16）
 
 [Dynamics 365 SCM 在线版订单承诺](https://learn.microsoft.com/en-us/dynamics365/supply-chain/sales-marketing/delivery-dates-available-promise-calculations)区分需求日期、库存与计划可承诺量。[SAP EWM 在线文档的出库交货单](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/60cbcb53ad377114e10000000a174cb4.html?locale=en-us)描述由仓储计划到实物发出的执行过程。仅采纳业务区分，WMS 记录仓储承诺与履行，不据发运推断客户收货。复用本项目原分配、预占组、暂存和发运实绩，新建出货原因轨迹，见[履约口径](../product/P0007-documents-and-fulfilment.md)。
+
+### 部分发运与数量缩减（2026-12-16）
+
+[SAP EWM 9.5 FPS02 Order Reduction](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/7c39fab4cc9e440e8b6b1e100b29c642.html)区分仓内处理开始前后的缩量和任务影响。[SAP EWM 7.0 拣货差异](https://help.sap.com/docs/SAP_SUPPLY_CHAIN_MANAGEMENT/f41048b9ca054326bb9774db1d46e866/88cdcb53ad377114e10000000a174cb4.html?version=7.0)将实拣与交货数量调整分离。[Oracle WMS Cloud 26A](https://docs.oracle.com/en/cloud/saas/warehouse-management/26a/owmol/determine-back-order-quantity-as-order-details-are-shipped.html)向上游区分原需求、发出和未履行。采用业务设计，不复制实现或增加依赖。保留原需求，已发不回退，未发部分保留续履行或据明确依据终止。未引入 ERP 自动变更或自动再下单。详见[余量处置](../product/P0007-documents-and-fulfilment.md)。

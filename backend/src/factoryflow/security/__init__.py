@@ -544,6 +544,8 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         # P0005.4 replenishment, waves and layout optimisation
         "CAP-IE-001",
         "CAP-OUT-014",
+        "CAP-OUT-015",
+        "CAP-OUT-016",
         "CAP-RES-014",
         # P0005.5 freeze, quality, serial, trace and reconciliation
         "CAP-IE-002",
