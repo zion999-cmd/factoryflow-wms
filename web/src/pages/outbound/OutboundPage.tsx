@@ -37,7 +37,7 @@ function QtyCell({ rows }: { rows: { uom: string; qty: string }[] }) {
   return <span>{describeQty(rows)}</span>;
 }
 
-function OriginalOrder({ id, close, refresh }: { id: number; close: () => void; refresh: () => void }) {
+export function OriginalOrder({ id, close, refresh }: { id: number; close: () => void; refresh: () => void }) {
   const { scope } = useSession();
   const { data, loading, error, reload } = useCapabilityRead<{ rows: OutboundOrderRow[] }>('CAP-WEB-002', {
     order_id: id, warehouse_id: scope.warehouseId ?? undefined, owner_id: scope.ownerId ?? undefined,

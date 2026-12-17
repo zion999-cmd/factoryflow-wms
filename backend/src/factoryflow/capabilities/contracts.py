@@ -1379,7 +1379,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         CapabilityContract(
             capability_id="CAP-INV-001",
             name="Business trace of stock facts",
-            description=('Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links are reported as unknown, not invented.'),
+            description=('Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, reservations and shipments require outbound.read.'),
             input_schema={
                 "type": "object",
                 "required": ["action"],
@@ -1390,9 +1390,12 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                 "enum": [
                                                 "ledger",
                                                 "command",
-                                                "task_chain"
+                                                "task_chain",
+                                                "lot_trace"
                                 ]
                 },
+                "view": {"type": "string", "enum": ["lots", "positions", "receipts", "reserved", "shipped", "movements"]},
+                "search": {"type": "string", "maxLength": 120},
                 "warehouse_id": {
                                 "type": "integer"
                 },
@@ -5707,6 +5710,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return _parse_moment(value)
 
         action = payload["action"]
+        if action == "lot_trace":
+            from factoryflow.services import lot_trace
+
+            return lot_trace.query(session, scope, context, payload)
         scope.assert_warehouse(payload["warehouse_id"])
         if action == "ledger":
             page = trace_service.ledger(

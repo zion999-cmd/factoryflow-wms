@@ -26,6 +26,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
+import { LotTrace } from './LotTrace';
 import { allocationReason, lifeText } from './shelfLife';
 import { loadStock, type StockRow } from '../../api/console';
 
@@ -47,6 +48,7 @@ export function InventoryPage() {
         onChange={setTab}
         items={[
           { key: 'stock', label: '库存查询', children: <StockWorkbench /> },
+          { key: 'lot', label: '批次追溯', children: <LotTrace /> },
           { key: 'hu', label: '容器与载具', children: <HuWorkbench /> },
           { key: 'protection', label: '库存保护', children: <ProtectionWorkbench /> },
           { key: 'reconcile', label: '对账与诊断', children: <ReconcileWorkbench /> },

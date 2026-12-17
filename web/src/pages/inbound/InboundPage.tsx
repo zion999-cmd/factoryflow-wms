@@ -333,7 +333,7 @@ function LinesEditor() {
   );
 }
 
-function OrderDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
+export function OrderDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
   const { data, error, loading, reload } = useCapabilityRead<{ orders: { rows: InboundOrderRow[] } }>(
     'CAP-WEB-001', { inbound_order_id: id, limit: 1, queue_limit: 1 },
   );
