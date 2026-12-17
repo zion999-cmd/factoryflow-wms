@@ -4234,6 +4234,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities.fulfilment import register as register_fulfilment
 
     register_reviews(registry)
+    from factoryflow.capabilities.production import register as register_production
+    register_production(registry)
     register_fulfilment(registry)
     from factoryflow.capabilities.disposition import register as register_disposition
 
@@ -8827,6 +8829,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.fulfilment import handlers as fulfilment_handlers
 
     handlers.update(review_handlers(session, scope, context))
+    from factoryflow.capabilities.production import handlers as production_handlers
+    handlers.update(production_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))
     from factoryflow.capabilities.disposition import handlers as disposition_handlers
 

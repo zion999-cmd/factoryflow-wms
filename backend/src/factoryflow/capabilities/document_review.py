@@ -5,7 +5,7 @@ from factoryflow.services import document_review_service as service
 
 ID = {"type": "integer", "minimum": 1}
 VERSION = {"type": "integer", "minimum": 0}
-KIND = {"type": "string", "enum": ["inbound", "outbound"]}
+KIND = {"type": "string", "enum": ["inbound", "outbound", "production"]}
 NOTE = {"type": "string", "maxLength": 500}
 HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 PAGE = {"limit": {**ID, "maximum": 100}, "offset": VERSION,
@@ -54,6 +54,9 @@ SPECS = {
                     APPLY, ["version", "digest"]),
     "CAP-DOC-007": ("入库单签核进度与历史", "inbound.read", "read:document_review",
                     READ, []),
+    "CAP-DOC-009": ("生产需求送审、撤回和催办", "production.write", "write:document_review",
+                    START, ["id", "state", "revision"]),
+    "CAP-DOC-010": ("生产需求签核进度与历史", "production.read", "read:document_review", READ, []),
     "CAP-DOC-008": ("出库单签核进度与历史", "outbound.read", "read:document_review",
                     READ, []),
 }
@@ -90,9 +93,11 @@ def handlers(session, scope, context):
         if cid in ("CAP-DOC-005", "CAP-DOC-006"):
             return service.configure(session, scope, actor, body, apply=cid == "CAP-DOC-006")
         kind = "inbound" if cid in ("CAP-DOC-002", "CAP-DOC-007") else "outbound"
-        if cid in ("CAP-DOC-007", "CAP-DOC-008") and "view" in body:
+        if cid in ("CAP-DOC-009", "CAP-DOC-010"):
+            kind = "production"
+        if cid in ("CAP-DOC-007", "CAP-DOC-008", "CAP-DOC-010") and "view" in body:
             return service.inbox(session, scope, actor, {**body, "kind": kind})
         return service.by_document(session, scope, actor, kind, body,
-                                   write=cid in ("CAP-DOC-002", "CAP-DOC-003"))
+                                   write=cid in ("CAP-DOC-002", "CAP-DOC-003", "CAP-DOC-009"))
 
     return {cid: (lambda body, key=cid: invoke(key, body)) for cid in SPECS}

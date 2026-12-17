@@ -1,0 +1,128 @@
+"""统一供料测算。按物料基本单位分别计算，计划量不进入余额或当前齐套。"""
+from decimal import Decimal as D
+
+from sqlalchemy import func, select
+
+from factoryflow.domain.inbound import ArrivalNotice, ArrivalPlanLine, InboundLine, InboundOrder
+from factoryflow.domain.models import InventoryIdentity
+from factoryflow.domain.outbound import OUTBOUND_TERMINAL, OutboundLine, OutboundOrder
+from factoryflow.domain.production import ProductionLine, ProductionOrder
+from factoryflow.errors import ConflictError
+from factoryflow.services import document_review_service as review
+from factoryflow.services import fulfilment_service, inventory_service, production_service, shelf_life
+from factoryflow.services.locks import acquire_scope_lock
+
+
+def _supply(session, wh, owner, line, required_at, now):
+    orders = (select(InboundLine.id, (InboundLine.expected_qty - InboundLine.received_qty).label("open"))
+              .join(InboundOrder).where(
+                  InboundOrder.warehouse_id == wh, InboundOrder.owner_id == owner,
+                  InboundOrder.state.in_(("open", "partially_received")), InboundLine.state.in_(("open", "partial")),
+                  InboundLine.product_id == line.product_id, InboundLine.uom == line.uom,
+                  InboundLine.expected_qty > InboundLine.received_qty))
+    remaining = dict(session.execute(orders).all())
+    scheduled = D(0)
+    expected = D(0)
+    delayed = D(0)
+    if remaining:
+        plans = session.execute(select(ArrivalPlanLine.inbound_line_id, ArrivalNotice.state,
+                                       ArrivalPlanLine.qty, ArrivalNotice.expected_at)
+            .join(ArrivalNotice, ArrivalNotice.id == ArrivalPlanLine.notice_id)
+            .join(InboundLine, InboundLine.id == ArrivalPlanLine.inbound_line_id)
+            .where(InboundLine.order_id == ArrivalNotice.order_id, ArrivalPlanLine.inbound_line_id.in_(remaining),
+                   ArrivalNotice.state.in_(("expected", "scheduled")))
+            .order_by(ArrivalNotice.expected_at, ArrivalNotice.id))
+        for key, state, qty, at in plans:
+            take = min(qty, remaining[key])
+            remaining[key] -= take
+            if at < now:
+                delayed += take
+            elif at > required_at:
+                remaining[key] += take
+            elif state == "scheduled":
+                scheduled += take
+            else:
+                expected += take
+    return {"scheduled": str(scheduled), "expected": str(expected), "delayed": str(delayed),
+            "later_or_unknown": str(sum(remaining.values(), D(0)))}
+
+
+def _sales(session, wh, owner, line):
+    # 已预占部分已从可分配量扣除，只有剩余未占用部分参与争用。
+    claims = fulfilment_service._claims().where(OutboundOrder.warehouse_id == wh,
+        OutboundOrder.owner_id == owner, OutboundLine.product_id == line.product_id).subquery()
+    booked = (select(claims.c.line_id, func.sum(claims.c.remaining).label("qty"))
+              .group_by(claims.c.line_id).subquery())
+    open_qty = OutboundLine.qty - OutboundLine.shipped_qty - OutboundLine.waived_qty
+    return session.scalar(select(func.coalesce(func.sum(func.greatest(
+        0, open_qty - func.coalesce(booked.c.qty, 0))), 0))
+        .select_from(OutboundLine).join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
+        .outerjoin(booked, booked.c.line_id == OutboundLine.id)
+        .where(OutboundOrder.warehouse_id == wh, OutboundOrder.owner_id == owner,
+               OutboundOrder.state.not_in(OUTBOUND_TERMINAL), OutboundLine.state != "cancelled",
+               OutboundLine.product_id == line.product_id, OutboundLine.uom == line.uom))
+
+
+def _production(session, wh, owner, line, current):
+    stmt = (select(func.coalesce(func.sum(ProductionLine.qty), 0))
+            .join(ProductionOrder).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
+                ProductionOrder.state == "released", ProductionLine.product_id == line.product_id,
+                ProductionLine.uom == line.uom))
+    if current is not None:
+        stmt = stmt.where(ProductionOrder.id != current)
+    return session.scalar(stmt)
+
+
+def _analyse(session, wh, owner, line, required_at, current, now):
+    product = production_service.product_for(session, owner, line.product_id)
+    if line.uom != product.uom:
+        raise ConflictError("物料单位已变化，请核实需求及库存。")
+    candidates = inventory_service.candidates(session, warehouse_id=wh, owner_id=owner,
+                                               product_id=line.product_id, qty=D("Infinity"))
+    stock = D(0)
+    expiring = D(0)
+    for item in candidates:
+        identity = session.get(InventoryIdentity, item.identity_id)
+        if identity.uom != line.uom:
+            continue
+        stock += item.allocatable
+        if shelf_life.for_identity(session, identity, wh, promised_at=required_at):
+            expiring += item.allocatable
+    sales = _sales(session, wh, owner, line)
+    production = _production(session, wh, owner, line, current)
+    need = sales + production
+    valid = stock - expiring
+    left = max(D(0), valid - need)
+    gap = max(D(0), line.qty - left)
+    return {"sku": product.sku, "product_id": product.id, "uom": line.uom, "qty": str(line.qty),
+            "available": str(stock), "expires_before_need": str(expiring), "sales": str(sales),
+            "production": str(production), "remaining": str(left), "gap": str(gap),
+            "prior_gap": str(max(D(0), need - valid)),
+            "at_risk_if_prioritised": str(min(need, valid) - min(need, max(D(0), valid - line.qty))),
+            **_supply(session, wh, owner, line, required_at, now)}
+
+
+def analyse(session, scope, data):
+    current = data.get("order_id")
+    if current is None:
+        wh, owner = data["warehouse_id"], data["owner_id"]
+        review._scope(scope, wh, owner)
+    else:
+        order = review._document(session, scope, "production", current)
+        wh, owner = order.warehouse_id, order.owner_id
+    acquire_scope_lock(session, wh)
+    session.expire_all()
+    if current is None:
+        required_at = production_service.demand_time(data["required_at"])
+        lines = list(production_service.check_lines(session, owner, data["lines"]))
+    else:
+        order = review._document(session, scope, "production", current)
+        if (order.warehouse_id, order.owner_id, order.version) != (wh, owner, data["version"]):
+            raise ConflictError("工单版本发生变化，请重新查询。")
+        if order.state not in ("draft", "released"):
+            raise ConflictError("该工单已结束。")
+        required_at, lines = order.required_at, order.lines
+    now = session.scalar(select(func.clock_timestamp()))
+    rows = [_analyse(session, wh, owner, line, required_at, current, now) for line in lines]
+    return {"rows": rows, "as_of": now.isoformat(), "required_at": required_at.isoformat(),
+            "ready": bool(rows) and all(D(row["gap"]) == 0 for row in rows)}

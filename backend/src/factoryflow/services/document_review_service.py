@@ -12,6 +12,7 @@ from factoryflow.domain.inbound import InboundOrder
 from factoryflow.domain.masterdata import Owner
 from factoryflow.domain.models import Product, Warehouse
 from factoryflow.domain.outbound import OutboundOrder
+from factoryflow.domain.production import ProductionOrder
 from factoryflow.identity import (
     AppOwnerScope, AppPrincipal, AppPrincipalRole, AppRole, AppRolePermission, AppWarehouseScope,
     principal_permissions, principal_scopes,
@@ -19,7 +20,8 @@ from factoryflow.identity import (
 from factoryflow.security import PermissionDenied, ScopeViolation
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 
-TYPES = {"inbound": (InboundOrder, "draft"), "outbound": (OutboundOrder, "open")}
+TYPES = {"inbound": (InboundOrder, "draft"), "outbound": (OutboundOrder, "open"),
+         "production": (ProductionOrder, "draft")}
 LIVE = ("pending", "approved")
 
 
@@ -62,6 +64,13 @@ def _rule(session, kind, warehouse, owner):
 
 
 def _snapshot(kind, order):
+    if kind == "production":
+        return {"document_no": order.order_no, "warehouse_id": order.warehouse_id, "owner_id": order.owner_id,
+                "kind": kind, "note": order.note, "creator": order.created_by, "responsible": order.responsible,
+                "location_id": order.location_id, "custody": order.custody, "priority": order.priority,
+                "required_at": order.required_at.astimezone(timezone.utc).isoformat(), "version": order.version,
+                "lines": [{"line_no": line.line_no, "product_id": line.product_id, "qty": format(line.qty, ".4f"),
+                           "uom": line.uom} for line in sorted(order.lines, key=lambda item: item.line_no)]}
     fields = ("supplier_ref", "kind") if kind == "inbound" else ("customer_ref", "staging_location_id")
     # 兼容 0047 既有审批摘要。非默认承诺和优先级必须重新签核。
     commitment = {}
@@ -259,13 +268,21 @@ def _history(session, review):
 
 
 def _view(session, review):
-    return {"id": review.id, "kind": review.kind, "document_id": review.document_id,
+    details = {}
+    if review.kind == "production":
+        from factoryflow.domain.models import Location
+        location = session.get(Location, review.snapshot["location_id"])
+        if not location or location.warehouse_id != review.warehouse_id:
+            raise ScopeViolation("供料位置与送审范围不符。")
+        details = {"location": location.code, "required_at": review.snapshot["required_at"],
+                   "custody": review.snapshot["custody"], "order_version": review.snapshot["version"]}
+    return {**details, "id": review.id, "kind": review.kind, "document_id": review.document_id,
             "document_no": review.document_no, "revision": review.revision,
             "rule_version": review.rule_version, "step": review.step, "state": review.state,
             "applicant": review.applicant, "creator": review.creator, "digest": review.digest,
             "role_names": _roles(session, review.role_ids), "history": _history(session, review),
             "dispatch_mode": review.snapshot.get("dispatch_mode", "direct") if review.kind == "outbound" else None,
-            "priority": review.snapshot.get("priority", "normal") if review.kind == "outbound" else None,
+            "priority": review.snapshot.get("priority", "normal") if review.kind in ("outbound", "production") else None,
             "promised_at": review.snapshot.get("promised_at"),
             "created_at": review.created_at.isoformat()}
 
@@ -411,11 +428,11 @@ def decide(session, scope, actor, payload):
     return _view(session, review)
 
 
-def cancel_review(session, kind, order, actor):
+def cancel_review(session, kind, order, actor, reason="原单据已取消。"):
     """调用方已持有仓库锁。终结未执行的签核，保留历史。"""
     review = session.scalar(_review_query(kind, order).limit(1).execution_options(populate_existing=True))
     if review and review.state in LIVE:
-        _invalidate(session, review, actor, "原单据已取消。")
+        _invalidate(session, review, actor, reason)
 
 
 def guard_release(session, kind, order, actor, scope=None):
@@ -455,5 +472,5 @@ def guard_release(session, kind, order, actor, scope=None):
     if review.state != "approved":
         raise ConflictError("业务审批尚未通过，请在单据中查看进度。")
     review.state = "executed"
-    _record(session, review, actor, "execute", "入库下达" if kind == "inbound" else "出库分配")
+    _record(session, review, actor, "execute", {"inbound": "入库下达", "outbound": "出库分配", "production": "生产工单下达"}[kind])
     session.flush()

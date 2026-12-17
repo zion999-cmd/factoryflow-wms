@@ -1551,7 +1551,8 @@
           "type": "string",
           "enum": [
             "inbound",
-            "outbound"
+            "outbound",
+            "production"
           ]
         }
       },
@@ -1832,7 +1833,8 @@
           "type": "string",
           "enum": [
             "inbound",
-            "outbound"
+            "outbound",
+            "production"
           ]
         },
         "warehouse_id": {
@@ -1944,7 +1946,8 @@
           "type": "string",
           "enum": [
             "inbound",
-            "outbound"
+            "outbound",
+            "production"
           ]
         },
         "warehouse_id": {
@@ -2187,6 +2190,172 @@
     ],
     "permissions": [
       "outbound.read"
+    ],
+    "effects": [
+      "read:document_review"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/document-review.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DOC-009",
+    "name": "生产需求送审、撤回和催办",
+    "description": "生产需求送审、撤回和催办。按单据及真实仓库、货主授权，不签发强制审批令牌。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "submit",
+            "withdraw",
+            "remind"
+          ]
+        },
+        "document_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rule_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "action",
+        "document_id",
+        "digest",
+        "revision",
+        "rule_version"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "state",
+        "revision"
+      ]
+    },
+    "preconditions": [
+      "已验证身份及单据数据范围"
+    ],
+    "permissions": [
+      "production.write"
+    ],
+    "effects": [
+      "write:document_review"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封重放和业务状态校验",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "document_review.submit",
+      "document_review.withdraw",
+      "document_review.remind",
+      "document_review.invalidate"
+    ],
+    "documentation_ref": "help/capabilities/document-review.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-DOC-010",
+    "name": "生产需求签核进度与历史",
+    "description": "生产需求签核进度与历史。按单据及真实仓库、货主授权，不签发强制审批令牌。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "document_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "mine"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "document_id"
+          ]
+        },
+        {
+          "required": [
+            "view"
+          ]
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": [
+            "required",
+            "revision",
+            "history"
+          ]
+        },
+        {
+          "required": [
+            "rows",
+            "total"
+          ]
+        }
+      ]
+    },
+    "preconditions": [
+      "已验证身份及单据数据范围"
+    ],
+    "permissions": [
+      "production.read"
     ],
     "effects": [
       "read:document_review"
@@ -8980,6 +9149,559 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-pa-006-query-tasks.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-001",
+    "name": "按仓库货主查询工单与展开物料需求",
+    "description": "按仓库货主查询工单与展开物料需求。工单意图不等于领用或消耗，下达须按本版审批。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "released",
+            "cancelled",
+            "closed"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "state": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "仓库、货主与全部物料授权，工单按基本单位表达展开需求"
+    ],
+    "permissions": [
+      "production.read"
+    ],
+    "effects": [
+      "read:production"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-002",
+    "name": "登记、修订、取消草稿及下达工单需求",
+    "description": "登记、修订、取消草稿及下达工单需求。工单意图不等于领用或消耗，下达须按本版审批。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "create"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "order_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "location_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required_at": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "lines": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "product_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "qty": {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  }
+                },
+                "required": [
+                  "product_id",
+                  "qty",
+                  "uom"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "note": {
+              "type": "string",
+              "maxLength": 240
+            },
+            "priority": {
+              "enum": [
+                "normal",
+                "urgent"
+              ]
+            },
+            "custody": {
+              "enum": [
+                "wms",
+                "mes"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "order_no",
+            "location_id",
+            "required_at",
+            "lines",
+            "priority",
+            "custody"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "revise"
+            },
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 240
+            },
+            "location_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required_at": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "lines": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "product_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "qty": {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  }
+                },
+                "required": [
+                  "product_id",
+                  "qty",
+                  "uom"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "note": {
+              "type": "string",
+              "maxLength": 240
+            },
+            "priority": {
+              "enum": [
+                "normal",
+                "urgent"
+              ]
+            },
+            "custody": {
+              "enum": [
+                "wms",
+                "mes"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "order_id",
+            "version",
+            "reason",
+            "location_id",
+            "required_at",
+            "lines",
+            "priority",
+            "custody"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "cancel"
+            },
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "action",
+            "order_id",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "release"
+            },
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "action",
+            "order_id",
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "order_no",
+        "state",
+        "version",
+        "lines"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "state": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lines": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "仓库、货主与全部物料授权，工单按基本单位表达展开需求"
+    ],
+    "permissions": [
+      "production.write"
+    ],
+    "effects": [
+      "write:production"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封、同仓同货主工单引用及版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "production.create",
+      "production.revise",
+      "production.cancel",
+      "production.release"
+    ],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-003",
+    "name": "工单齐套与突发物料需求只读测算",
+    "description": "按物料基本单位核对可用、到期风险、未占用需求、缺口与计划供应。先保障现有需求，不改变原单或库存。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "order_id",
+            "version"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required_at": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "lines": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "product_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "qty": {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+                  },
+                  "uom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16
+                  }
+                },
+                "required": [
+                  "product_id",
+                  "qty",
+                  "uom"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "required_at",
+            "lines"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "as_of",
+        "required_at",
+        "ready",
+        "rows"
+      ],
+      "properties": {
+        "as_of": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "required_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "product_id",
+              "sku",
+              "qty",
+              "uom",
+              "available",
+              "expires_before_need",
+              "sales",
+              "production",
+              "remaining",
+              "gap",
+              "prior_gap",
+              "at_risk_if_prioritised",
+              "scheduled",
+              "expected",
+              "delayed",
+              "later_or_unknown"
+            ]
+          }
+        }
+      }
+    },
+    "preconditions": [
+      "授权的工单版本或同仓同货主的展开需求"
+    ],
+    "permissions": [
+      "production.read",
+      "stock.read",
+      "inbound.read",
+      "outbound.read"
+    ],
+    "effects": [
+      "read:production"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/production.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

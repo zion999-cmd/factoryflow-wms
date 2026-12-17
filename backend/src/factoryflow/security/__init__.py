@@ -466,6 +466,7 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         # P0007 D0019. Business review never confers a high-risk grant.
         "CAP-DOC-001", "CAP-DOC-002", "CAP-DOC-003", "CAP-DOC-004",
         "CAP-DOC-005", "CAP-DOC-006", "CAP-DOC-007", "CAP-DOC-008",
+        "CAP-DOC-009", "CAP-DOC-010", "CAP-PROD-001", "CAP-PROD-002", "CAP-PROD-003",
         # W3 wired and reviewed
         "CAP-MD-001",
         "CAP-INV-014",

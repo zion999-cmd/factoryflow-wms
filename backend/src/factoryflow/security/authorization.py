@@ -561,6 +561,7 @@ def _count_plan_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
 def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[bool]]]]:
     from factoryflow.domain.hu import HandlingUnit
     from factoryflow.domain.inbound import InboundOrder, Receipt
+    from factoryflow.domain.production import ProductionOrder
     from factoryflow.domain.models import InventoryIdentity, Location, StockBalance, StockLedger
     from factoryflow.domain.outbound import OutboundOrder, PackingUnit, Shipment
     from factoryflow.domain.inbound import PutawayDemand, ReceiptVariance
@@ -592,6 +593,7 @@ def _build_registry() -> dict[type, Callable[[DataScope], list[ColumnElement[boo
         HandlingUnit: _hu_predicates,
         WarehouseTask: _task_predicates,
         InboundOrder: _inbound_predicates,
+        ProductionOrder: _document_predicates(ProductionOrder.warehouse_id, ProductionOrder.owner_id),
         Receipt: _receipt_predicates,
         OutboundOrder: _outbound_predicates,
     }

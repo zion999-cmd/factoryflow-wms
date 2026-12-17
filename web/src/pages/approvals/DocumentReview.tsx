@@ -6,9 +6,10 @@ import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { ReviewRules } from './ReviewRules';
 import { canRelease, reviewLabels, type Progress } from './review';
 
-type Kind = 'inbound' | 'outbound';
+type Kind = 'inbound' | 'outbound' | 'production';
 type Review = {
   id: number; kind: Kind; document_no: string; revision: number; rule_version: number;
+  location?: string; required_at?: string; custody?: string; order_version?: number;
   dispatch_mode?: string | null; promised_at?: string | null; priority?: string | null;
   applicant: string; creator: string; digest: string; state: string; step: number;
   role_names: string[]; owner: string; warehouse: string;
@@ -19,13 +20,19 @@ type Detail = Progress & {
   revision: number; digest: string; rule_version: number; can_submit: boolean;
   can_withdraw: boolean; role_names: string[]; history: Review[];
 };
-const kinds = [{ value: 'inbound', label: '入库单' }, { value: 'outbound', label: '出库单' }];
+const kinds = [{ value: 'inbound', label: '入库单' }, { value: 'outbound', label: '出库单' },
+  { value: 'production', label: '生产工单' }];
 const decisions: Record<string, string> = { submit: '送审', approve: '同意', reject: '驳回',
   withdraw: '撤回', remind: '催办', execute: '执行下达', invalidate: '失效' };
 
 function Trace({ item }: { item: Review }) {
   return <Space direction="vertical">
     <Typography.Text>第 {item.revision} 次申请 · 规则第 {item.rule_version} 版 · 制单人 {item.creator} · 申请人 {item.applicant}</Typography.Text>
+    {item.kind === 'production' && <Typography.Text>
+      工单第 {item.order_version} 版 · {item.priority === 'urgent' ? '紧急' : '普通'} · 供料点 {item.location}
+      {' · '}{item.custody === 'wms' ? '仓库管理线边库存' : '交接后由制造系统管理'}
+      {' · '}{item.required_at && new Date(item.required_at).toLocaleString()}
+    </Typography.Text>}
     {item.kind === 'outbound' && <Typography.Text>
       {item.dispatch_mode === 'checked' ? '逐行复核装车' : '直接发运'} · {item.priority === 'urgent' ? '紧急' : '普通'} · 承诺发运 {item.promised_at ? new Date(item.promised_at).toLocaleString() : '未知'}
     </Typography.Text>}
@@ -42,7 +49,7 @@ export function DocumentReview({ kind, id, eligible, children }: {
   const { can } = useSession();
   const inbound = kind === 'inbound';
   const { data, reload, error, loading } = useCapabilityRead<Detail>(
-    inbound ? 'CAP-DOC-007' : 'CAP-DOC-008', { document_id: id });
+    inbound ? 'CAP-DOC-007' : kind === 'production' ? 'CAP-DOC-010' : 'CAP-DOC-008', { document_id: id });
   if (error) return <Alert type="error" message={error} action={<Button onClick={reload}>重新读取</Button>} />;
   if (!data) return <Typography.Text type="secondary">正在核实审批进度</Typography.Text>;
   const actions = [...(data.can_submit ? ['submit'] : []), ...(data.can_withdraw ? ['withdraw', 'remind'] : [])];
@@ -55,7 +62,7 @@ export function DocumentReview({ kind, id, eligible, children }: {
       {eligible && !data.required && !!data.history.length && '当前规则可直接下达'}
       {eligible && data.required && data.role_names.join(' → ')}
       {can(kind + '.write') && !loading && actions.map(action =>
-        <OperationForm key={action + data.revision} capabilityId={inbound ? 'CAP-DOC-002' : 'CAP-DOC-003'}
+        <OperationForm key={action + data.revision} capabilityId={inbound ? 'CAP-DOC-002' : kind === 'production' ? 'CAP-DOC-009' : 'CAP-DOC-003'}
           base={{ action, document_id: id, revision: data.revision, digest: data.digest, rule_version: data.rule_version }}
           buttonProps={{ size: 'small' }} buttonLabel={decisions[action]} title={decisions[action] + '业务单据'}
           fields={[{ name: 'note', label: '说明（选填）', render: () => <Input.TextArea maxLength={500} /> }]}
@@ -79,7 +86,7 @@ function Inbox() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number>();
-  const cap = general ? 'CAP-DOC-001' : (kind === 'inbound' ? 'CAP-DOC-007' : 'CAP-DOC-008');
+  const cap = general ? 'CAP-DOC-001' : (kind === 'inbound' ? 'CAP-DOC-007' : kind === 'production' ? 'CAP-DOC-010' : 'CAP-DOC-008');
   const { data, error, loading, reload } = useCapabilityRead<{ rows: Review[]; total: number }>(
     cap, { view, ...(general && kind ? { kind } : {}), search, limit: 15, offset: (page - 1) * 15 });
   const item = data?.rows.find(r => r.id === selected);
@@ -100,7 +107,7 @@ function Inbox() {
       pagination={{ pageSize: 15, current: page, total: data?.total, showSizeChanger: false, onChange: setPage }}
       columns={[
         { title: '单号', render: (_, row) => <Button type="link" onClick={() => setSelected(row.id)}>{row.document_no}</Button> },
-        { title: '类型', render: (_, row) => row.kind === 'inbound' ? '入库' : '出库' },
+        { title: '类型', render: (_, row) => kinds.find(k => k.value === row.kind)?.label },
         { title: '仓库', dataIndex: 'warehouse' }, { title: '货主', dataIndex: 'owner' },
         { title: '申请人', dataIndex: 'applicant' },
         { title: '审批进度', render: (_, row) => row.state === 'pending' ?
@@ -133,7 +140,7 @@ export function ReviewCenter() {
   const { can, canAny, scopeGeneration } = useSession();
   const [panel, setPanel] = useState<'业务审批' | '审批规则'>();
   return <>
-    {canAny(['approval.read', 'inbound.read', 'outbound.read']) &&
+    {canAny(['approval.read', 'inbound.read', 'outbound.read', 'production.read']) &&
       <Button onClick={() => setPanel('业务审批')}>业务审批</Button>}
     {can('config.manage') && <Button onClick={() => setPanel('审批规则')}>审批规则</Button>}
     <Drawer key={scopeGeneration} open={!!panel} title={panel} width={860} destroyOnClose onClose={() => setPanel(undefined)}>

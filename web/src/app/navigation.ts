@@ -36,6 +36,8 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'stock.read', group: 'operations' },
   { key: 'outbound', path: '/outbound', label: t('nav.outbound'),
     permission: 'outbound.read', group: 'operations' },
+  { key: 'production', path: '/production', label: t('nav.production'),
+    permission: 'production.read', group: 'operations' },
   { key: 'tasks', path: '/tasks', label: t('nav.tasks'),
     permission: 'task.read', group: 'operations' },
   { key: 'operations', path: '/operations', label: t('nav.operations'),

@@ -15,7 +15,7 @@ describe('navigation model', () => {
     expect(NAV_ITEMS.map((item) => item.key)).toEqual([
       'dashboard', 'masterdata', 'designer', 'definitions', 'partners', 'onboarding',
       'inbound', 'putaway', 'inspection', 'inventory',
-      'outbound', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
+      'outbound', 'production', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
       'approvals', 'admin',
     ]);
   });

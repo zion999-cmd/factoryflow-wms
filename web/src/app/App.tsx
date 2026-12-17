@@ -17,6 +17,7 @@ import { DesignerPage } from '../pages/designer/DesignerPage';
 import { InboundPage } from '../pages/inbound/InboundPage';
 import { PutawayPage } from '../pages/inbound/PutawayPage';
 import { InspectionPage } from '../pages/inbound/InspectionPage';
+import { ProductionPage } from '../pages/production/ProductionPage';
 import { InventoryPage } from '../pages/inventory/InventoryPage';
 import { OutboundPage } from '../pages/outbound/OutboundPage';
 import { OperationsPage } from '../pages/operations/OperationsPage';
@@ -58,6 +59,7 @@ export function App() {
               <Route path="/inbound" element={<InboundPage />} />
               <Route path="/inbound/putaway" element={<PutawayPage />} />
               <Route path="/inbound/inspection" element={<InspectionPage />} />
+              <Route path="/production" element={<ProductionPage />} />
               <Route path="/inventory" element={<InventoryPage />} />
               <Route path="/outbound" element={<OutboundPage />} />
               <Route path="/tasks" element={<TaskCenterPage />} />

@@ -1,0 +1,51 @@
+"""工单物料需求。单据意图与实际备料、消耗、完工分开。"""
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from factoryflow.db import Base
+
+
+class ProductionOrder(Base):
+    __tablename__ = "production_order"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "owner_id", "order_no", name="uq_production_reference"),
+        CheckConstraint("state IN ('draft','released','cancelled','closed')", name="ck_production_state"),
+        CheckConstraint("priority IN ('normal','urgent')", name="ck_production_priority"),
+        CheckConstraint("custody IN ('wms','mes')", name="ck_production_custody"),
+        CheckConstraint("version > 0", name="ck_production_version"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
+    location_id: Mapped[int] = mapped_column(ForeignKey("location.id"))
+    order_no: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int]
+    state: Mapped[str] = mapped_column(String(16))
+    priority: Mapped[str] = mapped_column(String(12))
+    custody: Mapped[str] = mapped_column(String(8))
+    required_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(64))
+    responsible: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(String(240))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lines: Mapped[list["ProductionLine"]] = relationship(
+        order_by="ProductionLine.line_no", back_populates="order", cascade="all, delete-orphan")
+
+
+class ProductionLine(Base):
+    __tablename__ = "production_line"
+    __table_args__ = (
+        UniqueConstraint("order_id", "product_id", name="uq_production_product"),
+        UniqueConstraint("order_id", "line_no", name="uq_production_line"),
+        CheckConstraint("qty > 0 AND line_no > 0", name="ck_production_quantity"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("production_order.id"))
+    line_no: Mapped[int]
+    product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    uom: Mapped[str] = mapped_column(String(16))
+    order: Mapped[ProductionOrder] = relationship(back_populates="lines")

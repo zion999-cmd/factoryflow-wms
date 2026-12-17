@@ -22,7 +22,8 @@ export function ReviewRules() {
       <Typography.Text strong>{warehouse.code} · {warehouse.name}</Typography.Text>
       <ObjectPicker kind="owner" value={owner} onChange={setOwner} placeholder="选择规则货主" />
       <Select value={kind} style={{ width: 164 }} onChange={setKind}
-        options={[{ value: 'inbound', label: '入库单下发' }, { value: 'outbound', label: '出库单首次分配' }]} />
+        options={[{ value: 'inbound', label: '入库单下发' }, { value: 'outbound', label: '出库单首次分配' },
+          { value: 'production', label: '生产工单下达' }]} />
     </Space>
     {owner && <RuleEditor key={kind + owner} target={{ warehouse_id: warehouse.id, owner_id: owner, kind }} />}
   </Space>;
