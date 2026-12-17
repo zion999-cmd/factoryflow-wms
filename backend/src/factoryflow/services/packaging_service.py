@@ -132,6 +132,8 @@ def register_lot(
         raise ValidationError(f"unknown product {product_id}")
     if not getattr(product, "batch_tracked", True):
         raise ValidationError(f"product {product.sku} is not batch tracked")
+    from factoryflow.services.shelf_life import validate_dates
+    validate_dates(manufactured_on, expiry_date)
     existing = session.scalar(
         select(Lot).where(Lot.product_id == product_id, Lot.code == code)
     )
@@ -161,12 +163,17 @@ def register_serial(session: Session, *, product_id: int, serial_no: str) -> Ser
     return serial
 
 
-def list_lots(session: Session, *, product_id: int | None = None) -> list[dict[str, Any]]:
+def list_lots(session: Session, *, product_id: int | None = None, scope=None) -> list[dict[str, Any]]:
     stmt = select(Lot).order_by(Lot.product_id, Lot.code)
+    if scope is not None and not scope.is_global:
+        stmt = stmt.where(Lot.product_id.in_(
+            select(Product.id).where(Product.owner_id.in_(scope.owner_ids))))
     if product_id is not None:
         stmt = stmt.where(Lot.product_id == product_id)
     return [
         {"id": row.id, "product_id": row.product_id, "code": row.code,
+         "supplier_lot": row.supplier_lot, "batch_blocked": row.batch_blocked,
+         "manufactured_on": row.manufactured_on.isoformat() if row.manufactured_on else None,
          "expiry_date": None if row.expiry_date is None else row.expiry_date.isoformat(),
          "active": row.active}
         for row in session.scalars(stmt).all()

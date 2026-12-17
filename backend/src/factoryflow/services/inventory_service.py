@@ -9,6 +9,7 @@ F08 rule (no clamping):
     allocatable(location, identity):
         quality_status != AVAILABLE        -> 0   (quality gate)
         zone not promisable                -> 0   (zone gate)
+        blocked or expired lot             -> 0   (batch gate)
         raw = on_hand - reserved - held - protected_free
         raw < 0                            -> DataIntegrityError
         else raw
@@ -31,7 +32,7 @@ from factoryflow.domain.reservation import (
     StockHold,
 )
 from factoryflow.errors import DataIntegrityError
-from factoryflow.services import masterdata_service
+from factoryflow.services import masterdata_service, shelf_life
 
 
 @dataclass(slots=True)
@@ -218,12 +219,45 @@ def available(
                 "raw_available": str(raw),
             },
         )
+    if identity is not None and identity.lot_id is not None:
+        problem = shelf_life.for_identity(session, identity, balance.warehouse_id)
+        if problem:
+            return Available(location_id, identity_id, on_hand, reserved, held, protected,
+                             Decimal(0), reason=problem)
+
     return Available(
         location_id, identity_id, on_hand, reserved, held, protected, raw,
         allocated_held=allocated_held(
             session, location_id=location_id, identity_id=identity_id
         ),
     )
+
+
+def continuous_entry(keys):
+    """由已限域余额键取本次连续占位首笔。缺失或不守恒的历史不猜日期。"""
+    k = keys.subquery()
+    ledger = StockLedger
+    running = (select(k.c.id.label("key"), k.c.on_hand, ledger.id.label("posting"),
+                      func.sum(ledger.qty_change).over(
+                          partition_by=k.c.id, order_by=ledger.id, rows=(None, 0)).label("running"))
+               .select_from(k).join(ledger, and_(
+                   ledger.warehouse_id == k.c.warehouse_id, ledger.location_id == k.c.location_id,
+                   ledger.identity_id == k.c.identity_id, ledger.product_id == k.c.product_id,
+                   ledger.uom == k.c.uom))
+               .where(k.c.on_hand > 0).subquery())
+    phase = (select(running,
+                    func.max(running.c.posting).filter(running.c.running == 0).over(
+                        partition_by=running.c.key).label("last_zero"),
+                    func.min(running.c.running).over(partition_by=running.c.key).label("lowest"),
+                    func.first_value(running.c.running).over(
+                        partition_by=running.c.key, order_by=running.c.posting.desc()).label("actual"))
+             .subquery())
+    entries = (select(phase.c.key, func.min(phase.c.posting).label("first_id"))
+               .where(phase.c.posting > func.coalesce(phase.c.last_zero, 0),
+                      phase.c.lowest >= 0, phase.c.actual == phase.c.on_hand)
+               .group_by(phase.c.key).subquery())
+    return (select(entries.c.key, ledger.at.label("entered_at"), entries.c.first_id)
+            .join(ledger, ledger.id == entries.c.first_id).subquery())
 
 
 def candidates(
@@ -234,14 +268,22 @@ def candidates(
     qty: Decimal,
     owner_id: int | None = None,
     lot_code: str | None = None,
+    demand=None,
 ) -> list[Available]:
     """Allocatable candidates ordered FEFO → FIFO → pick_sequence → code.
 
     Mirrors Q7 `reservations.allocate()`: only `on_hand > reserved`, only
     allocatable locations, blocked/expired lots skipped.
     """
+    keys = select(StockBalance).where(StockBalance.warehouse_id == warehouse_id,
+                                      StockBalance.product_id == product_id)
+    if owner_id is not None:
+        keys = keys.where(StockBalance.identity_id.in_(select(InventoryIdentity.id).where(
+            InventoryIdentity.owner_id == owner_id)))
+    age = continuous_entry(keys)
     stmt = (
         select(StockBalance, Location)
+        .outerjoin(age, age.c.key == StockBalance.id)
         .join(Location, Location.id == StockBalance.location_id)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
         .outerjoin(Lot, Lot.id == InventoryIdentity.lot_id)
@@ -254,9 +296,9 @@ def candidates(
         )
         .order_by(
             Lot.expiry_date.asc().nulls_last(),
-            StockBalance.updated_at.asc(),
+            age.c.entered_at.asc().nulls_last(), age.c.first_id.asc().nulls_last(),
             Location.pick_sequence,
-            Location.code,
+            Location.code, StockBalance.identity_id,
         )
     )
     if owner_id is not None:
@@ -272,6 +314,10 @@ def candidates(
             session, location_id=balance.location_id, identity_id=balance.identity_id
         )
         if item.allocatable > 0:
+            if demand and shelf_life.for_identity(
+                    session, session.get(InventoryIdentity, balance.identity_id), warehouse_id, lock=True,
+                    minimum=demand.min_remaining_days, promised_at=demand.order.promised_at):
+                continue
             out.append(item)
         if sum((c.allocatable for c in out), Decimal(0)) >= qty:
             break

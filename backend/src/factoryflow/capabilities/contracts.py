@@ -66,6 +66,7 @@ def _inbound_order_lines_schema() -> dict[str, Any]:
                 "product_id": _IDENTITY_ID,
                 "expected_qty": _QTY_STR,
                 "uom": {"type": "string", "minLength": 1, "maxLength": 16},
+                "min_remaining_days": {"type": "integer", "minimum": 0, "maximum": 36500},
                 "lot_code": {"type": "string", "maxLength": 64},
                 "line_no": {"type": "integer", "minimum": 1},
             },
@@ -2509,6 +2510,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "product_id": _IDENTITY_ID,
                     "qty": _OUT_QTY,
                     "uom": {"type": "string", "maxLength": 16},
+                    "min_remaining_days": {"type": "integer", "minimum": 0, "maximum": 36500},
                     "lot_code": {"type": "string", "maxLength": 64},
                 },
             },
@@ -5070,7 +5072,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         if isinstance(value, date):
             return value
-        return date.fromisoformat(str(value))
+        try:
+            parsed = date.fromisoformat(str(value))
+            if parsed.isoformat() != value:
+                raise ValueError
+            return parsed
+        except ValueError as exc:
+            raise ValidationError("请填写有效日期，格式为 YYYY-MM-DD。") from exc
 
     def _actor() -> str:
         """The invoking principal id, for audit attribution and approval binding."""
@@ -6610,11 +6618,17 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         """Product master data (P0005.2 §3.1)."""
         from factoryflow.domain.models import Product
 
+        from factoryflow.security import ScopeViolation
+
+        data_scope = _require_scope()
         action = payload["action"]
         if action == "list":
             from factoryflow.domain.masterdata import Owner as _Owner
 
-            rows = session.scalars(select(Product).order_by(Product.id)).all()
+            stmt = select(Product).order_by(Product.id)
+            if not data_scope.is_global:
+                stmt = stmt.where(Product.owner_id.in_(data_scope.owner_ids))
+            rows = session.scalars(stmt).all()
             return {"action": action, "products": [
                 {"id": row.id, "sku": row.sku, "name": row.name, "uom": row.uom,
                  "owner_id": row.owner_id,
@@ -6634,7 +6648,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if action == "create":
             product = masterdata_service.create_product(
                 session, sku=payload["sku"], name=payload["name"],
-                uom=payload.get("uom", "EA"), owner_id=payload.get("owner_id"),
+                uom=payload.get("uom", "EA"),
+                owner_id=_scoped_owner(data_scope, payload.get("owner_id"), what="物料"),
                 batch_tracked=payload.get("batch_tracked", False),
                 serial_controlled=payload.get("serial_controlled", False),
                 decimals_allowed=payload.get("decimals_allowed", False),
@@ -6652,8 +6667,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                                                   "sku": product.sku,
                                                   "uom": product.uom}}
         product = session.get(Product, payload["product_id"])
-        if product is None:
-            raise ValidationError(f"unknown product {payload['product_id']}")
+        if not product or (not data_scope.is_global and product.owner_id not in data_scope.owner_ids):
+            raise ScopeViolation("未找到可维护的物料。")
         if action == "update":
             # Name and category are the editable facts. The base unit and the owner are part
             # of the inventory identity: changing them would rewrite what existing stock is.
@@ -6981,15 +6996,28 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
     def lot_serial_admin(payload: dict) -> dict:
         """Batch and serial master data (P0005.2 §3.1)."""
-        from decimal import Decimal
+        from sqlalchemy import select
 
+        from factoryflow.domain.models import Product
+        from factoryflow.security import ScopeViolation
         from factoryflow.services import packaging_service
 
         action = payload["action"]
+        data_scope = _require_scope()
         if action == "list_lots":
-            return {"action": action,
-                    "lots": packaging_service.list_lots(
-                        session, product_id=payload.get("product_id"))}
+            return {"action": action, "lots": packaging_service.list_lots(
+                session, product_id=payload.get("product_id"), scope=data_scope)}
+        field = "code" if action == "create_lot" else "serial_no"
+        if not payload.get("product_id") or not payload.get(field, "").strip():
+            raise ValidationError("请选择物料并填写批次或序列号。")
+        if payload[field].strip() != payload[field]:
+            raise ValidationError("批次或序列号首尾不能含有空格。")
+        product = session.scalar(select(Product).where(Product.id == payload["product_id"])
+                                 .with_for_update().execution_options(populate_existing=True))
+        if not product or (not data_scope.is_global and product.owner_id not in data_scope.owner_ids):
+            raise ScopeViolation("未找到可维护的物料。")
+        if not product.active:
+            raise ValidationError("物料已停用。")
         if action == "create_lot":
             lot = packaging_service.register_lot(
                 session, product_id=payload["product_id"], code=payload["code"],
@@ -7443,6 +7471,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         _require_scope().assert_warehouse(payload["warehouse_id"])
         _require_scope().assert_owner(payload["owner_id"])
+        from factoryflow.domain.models import Product
+        from factoryflow.security import ScopeViolation
+
+        ids = {line["product_id"] for line in payload["lines"]}
+        products = session.scalars(select(Product).where(Product.id.in_(ids))).all()
+        if len(products) != len(ids) or any(p.owner_id not in (None, payload["owner_id"]) for p in products):
+            raise ScopeViolation("有物料不属于该入库单货主，请核实全部明细。")
+        if any(not p.active for p in products):
+            raise ValidationError("不能为已停用物料建立入库需求。")
         order = inbound_service.create_inbound_order(
             session, actor=_actor(), responsible=getattr(getattr(context, "delegation", None),
                                                          "delegator_id", None) or _actor(),
@@ -7458,6 +7495,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                     expected_qty=Decimal(line["expected_qty"]),
                     uom=line.get("uom"),
                     lot_code=line.get("lot_code"),
+                    min_remaining_days=line.get("min_remaining_days", 0),
                     line_no=line.get("line_no"),
                 )
                 for line in payload["lines"]
@@ -8084,6 +8122,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                     "product_id": item["product_id"],
                     "qty": Decimal(item["qty"]),
                     "uom": item.get("uom"),
+                    "min_remaining_days": item.get("min_remaining_days", 0),
                     "lot_code": item.get("lot_code"),
                 }
                 for item in payload["lines"]

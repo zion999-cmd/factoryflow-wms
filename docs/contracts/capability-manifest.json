@@ -4150,6 +4150,11 @@
                 "minLength": 1,
                 "maxLength": 16
               },
+              "min_remaining_days": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 36500
+              },
               "lot_code": {
                 "type": "string",
                 "maxLength": 64
@@ -6877,6 +6882,11 @@
               "uom": {
                 "type": "string",
                 "maxLength": 16
+              },
+              "min_remaining_days": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 36500
               },
               "lot_code": {
                 "type": "string",

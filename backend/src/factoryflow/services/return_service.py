@@ -601,6 +601,9 @@ def release_quarantine(
         )
     from factoryflow.services.putaway_service import apply_quality, quality_plan
     plan = quality_plan(session, balance, amount)
+    if approve:
+        from factoryflow.services import shelf_life
+        shelf_life.require_identity(session, identity.id, balance.warehouse_id)
     target_quality = "AVAILABLE" if approve else "BLOCKED"
     lines = [
         PostingLine(

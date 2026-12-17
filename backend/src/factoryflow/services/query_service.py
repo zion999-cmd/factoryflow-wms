@@ -270,6 +270,7 @@ def inbound_documents(
                 "product_id": line.product_id,
                 "sku": products[line.product_id].sku if line.product_id in products else None,
                 "name": products[line.product_id].name if line.product_id in products else None,
+                "min_remaining_days": line.min_remaining_days,
                 "lot_code": line.lot_code,
                 "uom": line.uom,
                 "expected_qty": str(line.expected_qty),
@@ -337,6 +338,7 @@ def inbound_documents(
                 "product_id": line.product_id,
                 "sku": products[line.product_id].sku if line.product_id in products else None,
                 "name": products[line.product_id].name if line.product_id in products else None,
+                "min_remaining_days": demands[line.inbound_line_id].min_remaining_days,
                 "lot_code": line.lot_code,
                 "uom": line.uom,
                 "expected_qty": str(line.expected_qty),
@@ -617,6 +619,7 @@ def outbound_documents(
                 "product_id": line.product_id,
                 "sku": products[line.product_id].sku if line.product_id in products else None,
                 "name": products[line.product_id].name if line.product_id in products else None,
+                "min_remaining_days": line.min_remaining_days,
                 "lot_code": line.lot_code,
                 "uom": line.uom,
                 "qty": str(line.qty),
@@ -789,12 +792,20 @@ def stock_query(
     hus = {row.id: row for row in session.scalars(select(HandlingUnit).where(
         HandlingUnit.id.in_({i.hu_id for i in identities.values() if i.hu_id}))).all()} \
         if any(i.hu_id for i in identities.values()) else {}
-    counts = dict(session.execute(
-        select(StockBalance.identity_id, func.count())
-        .where(StockBalance.identity_id.in_(list(identities) or [-1]),
-               StockBalance.on_hand > 0)
-        .group_by(StockBalance.identity_id)).all()) if identities else {}
-
+    from factoryflow.services import shelf_life
+    counts = {(wh, ident): count for wh, ident, count in session.execute(
+        select(StockBalance.warehouse_id, StockBalance.identity_id, func.count())
+        .where(*scope.predicates(StockBalance),
+               StockBalance.warehouse_id.in_({b.warehouse_id for b in balances}),
+               StockBalance.identity_id.in_(list(identities)), StockBalance.on_hand > 0)
+        .group_by(StockBalance.warehouse_id, StockBalance.identity_id))} if identities else {}
+    filtered = stmt.subquery()
+    totals = session.execute(select(filtered.c.uom, func.sum(filtered.c.on_hand))
+                             .group_by(filtered.c.uom)).all()
+    age = inventory_service.continuous_entry(select(StockBalance).where(
+        *scope.predicates(StockBalance), StockBalance.id.in_([b.id for b in balances])))
+    entries = dict(session.execute(select(age.c.key, age.c.entered_at)).all()) if balances else {}
+    days = {key: shelf_life.business_day(session, key) for key in {b.warehouse_id for b in balances}}
     rows = []
     for balance in balances:
         identity = identities.get(balance.identity_id)
@@ -802,7 +813,16 @@ def stock_query(
         product = products.get(balance.product_id)
         available = inventory_service.available(
             session, location_id=balance.location_id, identity_id=balance.identity_id)
+        lot = lots.get(identity.lot_id) if identity else None
+        day = days[balance.warehouse_id]
         rows.append({
+            "entered_at": _time(entries.get(balance.id)),
+            "business_date": day.isoformat(),
+            "supplier_lot": lot.supplier_lot if lot else None,
+            "manufactured_on": _time(lot.manufactured_on) if lot else None,
+            "expiry_date": _time(lot.expiry_date) if lot else None,
+            "remaining_days": (lot.expiry_date - day).days if lot and lot.expiry_date else None,
+            "lot_reason": shelf_life.reason(lot, day),
             "identity_id": balance.identity_id,
             "location_id": balance.location_id,
             "location_code": location.code if location else None,
@@ -832,7 +852,7 @@ def stock_query(
             "protected_free": str(available.protected_free),
             "allocatable": str(available.allocatable),
             "allocatable_reason": available.reason,
-            "other_locations": max(0, int(counts.get(balance.identity_id, 1)) - 1),
+            "other_locations": max(0, int(counts.get((balance.warehouse_id, balance.identity_id), 0)) - int(balance.on_hand > 0)),
             "updated_at": _time(balance.updated_at),
             "allocatable_override": bool(location.allocatable_override) if location else False,
         })
@@ -840,9 +860,7 @@ def stock_query(
         "total": int(total), "offset": start, "limit": size,
         "rows": rows,
         # Totals per unit of measure, from the *range*, not from the page.
-        "range_on_hand_by_uom": _by_uom(
-            (row["uom"], Decimal(row["on_hand"])) for row in rows)
-        if total == len(rows) else None,
+        "range_on_hand_by_uom": _by_uom(totals),
     }
 
 

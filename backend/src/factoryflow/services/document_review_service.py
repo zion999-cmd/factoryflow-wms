@@ -76,7 +76,8 @@ def _snapshot(kind, order):
             **{field: getattr(order, field) for field in fields},
             "lines": [{"line_no": line.line_no, "product_id": line.product_id,
                        "qty": format(line.expected_qty if kind == "inbound" else line.qty, ".4f"),
-                       "uom": line.uom, "lot_code": line.lot_code}
+                       "uom": line.uom, "lot_code": line.lot_code,
+                       **({"min_remaining_days": line.min_remaining_days} if line.min_remaining_days else {})}
                       for line in sorted(order.lines, key=lambda item: item.line_no)]}
 
 

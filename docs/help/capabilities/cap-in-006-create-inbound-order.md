@@ -44,3 +44,7 @@ medium：错误的 `expected_qty` 会直接决定后续超收/短收差异的判
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 中 `CAP-IN-006`。
+
+## 批次效期
+
+批次行可约定最短剩余天数 min_remaining_days（整数 0 至 36500，默认 0）。正数要求先登记有效期，收货及超收接收入账按站点当日核对。已过期、停用、锁定或尚未生产的批次不能通过普通收货。

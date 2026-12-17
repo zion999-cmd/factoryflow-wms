@@ -12,7 +12,7 @@ type Review = {
   dispatch_mode?: string | null; promised_at?: string | null; priority?: string | null;
   applicant: string; creator: string; digest: string; state: string; step: number;
   role_names: string[]; owner: string; warehouse: string;
-  lines: { line_no: number; sku: string; qty: string; uom: string; lot_code?: string }[];
+  lines: { line_no: number; sku: string; qty: string; uom: string; lot_code?: string; min_remaining_days?: number }[];
   history: { at: string; action: string; actor: string; note: string; step: number }[];
 };
 type Detail = Progress & {
@@ -111,7 +111,9 @@ function Inbox() {
         <Typography.Text strong>{item.warehouse} / {item.owner} {reviewLabels[item.state]}</Typography.Text>
         <Table rowKey="line_no" size="small" dataSource={item.lines} pagination={{ pageSize: 10 }}
           columns={[{ title: '行号', dataIndex: 'line_no' }, { title: '物料', dataIndex: 'sku' },
-            { title: '批次', dataIndex: 'lot_code' }, { title: '数量', dataIndex: 'qty' }, { title: '单位', dataIndex: 'uom' }]} />
+            { title: '批次', dataIndex: 'lot_code' },
+            { title: '最短剩余效期', dataIndex: 'min_remaining_days', render: days => days ? days + ' 天' : '未约定' },
+            { title: '数量', dataIndex: 'qty' }, { title: '单位', dataIndex: 'uom' }]} />
         <Trace item={item} />
         {view === 'pending' && can('approval.decide') && <Space>
           {['approve', 'reject'].map(action => <OperationForm key={item.id + action + item.step}

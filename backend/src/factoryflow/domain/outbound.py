@@ -123,6 +123,7 @@ class OutboundLine(Base):
     __tablename__ = "outbound_line"
     __table_args__ = (
         UniqueConstraint("order_id", "line_no", name="uq_outbound_line_no"),
+        CheckConstraint("min_remaining_days BETWEEN 0 AND 36500", name="ck_outbound_line_days"),
         CheckConstraint("qty > 0", name="ck_outbound_line_qty"),
         CheckConstraint("waived_qty >= 0 AND (waived_qty = 0 OR waived_qty + shipped_qty = qty)",
                         name="ck_outbound_waived"),
@@ -145,6 +146,7 @@ class OutboundLine(Base):
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
     lot_code: Mapped[str | None] = mapped_column(String(64))
+    min_remaining_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     allocated_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     #: The uncovered remainder — a stored fact, never a silent rounding.
     waived_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0), server_default="0")

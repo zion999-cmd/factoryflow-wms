@@ -47,7 +47,7 @@ from factoryflow.domain.outbound import (
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
 from factoryflow.domain.task import SHORT_REASONS, TASK_OPEN, TaskLine, WarehouseTask
-from factoryflow.services import hu_service, inventory_service, reservation_service
+from factoryflow.services import hu_service, inventory_service, reservation_service, shelf_life
 from factoryflow.services.staging_pack_service import transfer_claim, valid_binding
 from factoryflow.services.locks import acquire_scope_lock
 from factoryflow.services.task_service import TaskStateError, _now, _task
@@ -118,6 +118,7 @@ def _pinned_candidate(session: Session, *, order, line, serial_no: str):
             if not _md.location_is_allocatable(session, location):
                 raise ConflictError(
                     f"serial {serial_no!r} sits in {location.code}, which cannot be picked")
+            shelf_life.require_identity(session, identity.id, order.warehouse_id, demand=line)
             item = inventory_service.available(
                 session, location_id=balance.location_id, identity_id=identity.id)
             if item.allocatable < 1:
@@ -216,6 +217,7 @@ def create_outbound_order(
                 qty=qty, short_qty=qty,
                 uom=item.get("uom") or product.uom,
                 lot_code=item.get("lot_code"),
+                min_remaining_days=shelf_life.minimum_for(product, item.get("min_remaining_days", 0)),
                 state="open",
             )
         )
@@ -423,7 +425,7 @@ def allocate_order(
             product_id=line.product_id,
             qty=need + sum(planned.values(), Decimal(0)),
             owner_id=order.owner_id,
-            lot_code=line.lot_code,
+            lot_code=line.lot_code, demand=line,
         )
         for candidate in candidates:
             if need <= 0:
@@ -589,6 +591,7 @@ def reserve_order(
     reserved_total = Decimal(0)
     for allocation in pending:
         line = session.get(OutboundLine, allocation.order_line_id)
+        shelf_life.require_identity(session, allocation.identity_id, order.warehouse_id, demand=line)
         group = reservation_service.create_reservation(
             session,
             source_type="outbound_allocation",
@@ -772,6 +775,9 @@ def create_pick_task(
         raise TaskStateError(f"order {order.order_no} has nothing to pick")
     if scope is not None and any(alloc.state == "allocated" for alloc in allocations):
         raise ConflictError("请先确认预占，再分派拣货。")
+    for alloc in allocations:
+        shelf_life.require_identity(session, alloc.identity_id, order.warehouse_id,
+                                    demand=session.get(OutboundLine, alloc.order_line_id))
     if order.staging_location_id is None:
         order.staging_location_id = staging_location_id
 
@@ -952,11 +958,14 @@ def confirm_pick_line(
         )
 
     _assert_pick_reachable(session, line)
+    allocation = None
     if line.outbound_allocation_id is not None:
         allocation = session.get(OutboundAllocation, line.outbound_allocation_id)
         if (allocation is None or allocation.state == "released" or
                 session.get(OutboundLine, allocation.order_line_id).order.state in ("shipped", "closed", "cancelled")):
             raise TaskStateError("原单或分配已结束，请核实任务来源。")
+    shelf_life.require_identity(session, line.identity_id, task.warehouse_id,
+                                demand=session.get(OutboundLine, allocation.order_line_id) if allocation else None)
     if short_reason is not None and (short_reason not in SHORT_REASONS or picked == line.qty):
         raise ValidationError("只有短拣时可以填写短拣原因。")
     if picked < line.qty and short_reason is None:
@@ -1056,6 +1065,8 @@ def post_pick_task(
                 raise ConflictError("实拣超过本次分配尚未拣出的数量。")
             touched.add(parent)
         identity = session.get(InventoryIdentity, line.identity_id)
+        shelf_life.require_identity(session, line.identity_id, task.warehouse_id,
+                                    demand=session.get(OutboundLine, allocation.order_line_id) if allocation else None)
         staging_id = line.actual_to_location_id or line.suggested_location_id
         if staging_id is None:
             raise OutboundError(f"task {task.task_no} has no staging destination")
@@ -1398,6 +1409,7 @@ def _prepare_shipment(session: Session, *, shipment: Shipment, order: OutboundOr
             raise OutboundError(
                 f"allocation {allocation.id} belongs to another order's line"
             )
+        shelf_life.require_identity(session, identity.id, order.warehouse_id, demand=out_line)
         if allocation.order_line_id != out_line.id:
             raise OutboundError(
                 f"allocation {allocation.id} is not for outbound line {out_line.line_no}"

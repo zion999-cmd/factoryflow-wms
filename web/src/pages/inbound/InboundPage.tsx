@@ -283,6 +283,7 @@ function CreateInboundOrder({ onDone }: { onDone: () => void }) {
           product_id: Number(line.product_id),
           expected_qty: String(line.expected_qty),
           uom: line.uom || 'EA',
+          min_remaining_days: line.min_remaining_days ?? undefined,
           lot_code: line.lot_code ? String(line.lot_code) : undefined,
         })),
       })}
@@ -310,6 +311,10 @@ function LinesEditor() {
               </Form.Item>
               <Form.Item name={[field.name, 'uom']} noStyle initialValue="EA">
                 <Input placeholder="单位" style={{ width: 90 }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'min_remaining_days']} noStyle>
+                <InputNumber min={0} max={36500} precision={0} placeholder="最短剩余天数"
+                  aria-label="最短剩余天数" style={{ width: 148 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'lot_code']} noStyle>
                 <Input placeholder="批次（可选）" style={{ width: 140 }} />
@@ -361,6 +366,8 @@ function OrderFacts({ row, onChanged }: { row: InboundOrderRow; onChanged: () =>
             render: (_: unknown, line) => `${line.sku ?? line.product_id}` },
           { title: '批次', dataIndex: 'lot_code', width: 110,
             render: (value: string | null) => value ?? '—' },
+          { title: '最短剩余效期', width: 126, dataIndex: 'min_remaining_days',
+            render: days => days ? days + ' 天' : '未约定' },
           { title: '需求', width: 130,
             render: (_: unknown, line) => <Quantity value={line.expected_qty} uom={line.uom} /> },
           { title: '已收', width: 130,
@@ -463,6 +470,8 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
             render: (value: string | null) => value ?? '—' },
           { title: '需求', width: 110,
             render: (_: unknown, line) => <Quantity value={line.expected_qty} uom={line.uom} /> },
+          { title: '最短剩余效期', width: 125, dataIndex: 'min_remaining_days',
+            render: days => days ? days + ' 天' : '未约定' },
           { title: '本车计划', width: 110, render: (_, line) => line.planned_qty === undefined
             ? '无预约' : <Quantity value={line.planned_qty} uom={line.uom} /> },
           { title: '本车到货', width: 110,
@@ -482,8 +491,10 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
           {
             title: '操作',
             width: 110, fixed: 'right',
-            render: (_: unknown, line) => active && can('inbound.receive') && row.state !== 'received'
-              ? <ConfirmLineForm row={row} line={line} onDone={onChanged} /> : null,
+            render: (_: unknown, line) => active && row.state !== 'received' ? <Space direction="vertical" size={0}>
+              {line.batch_tracked && can('masterdata.write') && <RegisterLot line={line} />}
+              {can('inbound.receive') && <ConfirmLineForm row={row} line={line} onDone={onChanged} />}
+            </Space> : null,
           },
         ]}
       />
@@ -514,6 +525,21 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
   );
 }
 
+function RegisterLot({ line }: { line: DocumentLine }) {
+  return <OperationForm capabilityId="CAP-MD-011" clearOnClose title="登记新批次"
+    base={{ action: 'create_lot', product_id: line.product_id }}
+    buttonLabel="登记批次" buttonProps={{ type: 'link', size: 'small' }}
+    description={`物料 ${line.sku}。仅首次登记，已有批次直接扫描收货。登记后仍需确认实收。`}
+    fields={[
+      { name: 'code', label: '批次编码', initialValue: line.lot_code ?? undefined,
+        rules: [{ required: true }], render: () => <Input maxLength={64} disabled={!!line.lot_code} /> },
+      { name: 'supplier_lot', label: '供应商批次', render: () => <Input maxLength={64} /> },
+      { name: 'manufactured_on', label: '生产日期', render: () => <Input type="date" /> },
+      { name: 'expiry_date', label: '有效期截止日', render: () => <Input type="date" />,
+        help: '按仓库当地日历，截止日当天有效。无确切日期时留空。' },
+    ]} payload={values => Object.fromEntries(Object.entries(values).filter(([, value]) => value))} />;
+}
+
 function ConfirmLineForm({ row, line, onDone }:
 { row: ReceiptRow; line: DocumentLine; onDone: () => void }) {
   const lineNo = line.line_no;
@@ -527,7 +553,8 @@ function ConfirmLineForm({ row, line, onDone }:
       buttonLabel="收货确认"
       buttonProps={{ size: 'small', type: 'link' }}
       base={{ receipt_id: receiptId, line_no: lineNo }}
-      description="请核对本次实收，超过原单待收的实物须单独裁决。批次或载具不同请分次确认。"
+      description={(line.min_remaining_days ? `剩余效期至少 ${line.min_remaining_days} 天，请先确认批次档案。 ` : '')
+        + '请核对本次实收，超过原单待收的实物须单独裁决。批次或载具不同请分次确认。'}
       fields={[
         { name: 'qty', label: '本次收货数量', initialValue: qty,
           rules: [{ required: true, message: '需要数量' }] },

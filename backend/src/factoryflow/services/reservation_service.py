@@ -276,21 +276,18 @@ def create_reservation(
             select(StockBalance).where(
                 StockBalance.location_id == candidate.location_id,
                 StockBalance.identity_id == candidate.identity_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one()
-        # Re-check under the lock: the candidate list was read before other
-        # transactions committed, so the true allocatable may be smaller now.
-        available_now = (
-            (balance.on_hand or Decimal(0))
-            - (balance.reserved or Decimal(0))
-            - (balance.held or Decimal(0))
-            - inventory_service.protected_free_of(
-                session,
-                location_id=candidate.location_id,
-                identity_id=candidate.identity_id,
-            )
-        )
-        take = min(take, available_now)
+        identity = session.get(InventoryIdentity, candidate.identity_id)
+        if (balance.warehouse_id != warehouse_id or identity.product_id != product_id
+                or (owner_id is not None and identity.owner_id != owner_id)):
+            raise ConflictError("预占库存与需求仓库、货主或物料不一致。")
+        if identity.lot_id is not None:
+            from factoryflow.services import shelf_life
+            shelf_life.require_identity(session, identity.id, warehouse_id)
+        current = inventory_service.available(
+            session, location_id=candidate.location_id, identity_id=candidate.identity_id)
+        take = min(take, current.allocatable)
         if take <= 0:
             continue
         balance.reserved = (balance.reserved or Decimal(0)) + take

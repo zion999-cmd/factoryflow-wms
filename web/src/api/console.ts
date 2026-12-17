@@ -39,6 +39,7 @@ function clean(filters: Filters): Record<string, unknown> {
 
 // ------------------------------------------------------------------ documents
 export interface DocumentLine {
+  min_remaining_days?: number;
   quality_status?: string | null;
   serial_no?: string | null;
   hu_code?: string | null;
@@ -284,6 +285,13 @@ export async function loadOutbound(
 
 // ------------------------------------------------------------------ stock
 export interface StockRow {
+  supplier_lot: string | null;
+  manufactured_on: string | null;
+  expiry_date: string | null;
+  business_date: string;
+  entered_at: string | null;
+  remaining_days: number | null;
+  lot_reason: string | null;
   identity_id: number;
   location_id: number;
   location_code: string | null;

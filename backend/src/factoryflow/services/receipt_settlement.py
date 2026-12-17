@@ -89,6 +89,8 @@ def snapshot(session, receipt_id, scope=None):
                           received=str(line.received_qty), arrived=str(current.arrived_qty),
                           accepted=str(current.accepted_qty),
                           missing=str(max(Decimal(0), line.expected_qty - line.received_qty))))
+        if line.min_remaining_days:
+            items[-1]["min_remaining_days"] = line.min_remaining_days
     if not any(Decimal(item["missing"]) for item in items):
         raise ConflictError("需求已经满足，请正常关闭。")
     display = dict(order_no=order.order_no, receipt_no=receipt.receipt_no, items=items)

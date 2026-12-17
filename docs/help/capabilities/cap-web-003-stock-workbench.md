@@ -17,7 +17,9 @@
 
 ## 输出
 
-`{total,rows}`：每行含 `on_hand/reserved/held/protected_free/allocatable`、`allocatable_reason`、身份与位置信息；`range_on_hand_by_uom` 仅在整页即整范围时给出。
+`{total,rows}`：每行含 `on_hand/reserved/held/protected_free/allocatable`、`allocatable_reason`、身份与位置信息；`range_on_hand_by_uom` 按已授权、已筛选的全范围分单位合计，不受页大小影响。仓内其他库位仅统计同仓同身份有正余额的其他位置。
+
+批次详情包括供应商批次、生产日、有效期截止日、仓库业务日、剩余天数与批次限制。无日期显示未知，截止日当天剩余 0 天。质量和冻结可能同时阻止分配，不能按状态重复扣减。
 
 ## 规则
 
@@ -29,3 +31,5 @@
 
 - 页面—能力映射：`docs/product/p0006.3-console-capability-map.md`
 - 统一提交生命周期：`web/src/api/submission.ts`
+
+“本次连续入位”表示同库位同身份最近一次清空后的首笔入位时间。历史不足时显示未知，不能据此推断物料首次入厂时间。

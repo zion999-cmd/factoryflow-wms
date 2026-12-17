@@ -51,7 +51,7 @@ from factoryflow.domain.inbound import (
 from factoryflow.domain.masterdata import Owner
 from factoryflow.domain.models import Location, Product, StockBalance, StockLedger, Warehouse
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
-from factoryflow.services import receipt_settlement as settlement
+from factoryflow.services import receipt_settlement as settlement, shelf_life
 from factoryflow.services.locks import acquire_command_lock, acquire_write_lock
 
 #: Capability that authorises accepting an over-receipt (high risk).
@@ -231,6 +231,7 @@ class InboundLineInput:
     uom: str | None = None
     lot_code: str | None = None
     line_no: int | None = None
+    min_remaining_days: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +297,7 @@ def create_inbound_order(
                 line_no=line_no,
                 product_id=item.product_id,
                 lot_code=item.lot_code,
+                min_remaining_days=shelf_life.minimum_for(product, item.min_remaining_days),
                 expected_qty=_positive(item.expected_qty, "expected_qty"),
                 received_qty=Decimal(0),
                 uom=uom,
@@ -553,6 +555,12 @@ def _guard_landing(session, receipt, line, allocations):
     if not dock or not dock.active or dock.warehouse_id != receipt.warehouse_id:
         raise ReceiptRuleError("收货库位不可用，请核实月台。")
     _check_dock(session, dock.id, receipt.warehouse_id)
+    demand = _locked_demand_line(session, line)
+    if line.inbound_line_id and (not demand or demand.order_id != receipt.inbound_order_id
+                                  or demand.product_id != line.product_id):
+        raise ConflictError("请核对原需求行与收货明细。")
+    shelf_life.require_receipt(session, receipt.warehouse_id, line.product_id, allocations,
+                               demand.min_remaining_days if demand else 0)
     loose = sum((a.qty for a in allocations if not a.hu_id), Decimal(0))
     if loose:
         resource_service.assert_location_accepts(session, location=dock, product_id=line.product_id,
@@ -707,6 +715,10 @@ def confirm_receipt_line(
             "closed", "cancelled"):
         raise InboundStateError("本批次或原需求已结束，请刷新后核实。")
     session.refresh(product)
+    # D0007 以实际收货货主形成身份，历史多货主物料的默认货主可以不同。
+    # 有调用者时必须同时有权读取物料和操作原收货单。
+    if data_scope is not None:
+        data_scope.assert_owner(product.owner_id)
     if not product.active or product.uom != line.uom:
         raise ReceiptRuleError("物料已停用或单位已变化，请核实。")
     demand_line = _locked_demand_line(session, line)
@@ -915,7 +927,7 @@ def _locked_demand_line(session: Session, line: ReceiptLine) -> InboundLine | No
     return session.scalar(
         select(InboundLine)
         .where(InboundLine.id == line.inbound_line_id)
-        .with_for_update()
+        .with_for_update().execution_options(populate_existing=True)
     )
 
 

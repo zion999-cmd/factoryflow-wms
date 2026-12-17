@@ -102,6 +102,7 @@ class InboundLine(Base):
     __tablename__ = "inbound_line"
     __table_args__ = (
         UniqueConstraint("order_id", "line_no", name="uq_inbound_line_no"),
+        CheckConstraint("min_remaining_days BETWEEN 0 AND 36500", name="ck_inbound_line_days"),
         CheckConstraint("expected_qty > 0", name="ck_inbound_line_qty"),
     )
 
@@ -110,6 +111,7 @@ class InboundLine(Base):
     line_no: Mapped[int] = mapped_column(Integer)
     product_id: Mapped[int] = mapped_column(ForeignKey("product.id"), index=True)
     lot_code: Mapped[str | None] = mapped_column(String(64))
+    min_remaining_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     expected_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     #: Cumulative quantity that has been *stocked* against this demand line.
     received_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))

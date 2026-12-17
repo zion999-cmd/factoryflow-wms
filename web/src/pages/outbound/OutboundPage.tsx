@@ -201,6 +201,7 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
         lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
           product_id: line.product_id,
           qty: String(line.qty),
+          min_remaining_days: line.min_remaining_days ?? undefined,
           lot_code: String(line.lot_code ?? '').trim() || undefined,
         })),
       })}
@@ -230,6 +231,10 @@ function OutboundLinesEditor() {
               </Form.Item>
               <Form.Item name={[field.name, 'uom']} noStyle>
                 <Input readOnly placeholder="基本单位" style={{ width: 90 }} />
+              </Form.Item>
+              <Form.Item name={[field.name, 'min_remaining_days']} noStyle>
+                <InputNumber min={0} max={36500} precision={0} placeholder="最短剩余天数"
+                  aria-label="最短剩余天数" style={{ width: 148 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'lot_code']} noStyle>
                 <Input placeholder="批次（可选）" style={{ width: 130 }} />
@@ -369,6 +374,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           { title: '#', dataIndex: 'line_no', width: 50 },
           { title: '物料', width: 170,
             render: (_: unknown, line: DocumentLine) => line.sku ?? line.product_id },
+          { title: '最短剩余效期', width: 126, dataIndex: 'min_remaining_days',
+            render: days => days ? days + ' 天' : '未约定' },
           { title: '需求', width: 100,
             render: (_: unknown, line) => <Quantity value={line.qty} uom={line.uom} /> },
           { title: '已分配', width: 100,

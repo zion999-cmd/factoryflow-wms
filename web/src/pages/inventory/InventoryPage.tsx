@@ -26,6 +26,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
+import { allocationReason, lifeText } from './shelfLife';
 import { loadStock, type StockRow } from '../../api/console';
 
 const QUALITY = ['AVAILABLE', 'QUARANTINE', 'BLOCKED', 'SCRAP'];
@@ -61,10 +62,11 @@ function StockWorkbench() {
   const [quality, setQuality] = useState<string[]>([]);
   const [productId, setProductId] = useState<number | null>(null);
   const [lotCode, setLotCode] = useState('');
+  const [serial, setSerial] = useState('');
   const [huCode, setHuCode] = useState(params.get('hu_code') ?? '');
 
   const query = useConsoleQuery(
-    (token, filters) => loadStock(token, filters),
+    (token, filters) => loadStock(token, { ...filters, owner_id: scope.ownerId ?? undefined }),
     { initial: { hu_code: params.get('hu_code') ?? undefined,
       location_id: params.get('location_id')
         ? Number(params.get('location_id')) : undefined }, pageSize: 50 },
@@ -74,6 +76,11 @@ function StockWorkbench() {
     if (linked) setHuCode(linked);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.get('hu_code')]);
+  const applyStock = (changes: Record<string, unknown> = {}) => query.apply({
+    product_id: productId ?? undefined, quality_status: quality.length ? quality : undefined,
+    lot_code: lotCode.trim() || undefined, serial_no: serial.trim() || undefined,
+    hu_code: huCode.trim() || undefined, ...changes,
+  });
   const data = query.rows as { rows?: StockRow[]; range_on_hand_by_uom?: { uom: string; qty: string }[] };
 
   return (
@@ -85,16 +92,19 @@ function StockWorkbench() {
           <ObjectPicker kind="product" ownerId={scope.ownerId} placeholder="物料"
             onChange={(value) => {
               setProductId(value);
-              query.apply({ product_id: value ?? undefined, quality_status: quality.length
-                ? quality : undefined });
+              applyStock({ product_id: value ?? undefined });
             }} />
           <Input size="small" placeholder="批次" style={{ width: 120 }}
             value={lotCode} onChange={(event) => setLotCode(event.target.value)}
-            onBlur={() => query.apply({ lot_code: lotCode || undefined, product_id: productId ?? undefined })}
+            onBlur={() => applyStock()} onPressEnter={() => applyStock()}
+          />
+          <Input size="small" placeholder="序列号" style={{ width: 140 }}
+            value={serial} onChange={event => setSerial(event.target.value)}
+            onBlur={() => applyStock()} onPressEnter={() => applyStock()}
           />
           <Input id="stock-hu-code" size="small" placeholder="HU 编码" style={{ width: 140 }}
             value={huCode} onChange={(event) => setHuCode(event.target.value)}
-            onBlur={() => query.apply({ hu_code: huCode || undefined, product_id: productId ?? undefined })}
+            onBlur={() => applyStock()} onPressEnter={() => applyStock()}
           />
           <Button size="small" onClick={() => void query.reload()}>刷新</Button>
         </Space>
@@ -107,15 +117,14 @@ function StockWorkbench() {
             onChange={(checked) => {
               const next = checked ? [...quality, value] : quality.filter((item) => item !== value);
               setQuality(next);
-              query.apply({ quality_status: next.length ? next : undefined,
-                product_id: productId ?? undefined });
+              applyStock({ quality_status: next.length ? next : undefined });
             }}>
             {stateLabel(value)}
           </Tag.CheckableTag>
         ))}
       </Space>
       {query.error && <Alert type="error" showIcon message={query.error} />}
-      <Table<StockRow>
+      <Table<StockRow> scroll={{ x: 1990 }}
         size="small"
         rowKey={(row) => `${row.identity_id}-${row.location_id}`}
         loading={query.loading}
@@ -129,41 +138,55 @@ function StockWorkbench() {
           onChange: (page) => query.setPage(page - 1),
         }}
         columns={[
-          { title: '物料', width: 180, render: (_: unknown, row) => row.sku ?? row.product_id },
-          { title: '货主', dataIndex: 'owner_code', width: 100 },
-          { title: '库位', dataIndex: 'location_code', width: 150 },
-          { title: '库区', dataIndex: 'zone_code', width: 100,
-            render: (value: string | null) => value ?? '—' },
-          { title: '质量', dataIndex: 'quality_status', width: 110,
-            render: (value: string | null) => (
-              <StatusTag state={value} />
-            ) },
-          { title: '批次', dataIndex: 'lot_code', width: 110,
-            render: (value: string | null) => value ?? '—' },
-          { title: '序列号', dataIndex: 'serial_no', width: 130,
-            render: (value: string | null) => value ?? '—' },
-          { title: 'HU', dataIndex: 'hu_code', width: 130,
-            render: (value: string | null) => value ?? '散货' },
+          { title: '物料 / 货主', width: 150, fixed: 'left', render: (_, row) => (
+            <div>{row.sku ?? '未知物料'}<div><Typography.Text type="secondary">{row.owner_code}</Typography.Text></div></div>
+          ) },
+          { title: '库位 / 库区', width: 155, render: (_, row) => (
+            <div>{row.location_code}<div><Typography.Text type="secondary">{row.zone_code}</Typography.Text></div></div>
+          ) },
+          { title: '批次 / 供应商批次', width: 149, render: (_, row) => (
+            <div>{row.lot_code ?? '—'}<div><Typography.Text type="secondary">{row.supplier_lot}</Typography.Text></div></div>
+          ) },
+          { title: '有效期截止日', width: 145, render: (_, row) => row.lot_code ? (
+            <div title={'仓库业务日 ' + row.business_date}>
+              {row.expiry_date}
+              <div><Tag color={row.lot_reason ? 'red' : row.remaining_days === 0 ? 'orange' : undefined}>
+                {lifeText(row.remaining_days)}
+              </Tag></div>
+              {row.lot_reason && row.lot_reason !== 'lot_expired' && allocationReason(row.lot_reason)}
+            </div>
+          ) : '—' },
           { title: '在手', width: 120,
             render: (_: unknown, row) => <Quantity value={row.on_hand} uom={row.uom} /> },
-          { title: '预占', width: 110,
-            render: (_: unknown, row) => <Quantity value={row.reserved} uom={row.uom} /> },
-          { title: '冻结', width: 110,
-            render: (_: unknown, row) => <Quantity value={row.held} uom={row.uom} /> },
-          { title: '在途保护', width: 110,
-            render: (_: unknown, row) => <Quantity value={row.protected_free} uom={row.uom} /> },
           { title: '可分配', width: 120,
             render: (_: unknown, row) => (
               <span>
                 <Quantity value={row.allocatable} uom={row.uom} />
                 {row.allocatable_reason && (
                   <Typography.Text type="secondary" style={{ fontSize: 11, display: 'block' }}>
-                    {row.allocatable_reason}
+                    {allocationReason(row.allocatable_reason)}
                   </Typography.Text>
                 )}
               </span>
             ) },
-          { title: '其他库位', dataIndex: 'other_locations', width: 90,
+          { title: '质量', dataIndex: 'quality_status', width: 110,
+            render: (value: string | null) => (
+              <StatusTag state={value} />
+            ) },
+          { title: '预占', width: 110,
+            render: (_: unknown, row) => <Quantity value={row.reserved} uom={row.uom} /> },
+          { title: '冻结', width: 110,
+            render: (_: unknown, row) => <Quantity value={row.held} uom={row.uom} /> },
+          { title: '在途保护', width: 110,
+            render: (_: unknown, row) => <Quantity value={row.protected_free} uom={row.uom} /> },
+          { title: '序列号', dataIndex: 'serial_no', width: 130,
+            render: (value: string | null) => value ?? '—' },
+          { title: 'HU', dataIndex: 'hu_code', width: 130,
+            render: (value: string | null) => value ?? '散货' },
+          { title: '生产日期', dataIndex: 'manufactured_on', width: 115, render: value => value ?? '—' },
+          { title: '本次连续入位', width: 155, dataIndex: 'entered_at',
+            render: value => value ? new Date(value).toLocaleString() : '历史不足' },
+          { title: '仓内其他库位', dataIndex: 'other_locations', width: 90,
             render: (value: number) => value > 0 ? <Badge count={value} color="blue" /> : '—' },
         ]}
       />

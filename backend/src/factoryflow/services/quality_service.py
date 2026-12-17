@@ -178,6 +178,9 @@ def convert(
             "reserved or frozen stock cannot change quality status; release it first"
         )
 
+    if to_status == "AVAILABLE":
+        from factoryflow.services import shelf_life
+        shelf_life.require_identity(session, identity.id, warehouse_id)
     plan = quality_plan(session, balance, quantity, quarantine=to_status == "QUARANTINE")
     lot = (session.get(__import__("factoryflow.domain.masterdata",
                                  fromlist=["Lot"]).Lot, identity.lot_id).code
