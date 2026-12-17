@@ -10259,7 +10259,7 @@
   {
     "capability_id": "CAP-RET-005",
     "name": "Quality decision (quarantine → available/blocked)",
-    "description": "Change the quality status of received stock as a conserving identity transition: the old identity's history stays, a paired movement creates the new one.",
+    "description": "Change the quality status of received stock as a conserving identity transition: the old identity's history stays, a paired movement creates the new one. Optional inspection records full, fixed or percentage sampling.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -10286,6 +10286,43 @@
           "type": "string",
           "minLength": 8,
           "maxLength": 64
+        },
+        "inspection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "sampled",
+            "defective",
+            "report"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "full",
+                "fixed",
+                "percent"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 21
+            },
+            "sampled": {
+              "type": "string",
+              "maxLength": 21
+            },
+            "defective": {
+              "type": "string",
+              "maxLength": 21
+            },
+            "report": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          }
         },
         "approve": {
           "type": "boolean"
@@ -10315,6 +10352,12 @@
         },
         "qty": {
           "type": "string"
+        },
+        "inspection": {
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "quality_status": {
           "type": "string"
@@ -11321,6 +11364,10 @@
         },
         "owner_id": {
           "type": "integer"
+        },
+        "identity_id": {
+          "type": "integer",
+          "minimum": 1
         },
         "zone_id": {
           "type": "integer"

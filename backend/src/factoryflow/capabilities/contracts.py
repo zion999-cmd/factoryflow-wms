@@ -3287,7 +3287,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             description=(
                 "Change the quality status of received stock as a conserving identity "
                 "transition: the old identity's history stays, a paired movement "
-                "creates the new one."
+                "creates the new one. Optional inspection records full, fixed or percentage sampling."
             ),
             input_schema={
                 "type": "object",
@@ -3298,6 +3298,18 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "identity_id": _IDENTITY_ID,
                     "qty": _QTY_STR,
                     "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
+                    "inspection": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["method", "sampled", "defective", "report"],
+                        "properties": {
+                            "method": {"type": "string", "enum": ["full", "fixed", "percent"]},
+                            "value": {"type": "string", "maxLength": 21},
+                            "sampled": {"type": "string", "maxLength": 21},
+                            "defective": {"type": "string", "maxLength": 21},
+                            "report": {"type": "string", "minLength": 1, "maxLength": 80},
+                        },
+                    },
                     "approve": {"type": "boolean"},
                     "reason": {"type": "string", "maxLength": 200},
                 },
@@ -3309,6 +3321,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "from_identity_id": {"type": "integer"},
                     "to_identity_id": {"type": ["integer", "null"]},
                     "qty": {"type": "string"},
+                    "inspection": {"type": ["object", "null"]},
                     "quality_status": {"type": "string"},
                 },
             },
@@ -4330,6 +4343,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                         "status": {"type": "array", "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
         "CAP-WEB-003": _surface_schema({**_OWNER_FILTER,
+                                        "identity_id": {"type": "integer", "minimum": 1},
                                         "zone_id": {"type": "integer"},
                                         "location_id": {"type": "integer"},
                                         "product_id": {"type": "integer"},
@@ -5220,6 +5234,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 "several owners"
             )
 
+        if action in ("history", "get_rules", "set_rule"):
+            if not payload.get("warehouse_id"):
+                raise ValidationError("请选择仓库。")
+            scope.assert_warehouse(payload["warehouse_id"])
         if action == "history":
             return {"action": action, "rows": quality_service.history(
                 session, warehouse_id=payload["warehouse_id"],
@@ -8524,6 +8542,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     def quality_decision(payload: dict) -> dict:
         from factoryflow.services import return_service
 
+        if "inspection" in payload and "approve" not in payload:
+            raise ValidationError("请明确选择本次检验的处置结论。")
+        if "inspection" in payload and (not context or context.delegation
+                                        or context.principal.principal_type.value != "user"):
+            from factoryflow.security import PermissionDenied
+            raise PermissionDenied("抽检结论须由检验人员本人登记。")
         result = return_service.release_quarantine(
             session,
             actor=_actor(),
@@ -8531,6 +8555,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             identity_id=payload["identity_id"],
             qty=Decimal(payload["qty"]),
             command_ref=payload["command_ref"],
+            inspection=payload.get("inspection"),
+            actor_type="user" if context and context.principal.principal_type.value == "user" else "service",
             approve=payload.get("approve", True),
             scope=_require_scope(),
             reason=payload.get("reason"),

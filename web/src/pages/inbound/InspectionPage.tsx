@@ -17,6 +17,8 @@ import { Quantity } from '../../components/Quantity';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
+import { InspectionForm } from './InspectionForm';
+import { inspectionText } from './inspectionFacts';
 import { qualityName } from './putawayFacts';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { useSession } from '../../app/session-context';
@@ -68,6 +70,14 @@ function InspectionWork() {
         title={`待检队列（${query.total}）`}
         extra={<Button size="small" onClick={refresh}>刷新</Button>}
       >
+        <Space wrap style={{ marginBottom: 8 }}>
+          <ObjectPicker kind="product" placeholder="按物料查待检及隔离库存" style={{ width: 270 }}
+            ownerId={scope.ownerId} value={query.applied.product_id as number | null}
+            onChange={product => { setKey(undefined); query.apply({ ...query.applied, product_id: product }); }} />
+          <ObjectPicker kind="location" placeholder="按库位筛选" style={{ width: 240 }}
+            warehouseId={scope.warehouseId} value={query.applied.location_id as number | null}
+            onChange={location => { setKey(undefined); query.apply({ ...query.applied, location_id: location }); }} />
+        </Space>
         {query.error && <Alert type="error" showIcon message={query.error} />}
         <Table<StockRow>
           size="small"
@@ -79,7 +89,8 @@ function InspectionWork() {
             pageSize: query.pageSize,
             total: query.total,
             showTotal: (count) => `共 ${count} 条（已按筛选条件统计）`,
-            onChange: (page) => query.setPage(page - 1),
+            showSizeChanger: false,
+            onChange: (page) => { setKey(undefined); query.setPage(page - 1); },
           }}
           rowSelection={{
             type: 'radio',
@@ -106,14 +117,14 @@ function InspectionWork() {
           ]}
         />
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-          待检及隔离库存不可分配。请按实物检验结论办理。
+          待检及隔离库存不可分配。有抽样或全检记录时请使用“登记抽检或全检”。普通处置仅记录结论。
         </Typography.Paragraph>
       </Card>
 
       {selected && !query.loading && (
         <Card size="small" style={{ marginTop: 12 }}
           title={`处置 ${selected.sku ?? selected.product_id} · ${selected.location_code ?? ''}`}>
-          <QualityDecisionPanel row={selected} onChanged={refresh} />
+          <SelectedInspection key={key} row={selected} onChanged={refresh} />
         </Card>
       )}
 
@@ -130,6 +141,21 @@ function InspectionWork() {
   );
 }
 
+function SelectedInspection({ row, onChanged }: { row: StockRow; onChanged: () => void }) {
+  const selected = useConsoleQuery(
+    (token, filters) => loadStock(token, { ...filters, identity_id: row.identity_id, location_id: row.location_id,
+      owner_id: row.owner_id, quality_status: PENDING_STATES }),
+    { pageSize: 1 },
+  );
+  if (selected.error) return <Alert type="error" message={selected.error} />;
+  if (selected.loading || !selected.rows.rows) return <Typography.Text>正在核实当前库存…</Typography.Text>;
+  const current = selected.rows.rows[0];
+  if (!current || current.identity_id !== row.identity_id || current.location_id !== row.location_id) {
+    return <Alert type="warning" message="所选库存已变更，请刷新待检队列。" />;
+  }
+  return <QualityDecisionPanel key={current.on_hand} row={current} onChanged={onChanged} />;
+}
+
 function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: () => void }) {
   const { can } = useSession();
   const open = can('return.quality') && row.quality_status === 'QUARANTINE';
@@ -141,12 +167,13 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
         <Typography.Text>可分配 <Quantity value={row.allocatable} uom={row.uom} /></Typography.Text>
       </Space>
       <Space wrap>
+        {open && <InspectionForm row={row} onChanged={onChanged} />}
         {open && (
           <OperationForm
             capabilityId="CAP-RET-005"
             title={`部分放行 ${row.sku ?? row.product_id}`}
             buttonLabel="放行（可指定数量）"
-            buttonProps={{ type: 'primary', size: 'small' }}
+            buttonProps={{ size: 'small' }}
             base={{ identity_id: row.identity_id, location_id: row.location_id, approve: true }}
             description="放行是守恒身份转换：数量不变，质量状态改为可用并记录转换。只填部分数量即部分放行，余量仍在待检。"
             fields={[
@@ -224,7 +251,7 @@ function QualityHistory({ query }: {
         size="small"
         rowKey={row => String(row.id)}
         loading={query.loading}
-        scroll={{ x: 1150 }}
+        scroll={{ x: 1560 }}
         pagination={{ current: query.page + 1, pageSize: query.pageSize, total: query.total,
           showSizeChanger: false, onChange: page => query.setPage(page - 1) }}
         dataSource={query.rows.rows ?? []}
@@ -234,10 +261,13 @@ function QualityHistory({ query }: {
           { title: '物料', dataIndex: 'sku' },
           { title: '货主', dataIndex: 'owner_code' },
           { title: '库位', dataIndex: 'location_code' },
+          { title: '批次 / 序列号 / 容器', width: 165, render: (_, row) =>
+            [row.lot_code, row.serial_no, row.hu_code].map(code => String(code ?? '—')).join(' / ') },
           { title: '原状态', dataIndex: 'from_status', render: qualityName },
           { title: '新状态', dataIndex: 'to_status', render: qualityName },
           { title: '数量', dataIndex: 'qty' },
           { title: '单位', dataIndex: 'uom', width: 65 },
+          { title: '取样及检验凭据', dataIndex: 'inspection', width: 280, render: inspectionText },
           { title: '经办人', dataIndex: 'actor', render: actor => actor === 'system' ? '未知' : actor },
           { title: '审批依据', dataIndex: 'approval_id', render: value => value ? '已关联' : '—' },
           { title: '原因', dataIndex: 'reason' },

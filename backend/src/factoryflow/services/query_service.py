@@ -715,6 +715,7 @@ def stock_query(
     zone_id: int | None = None,
     location_id: int | None = None,
     product_id: int | None = None,
+    identity_id: int | None = None,
     lot_code: str | None = None,
     serial_no: str | None = None,
     hu_code: str | None = None,
@@ -746,6 +747,8 @@ def stock_query(
         stmt = stmt.where(StockBalance.on_hand > 0)
 
     identity_filters = []
+    if identity_id is not None:
+        stmt = stmt.where(StockBalance.identity_id == int(identity_id))
     if owner_id is not None:
         scope.assert_owner(int(owner_id))
         identity_filters.append(InventoryIdentity.owner_id == int(owner_id))
@@ -1790,7 +1793,17 @@ def report(
     # quality: the quality-status transitions that actually happened
     from factoryflow.domain.masterdata import QualityTransition
 
-    stmt = (select(QualityTransition, Product.sku, Owner.code, Location.code)
+    stmt = (select(QualityTransition, Product.sku, Owner.code, Location.code,
+                   Lot.code, Serial.serial_no, HandlingUnit.code)
+            .join(InventoryIdentity, and_(InventoryIdentity.id == QualityTransition.from_identity_id,
+                                          InventoryIdentity.owner_id == QualityTransition.owner_id,
+                                          InventoryIdentity.product_id == QualityTransition.product_id))
+            .outerjoin(Lot, and_(Lot.id == InventoryIdentity.lot_id, Lot.product_id == InventoryIdentity.product_id))
+            .outerjoin(Serial, and_(Serial.id == InventoryIdentity.serial_id,
+                                    Serial.product_id == InventoryIdentity.product_id))
+            .outerjoin(HandlingUnit, and_(HandlingUnit.id == InventoryIdentity.hu_id,
+                                         HandlingUnit.owner_id == QualityTransition.owner_id,
+                                         HandlingUnit.warehouse_id == QualityTransition.warehouse_id))
             .join(Product, Product.id == QualityTransition.product_id)
             .join(Owner, Owner.id == QualityTransition.owner_id)
             .join(Location, and_(Location.id == QualityTransition.location_id,
@@ -1819,6 +1832,8 @@ def report(
         "product_id": row.product_id,
         "location_id": row.location_id,
         "sku": sku, "owner_code": owner_code, "location_code": location_code,
+        "lot_code": lot, "serial_no": serial, "hu_code": hu,
+        "inspection": row.inspection,
         "from_status": row.from_status,
         "to_status": row.to_status,
         "qty": str(row.qty),
@@ -1829,6 +1844,6 @@ def report(
         "reason": row.reason,
         "actor": row.actor,
         "created_at": _time(row.created_at),
-    } for row, sku, owner_code, location_code in session.execute(
+    } for row, sku, owner_code, location_code, lot, serial, hu in session.execute(
         stmt.order_by(QualityTransition.id.desc()).offset(start).limit(size)).all()]
     return {"kind": kind, "total": int(total), "offset": start, "limit": size, "rows": rows}

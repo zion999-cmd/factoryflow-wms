@@ -540,6 +540,8 @@ def release_quarantine(
     actor: str = "system",
     reason: str | None = None,
     scope=None,
+    inspection: dict | None = None,
+    actor_type: str = "service",
 ) -> dict[str, Any]:
     """Move stock out of quarantine as a conserving identity transition.
 
@@ -563,8 +565,17 @@ def release_quarantine(
         )
     # The lock, the refresh and the re-read are unconditional: internal callers that
     # pass no scope still get the same transaction coordination (W4-4.1 final).
-    acquire_scope_lock(session, _warehouse_of(session, location_id))
+    from factoryflow.services import quality_service
+    from factoryflow.services.inspection import evidence
+    from factoryflow.services.locks import acquire_admin_lock
+
+    warehouse_id = _warehouse_of(session, location_id)
+    if inspection is not None:
+        acquire_admin_lock(session)
+    acquire_scope_lock(session, warehouse_id)
     session.expire_all()
+    if _warehouse_of(session, location_id) != warehouse_id:
+        raise ConflictError("检验库位已变化，请重新查询。")
     identity = session.get(InventoryIdentity, identity_id)
     if identity is None:
         raise ValidationError(f"unknown identity {identity_id}")
@@ -580,6 +591,16 @@ def release_quarantine(
         authorize_quality_release(session, scope, identity_id=identity_id,
                                   location_id=location_id)
 
+    if inspection is not None:
+        from factoryflow.services.document_review_service import _author
+
+        _author(session, actor, "return.quality", warehouse_id, identity.owner_id)
+    target_quality = "AVAILABLE" if approve else "BLOCKED"
+    quality_service.assert_transition("QUARANTINE", target_quality,
+                                      quality_service.rules_of(session, warehouse_id=warehouse_id)["transitions"])
+    facts = evidence(inspection, amount=amount, approve=approve, reason=reason,
+                     whole=bool(identity.serial_id) or not session.get(Product, identity.product_id).decimals_allowed)
+
     # Quantity, held and reserved are re-read inside the lock: a freeze or a
     # reservation created while we waited must stop the transition.
     balance = session.scalar(
@@ -588,6 +609,8 @@ def release_quarantine(
             StockBalance.identity_id == identity_id,
         )
     )
+    if inspection is not None and (balance is None or _dec(balance.on_hand) < amount):
+        raise ConflictError("本次受检量超过剩余待检量，请刷新后核实。")
     if balance is None or _dec(balance.on_hand) < amount:
         raise ReturnError(
             f"identity {identity_id} holds "
@@ -604,7 +627,6 @@ def release_quarantine(
     if approve:
         from factoryflow.services import shelf_life
         shelf_life.require_identity(session, identity.id, balance.warehouse_id)
-    target_quality = "AVAILABLE" if approve else "BLOCKED"
     lines = [
         PostingLine(
             location_id=location_id,
@@ -656,16 +678,18 @@ def release_quarantine(
         to_identity_id=new_identity_id, location_id=location_id,
         from_status="QUARANTINE", to_status=target_quality,
         qty=amount, uom=identity.uom, approval_id=None, command_ref=command_ref,
-        reason=reason, actor=actor,
+        reason=reason, actor=actor, inspection=facts,
     ))
     record_audit(
         session,
         action="return.quality_released" if approve else "return.quality_blocked",
+        actor_type=actor_type,
         entity_type="inventory_identity",
         entity_id=identity.id,
         actor_id=actor,
         metadata={
             "qty": str(amount),
+            "inspection": facts,
             "from_quality": identity.quality_status,
             "to_quality": target_quality,
             "new_identity_id": new_identity_id,
@@ -677,6 +701,7 @@ def release_quarantine(
         "to_identity_id": new_identity_id,
         "qty": str(amount),
         "quality_status": target_quality,
+        "inspection": facts,
     }
 
 

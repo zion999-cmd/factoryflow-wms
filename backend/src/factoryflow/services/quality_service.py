@@ -72,6 +72,9 @@ def set_rules(session: Session, *, warehouse_id: int,
     """Persist a narrowed transition table; approval requirements stay as coded."""
     from factoryflow.domain.masterdata import StrategyConfig
 
+    from factoryflow.services.locks import acquire_scope_lock
+
+    acquire_scope_lock(session, warehouse_id)
     cleaned: dict[str, list[str]] = {}
     for source, targets in (transitions or {}).items():
         if source not in TRANSITIONS:
@@ -237,6 +240,7 @@ def history(session: Session, *, warehouse_id: int, product_id: int | None = Non
         stmt = stmt.where(QualityTransition.owner_id == owner_id)
     rows = session.scalars(stmt.order_by(QualityTransition.id.desc()).limit(limit)).all()
     return [{"id": row.id, "product_id": row.product_id, "owner_id": row.owner_id,
+             "inspection": row.inspection,
              "from": row.from_status, "to": row.to_status, "qty": str(row.qty),
              "uom": row.uom, "location_id": row.location_id,
              "from_identity_id": row.from_identity_id,

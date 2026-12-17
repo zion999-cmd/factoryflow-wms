@@ -565,6 +565,8 @@ class QualityTransition(Base):
 
     __tablename__ = "quality_transition"
 
+    inspection: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+
     id: Mapped[int] = mapped_column(primary_key=True)
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"), index=True)
