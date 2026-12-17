@@ -4226,6 +4226,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities.receipt_close import register as register_close
 
     register_close(registry)
+    from factoryflow.capabilities.arrival import register as register_arrival
+
+    register_arrival(registry)
     return registry
 
 
@@ -4306,6 +4309,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
     schemas = {
         "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
                                         "receipt_id": _RECEIPT_ID,
+                                        "inbound_order_id": _RECEIPT_ID,
                                         "demand_id": {"type": "integer", "minimum": 1},
                                         "queue_search": {"type": "string", "maxLength": 120},
                                         "queue_offset": {"type": "integer", "minimum": 0},
@@ -8794,4 +8798,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.receipt_close import handlers as close_handlers
 
     handlers.update(close_handlers(session, scope, context))
+    from factoryflow.services import arrival_service
+
+    handlers["CAP-IN-014"] = lambda body: arrival_service.apply(session, _require_scope(), _actor(), body)
+    handlers["CAP-IN-015"] = lambda body: arrival_service.page(session, _require_scope(), body)
     return handlers

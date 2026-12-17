@@ -58,6 +58,9 @@ export interface DocumentLine {
   received_qty?: string;
   arrived_qty?: string;
   accepted_qty?: string;
+  notice_no?: string;
+  planned_qty?: string;
+  suggested_receipt?: string;
   putaway?: { pending: string; claimed: string; done: string } | null;
   unstocked_qty?: string;
   cumulative_qty?: string;
@@ -477,7 +480,7 @@ export async function loadMovements(token: string | null, filters: Filters): Pro
 // ------------------------------------------------------------------ pickers
 export type PickerKind =
   | 'product' | 'owner' | 'uom' | 'lot' | 'serial' | 'location' | 'hu' | 'document'
-  | 'outbound';
+  | 'outbound' | 'receiving_dock';
 
 export interface PickerRow {
   id: number;

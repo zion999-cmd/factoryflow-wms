@@ -1445,6 +1445,9 @@ def close_receipt(
                       for d in order.lines)
     if finish_batch and (not outstanding or not any(line.arrived_qty > 0 for line in receipt.lines)):
         raise ReceiptRuleError("只有已实收且原单未收足时才能分批继续。")
+    if not finish_batch:
+        from factoryflow.services.arrival_service import require_no_pending_arrivals
+        require_no_pending_arrivals(session, order.id)
     shortfalls = [] if finish_batch else _demand_shortfalls(session, receipt)
     if approved_digest is not None:
         from factoryflow.services.document_review_service import _author

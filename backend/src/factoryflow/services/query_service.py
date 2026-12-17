@@ -37,6 +37,8 @@ from factoryflow.domain.counting import (
 )
 from factoryflow.domain.hu import HandlingUnit
 from factoryflow.domain.inbound import (
+    ArrivalNotice,
+    ArrivalPlanLine,
     InboundLine,
     InboundOrder,
     PutawayDemand,
@@ -143,6 +145,7 @@ def inbound_documents(
     order_status: Sequence[str] | None = None,
     receipt_status: Sequence[str] | None = None,
     receipt_id: int | None = None,
+    inbound_order_id: int | None = None,
     queue_search: str | None = None,
     queue_offset: int = 0,
     queue_limit: int = 200,
@@ -164,6 +167,9 @@ def inbound_documents(
     receipt_stmt = select(Receipt).join(InboundOrder, and_(
         Receipt.inbound_order_id == InboundOrder.id, Receipt.warehouse_id == InboundOrder.warehouse_id,
         Receipt.owner_id == InboundOrder.owner_id))
+    if inbound_order_id is not None:
+        order_stmt = order_stmt.where(InboundOrder.id == inbound_order_id)
+        receipt_stmt = receipt_stmt.where(InboundOrder.id == inbound_order_id)
     if receipt_id is not None:
         receipt_stmt = receipt_stmt.where(Receipt.id == receipt_id)
         order_stmt = order_stmt.where(InboundOrder.id.in_(select(Receipt.inbound_order_id).where(
@@ -273,6 +279,28 @@ def inbound_documents(
         })
 
     progress = _putaway_progress(session, scope, ids) if receipts else {}
+    scheduled = {}
+    if receipts:
+        plans = (select(ReceiptLine.id, ArrivalNotice.notice_no, ArrivalPlanLine.qty)
+                 .join(Receipt, Receipt.id == ReceiptLine.receipt_id)
+                 .join(ArrivalNotice, and_(ArrivalNotice.receipt_id == Receipt.id,
+                                           ArrivalNotice.order_id == Receipt.inbound_order_id))
+                 .outerjoin(ArrivalPlanLine, and_(ArrivalPlanLine.notice_id == ArrivalNotice.id,
+                                                 ArrivalPlanLine.inbound_line_id == ReceiptLine.inbound_line_id))
+                 .where(Receipt.id.in_(ids)))
+        if not scope.is_global:
+            plans = plans.where(*scope.predicates(Receipt))
+        scheduled = {key: (code, qty or Decimal(0)) for key, code, qty in session.execute(plans)}
+
+    def arrival_quantities(line):
+        if line.id not in scheduled:
+            return {}
+        number, qty = scheduled[line.id]
+        source = demands[line.inbound_line_id]
+        available = source.expected_qty - source.received_qty if source.state in ("open", "partial") else 0
+        return {"notice_no": number, "planned_qty": str(qty),
+                "suggested_receipt": str(max(0, min(qty - line.arrived_qty, available)))}
+
     receipt_rows = []
     for receipt in receipts:
         lines = receipt_lines.get(receipt.id, [])
@@ -315,6 +343,7 @@ def inbound_documents(
                 "arrived_qty": str(line.arrived_qty),
                 "accepted_qty": str(line.accepted_qty),
                 "putaway": _progress(line, progress),
+                **arrival_quantities(line),
                 "serial_controlled": products[line.product_id].serial_controlled,
                 "inspection_required": products[line.product_id].inspection_required,
                 "batch_tracked": products[line.product_id].batch_tracked,
@@ -1391,7 +1420,7 @@ def movement_documents(
 
 
 # --------------------------------------------------------------------------- pickers
-PICKER_KINDS = ("product", "owner", "uom", "lot", "serial", "location", "hu", "document",
+PICKER_KINDS = ("receiving_dock", "product", "owner", "uom", "lot", "serial", "location", "hu", "document",
                 "outbound")
 # Owners, locations, HUs and documents are all scoped before paging: a picker must never become a
 # way to enumerate objects outside the caller's authorisation.
@@ -1491,8 +1520,11 @@ def picker_options(
                 for row in session.scalars(stmt.order_by(Serial.serial_no).limit(size)).all()]
         return {"kind": kind, "rows": rows}
 
-    if kind == "location":
+    if kind in ("location", "receiving_dock"):
         stmt = select(Location).where(Location.active.is_(True))
+        if kind == "receiving_dock":
+            from factoryflow.services.inbound_service import DOCK_KINDS
+            stmt = stmt.where(Location.kind.in_(DOCK_KINDS))
         if not scope.is_global:
             stmt = stmt.where(*scope.predicates(Location))
         if warehouse_id is not None:

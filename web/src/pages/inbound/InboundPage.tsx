@@ -8,12 +8,13 @@
  * state, not a local state machine.
  */
 import {
-  Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag,
+  Alert, Button, Card, Drawer, Form, Input, InputNumber, Space, Table, Tabs, Tag,
   Typography,
 } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { scannedSerials, suggestedReceipt } from './receiptFacts';
+import { ArrivalBoard, PlanArrival } from './ArrivalBoard';
 import { ShortClose } from './ShortClose';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
@@ -49,6 +50,13 @@ function QtyCell({ rows }: { rows: { uom: string; qty: string }[] }) {
 }
 
 export function InboundPage() {
+  const { scopeGeneration } = useSession();
+  return <InboundWork key={scopeGeneration} />;
+}
+
+function InboundWork() {
+  const [linkedReceipt, setLinkedReceipt] = useState<number>();
+  const [revision, setRevision] = useState(0);
   const { can, scope } = useSession();
   const [subject, setSubject] = useState<{ kind: 'inbound_order' | 'receipt'; label: string;
     state: string } | null>(null);
@@ -67,7 +75,7 @@ export function InboundPage() {
 
 
   const query = useConsoleQuery(
-    (token, filters) => loadInbound(token, filters),
+    (token, filters) => loadInbound(token, { ...filters, owner_id: scope.ownerId, queue_limit: 1 }),
     { pageSize: 25 },
   );
   const data = query.rows as { orders?: { rows: InboundOrderRow[]; total: number };
@@ -125,7 +133,7 @@ export function InboundPage() {
     >
       <Tabs
         activeKey={tab}
-        onChange={setTab}
+        onChange={value => { setSubject(null); setTab(value); }}
         items={[
           {
             key: 'orders',
@@ -171,10 +179,17 @@ export function InboundPage() {
                 onSelect={(row) => setSubject(row ? { kind: 'inbound_order',
                   label: row.order_no, state: row.state } : null)}
                 detail={(row) => (
-                  <OrderDetail row={row} onChanged={() => void query.reload()} />
+                  <OrderDetail key={row.id} id={row.id} onChanged={() => {
+                    setRevision(previous => previous + 1);
+                    void query.reload();
+                  }} />
                 )}
               />
             ),
+          },
+          {
+            key: 'arrivals', label: '到货预约',
+            children: <ArrivalBoard key={revision} changed={() => void query.reload()} openReceipt={setLinkedReceipt} />,
           },
           {
             key: 'receipts',
@@ -226,6 +241,10 @@ export function InboundPage() {
           },
         ]}
       />
+      <Drawer width={960} title="预约关联收货单" open={linkedReceipt !== undefined} destroyOnClose
+        onClose={() => { setLinkedReceipt(undefined); setRevision(old => old + 1); }}>
+        {linkedReceipt && <ReceiptDetail id={linkedReceipt} onChanged={() => void query.reload()} />}
+      </Drawer>
     </Page>
   );
 }
@@ -309,7 +328,17 @@ function LinesEditor() {
   );
 }
 
-function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () => void }) {
+function OrderDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
+  const { data, error, loading, reload } = useCapabilityRead<{ orders: { rows: InboundOrderRow[] } }>(
+    'CAP-WEB-001', { inbound_order_id: id, limit: 1, queue_limit: 1 },
+  );
+  const row = data?.orders.rows[0];
+  if (loading && !row) return <Typography.Text>正在读取入库单…</Typography.Text>;
+  if (!row || row.id !== id || error) return <Alert type="warning" message={error ?? '入库单已不可用。'} />;
+  return <OrderFacts row={row} onChanged={() => { void reload(); onChanged(); }} />;
+}
+
+function OrderFacts({ row, onChanged }: { row: InboundOrderRow; onChanged: () => void }) {
   const { can } = useSession();
   return (
     <>
@@ -355,6 +384,7 @@ function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () =
           />
         )}
         </DocumentReview>
+        <PlanArrival order={row} onDone={onChanged} />
         <ArrivalForm row={row} onDone={onChanged} />
         <PrintHint />
       </Space>
@@ -364,7 +394,7 @@ function OrderDetail({ row, onChanged }: { row: InboundOrderRow; onChanged: () =
 
 function ArrivalForm({ row, onDone }: { row: InboundOrderRow; onDone: () => void }) {
   const { can } = useSession();
-  if (!can('inbound.receive') || row.state === 'draft' || row.state === 'closed' || row.state === 'cancelled') {
+  if (!can('inbound.receive') || !['open', 'partially_received'].includes(row.state)) {
     return null;
   }
   return (
@@ -379,7 +409,7 @@ function ArrivalForm({ row, onDone }: { row: InboundOrderRow; onDone: () => void
         { name: 'receipt_no', label: '收货单号',
           rules: [{ required: true, message: '需要收货单号' }] },
         { name: 'dock_location_id', label: '月台库位', rules: [{ required: true, message: '选择月台' }],
-          render: () => <ObjectPicker kind="location" warehouseId={row.warehouse_id}
+          render: () => <ObjectPicker kind="receiving_dock" warehouseId={row.warehouse_id}
             placeholder="月台库位" /> },
         { name: 'supplier_ref', label: '供应商参考（可选）' },
       ]}
@@ -394,7 +424,7 @@ function PrintHint() {
 
 function ReceiptDetail({ id, onChanged }: { id: number; onChanged: () => void }) {
   const { data, error, loading, reload } = useCapabilityRead<{ receipts: { rows: ReceiptRow[] } }>(
-    'CAP-WEB-001', { receipt_id: id },
+    'CAP-WEB-001', { receipt_id: id, limit: 1, queue_limit: 1 },
   );
   const selected = data?.receipts.rows[0];
   if (loading && !selected) return <Typography.Text>正在读取收货单…</Typography.Text>;
@@ -412,6 +442,7 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
   return (
     <>
       <StateFacts items={[
+        ...(row.lines[0]?.notice_no ? [{ label: '到货通知', value: row.lines[0].notice_no }] : []),
         { label: '收货状态', value: <StatusTag state={row.state} /> },
         { label: '入库单', value: row.order_no },
         { label: '货主', value: row.owner_code ?? '未知' },
@@ -432,6 +463,8 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
             render: (value: string | null) => value ?? '—' },
           { title: '需求', width: 110,
             render: (_: unknown, line) => <Quantity value={line.expected_qty} uom={line.uom} /> },
+          { title: '本车计划', width: 110, render: (_, line) => line.planned_qty === undefined
+            ? '无预约' : <Quantity value={line.planned_qty} uom={line.uom} /> },
           { title: '本车到货', width: 110,
             render: (_: unknown, line) => <Quantity value={line.arrived_qty} uom={line.uom} /> },
           { title: '本车验收', width: 110,
@@ -485,10 +518,11 @@ function ConfirmLineForm({ row, line, onDone }:
 { row: ReceiptRow; line: DocumentLine; onDone: () => void }) {
   const lineNo = line.line_no;
   const receiptId = row.id;
-  const qty = suggestedReceipt(line.remaining_qty);
+  const qty = suggestedReceipt(line.suggested_receipt ?? line.remaining_qty);
   return (
     <OperationForm
       capabilityId="CAP-IN-008"
+      clearOnClose
       title={`收货确认（第 ${lineNo} 行）`}
       buttonLabel="收货确认"
       buttonProps={{ size: 'small', type: 'link' }}

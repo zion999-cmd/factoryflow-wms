@@ -331,3 +331,43 @@ class PutawayDemand(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class ArrivalNotice(Base):
+    """一车到货预告。实到前没有收货单和余额。"""
+
+    __tablename__ = "arrival_notice"
+    __table_args__ = (
+        CheckConstraint("state IN ('expected','scheduled','arrived','cancelled')",
+                        name="ck_arrival_state"),
+        CheckConstraint("version > 0", name="ck_arrival_revision"),
+        CheckConstraint("(state = 'arrived') = (receipt_id IS NOT NULL)", name="ck_arrival_receipt"),
+        CheckConstraint("(dock_id IS NULL AND window_end IS NULL AND state IN ('expected','cancelled')) OR "
+                        "(dock_id IS NOT NULL AND window_end IS NOT NULL AND window_end > expected_at "
+                        "AND state != 'expected')", name="ck_arrival_window"),
+        Index("ix_arrival_slot", "dock_id", "expected_at", "window_end"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    notice_no: Mapped[str] = mapped_column(String(64), unique=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("inbound_order.id"), index=True)
+    dock_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    expected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    initial_expected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    supplier_ref: Mapped[str | None] = mapped_column(String(120))
+    state: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(Integer)
+    created_by: Mapped[str] = mapped_column(String(64))
+    changed_by: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    receipt_id: Mapped[int | None] = mapped_column(ForeignKey("receipt.id"), unique=True)
+
+
+class ArrivalPlanLine(Base):
+    __tablename__ = "arrival_plan_line"
+    __table_args__ = (CheckConstraint("qty > 0", name="ck_arrival_line_qty"),)
+    notice_id: Mapped[int] = mapped_column(ForeignKey("arrival_notice.id"), primary_key=True)
+    inbound_line_id: Mapped[int] = mapped_column(ForeignKey("inbound_line.id"), primary_key=True)
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))

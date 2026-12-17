@@ -62,6 +62,8 @@ def snapshot(session, receipt_id, scope=None):
     if receipt.state not in ("arrived", "receiving", "received", "variance_pending") or order.state not in (
             "open", "partially_received"):
         raise ConflictError("收货状态已变化，请刷新单据。")
+    from factoryflow.services.arrival_service import require_no_pending_arrivals
+    require_no_pending_arrivals(session, order.id)
     batches = session.scalars(select(Receipt).where(
         Receipt.inbound_order_id == order.id).order_by(Receipt.id)).all()
     for row in batches:
@@ -95,6 +97,12 @@ def snapshot(session, receipt_id, scope=None):
                  decisions=[[v.id, v.state, v.kind, str(v.qty)] for v in differences],
                  lines=[[line.id, line.product_id, mapped[line.id].id, line.state] for line in demands],
                  display=display)
+    from factoryflow.domain.inbound import ArrivalNotice
+
+    revisions = session.execute(select(ArrivalNotice.id, ArrivalNotice.version)
+                                .where(ArrivalNotice.order_id == order.id).order_by(ArrivalNotice.id)).all()
+    if revisions:
+        facts["arrivals"] = [[ref, revision] for ref, revision in revisions]
     return {"receipt_id": receipt_id, "digest": digest_scope(facts), **display}
 
 

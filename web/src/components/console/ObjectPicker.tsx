@@ -17,6 +17,8 @@ export interface ObjectPickerProps {
   value?: number | null;
   onChange?: (value: number | null, row: PickerRow | null) => void;
   placeholder?: string;
+  /** 来自已授权单据详情，搜索页外的当前值仍显示业务编码。 */
+  currentObject?: { id: number; code: string };
   disabled?: boolean;
   /** restrict to a warehouse / owner chosen by the page (never widens the server scope) */
   warehouseId?: number | null;
@@ -37,7 +39,7 @@ function label(row: PickerRow): string {
 
 export function ObjectPicker({
   kind, value, onChange, placeholder = '搜索并选择', disabled, warehouseId, ownerId,
-  allowClear = true, style, size, id,
+  allowClear = true, style, size, id, currentObject,
 }: ObjectPickerProps) {
   const { token } = useSession();
   const [rows, setRows] = useState<PickerRow[]>([]);
@@ -92,6 +94,8 @@ export function ObjectPicker({
     <>
       <Select
         id={id}
+        labelRender={currentObject ? ({ label, value }) =>
+          label ?? (currentObject.id === value ? currentObject.code : '正在核对所选对象') : undefined}
         showSearch
         allowClear={allowClear}
         disabled={disabled}

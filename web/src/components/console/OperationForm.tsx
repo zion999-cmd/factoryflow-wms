@@ -47,11 +47,13 @@ export interface OperationFormProps {
   buttonProps?: { size?: 'small' | 'middle' | 'large'; type?: 'primary' | 'default' | 'link';
     disabled?: boolean; danger?: boolean };
   description?: ReactNode;
+  /** 弹窗关闭后清除旧值，下一次从刚重读的单据取得默认数量。 */
+  clearOnClose?: boolean;
 }
 
 export function OperationForm({
   capabilityId, title, fields, base, payload, approvalToken, onDone, buttonLabel = '执行',
-  buttonProps, description,
+  buttonProps, description, clearOnClose,
 }: OperationFormProps) {
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
@@ -133,7 +135,7 @@ export function OperationForm({
             {description}
           </Typography.Paragraph>
         )}
-        <Form form={form} layout="vertical" size="small">
+        <Form form={form} layout="vertical" size="small" clearOnDestroy={clearOnClose}>
           {fields.map((field) => (
             <Form.Item key={field.name} name={field.name} label={field.label}
               rules={field.rules} initialValue={field.initialValue} extra={field.help}>

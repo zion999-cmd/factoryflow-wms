@@ -84,6 +84,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
 |业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销。其余领域待接入|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库首批已实现且已验证，其他领域需要产品化|
 |拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D、[E 部分执行和补分配](../evidence/p0007/remaining/README.md)|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
+|预计到货、月台预约与实到 §5.8、5.20|下文 SAP EWM 与 Dynamics 365 预约|原 IN-007 直接实到，新增 ArrivalNotice、IN-014/015、到货预约和收货单联查|[原单车次追踪和 PG](../evidence/p0007/arrival/README.md)，原先无计划窗口|适配原单和收货，按仓库锁及版本核对|同位冲突、跨货主、失效版本、原单预算、签到无库存与实际入账|已实现且已验证|
 |分车到货、余量与短收 §5.7、5.8、5.13|下文入库部分收货与差异|Receipt、Variance、CAP-WEB-011、IN-012/013、入库和审批中心|[双账号及 PG](../evidence/p0007/receipt/README.md)，原先无合法短收许可|适配原强制审批及累计实收，核对序列和载重|跨车建议量、差异拒收、独立核销、过期拒绝及实收对账|已实现且已验证|
 |实收入位、部分放行与未作余量 §5.8、5.13|下文收货后上架与现场确认|PutawayDemand、TaskLine、QualityTransition、PA-004/005、TASK-010、WEB-001/004/009、上架与待检页|[实测](../evidence/p0007/putaway/README.md)，旧版部分结清与命令重复|适配任务锁、整托约束、受控质量转换和过账引用|多行分次入位、两种质量、锁竞争、失败原子性、按授权分页|已实现且已验证|
 |收货检验与上架 §5.8、5.13|下文收货与上架对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
