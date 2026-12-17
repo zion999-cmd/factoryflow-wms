@@ -5,7 +5,7 @@
  * arrival is a field fact, and only posting moves it. Transfers keep both ends visible - a
  * cross-warehouse transfer is one fact with two warehouses, never two unrelated writes.
  */
-import { Alert, Button, Card, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -19,6 +19,7 @@ import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { loadMovements, loadTasks, type TransferRow } from '../../api/console';
+import { ReplenishmentWorkbench } from './ReplenishmentWorkbench';
 import { TaskLines, TaskOperations } from '../inbound/PutawayPage';
 
 export function OperationsPage() {
@@ -360,161 +361,6 @@ function MovementLines({ crossWarehouse }: { crossWarehouse: boolean }) {
         </Space>
       )}
     </Form.List>
-  );
-}
-
-function ReplenishmentWorkbench() {
-  const { scope } = useSession();
-  const [ruleId, setRuleId] = useState<number | null>(null);
-  const rules = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-001', scope.warehouseId
-      ? { action: 'list_rules', warehouse_id: scope.warehouseId } : null,
-    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { rows?: Record<string, unknown>[] }).rows ?? [])),
-  );
-  const tasks = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-001', ruleId ? { action: 'list_tasks', rule_id: ruleId } : null,
-    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { rows?: Record<string, unknown>[] }).rows ?? [])),
-  );
-  return (
-    <Space direction="vertical" style={{ width: '100%' }} size={12}>
-      <Card size="small" title="补货策略"
-        extra={(
-          <Space>
-            <OperationForm
-              capabilityId="CAP-IE-001"
-              title="新建补货策略"
-              buttonLabel="新建策略"
-              buttonProps={{ type: 'primary', size: 'small' }}
-              base={{ action: 'create_rule' }}
-              description="最小量 / 目标量 / 安全库存来自补货规则；推荐不等于执行。"
-              fields={[
-                { name: 'warehouse_id', label: '仓库', initialValue: scope.warehouseId ?? undefined,
-                  rules: [{ required: true, message: '需要仓库' }] },
-                { name: 'owner_id', label: '货主', rules: [{ required: true, message: '需要货主' }],
-                  render: () => <ObjectPicker kind="owner" /> },
-                { name: 'product_id', label: '物料', rules: [{ required: true, message: '需要物料' }],
-                  render: () => <ObjectPicker kind="product" /> },
-                { name: 'from_location_id', label: '来源库位',
-                  render: () => <ObjectPicker kind="location" /> },
-                { name: 'to_location_id', label: '目标库位',
-                  rules: [{ required: true, message: '需要目标库位' }],
-                  render: () => <ObjectPicker kind="location" /> },
-                { name: 'min_level', label: '最小量', rules: [{ required: true, message: '需要最小量' }] },
-                { name: 'target_level', label: '目标量', rules: [{ required: true, message: '需要目标量' }] },
-                { name: 'uom', label: '单位', initialValue: 'EA' },
-              ]}
-              onDone={() => void rules.reload()}
-            />
-            <OperationForm
-              capabilityId="CAP-IE-001"
-              title="计算补货需求"
-              buttonLabel="计算需求"
-              buttonProps={{ size: 'small' }}
-              base={{ action: 'evaluate' }}
-              description="评估是只读的：给出建议数量与来源，不创建任务。"
-              fields={[
-                { name: 'rule_id', label: '补货策略',
-                  rules: [{ required: true, message: '先选择策略' }],
-                  initialValue: ruleId ?? (Number((rules.data ?? [])[0]?.id ?? 0) || undefined),
-                  render: () => (
-                    // Form.Item injects value/onChange: use the Select control, not a raw <select>
-                    <Select
-                      placeholder="选择补货策略"
-                      options={(rules.data ?? []).map((row) => ({
-                        value: Number(row.id),
-                        label: `策略 ${row.id} · 物料 ${row.product_id}`,
-                      }))}
-                    />
-                  ) },
-              ]}
-              payload={(values) => ({ action: 'evaluate',
-                rule_id: Number(values.rule_id) })}
-              onDone={() => void tasks.reload()}
-            />
-          </Space>
-        )}
-      >
-        {rules.error && <Alert type="warning" showIcon message={rules.error} />}
-        <Table
-          size="small"
-          rowKey={(row) => String(row.id ?? row.code)}
-          pagination={false}
-          dataSource={rules.data ?? []}
-          columns={[
-            { title: '策略', dataIndex: 'code', width: 140,
-              render: (value: string | undefined, row) => value ?? String(row.id ?? '—') },
-            { title: '物料', dataIndex: 'product_id', width: 100 },
-            { title: '最小量', dataIndex: 'min_level', width: 100 },
-            { title: '目标量', dataIndex: 'target_level', width: 100 },
-            { title: '安全库存', dataIndex: 'safety_stock', width: 100 },
-            { title: '单位', dataIndex: 'uom', width: 80 },
-            { title: '选择', width: 80, render: (_: unknown, row) => (
-              <Button size="small" type={ruleId === Number(row.id) ? 'primary' : 'default'}
-                onClick={() => setRuleId(Number(row.id))}>
-                {ruleId === Number(row.id) ? '已选' : '查看任务'}
-              </Button>
-            ) },
-            { title: '启用', dataIndex: 'enabled', width: 80,
-              render: (value: boolean | undefined) => (value ? <Tag color="green">启用</Tag>
-                : <Tag>停用</Tag>) },
-            { title: '操作', width: 160, render: (_: unknown, row) => (
-              <OperationForm
-                capabilityId="CAP-IE-001"
-                title="切换策略状态"
-                buttonLabel={row.enabled ? '停用' : '启用'}
-                buttonProps={{ size: 'small', type: 'link' }}
-                base={{ action: 'set_rule_enabled', rule_id: row.id,
-                  enabled: !row.enabled }}
-                fields={[]}
-                onDone={() => void rules.reload()}
-              />
-            ) },
-          ]}
-        />
-      </Card>
-
-      <Card size="small" title="补货与退料任务">
-        <Table
-          size="small"
-          rowKey={(row) => String(row.id ?? row.task_no)}
-          pagination={false}
-          dataSource={tasks.data ?? []}
-          columns={[
-            { title: '任务', dataIndex: 'task_no', width: 170 },
-            { title: '类型', dataIndex: 'kind', width: 120 },
-            { title: '状态', dataIndex: 'state', width: 110,
-              render: (value: string) => <StatusTag state={value} /> },
-            { title: '来源', dataIndex: 'from_location_id', width: 110 },
-            { title: '目标', dataIndex: 'to_location_id', width: 110 },
-            { title: '数量', dataIndex: 'qty', width: 100 },
-            { title: '操作', width: 200, render: (_: unknown, row) => (
-              <Space>
-                <OperationForm
-                  capabilityId="CAP-IE-001"
-                  title="确认补货任务"
-                  buttonLabel="确认"
-                  buttonProps={{ size: 'small' }}
-                  base={{ action: 'confirm_task', task_id: row.id }}
-                  fields={[]}
-                  onDone={() => void tasks.reload()}
-                />
-                <OperationForm
-                  capabilityId="CAP-IE-001"
-                  title="取消补货任务"
-                  buttonLabel="取消"
-                  buttonProps={{ size: 'small', danger: true }}
-                  base={{ action: 'cancel_task', task_id: row.id }}
-                  fields={[{ name: 'reason', label: '原因' }]}
-                  onDone={() => void tasks.reload()}
-                />
-              </Space>
-            ) },
-          ]}
-        />
-      </Card>
-    </Space>
   );
 }
 

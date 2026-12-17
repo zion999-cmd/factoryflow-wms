@@ -142,6 +142,7 @@ def release(session: Session, *, wave_id: int, staging_location_id: int,
     if not orders:
         raise ValidationError("a wave needs at least one order")
     results = []
+    used_zones = set()
     for order in orders:
         # Re-read: another path (or an earlier iteration) may have moved the order on.
         session.expire(order)
@@ -152,7 +153,7 @@ def release(session: Session, *, wave_id: int, staging_location_id: int,
         if order.state in ("open", "draft", "allocated", "partially_allocated"):
             outbound_service.allocate_order(
                 session, order_id=order.id,
-                command_ref=f"wave:{wave.wave_no}:{order.id}:alloc", actor=actor)
+                command_ref=f"wave:{wave.wave_no}:{order.id}:alloc", actor=actor, wave_zones=used_zones)
             session.expire(order)
         if order.state in ("open", "draft", "allocated", "partially_allocated",
                            "reserved"):
@@ -163,6 +164,9 @@ def release(session: Session, *, wave_id: int, staging_location_id: int,
         task = outbound_service.create_pick_task(
             session, order_id=order.id, staging_location_id=staging_location_id,
             actor=actor)
+        used_zones.update(session.scalars(select(Location.zone_id).where(
+            Location.id.in_([line.from_location_id for line in task.lines]),
+            Location.warehouse_id == wave.warehouse_id, Location.zone_id.is_not(None))))
         results.append({"order_id": order.id, "task_id": task.id,
                         "task_no": task.task_no, "state": order.state})
     wave.state = "picking"

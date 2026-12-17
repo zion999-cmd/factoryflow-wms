@@ -21,11 +21,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ConflictError, ValidationError
-from factoryflow.domain.masterdata import ReplenishmentRule, StrategyRun
+from factoryflow.domain.masterdata import Lot, ReplenishmentRule, StrategyRun
 from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance
 from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.errors import EquipmentError
-from factoryflow.services import hu_service, resource_service
+from factoryflow.services import hu_service, inventory_service, resource_service, shelf_life
 
 D = Decimal
 RUN_CODE = "replenishment"
@@ -86,26 +86,22 @@ def _free_at(session: Session, *, location_id: int, product_id: int,
     available for replenishment. When `uom` is given, only balances in that unit are counted -
     quantities in different units are never added together.
     """
-    rows = session.execute(
-        select(StockBalance.on_hand, StockBalance.reserved, StockBalance.held,
-               InventoryIdentity.quality_status, StockBalance.uom)
-        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
-        .where(StockBalance.location_id == location_id,
-               InventoryIdentity.product_id == product_id,
-               InventoryIdentity.owner_id == owner_id,
-               StockBalance.on_hand > 0)
-    ).all()
+    stmt = (select(StockBalance)
+            .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+            .where(StockBalance.location_id == location_id,
+                   InventoryIdentity.product_id == product_id,
+                   InventoryIdentity.owner_id == owner_id, StockBalance.on_hand > 0))
     if uom is not None:
-        rows = [row for row in rows if row[4] == uom]
-    present = sum((D(on_hand) for on_hand, _r, _h, _q, _u in rows), D(0))
-    free = sum((D(0) if (quality or "AVAILABLE") != "AVAILABLE"
-                else max(D(0), D(on_hand) - D(reserved) - D(held))
-                for on_hand, reserved, held, quality, _u in rows), D(0))
+        stmt = stmt.where(StockBalance.uom == uom)
+    rows = session.scalars(stmt).all()
+    present = sum((D(row.on_hand) for row in rows), D(0))
+    free = sum((inventory_service.available(session, location_id=location_id,
+                                            identity_id=row.identity_id).allocatable for row in rows), D(0))
     return present, free
 
 
 def _committed_at(session: Session, *, rule: ReplenishmentRule,
-                  location_id: int, uom: str) -> Decimal:
+                  location_id: int, uom: str, identity_id: int | None = None) -> Decimal:
     """Remaining quantity already promised **out of this source** by open work.
 
     Scope is decided by the real facts, not by the caller: the task's line must be the same
@@ -126,6 +122,8 @@ def _committed_at(session: Session, *, rule: ReplenishmentRule,
     ).all()
     total = D(0)
     for line, task, _identity in rows:
+        if identity_id is not None and _identity.id != identity_id:
+            continue
         params = task.params or {}
         if params.get("product_id") not in (None, rule.product_id):
             continue
@@ -179,7 +177,7 @@ def _reserved_at(session: Session, *, location_id: int, product_id: int,
 
 def evaluate(session: Session, *, rule: ReplenishmentRule,
              source: str = "manual", actor: str = "system") -> dict[str, Any]:
-    """What (if anything) should move. Pure read - no task, no stock."""
+    """What (if anything) should move. Record the evaluation without creating work or moving stock."""
     present, free_pick = _free_at(session, location_id=rule.to_location_id,
                                   product_id=rule.product_id,
                                   owner_id=rule.owner_id, uom=rule.uom)
@@ -265,7 +263,7 @@ def _source(session: Session, *, rule: ReplenishmentRule,
             _Location.storage_mode != "fixed",
         ).order_by(_Location.pick_sequence, _Location.code)).all()
     for location in candidates:
-        if location is None:
+        if location is None or not location.active or location.id == rule.to_location_id:
             continue
         units = {row for row in session.scalars(
             select(StockBalance.uom).join(
@@ -287,13 +285,17 @@ def _source(session: Session, *, rule: ReplenishmentRule,
         if free <= 0:
             continue
         # The source must be able to hand the stock over: nothing reserved or frozen.
-        return location.id, min(free, want), "ok"
+        # 一条任务只移动一种实物身份。多批/多托应分次下达。
+        ceiling = max((amount for _, amount in _movable(session, rule, location.id)), default=D(0))
+        if ceiling <= 0 or (rule.batch_qty and min(free, ceiling) < rule.batch_qty):
+            continue
+        return location.id, min(free, want, ceiling), "ok"
     return None, D(0), "no_free_source_stock"
 
 
 def create_task(session: Session, *, rule: ReplenishmentRule, qty: Decimal | str,
                 to_location_id: int | None = None, actor: str = "system",
-                reason: str | None = None) -> WarehouseTask:
+                reason: str | None = None, expected_source: int | None = None) -> WarehouseTask:
     """Book the movement. Nothing moves until the task is confirmed.
 
     The target is the rule's target: overriding it would let a caller bypass the rule and
@@ -312,14 +314,16 @@ def create_task(session: Session, *, rule: ReplenishmentRule, qty: Decimal | str
         raise ConflictError(
             f"nothing to replenish now: {', '.join(verdict['reasons']) or 'no deficit'}"
         )
+    if rule.batch_qty and quantity % rule.batch_qty:
+        raise ValidationError("请按补货批量的整数倍下达。")
     if quantity > D(verdict["suggested_qty"]):
         raise ConflictError(
             f"requested {quantity} but only {verdict['suggested_qty']} is legal now"
         )
     source_id = verdict["source_location_id"]
-    identity = _free_identity(session, location_id=source_id,
-                              product_id=rule.product_id, owner_id=rule.owner_id,
-                              qty=quantity)
+    if expected_source is not None and source_id != expected_source:
+        raise ConflictError("建议来源已变化，请重新计算补货需求。")
+    identity = _free_identity(session, rule, source_id, quantity)
     task = WarehouseTask(
         task_no=_task_no(session, "RPL"), kind="replenish", state="created",
         warehouse_id=rule.warehouse_id, source_type="replenishment_rule",
@@ -342,29 +346,30 @@ def create_task(session: Session, *, rule: ReplenishmentRule, qty: Decimal | str
     return task
 
 
-def _free_identity(session: Session, *, location_id: int, product_id: int,
-                   owner_id: int, qty: Decimal) -> InventoryIdentity:
+def _movable(session, rule, location_id):
     rows = session.execute(
         select(StockBalance, InventoryIdentity)
         .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
-        .where(StockBalance.location_id == location_id,
-               InventoryIdentity.product_id == product_id,
-               InventoryIdentity.owner_id == owner_id,
-               InventoryIdentity.quality_status == "AVAILABLE",
-               StockBalance.on_hand > 0)
-    ).all()
-    best = None
-    best_free = D(0)
+        .outerjoin(Lot, Lot.id == InventoryIdentity.lot_id)
+        .where(StockBalance.warehouse_id == rule.warehouse_id, StockBalance.location_id == location_id,
+               InventoryIdentity.product_id == rule.product_id, InventoryIdentity.owner_id == rule.owner_id,
+               StockBalance.uom == rule.uom, InventoryIdentity.uom == rule.uom, StockBalance.on_hand > 0)
+        .order_by(Lot.expiry_date.asc().nulls_last(), StockBalance.id))
     for balance, identity in rows:
-        free = D(balance.on_hand) - D(balance.reserved) - D(balance.held)
-        if free >= qty and free > best_free:
-            best, best_free = identity, free
-    if best is None:
-        raise ConflictError(
-            "no single free balance can cover the replenishment without touching "
-            "reserved or frozen stock"
-        )
-    return best
+        free = inventory_service.available(
+            session, location_id=location_id, identity_id=identity.id).allocatable
+        free -= _committed_at(session, rule=rule, location_id=location_id, uom=rule.uom,
+                              identity_id=identity.id)
+        if free > 0:
+            yield identity, free
+
+
+def _free_identity(session, rule, location_id, quantity):
+    for identity, free in _movable(session, rule, location_id):
+        if free >= quantity:
+            shelf_life.require_identity(session, identity.id, rule.warehouse_id)
+            return identity
+    raise ConflictError("没有单一批次或载具能覆盖本次数量，请核对在办任务并分次下达。")
 
 
 def confirm_task(session: Session, *, task_id: int,
@@ -398,9 +403,27 @@ def confirm_task(session: Session, *, task_id: int,
         raise ConflictError(
             f"stock is {identity.quality_status}; only AVAILABLE stock may be replenished"
         )
+    shelf_life.require_identity(session, identity.id, task.warehouse_id)
+    now = inventory_service.available(session, location_id=line.from_location_id, identity_id=identity.id)
+    if now.allocatable < qty:
+        raise ConflictError("原库存已无法分配，请核对批次、冻结或预占后重新评估。")
+    rule = session.get(ReplenishmentRule, params["rule_id"])
+    _, free = _free_at(session, location_id=line.from_location_id, product_id=identity.product_id,
+                       owner_id=identity.owner_id, uom=line.uom)
+    pinned = _committed_at(session, rule=rule, location_id=line.from_location_id,
+                           uom=line.uom, identity_id=identity.id)
+    if now.allocatable < pinned:
+        raise ConflictError("本批次或载具余量不足以执行所有在办任务，请核对任务。")
+    promised = _committed_at(session, rule=rule, location_id=line.from_location_id, uom=line.uom)
+    if free < promised + (D(rule.safety_stock) if task.kind == "replenish" else D(0)):
+        raise ConflictError("来源余量不足以覆盖已下达任务和安全库存，请先调整未执行任务。")
     target = session.get(Location, int(params["to_location_id"]))
     if target is None:
         raise ValidationError("the target location no longer exists")
+    source = session.get(Location, line.from_location_id)
+    if (not source or not source.active or not target.active or source.warehouse_id != task.warehouse_id
+            or target.warehouse_id != task.warehouse_id or source.id == target.id):
+        raise ConflictError("来源或目标库位不可用，请核对任务。")
     if task.kind == "replenish" and target.id != rule_target(session, task):
         raise ConflictError("the task target no longer matches its rule")
     hu_at_source = (session.get(__import__("factoryflow.domain.hu",
@@ -411,7 +434,15 @@ def confirm_task(session: Session, *, task_id: int,
         product_id=identity.product_id, qty=qty, uom=line.uom,
         owner_id=identity.owner_id)
 
-    task_service.start_task(session, task_id=task.id, actor=actor)
+    if task.kind == "replenish":
+        present, _ = _free_at(session, location_id=target.id, product_id=identity.product_id,
+                              owner_id=identity.owner_id, uom=line.uom)
+        if present + qty > rule.target_level:
+            raise ConflictError("目标位库存已改变，继续补货会超过目标量，请重新计算。")
+    if task.state not in ("created", "assigned", "in_progress"):
+        raise ConflictError("任务已暂停或结束，请先核实作业状态。")
+    if task.state != "in_progress":
+        task_service.start_task(session, task_id=task.id, actor=actor)
     _move_stock(session, task=task, line=line, identity=identity, target=target,
                 qty=qty, actor=actor)
     task.confirmed_at = task.confirmed_at or _now()
@@ -422,7 +453,7 @@ def confirm_task(session: Session, *, task_id: int,
     session.flush()
     present, _free = _free_at(session, location_id=target.id,
                               product_id=identity.product_id,
-                              owner_id=identity.owner_id)
+                              owner_id=identity.owner_id, uom=line.uom)
     return {"task_id": task.id, "task_no": task.task_no, "state": task.state,
             "moved": str(qty), "target_present": str(present)}
 
@@ -513,14 +544,13 @@ def return_to_reserve(session: Session, *, rule: ReplenishmentRule,
     if rule.from_location_id is None:
         raise ValidationError("the rule has no reserve location to return stock to")
     _present, free = _free_at(session, location_id=rule.to_location_id,
-                              product_id=rule.product_id, owner_id=rule.owner_id)
+                              product_id=rule.product_id, owner_id=rule.owner_id, uom=rule.uom)
+    free -= _committed_at(session, rule=rule, location_id=rule.to_location_id, uom=rule.uom)
     if quantity > free:
         raise ConflictError(
             f"only {free} is free at the pickface; reserved stock cannot be moved back"
         )
-    identity = _free_identity(session, location_id=rule.to_location_id,
-                              product_id=rule.product_id, owner_id=rule.owner_id,
-                              qty=quantity)
+    identity = _free_identity(session, rule, rule.to_location_id, quantity)
     task = WarehouseTask(
         task_no=_task_no(session, "RTN"), kind="relocation", state="created",
         warehouse_id=rule.warehouse_id, source_type="replenishment_rule",

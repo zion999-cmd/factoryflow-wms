@@ -292,6 +292,7 @@ def allocate_order(
     command_ref: str,
     lines: Iterable[int] | None = None,
     serial_pins: Iterable[tuple[int, str]] | None = None,
+    wave_zones=(),
     actor: str = "system",
     scope=None,
 ) -> dict[str, Any]:
@@ -425,7 +426,7 @@ def allocate_order(
             product_id=line.product_id,
             qty=need + sum(planned.values(), Decimal(0)),
             owner_id=order.owner_id,
-            lot_code=line.lot_code, demand=line,
+            lot_code=line.lot_code, demand=line, wave_zones=wave_zones,
         )
         for candidate in candidates:
             if need <= 0:

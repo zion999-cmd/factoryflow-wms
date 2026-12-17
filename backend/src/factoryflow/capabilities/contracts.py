@@ -1007,6 +1007,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                         "evaluate", "create_task", "confirm_task",
                                         "cancel_task", "return_to_reserve",
                                         "cancel_put_back", "list_tasks"]},
+                    "search": {"type": "string", "maxLength": 120},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                     "warehouse_id": {"type": "integer"},
                     "owner_id": {"type": "integer"},
                     "product_id": {"type": "integer"},
@@ -5751,23 +5754,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
     def replenishment_admin(payload: dict) -> dict:
         """Level-based replenishment: evaluate, book, confirm, cancel, put back."""
-        from factoryflow.services import replenishment_service
+        from factoryflow.services import replenishment_guard as guard, replenishment_service
 
         action = payload["action"]
+        data_scope = _require_scope()
         if action == "list_rules":
-            from factoryflow.domain.masterdata import ReplenishmentRule as _Rule
-
-            rows = session.scalars(select(_Rule).where(
-                _Rule.warehouse_id == payload["warehouse_id"])).all()
-            return {"action": action, "rows": [
-                {"id": row.id, "product_id": row.product_id,
-                 "to_location_id": row.to_location_id,
-                 "min_level": str(row.min_level), "target_level": str(row.target_level),
-                 "safety_stock": str(row.safety_stock), "enabled": row.enabled}
-                for row in rows], "task": {}}
+            return guard.rules(session, data_scope, payload)
+        rule = guard.guard(session, data_scope, _actor(), payload)
         if action == "list_tasks":
-            return {"action": action, "rows": replenishment_service.list_tasks(
-                session, rule_id=payload["rule_id"])}
+            return guard.tasks(session, data_scope, rule, payload)
         if action == "create_rule":
             rule = replenishment_service.create_rule(
                 session, warehouse_id=payload["warehouse_id"],
@@ -5784,28 +5779,6 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return {"action": action, "rule": {"id": rule.id,
                                               "min_level": str(rule.min_level),
                                               "target_level": str(rule.target_level)}}
-        # Every task-based action is authorised through its rule's owner scope.
-        if action in ("confirm_task", "cancel_task", "cancel_put_back", "list_tasks"):
-            task_id = payload.get("task_id")
-            if task_id is not None:
-                from factoryflow.domain.task import WarehouseTask as _T
-
-                _task = session.get(_T, task_id)
-                if _task is None:
-                    raise ValidationError(f"unknown task {task_id}")
-                _rule_id = (_task.params or {}).get("rule_id")
-                if _rule_id is not None:
-                    from factoryflow.domain.masterdata import (
-                        ReplenishmentRule as _R,
-                    )
-
-                    _rule = session.get(_R, int(_rule_id))
-                    if _rule is not None:
-                        scope = _require_scope()
-                        if not scope.is_global and _rule.owner_id not in scope.owner_ids:
-                            from factoryflow.security import ScopeViolation
-
-                            raise ScopeViolation("task is not available")
         if action == "cancel_put_back":
             task = replenishment_service.cancel_put_back(
                 session, task_id=payload["task_id"], reason=payload.get("reason"),
@@ -5837,11 +5810,6 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return {"action": action, "task": {"task_id": task.id,
                                               "task_no": task.task_no,
                                               "state": task.state}}
-        rule = session.get(__import__("factoryflow.domain.masterdata",
-                                      fromlist=["ReplenishmentRule"]).ReplenishmentRule,
-                           payload["rule_id"])
-        if rule is None:
-            raise ValidationError(f"unknown replenishment rule {payload.get('rule_id')}")
         if action == "set_rule_enabled":
             rule = replenishment_service.set_rule_enabled(
                 session, rule_id=rule.id, enabled=bool(payload.get("enabled", False)))
@@ -5853,10 +5821,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                            actor=_actor(),
                            metadata={"suggested_qty": evaluation["suggested_qty"],
                                      "reasons": evaluation["reasons"]})
+            evaluation["source_code"] = guard._code(session, rule.warehouse_id, evaluation["source_location_id"])
             return {"action": action, "evaluation": evaluation}
         if action == "create_task":
             task = replenishment_service.create_task(
                 session, rule=rule, qty=payload["qty"], actor=_actor(),
+                expected_source=payload.get("from_location_id"),
                 reason=payload.get("reason"))
             audit_business(session, action="replenishment.task_created",
                            entity="warehouse_task", entity_id=task.task_no,

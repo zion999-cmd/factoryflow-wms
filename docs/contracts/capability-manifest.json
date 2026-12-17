@@ -3603,6 +3603,19 @@
             "list_tasks"
           ]
         },
+        "search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
         "warehouse_id": {
           "type": "integer"
         },

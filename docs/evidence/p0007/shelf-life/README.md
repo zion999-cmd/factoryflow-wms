@@ -21,3 +21,7 @@
 - FIFO 变更后，factoryflow_test_codex_remaining 执行 `pytest -vv --tb=short tests/test_outbound.py tests/test_p00051_http_outbound.py tests/test_p00052_masterdata_packaging.py tests/test_p00055_serial_trace.py tests/test_p00063_query.py tests/test_p0007_packing.py tests/test_p0007_putaway.py tests/test_p0007_remaining.py tests/test_p0007_shelf_life.py`，102 通过。货主兼容修复后执行 `pytest -vv --tb=short tests/test_inbound_capabilities.py tests/test_inbound_receiving.py tests/test_p00051_http_masterdata.py tests/test_p0007_receipt.py tests/test_p0007_shelf_life.py tests/test_w4_5_reservation_rebuild.py`，101 通过，含先前失败的全部重建测试。原断言未改。
 - `make lint capabilities docs-check contract` 通过，契约 83。FIFO 变更后重新执行 `make web-check web-build`，类型、ESLint、41 项单测和构建通过。Chromium `bash tmp/codex/browser.sh p0007-shelf-life console` 批次 1 项、控制台 9 项通过。[库存实测](batch.png)确认一次筛选后的货主、物料、库位、供应商批次、剩余 21 天、在手与可分配各 7 件。
 - 货主兼容修复后再跑 `bash tmp/codex/browser.sh p0007-shelf-life p0007-receipt`，批次及分车收货各 1 通过。已启动扩展关联套件完整复跑，记录以复跑结束后的补充为准。
+
+## fb5dc9d 回归补证
+
+同一组扩展回归在修复后重跑完成。原 399 项加连续入位测试 1 项共 400 通过，含此前 6 项失败。后续另在 P0005.4 分区回归发现同一入位日波次任务过度集中，见专项分区兼容说明。

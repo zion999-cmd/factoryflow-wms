@@ -269,6 +269,7 @@ def candidates(
     owner_id: int | None = None,
     lot_code: str | None = None,
     demand=None,
+    wave_zones=(),
 ) -> list[Available]:
     """Allocatable candidates ordered FEFO → FIFO → pick_sequence → code.
 
@@ -281,6 +282,14 @@ def candidates(
         keys = keys.where(StockBalance.identity_id.in_(select(InventoryIdentity.id).where(
             InventoryIdentity.owner_id == owner_id)))
     age = continuous_entry(keys)
+    wave_order = []
+    if wave_zones:
+        from factoryflow.domain.masterdata import Site
+        from factoryflow.domain.models import Warehouse
+        zone = session.scalar(select(Site.timezone).join(Warehouse, Warehouse.site_id == Site.id)
+                              .where(Warehouse.id == warehouse_id)) or "Asia/Shanghai"
+        wave_order = [func.date(func.timezone(zone, age.c.entered_at)).asc().nulls_last(),
+                      Location.zone_id.in_(wave_zones).asc().nulls_last()]
     stmt = (
         select(StockBalance, Location)
         .outerjoin(age, age.c.key == StockBalance.id)
@@ -295,7 +304,7 @@ def candidates(
             Location.active.is_(True),
         )
         .order_by(
-            Lot.expiry_date.asc().nulls_last(),
+            Lot.expiry_date.asc().nulls_last(), *wave_order,
             age.c.entered_at.asc().nulls_last(), age.c.first_id.asc().nulls_last(),
             Location.pick_sequence,
             Location.code, StockBalance.identity_id,
