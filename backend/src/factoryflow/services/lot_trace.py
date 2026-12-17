@@ -10,7 +10,8 @@ from factoryflow.domain.masterdata import Lot, Serial
 from factoryflow.domain.models import InventoryIdentity as Identity, Location, PostingCommand, Product
 from factoryflow.domain.models import StockBalance as Balance, StockLedger as Ledger
 from factoryflow.domain.outbound import OutboundLine, OutboundOrder, Shipment, ShipmentLine, StagingBinding
-from factoryflow.domain.production import ProductionOrder, ProductionLine
+from factoryflow.domain.production import ProductionOrder, ProductionLine, ProductionEvent as Event
+from factoryflow.domain.task import TaskLine, WarehouseTask
 from factoryflow.services.production_reservation import claims as production_claims
 from factoryflow.domain.reservation import ReservationAllocation as Piece, ReservationGroup as Group
 from factoryflow.errors import ValidationError
@@ -90,6 +91,25 @@ def _reserved(wh, owner):
             .where(OutboundOrder.warehouse_id == wh, OutboundOrder.owner_id == owner))
 
 
+def _usage(wh, owner):
+    # 只有真实生产任务对应的身份可以作为生产去向。制造系统反馈不再推导一笔库存出账。
+    return (select(Event.id, Event.at, Event.action, Event.event_no, Event.qty, Event.issued_qty, Identity.uom,
+                   ProductionOrder.id.label("order_id"), ProductionOrder.order_no, Location.code.label("location"))
+            .select_from(Event).join(ProductionLine, ProductionLine.id == Event.line_id)
+            .join(ProductionOrder, ProductionOrder.id == ProductionLine.order_id)
+            .join(WarehouseTask, WarehouseTask.id == Event.task_id)
+            .join(TaskLine, TaskLine.task_id == WarehouseTask.id)
+            .join(Identity, Identity.id == TaskLine.identity_id)
+            .join(Location, Location.id == ProductionOrder.location_id)
+            .where(Event.warehouse_id == wh, Event.owner_id == owner,
+                   Event.action.in_(("deliver", "handover", "consume", "return")),
+                   ProductionOrder.owner_id == owner, ProductionOrder.warehouse_id == wh,
+                   WarehouseTask.warehouse_id == wh, WarehouseTask.kind == "production",
+                   TaskLine.state == "posted", TaskLine.actual_to_location_id == Location.id,
+                   TaskLine.line_no == 1, Location.warehouse_id == wh, TaskLine.product_id == Identity.product_id,
+                   ProductionLine.product_id == Identity.product_id, ProductionLine.uom == Identity.uom))
+
+
 def _shipped(wh, owner):
     return (select(ShipmentLine.id, Shipment.shipped_at.label("at"), Shipment.shipment_no,
                    OutboundOrder.id.label("order_id"), OutboundOrder.order_no, OutboundOrder.customer_ref,
@@ -112,7 +132,7 @@ def query(session, scope, context, payload):
     scope.assert_warehouse(wh)
     scope.assert_owner(owner)
     view = payload.get("view", "lots")
-    permission = {"production": "production.read", "receipts": "inbound.read", "reserved": "outbound.read", "shipped": "outbound.read"}.get(view)
+    permission = {"usage": "production.read", "production": "production.read", "receipts": "inbound.read", "reserved": "outbound.read", "shipped": "outbound.read"}.get(view)
     if permission:
         if not context:
             raise PermissionDenied("查看相关单据需要相应的业务权限。")
@@ -141,6 +161,8 @@ def query(session, scope, context, payload):
         raise ScopeViolation("未找到可追溯的批次。")
     if view == "positions":
         stmt = _positions(wh)
+    elif view == "usage":
+        stmt = _usage(wh, owner)
     elif view == "production":
         stmt = (production_claims(wh, owner).where(
             Location.warehouse_id == wh, ProductionLine.product_id == Identity.product_id,

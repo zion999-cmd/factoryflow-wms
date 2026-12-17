@@ -8,6 +8,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { usePageBusinessContext } from '../../copilot/page-context';
+import { FeedPanel } from './FeedPanel';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { localTime, quantities, scopeKey, states, type Material, type Production } from './facts';
 
@@ -20,7 +21,7 @@ type Listing = { rows: Production[]; total: number };
 type Projection = {
   as_of: string; ready: boolean; required_at: string;
   rows: { sku: string; uom: string; qty: string; sales: string; production: string; available: string;
-    covered: string; blocked_claim: string;
+    issued: string; covered: string; blocked_claim: string;
     positions: { location: string; qty: string; usable: boolean; lot?: string; serial?: string }[];
     remaining: string; gap: string; scheduled: string; expected: string; delayed: string; later_or_unknown: string;
     expires_before_need: string; prior_gap: string; at_risk_if_prioritised: string }[];
@@ -104,6 +105,7 @@ function Plan({ body }: { body: Record<string, unknown> }) {
         { title: '可分配', dataIndex: 'available' }, { title: '到时失效', dataIndex: 'expires_before_need' },
         { title: '销售争用', dataIndex: 'sales' }, { title: '其他工单', dataIndex: 'production' },
         { title: '原有缺口', dataIndex: 'prior_gap' }, { title: '插单影响量', dataIndex: 'at_risk_if_prioritised' },
+        { title: '本单已出账', dataIndex: 'issued' },
         { title: '本单有效占用', dataIndex: 'covered' }, { title: '本单受阻占用', dataIndex: 'blocked_claim' },
         { title: '到时已预约', dataIndex: 'scheduled' }, { title: '到时仅预告', dataIndex: 'expected' },
         { title: '逾期未到', dataIndex: 'delayed' }, { title: '较晚或未知', dataIndex: 'later_or_unknown' },
@@ -197,6 +199,8 @@ export function ProductionDetail({ id, analyse, reload }: { id: number; analyse:
         base={{ action: 'cancel', ...scopeKey(row) }} fields={[{ name: 'reason', label: '原因', rules: required }]}
         onDone={done} />
     </Space>}
+    {['released', 'closed'].includes(row.state) && can('task.read') && can('stock.read') &&
+      <FeedPanel order={row} done={done} />}
     {analyse && ['draft', 'released'].includes(row.state) && <Plan body={scopeKey(row)} />}
   </Space>;
 }

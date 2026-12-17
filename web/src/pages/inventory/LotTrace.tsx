@@ -12,7 +12,10 @@ import { movementName, traceViews } from './lotFacts';
 
 type Lot = { id: number; sku: string; lot_code: string; supplier_lot: string | null;
   expiry_date: string | null; batch_blocked: boolean };
-type Fact = { id: number; qty: string; uom: string; location?: string; order_id?: number; order_no?: string;
+const usage = new Map(Object.entries({
+  deliver: '送达', handover: '交接', consume: '消耗', return: '退回',
+}));
+type Fact = { event_no?: string; action?: string; issued_qty?: string; id: number; qty: string; uom: string; location?: string; order_id?: number; order_no?: string;
   at?: string; hu_code?: string; serial_no?: string; quality_status?: string; receipt_no?: string;
   shipment_no?: string; customer_ref?: string; supplier_ref?: string; movement_type?: string;
   reserved?: string; held?: string };
@@ -81,7 +84,7 @@ function Flows({ id, owner, close }: { id: number; owner: number; close: () => v
   const [view, setView] = useState('positions');
   return <Drawer open onClose={close} title="批次影响范围" width="min(1100px, 94vw)">
     <Alert type="info" showIcon message="已发数量保留历史发运事实。退回、在库与占用可能重叠，请分开核实。"
-      description="生产占用仅用于备料，实际用量请另行核实。客户参考用于核对订单，实际召回需另行处理。" />
+      description="生产占用、送达、交接、消耗需分开核对，勿相加。客户参考用于核对订单，实际召回需另行处理。" />
     <Tabs activeKey={view} onChange={setView} items={traceViews(can('inbound.read'), can('outbound.read'), can('production.read'))} />
     <FlowRows key={view} owner={owner} id={id} view={view} />
   </Drawer>;
@@ -92,7 +95,7 @@ function FlowRows({ id, owner, view }: { id: number; owner: number; view: string
   const query = useTrace<Fact>(owner, view, id);
   const inbound = view === 'receipts';
   const { can } = useSession();
-  const production = view === 'production';
+  const production = view === 'production' || view === 'usage';
   const docs = production || inbound || view === 'reserved' || view === 'shipped';
   const refresh = () => void query.reload();
   if (query.error) return <Alert type="error" message={query.error} />;
@@ -113,7 +116,10 @@ function FlowRows({ id, owner, view }: { id: number; owner: number; view: string
         { title: inbound ? '供应商参考' : '客户参考', hidden: production || !docs,
           render: (_, row) => row.supplier_ref || row.customer_ref || '未知' },
         { title: '作业', hidden: view !== 'movements', render: (_, row) => movementName(row.movement_type) },
-        { title: '库位', hidden: view === 'shipped', dataIndex: 'location' },
+        { title: '现场凭据', hidden: view !== 'usage', dataIndex: 'event_no' },
+        { title: '生产作业', hidden: view !== 'usage', render: (_, row) => usage.get(row.action ?? '') },
+        { title: '本次出账', hidden: view !== 'usage', dataIndex: 'issued_qty' },
+        { title: view === 'usage' ? '供料点' : '库位', hidden: view === 'shipped', dataIndex: 'location' },
         { title: '质量', hidden: docs, render: (_, row) => qualityName(row.quality_status) },
         { title: '容器 / 序列号', render: (_, row) => [row.hu_code, row.serial_no].filter(Boolean).join(' / ') || '—' },
         { title: '数量', render: (_, row) => `${row.qty} ${row.uom}` },

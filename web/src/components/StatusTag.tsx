@@ -45,7 +45,7 @@ const LABELS: Record<string, string> = {
 };
 
 const TASK_KINDS: Record<string, string> = {
-  putaway: '上架', pick: '拣货', move: '移库', transfer: '调拨', replenishment: '补货',
+  production: '生产备料', putaway: '上架', pick: '拣货', move: '移库', transfer: '调拨', replenishment: '补货',
   removal: '搬移', repack: '换装',
 };
 

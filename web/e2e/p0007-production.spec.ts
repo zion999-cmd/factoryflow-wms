@@ -24,7 +24,7 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   await form.getByLabel('工单号').fill(work);
   const selectors = form.locator('.ant-select-selector');
   await searchPick(page, selectors.nth(0), 'C3OWN' + suffix);
-  await searchPick(page, selectors.nth(1), f.rack.code);
+  await searchPick(page, selectors.nth(1), f.staging.code);
   await form.locator('input[type="datetime-local"]').fill('2030-06-20T08:00');
   await selectors.nth(3).click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: '仓库管理线边库存' }).click();
@@ -70,5 +70,31 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   await expect(claim).toHaveCount(0);
   expect(reserved()).toBe(0);
   expect(ledger()).toBe(count);
+  await drawer.getByRole('button', { name: '预占或补足物料' }).click();
+  await submitOperation(page, /预占或补足物料：已完成/);
+  async function perform(action: string, code: string, qty?: string, place?: string) {
+    await drawer.getByRole('button', { name: action, exact: true }).click();
+    await form.getByLabel('现场凭据号').fill(code + suffix);
+    if (qty) await form.getByLabel('本次数量').fill(qty);
+    if (place) await form.getByLabel('实扫库位').fill(place);
+    if (action === '退回余料') await form.getByLabel('处理原因').fill('余料可再供');
+    await submitOperation(page, new RegExp(action + '：已完成'));
+  }
+  await perform('分批备料', 'A', '5');
+  await perform('确认送达', 'B', undefined, f.staging.code);
+  await perform('现场交接', 'C');
+  expect(reserved()).toBe(7);
+  expect(ledger()).toBe(String(Number(count) + 2));
+  await perform('登记消耗', 'D', '3');
+  await expect(drawer.getByText('2.0000 / 5.0000 EA')).toBeVisible();
+  expect(reserved()).toBe(4);
+  await perform('退回余料', 'E', '2', f.rack.code);
+  await expect(drawer.getByText('已处理完')).toBeVisible();
+  expect(reserved()).toBe(4);
+  expect(ledger()).toBe(String(Number(count) + 5));
+  expect(Number(sql('select sum(on_hand) from stock_balance where product_id=' + f.productId))).toBe(7);
+  await drawer.locator('.ant-table-row-expand-icon').first().click();
+  await expect(drawer.getByText('E' + suffix)).toBeVisible();
+  await page.screenshot({ animations: 'disabled', path: evidence + '/screenshots/feed.png', fullPage: true });
   expect(errors).toEqual([]);
 });

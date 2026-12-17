@@ -5456,7 +5456,7 @@
   {
     "capability_id": "CAP-INV-001",
     "name": "Business trace of stock facts",
-    "description": "Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, outbound reservations and shipments require outbound.read, production reservations require production.read.",
+    "description": "Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, outbound reservations and shipments require outbound.read, production reservations and actual usage require production.read.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -5482,6 +5482,7 @@
             "reserved",
             "shipped",
             "production",
+            "usage",
             "movements"
           ]
         },
@@ -9661,6 +9662,7 @@
           "items": {
             "type": "object",
             "required": [
+              "issued",
               "covered",
               "blocked_claim",
               "positions",
@@ -9811,6 +9813,427 @@
       "production.reserve",
       "production.release_claims"
     ],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-005",
+    "name": "按工单备料、送达、交接、消耗与退料",
+    "description": "按真实工单占用和现场凭据分批执行，仓管线边在消耗时出账，制造接管在交接时出账。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "prepare"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "piece_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "piece_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "withdraw"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "task_id",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "deliver"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "task_id",
+            "destination"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "handover"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "task_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "consume"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "task_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "return"
+            },
+            "event_no": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "serial": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "action",
+            "event_no",
+            "qty",
+            "task_id",
+            "destination",
+            "note"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "version",
+        "task_id",
+        "event_no",
+        "action",
+        "qty",
+        "issued"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "event_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "qty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "issued": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "preconditions": [
+      "下达工单、未结实物、原任务和授权的生产岗位"
+    ],
+    "permissions": [
+      "production.write",
+      "stock.read",
+      "task.execute",
+      "task.write",
+      "task.post"
+    ],
+    "effects": [
+      "write:stock",
+      "write:task_execution",
+      "write:production"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封、仓库货主唯一实作凭据、工单版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "production.prepare",
+      "production.withdraw",
+      "production.deliver",
+      "production.handover",
+      "production.consume",
+      "production.return"
+    ],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-006",
+    "name": "核对生产可备实物与任务交接记录",
+    "description": "展示当前未排任务的占用、任务实际经办人、现场事件、剩余量及逐笔出账。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "order_id",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "positions",
+        "feeds"
+      ],
+      "properties": {
+        "positions": {
+          "type": "array"
+        },
+        "feeds": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "工单当前版本、整单仓库货主及库存和任务读取权限"
+    ],
+    "permissions": [
+      "production.read",
+      "stock.read",
+      "task.read"
+    ],
+    "effects": [
+      "read:production"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT"
+    ],
+    "audit_events": [],
     "documentation_ref": "help/capabilities/production.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",

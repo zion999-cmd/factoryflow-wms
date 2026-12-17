@@ -6,7 +6,8 @@ from sqlalchemy import func, select
 from factoryflow.domain.inbound import ArrivalNotice, ArrivalPlanLine, InboundLine, InboundOrder
 from factoryflow.domain.models import InventoryIdentity
 from factoryflow.domain.outbound import OUTBOUND_TERMINAL, OutboundLine, OutboundOrder
-from factoryflow.domain.production import ProductionLine, ProductionOrder
+from factoryflow.domain.production import ProductionEvent, ProductionLine, ProductionOrder
+from factoryflow.services import production_progress as progress
 from factoryflow.errors import ConflictError
 from factoryflow.services import document_review_service as review
 from factoryflow.services import fulfilment_service, inventory_service, production_service, shelf_life
@@ -67,14 +68,18 @@ def _sales(session, wh, owner, line):
 
 
 def _production(session, wh, owner, line, current):
+    issued = (select(ProductionEvent.line_id, func.sum(ProductionEvent.issued_qty).label("qty"))
+              .where(ProductionEvent.warehouse_id == wh, ProductionEvent.owner_id == owner)
+              .group_by(ProductionEvent.line_id).subquery())
     pieces = reserved.claims(wh, owner).where(
         ProductionLine.product_id == line.product_id, InventoryIdentity.product_id == line.product_id,
         InventoryIdentity.owner_id == owner, InventoryIdentity.uom == line.uom, Location.warehouse_id == wh
     ).with_only_columns(ProductionLine.id.label("line_id"),
                         func.sum(Piece.qty - Piece.fulfilled_qty).label("held")).group_by(ProductionLine.id).subquery()
     stmt = (select(func.coalesce(func.sum(func.greatest(
-        0, ProductionLine.qty - func.coalesce(pieces.c.held, 0))), 0))
+        0, ProductionLine.qty - func.coalesce(issued.c.qty, 0) - func.coalesce(pieces.c.held, 0))), 0))
             .select_from(ProductionLine).join(ProductionOrder, ProductionOrder.id == ProductionLine.order_id)
+            .outerjoin(issued, issued.c.line_id == ProductionLine.id)
             .outerjoin(pieces, pieces.c.line_id == ProductionLine.id).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
                 ProductionOrder.state == "released", ProductionLine.product_id == line.product_id,
                 ProductionLine.uom == line.uom))
@@ -105,10 +110,11 @@ def _analyse(session, scope, wh, owner, line, required_at, current, now):
     left = max(D(0), valid - need)
     valid_claim, invalid, positions = (reserved.inspect_line(session, scope, current, line, wh, owner)
                                        if current is not None else (D(0), D(0), []))
-    outstanding = line.qty - valid_claim - invalid
+    issued = progress.issued(session, line) if current is not None else D(0)
+    outstanding = line.qty - issued - valid_claim - invalid
     gap = max(D(0), outstanding - left) + invalid
     return {"sku": product.sku, "product_id": product.id, "uom": line.uom, "qty": str(line.qty),
-            "covered": str(valid_claim), "blocked_claim": str(invalid), "positions": positions,
+            "issued": str(issued), "covered": str(valid_claim), "blocked_claim": str(invalid), "positions": positions,
             "available": str(stock), "expires_before_need": str(expiring), "sales": str(sales),
             "production": str(production), "remaining": str(left), "gap": str(gap),
             "prior_gap": str(max(D(0), need - valid)),

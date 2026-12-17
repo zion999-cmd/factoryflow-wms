@@ -1,6 +1,7 @@
 """标准生产物流。查询与写入分开，不允许经工单接口直接写在手。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
+from factoryflow.services import production_execution as execution
 from factoryflow.services import production_service as service, material_coverage, production_reservation
 
 ID = {"type": "integer", "minimum": 1}
@@ -33,6 +34,36 @@ for action, fields in {
 
 
 def register(registry):
+    forms = []
+    for action in ("prepare", "withdraw", "deliver", "handover", "consume", "return"):
+        props = {**KEY, "action": {"const": action}, "event_no": CODE, "qty": LINES["items"]["properties"]["qty"],
+                 ("piece_id" if action == "prepare" else "task_id"): ID}
+        if action in ("deliver", "return"):
+            props["destination"] = CODE
+        if action in ("return", "withdraw"):
+            props["note"] = {"type": "string", "minLength": 1, "maxLength": 200}
+        forms.append(schema({**props, "serial": {"type": "string", "maxLength": 128}}, list(props)))
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-005", name="按工单备料、送达、交接、消耗与退料",
+        description="按真实工单占用和现场凭据分批执行，仓管线边在消耗时出账，制造接管在交接时出账。",
+        input_schema={"type": "object", "oneOf": forms},
+        output_schema={"type": "object", "required": ["version", "task_id", "event_no", "action", "qty", "issued"],
+            "properties": {"version": ID, "task_id": ID, "event_no": CODE, "action": CODE, "qty": CODE, "issued": CODE}},
+        permissions=execution.PERMISSIONS, effects=("write:stock", "write:task_execution", "write:production"),
+        side_effect_level=SideEffect.WRITE, completion_semantics=Completion.SYNC,
+        preconditions=("下达工单、未结实物、原任务和授权的生产岗位",),
+        idempotency="命令信封、仓库货主唯一实作凭据、工单版本", error_codes=("VALIDATION_ERROR", "CONFLICT"),
+        audit_events=tuple("production." + form["properties"]["action"]["const"] for form in forms),
+        documentation_ref="help/capabilities/production.md"))
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-006", name="核对生产可备实物与任务交接记录",
+        description="展示当前未排任务的占用、任务实际经办人、现场事件、剩余量及逐笔出账。",
+        input_schema=schema(KEY), output_schema={"type": "object", "required": ["positions", "feeds"],
+            "properties": {"positions": {"type": "array"}, "feeds": {"type": "array"}}},
+        permissions=("production.read", "stock.read", "task.read"), effects=("read:production",),
+        side_effect_level=SideEffect.READ, completion_semantics=Completion.SYNC,
+        preconditions=("工单当前版本、整单仓库货主及库存和任务读取权限",), idempotency="只读",
+        error_codes=("CONFLICT",), audit_events=(), documentation_ref="help/capabilities/production.md"))
     registry.register(CapabilityContract(
         capability_id="CAP-PROD-004", name="按工单预占、补占及释放未执行占用",
         description="按剩余需求和实际货主预占可用库存，分次补足，释放须核对未执行状态。均不改变在手。",
@@ -53,7 +84,7 @@ def register(registry):
         output_schema={"type": "object", "required": ["as_of", "required_at", "ready", "rows"], "properties": {
             "as_of": CODE, "required_at": CODE, "ready": {"type": "boolean"},
             "rows": {"type": "array", "items": {"type": "object", "required": [
-                "covered", "blocked_claim", "positions", "product_id", "sku", "qty", "uom", "available", "expires_before_need", "sales", "production",
+                "issued", "covered", "blocked_claim", "positions", "product_id", "sku", "qty", "uom", "available", "expires_before_need", "sales", "production",
                 "remaining", "gap", "prior_gap", "at_risk_if_prioritised", "scheduled", "expected", "delayed",
                 "later_or_unknown"]}}}},
         permissions=("production.read", "stock.read", "inbound.read", "outbound.read"),
@@ -87,6 +118,8 @@ def handlers(session, scope, context):
             raise PermissionDenied("请由生产物料经办人登录后操作。")
         return service_method(session, scope, context.principal.principal_id, payload)
 
-    return {"CAP-PROD-004": lambda body: change(body, production_reservation.apply),
+    return {"CAP-PROD-005": lambda body: change(body, execution.apply),
+            "CAP-PROD-006": lambda body: execution.view(session, scope, body),
+            "CAP-PROD-004": lambda body: change(body, production_reservation.apply),
             "CAP-PROD-003": lambda body: material_coverage.analyse(session, scope, body),
             "CAP-PROD-001": lambda body: service.page(session, scope, body), "CAP-PROD-002": change}

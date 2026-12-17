@@ -43,7 +43,7 @@ from factoryflow.db import Base
 
 #: Task kinds implemented so far.
 TASK_KINDS = ("putaway", "transfer", "pick", "count", "repack", "removal",
-              "replenish", "relocation")
+              "replenish", "relocation", "production")
 
 #: `created → assigned → in_progress → confirmed → posted → closed`.
 #: `cancelled` is reachable from every state except `posted`/`closed`: once stock

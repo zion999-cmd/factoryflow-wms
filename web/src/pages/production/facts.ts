@@ -24,3 +24,10 @@ export function localTime(value: string) {
 export function scopeKey(row: Production) {
   return { order_id: row.id, version: row.version };
 }
+
+export function feedActions(state: string, custody: string) {
+  if (state === 'prepare') return ['deliver', 'withdraw'];
+  if (state === 'deliver') return ['handover', 'return'];
+  if (state === 'handover') return custody === 'wms' ? ['consume', 'return'] : ['consume'];
+  return [];
+}

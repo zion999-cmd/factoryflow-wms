@@ -631,14 +631,17 @@ def loss_scope(session: Session, task) -> dict[str, Any]:
 
 
 def _guard_production(session, location, identity, qty, crossing):
-    occupied = session.scalar(select(ReservationAllocation.id)
+    occupied = session.scalars(select(ReservationAllocation.group_id)
         .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
         .where(ReservationAllocation.location_id == location, ReservationAllocation.identity_id == identity,
                ReservationAllocation.state == "open", ReservationAllocation.qty > ReservationAllocation.fulfilled_qty,
                ReservationGroup.state.in_(("open", "partially_fulfilled")),
-               ReservationGroup.source_type == "production_line").limit(1))
-    if occupied is None:
+               ReservationGroup.source_type == "production_line")).all()
+    if not occupied:
         return
+    from factoryflow.services.production_progress import in_use
+    if in_use(session, occupied):
+        raise ConflictError("物料已备料或送达，请从生产工单处理。")
     if crossing:
         raise ConflictError("存在本仓工单占用，不能跨仓调拨，请先核实工单。")
     if _dec(qty) < _reserved_at(session, location_id=location, identity_id=identity):

@@ -14,7 +14,7 @@ from factoryflow.errors import ConflictError
 from factoryflow.security import ScopeViolation
 from factoryflow.security.authorization import authorize_hu
 from factoryflow.services import document_review_service as review, inventory_service, production_service
-from factoryflow.services import reservation_service, shelf_life
+from factoryflow.services import production_progress as progress, reservation_service, shelf_life
 
 SOURCE = "production_line"
 
@@ -46,7 +46,11 @@ def verify(session, scope, order, line, group, piece, identity, location):
     current = inventory_service.available(session, location_id=location.id, identity_id=identity.id)
     if current.reserved < piece.remaining or current.on_hand < piece.remaining:
         raise ConflictError("生产占用与实际余额不符，请先核对库存。")
-    if not location.active or current.reason or pending(session, location.id, identity.id):
+    # 已实际送达的专用线边位不向常规出库开放，仍可按原工单领用。
+    at_line = location.id == order.location_id and current.reason == "zone_gate"
+    if (not location.active or (current.reason and not at_line) or pending(session, location.id, identity.id)
+            or inventory_service.scope_gate(session, location_id=location.id, identity_id=identity.id).blocked
+            or shelf_life.for_identity(session, identity, order.warehouse_id)):
         return False
     return not shelf_life.for_identity(session, identity, order.warehouse_id, promised_at=order.required_at)
 
@@ -67,7 +71,7 @@ def inspect_line(session, scope, order_id, line, warehouse, owner):
             valid += piece.remaining
         else:
             invalid += piece.remaining
-    if valid + invalid > line.qty:
+    if valid + invalid + progress.issued(session, line) > line.qty:
         raise ConflictError("工单占用超过需求，请核对实物与来源。")
     return valid, invalid, positions
 
@@ -134,7 +138,9 @@ def apply(session, scope, actor, body):
             product = production_service.product_for(session, owner, line.product_id)
             if product.uom != line.uom or existing[line.id] > line.qty:
                 raise ConflictError("请核对工单的数量和基本单位。")
-            need = line.qty - existing[line.id]
+            need = line.qty - existing[line.id] - progress.issued(session, line)
+            if need < 0:
+                raise ConflictError("工单已出账及占用超过需求，请核对领用记录。")
             if need:
                 qty = _reserve(session, scope, order, line, need)
                 if qty:
@@ -142,6 +148,8 @@ def apply(session, scope, actor, body):
         if not changed:
             raise ConflictError("当前无需追加或没有满足供料日期的可分配实物。")
     else:
+        if progress.in_use(session, groups):
+            raise ConflictError("工单已有备料或线边交接，须先处理实物。")
         if not groups or any(g.state != "open" for g in groups.values()):
             raise ConflictError("没有可整体释放的未执行占用。")
         for key, group in groups.items():

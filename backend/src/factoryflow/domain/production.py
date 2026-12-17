@@ -49,3 +49,27 @@ class ProductionLine(Base):
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
     order: Mapped[ProductionOrder] = relationship(back_populates="lines")
+
+
+class ProductionEvent(Base):
+    """一份备料任务的历次实作。issued_qty 是本次出账量，余额和流水仍由 Posting Core 管理。"""
+    __tablename__ = "production_event"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "owner_id", "event_no", name="uq_production_event"),
+        CheckConstraint("qty > 0 AND issued_qty >= 0 AND issued_qty <= qty", name="ck_production_event_qty"),
+        CheckConstraint("action IN ('prepare','withdraw','deliver','handover','consume','return')",
+                        name="ck_production_action"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
+    line_id: Mapped[int] = mapped_column(ForeignKey("production_line.id"), index=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("reservation_group.id"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("warehouse_task.id"), index=True)
+    action: Mapped[str] = mapped_column(String(16))
+    qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    issued_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
+    event_no: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(String(200))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

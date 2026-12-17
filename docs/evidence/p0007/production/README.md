@@ -18,3 +18,14 @@
 - 复核通用搬运会迁移来源键所有活动切片，补上不足量和跨仓保护后，在 factoryflow_test_codex 上执行 `pytest -vv --tb=short tests/test_p0007_production_reservation.py tests/test_p0007_document_review.py`，13 通过。跨仓起运拒绝，库存及流水未变。
 - `make lint capabilities docs-check contract` 通过，契约 83 项。main、p0006.3 核对，试用库只读 0043、5 行，8090 未见监听。
 - `make web-check web-build` 通过，Vitest 48 项。补通用搬运保护前在 factoryflow_e2e_codex 隔离重建后于 web 分别运行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list` 和同命令的 p0007-lot-trace.spec.ts，Chromium 各 1 通过。[工单占用](reserve.png)验证上架 10、预占 7、撤销后占用 0，库存流水行数不变。跨仓保护以本节数据库回归为准。
+
+## 生产现场实作与批次去向
+
+2026-12-18，基于 aae0585 的本提交，0057。沿用独立基线，以下有交叠的套件分别计数。
+
+- 在 backend 的 factoryflow_test_codex_remaining 上用 `pytest -vv --tb=short tests/test_p0007_production_execution.py tests/test_p0007_production_reservation.py tests/test_p0007_production.py tests/test_p00051_migration_upgrade.py tests/test_p0007_replenishment.py tests/test_p0007_packing.py tests/test_capability_admission.py` 通过 43 项。在 factoryflow_test_codex 以相同命令运行 `tests/test_p0007_production_execution.py tests/test_p0007_lot_trace.py tests/test_p0007_putaway.py tests/test_p0007_shelf_life.py` 通过 35 项，含真实整托、错扫序列件、退料再供、锁批、容量、回滚与实际锁等待。
+- 任务保护初版也拦截直接读取，审查时修复，补回读反例和实际批次去向后在 factoryflow_test_codex_remaining 执行 `pytest -vv --tb=short tests/test_p0007_production_execution.py tests/test_p0007_production_reservation.py tests/test_p0007_lot_trace.py tests/test_transfer_transit.py tests/test_p00051_http_movement.py tests/test_p00051_migration_upgrade.py` 通过 43 项。10 件占用分出 6 件交接，仓管线边分 4、2 两次消耗出账，制造接管时一次出账 6 件后两次反馈均不扣。两者都剩 4 件且均仍由原工单持有。两连接竞争消费 5 件，观察到实际锁等待后提交，另一请求旧版拒绝。原始三段实作、对应批次与出账逐笔核对。
+- C25 首轮发现库存过账操作被文档误归入 HUMAN_ONLY，已按既有规则改为 APPROVAL_REQUIRED，运行时冻结。最终 `make lint capabilities docs-check contract` 通过，83 项。试用库只读 0043、5 行，8090 未见监听。原分支 SHA 未变。
+- `make web-check web-build` 通过，Vitest 49 项。独立 factoryflow_e2e_codex 重建后在 web 分别执行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list` 和相同命令的 p0007-lot-trace.spec.ts，各 1 通过。实收 10、备料 5、消耗 3、退回 2 后核对在手 7、预占 4、增加 5 行流水及现场凭据。[现场记录](feed.png)。
+- console.spec.ts 初次回归 1 通过、1 失败、7 未运行。原因是通用任务类型列被整体改为中文，原拣货行定位失败。改为仅对新增生产任务展示中文类型，未改旧断言。重新运行 `make web-check web-build` 及 `npx playwright test e2e/console.spec.ts --reporter=list`，49 项前端与 9 项控制台全部通过。
+- 这些是生产作业专项，不含真实 MES 对端、制造接管后的实际退料收货、完工收货、长期连续运营或最终升级对账。

@@ -715,6 +715,10 @@ def move(
         allow_held=allow_held,
         reason=reason,
     )
+    if pinned_allocations and movement_type not in ("production_supply", "production_return"):
+        from factoryflow.services.production_progress import in_use
+        if in_use(session, [a.group_id for a in pinned_allocations]):
+            raise ConflictError("容器已用于工单备料，须从原工单处理。")
     items: list[tuple[HandlingUnit, int, int, Decimal, str]] = []
     for member in family:
         if member.location_id is None:

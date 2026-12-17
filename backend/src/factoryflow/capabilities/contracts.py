@@ -1379,7 +1379,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         CapabilityContract(
             capability_id="CAP-INV-001",
             name="Business trace of stock facts",
-            description=('Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, outbound reservations and shipments require outbound.read, production reservations require production.read.'),
+            description=('Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, outbound reservations and shipments require outbound.read, production reservations and actual usage require production.read.'),
             input_schema={
                 "type": "object",
                 "required": ["action"],
@@ -1394,7 +1394,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                                 "lot_trace"
                                 ]
                 },
-                "view": {"type": "string", "enum": ["lots", "positions", "receipts", "reserved", "shipped", "production", "movements"]},
+                "view": {"type": "string", "enum": ["lots", "positions", "receipts", "reserved", "shipped", "production", "usage", "movements"]},
                 "search": {"type": "string", "maxLength": 120},
                 "warehouse_id": {
                                 "type": "integer"
@@ -5043,10 +5043,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return False
         return True
 
-    def _authorize_task(task) -> None:
+    def _authorize_task(task, *, reading=False) -> None:
         from factoryflow.security.authorization import authorize_task
 
         authorize_task(session, _require_scope(), task)
+        if task.kind == "production" and not reading:
+            from factoryflow.errors import ConflictError
+            raise ConflictError("生产备料须从原工单处理，不能通过通用任务变更。")
 
 
     def query_product_stock(payload: dict) -> dict:
@@ -7919,7 +7922,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 raise ScopeViolation("task is not available")
             # authorize_task raises ScopeViolation when any line/owner is out of scope,
             # which also makes a mixed-owner task invisible to a partial principal.
-            _authorize_task(task)
+            _authorize_task(task, reading=True)
             return {"kind": "task", "document": task_service.task_view(session, payload["task_id"])}
         if payload.get("warehouse_id") is not None:
             data_scope.assert_warehouse(payload["warehouse_id"])
@@ -8080,7 +8083,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         task = session.get(WarehouseTask, payload["task_id"])
         if task is None:
             raise ScopeViolation("task is not available")
-        _authorize_task(task)
+        _authorize_task(task, reading=True)
         return transfer_service.diagnose_stalled(session, payload["task_id"])
 
 
