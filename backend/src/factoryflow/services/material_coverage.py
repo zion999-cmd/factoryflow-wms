@@ -11,6 +11,9 @@ from factoryflow.errors import ConflictError
 from factoryflow.services import document_review_service as review
 from factoryflow.services import fulfilment_service, inventory_service, production_service, shelf_life
 from factoryflow.services.locks import acquire_scope_lock
+from factoryflow.services import production_reservation as reserved
+from factoryflow.domain.reservation import ReservationAllocation as Piece
+from factoryflow.domain.models import Location
 
 
 def _supply(session, wh, owner, line, required_at, now):
@@ -64,8 +67,15 @@ def _sales(session, wh, owner, line):
 
 
 def _production(session, wh, owner, line, current):
-    stmt = (select(func.coalesce(func.sum(ProductionLine.qty), 0))
-            .join(ProductionOrder).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
+    pieces = reserved.claims(wh, owner).where(
+        ProductionLine.product_id == line.product_id, InventoryIdentity.product_id == line.product_id,
+        InventoryIdentity.owner_id == owner, InventoryIdentity.uom == line.uom, Location.warehouse_id == wh
+    ).with_only_columns(ProductionLine.id.label("line_id"),
+                        func.sum(Piece.qty - Piece.fulfilled_qty).label("held")).group_by(ProductionLine.id).subquery()
+    stmt = (select(func.coalesce(func.sum(func.greatest(
+        0, ProductionLine.qty - func.coalesce(pieces.c.held, 0))), 0))
+            .select_from(ProductionLine).join(ProductionOrder, ProductionOrder.id == ProductionLine.order_id)
+            .outerjoin(pieces, pieces.c.line_id == ProductionLine.id).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
                 ProductionOrder.state == "released", ProductionLine.product_id == line.product_id,
                 ProductionLine.uom == line.uom))
     if current is not None:
@@ -73,7 +83,7 @@ def _production(session, wh, owner, line, current):
     return session.scalar(stmt)
 
 
-def _analyse(session, wh, owner, line, required_at, current, now):
+def _analyse(session, scope, wh, owner, line, required_at, current, now):
     product = production_service.product_for(session, owner, line.product_id)
     if line.uom != product.uom:
         raise ConflictError("物料单位已变化，请核实需求及库存。")
@@ -93,12 +103,16 @@ def _analyse(session, wh, owner, line, required_at, current, now):
     need = sales + production
     valid = stock - expiring
     left = max(D(0), valid - need)
-    gap = max(D(0), line.qty - left)
+    valid_claim, invalid, positions = (reserved.inspect_line(session, scope, current, line, wh, owner)
+                                       if current is not None else (D(0), D(0), []))
+    outstanding = line.qty - valid_claim - invalid
+    gap = max(D(0), outstanding - left) + invalid
     return {"sku": product.sku, "product_id": product.id, "uom": line.uom, "qty": str(line.qty),
+            "covered": str(valid_claim), "blocked_claim": str(invalid), "positions": positions,
             "available": str(stock), "expires_before_need": str(expiring), "sales": str(sales),
             "production": str(production), "remaining": str(left), "gap": str(gap),
             "prior_gap": str(max(D(0), need - valid)),
-            "at_risk_if_prioritised": str(min(need, valid) - min(need, max(D(0), valid - line.qty))),
+            "at_risk_if_prioritised": str(min(need, valid) - min(need, max(D(0), valid - outstanding))),
             **_supply(session, wh, owner, line, required_at, now)}
 
 
@@ -123,6 +137,6 @@ def analyse(session, scope, data):
             raise ConflictError("该工单已结束。")
         required_at, lines = order.required_at, order.lines
     now = session.scalar(select(func.clock_timestamp()))
-    rows = [_analyse(session, wh, owner, line, required_at, current, now) for line in lines]
+    rows = [_analyse(session, scope, wh, owner, line, required_at, current, now) for line in lines]
     return {"rows": rows, "as_of": now.isoformat(), "required_at": required_at.isoformat(),
             "ready": bool(rows) and all(D(row["gap"]) == 0 for row in rows)}

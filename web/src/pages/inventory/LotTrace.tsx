@@ -6,6 +6,7 @@ import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { OrderDetail } from '../inbound/InboundPage';
 import { qualityName } from '../inbound/putawayFacts';
+import { ProductionDetail } from '../production/ProductionPage';
 import { OriginalOrder } from '../outbound/OutboundPage';
 import { movementName, traceViews } from './lotFacts';
 
@@ -80,8 +81,8 @@ function Flows({ id, owner, close }: { id: number; owner: number; close: () => v
   const [view, setView] = useState('positions');
   return <Drawer open onClose={close} title="批次影响范围" width="min(1100px, 94vw)">
     <Alert type="info" showIcon message="已发数量保留历史发运事实。退回、在库与占用可能重叠，请分开核实。"
-      description="生产领用与消耗资料不足，流向未知。客户参考用于核对订单，实际召回需另行处理。" />
-    <Tabs activeKey={view} onChange={setView} items={traceViews(can('inbound.read'), can('outbound.read'))} />
+      description="生产占用仅用于备料，实际用量请另行核实。客户参考用于核对订单，实际召回需另行处理。" />
+    <Tabs activeKey={view} onChange={setView} items={traceViews(can('inbound.read'), can('outbound.read'), can('production.read'))} />
     <FlowRows key={view} owner={owner} id={id} view={view} />
   </Drawer>;
 }
@@ -90,7 +91,9 @@ function FlowRows({ id, owner, view }: { id: number; owner: number; view: string
   const [order, setOrder] = useState<number>();
   const query = useTrace<Fact>(owner, view, id);
   const inbound = view === 'receipts';
-  const docs = inbound || view === 'reserved' || view === 'shipped';
+  const { can } = useSession();
+  const production = view === 'production';
+  const docs = production || inbound || view === 'reserved' || view === 'shipped';
   const refresh = () => void query.reload();
   if (query.error) return <Alert type="error" message={query.error} />;
   return <>
@@ -107,7 +110,7 @@ function FlowRows({ id, owner, view }: { id: number; owner: number; view: string
           onClick={() => setOrder(row.order_id)}>{row.order_no}</Button> },
         { title: inbound ? '收货单' : '发运单', hidden: !inbound && view !== 'shipped',
           render: (_, row) => row.receipt_no ?? row.shipment_no },
-        { title: inbound ? '供应商参考' : '客户参考', hidden: !docs,
+        { title: inbound ? '供应商参考' : '客户参考', hidden: production || !docs,
           render: (_, row) => row.supplier_ref || row.customer_ref || '未知' },
         { title: '作业', hidden: view !== 'movements', render: (_, row) => movementName(row.movement_type) },
         { title: '库位', hidden: view === 'shipped', dataIndex: 'location' },
@@ -120,7 +123,10 @@ function FlowRows({ id, owner, view }: { id: number; owner: number; view: string
     {inbound && <Typography.Text type="secondary">
       仅列能由过账记录核对的收货行。超收差异转入等其他入账请查库存流转。
     </Typography.Text>}
-    {order && (inbound
+    {order && production && <Drawer open title="追溯生产工单" width={980} onClose={() => setOrder(undefined)}>
+      <ProductionDetail id={order} analyse={can('inbound.read') && can('outbound.read')} reload={refresh} />
+    </Drawer>}
+    {order && !production && (inbound
       ? <Drawer open title="追溯入库原单" width={860} onClose={() => setOrder(undefined)}>
         <OrderDetail id={order} onChanged={refresh} /></Drawer>
       : <OriginalOrder id={order} close={() => setOrder(undefined)} refresh={refresh} />)}

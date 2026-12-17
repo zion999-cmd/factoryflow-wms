@@ -1,8 +1,9 @@
-export function traceViews(receiving: boolean, outbound: boolean) {
+export function traceViews(receiving: boolean, outbound: boolean, production = false) {
   return [
     { key: 'positions', label: '当前在库' },
     ...(receiving ? [{ key: 'receipts', label: '收货来源' }] : []),
     ...(outbound ? [{ key: 'reserved', label: '出库占用' }, { key: 'shipped', label: '实际发运' }] : []),
+    ...(production ? [{ key: 'production', label: '生产占用' }] : []),
     { key: 'movements', label: '库存流转' },
   ];
 }

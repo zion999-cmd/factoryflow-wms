@@ -491,6 +491,8 @@ def start_transfer_task(
         if line.state != "pending":
             continue
         _assert_dispatchable(session, line=line)
+        # 工单授权仅在本仓生效。通用移库会携带同键所有预占，不能把部分实物当成整键搬走。
+        _guard_production(session, line.from_location_id, line.identity_id, line.qty, bucket is not None)
         plan = (
             [("IN_TRANSIT", _dec(line.qty))]
             if bucket
@@ -626,6 +628,21 @@ def loss_scope(session: Session, task) -> dict[str, Any]:
         "loss_facts": facts,
         "identity_ids": sorted(identities),
     }
+
+
+def _guard_production(session, location, identity, qty, crossing):
+    occupied = session.scalar(select(ReservationAllocation.id)
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .where(ReservationAllocation.location_id == location, ReservationAllocation.identity_id == identity,
+               ReservationAllocation.state == "open", ReservationAllocation.qty > ReservationAllocation.fulfilled_qty,
+               ReservationGroup.state.in_(("open", "partially_fulfilled")),
+               ReservationGroup.source_type == "production_line").limit(1))
+    if occupied is None:
+        return
+    if crossing:
+        raise ConflictError("存在本仓工单占用，不能跨仓调拨，请先核实工单。")
+    if _dec(qty) < _reserved_at(session, location_id=location, identity_id=identity):
+        raise ConflictError("本次搬运不足以携带同一实物上的全部占用，请核实工单备料。")
 
 
 def _assert_dispatchable(session: Session, *, line) -> None:
@@ -957,6 +974,7 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         # The goods may already be in the in-transit bucket, so the claim is wherever the
         # stock actually is now - not necessarily the line's original source.
         current = _posting_source(session, task, transit)
+        _guard_production(session, current, identity.id, qty, target.warehouse_id != task.warehouse_id)
         pinned = session.scalars(
             select(ReservationAllocation)
             .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)

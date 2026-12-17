@@ -1,7 +1,7 @@
 """标准生产物流。查询与写入分开，不允许经工单接口直接写在手。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
-from factoryflow.services import production_service as service, material_coverage
+from factoryflow.services import production_service as service, material_coverage, production_reservation
 
 ID = {"type": "integer", "minimum": 1}
 CODE = {"type": "string", "minLength": 1, "maxLength": 64}
@@ -34,13 +34,26 @@ for action, fields in {
 
 def register(registry):
     registry.register(CapabilityContract(
+        capability_id="CAP-PROD-004", name="按工单预占、补占及释放未执行占用",
+        description="按剩余需求和实际货主预占可用库存，分次补足，释放须核对未执行状态。均不改变在手。",
+        input_schema={"type": "object", "oneOf": [schema({**KEY, "action": {"const": "reserve"}}),
+            schema({**KEY, "action": {"const": "release_claims"}, "reason": TEXT})]},
+        output_schema={"type": "object", "required": ["order_no", "version", "lines"],
+            "properties": {"version": ID, "order_no": CODE, "lines": {"type": "array"}}},
+        permissions=("production.write", "stock.read"), effects=("write:reservation",),
+        side_effect_level=SideEffect.WRITE, completion_semantics=Completion.SYNC,
+        preconditions=("已下达工单、真实批次、仓库和货主授权、当前版本",),
+        idempotency="命令信封、工单版本及预占组业务来源", error_codes=("VALIDATION_ERROR", "CONFLICT"),
+        audit_events=("production.reserve", "production.release_claims"),
+        documentation_ref="help/capabilities/production.md"))
+    registry.register(CapabilityContract(
         capability_id="CAP-PROD-003", name="工单齐套与突发物料需求只读测算",
         description="按物料基本单位核对可用、到期风险、未占用需求、缺口与计划供应。先保障现有需求，不改变原单或库存。",
         input_schema={"type": "object", "oneOf": [schema(KEY), schema({**SCOPE, "required_at": CODE, "lines": LINES})]},
         output_schema={"type": "object", "required": ["as_of", "required_at", "ready", "rows"], "properties": {
             "as_of": CODE, "required_at": CODE, "ready": {"type": "boolean"},
             "rows": {"type": "array", "items": {"type": "object", "required": [
-                "product_id", "sku", "qty", "uom", "available", "expires_before_need", "sales", "production",
+                "covered", "blocked_claim", "positions", "product_id", "sku", "qty", "uom", "available", "expires_before_need", "sales", "production",
                 "remaining", "gap", "prior_gap", "at_risk_if_prioritised", "scheduled", "expected", "delayed",
                 "later_or_unknown"]}}}},
         permissions=("production.read", "stock.read", "inbound.read", "outbound.read"),
@@ -69,10 +82,11 @@ def register(registry):
 
 
 def handlers(session, scope, context):
-    def change(payload):
+    def change(payload, service_method=service.change):
         if not context or context.delegation or context.principal.principal_type.value != "user":
             raise PermissionDenied("请由生产物料经办人登录后操作。")
-        return service.change(session, scope, context.principal.principal_id, payload)
+        return service_method(session, scope, context.principal.principal_id, payload)
 
-    return {"CAP-PROD-003": lambda body: material_coverage.analyse(session, scope, body),
+    return {"CAP-PROD-004": lambda body: change(body, production_reservation.apply),
+            "CAP-PROD-003": lambda body: material_coverage.analyse(session, scope, body),
             "CAP-PROD-001": lambda body: service.page(session, scope, body), "CAP-PROD-002": change}

@@ -9,3 +9,12 @@
 - 浏览器首轮在“已下达”后按 Esc 未关闭详情。下达按钮消失后显式恢复详情焦点，保留原键盘断言。首次修复使用 DOM 全局类型未通过 ESLint，已按 React 组件类型声明处理。
 - 修复后 `make web-check web-build` 通过，48 项 Vitest 和原有包体积提示。使用 factoryflow_e2e_codex 在 web 执行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list`，Chromium 1 通过。先收货上架 10 件，登记工单需求 7 件并下达。按 Esc 关闭详情，突发需求 6 件，缺口 3 件，插单影响量 3 件。仍为一张工单，无新增库存流水。[测算结果](coverage.png)。
 - 修复焦点后使用相同隔离环境和命令另跑 p0007-review.spec.ts 与 console.spec.ts，分别 1 和 9 通过。最终 make lint capabilities docs-check contract 通过，契约 83 项。原分支及试用库 0043、5 行只读复核，8090 未见监听。
+
+## 工单预占、补占及撤销
+
+基于 162ac7f 的本提交，0056 未变。沿用基线隔离环境。以下套件有交叠，分别记录。
+
+- 在 backend 使用 factoryflow_test_codex_remaining 执行 `pytest -vv --tb=short tests/test_p0007_production_reservation.py tests/test_p0007_production.py tests/test_p0007_fulfilment.py tests/test_p0007_lot_trace.py tests/test_p0007_replenishment.py tests/test_capability_admission.py tests/test_p00051_http_movement.py tests/test_transfer_transit.py tests/test_w4_5_reservation_rebuild.py`，86 通过。收货 6 件，工单需 10，先占 6，补收 7 后再占 4。第二单需 4，只能占 3。释放首单后在手 13、预占 3，不增加流水。另验实际锁等待、事务回滚、重复信封、异主、批次停用后受阻、按工单追溯的权限、搬运中禁止释放及同仓整组到达。
+- 复核通用搬运会迁移来源键所有活动切片，补上不足量和跨仓保护后，在 factoryflow_test_codex 上执行 `pytest -vv --tb=short tests/test_p0007_production_reservation.py tests/test_p0007_document_review.py`，13 通过。跨仓起运拒绝，库存及流水未变。
+- `make lint capabilities docs-check contract` 通过，契约 83 项。main、p0006.3 核对，试用库只读 0043、5 行，8090 未见监听。
+- `make web-check web-build` 通过，Vitest 48 项。补通用搬运保护前在 factoryflow_e2e_codex 隔离重建后于 web 分别运行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list` 和同命令的 p0007-lot-trace.spec.ts，Chromium 各 1 通过。[工单占用](reserve.png)验证上架 10、预占 7、撤销后占用 0，库存流水行数不变。跨仓保护以本节数据库回归为准。

@@ -20,6 +20,8 @@ type Listing = { rows: Production[]; total: number };
 type Projection = {
   as_of: string; ready: boolean; required_at: string;
   rows: { sku: string; uom: string; qty: string; sales: string; production: string; available: string;
+    covered: string; blocked_claim: string;
+    positions: { location: string; qty: string; usable: boolean; lot?: string; serial?: string }[];
     remaining: string; gap: string; scheduled: string; expected: string; delayed: string; later_or_unknown: string;
     expires_before_need: string; prior_gap: string; at_risk_if_prioritised: string }[];
 };
@@ -94,7 +96,7 @@ function Plan({ body }: { body: Record<string, unknown> }) {
       测算于 {new Date(data.as_of).toLocaleString()}，需求时刻 {new Date(data.required_at).toLocaleString()}。
       先保障原有未占用需求。已预占部分已从可分配量扣除。到货计划不计入当前齐套。
     </Typography.Paragraph>
-    <Table size="small" dataSource={data.rows} rowKey="product_id" scroll={{ x: 1550 }} pagination={false}
+    <Table size="small" dataSource={data.rows} rowKey="product_id" scroll={{ x: 1770 }} pagination={false}
       columns={[
         { title: '物料', dataIndex: 'sku', fixed: 'left', width: 135 },
         { title: '单位', dataIndex: 'uom' }, { title: '本次需求', dataIndex: 'qty' },
@@ -102,9 +104,17 @@ function Plan({ body }: { body: Record<string, unknown> }) {
         { title: '可分配', dataIndex: 'available' }, { title: '到时失效', dataIndex: 'expires_before_need' },
         { title: '销售争用', dataIndex: 'sales' }, { title: '其他工单', dataIndex: 'production' },
         { title: '原有缺口', dataIndex: 'prior_gap' }, { title: '插单影响量', dataIndex: 'at_risk_if_prioritised' },
+        { title: '本单有效占用', dataIndex: 'covered' }, { title: '本单受阻占用', dataIndex: 'blocked_claim' },
         { title: '到时已预约', dataIndex: 'scheduled' }, { title: '到时仅预告', dataIndex: 'expected' },
         { title: '逾期未到', dataIndex: 'delayed' }, { title: '较晚或未知', dataIndex: 'later_or_unknown' },
       ]} />
+    {data.rows.some(line => line.positions.length > 0) && <Table size="small" pagination={{ pageSize: 8, hideOnSinglePage: true }}
+      dataSource={data.rows.flatMap(line => line.positions.map((pos, index) =>
+        ({ ...pos, key: line.sku + '-' + index, sku: line.sku, uom: line.uom })))}
+      columns={[{ title: '预占物料', dataIndex: 'sku' }, { title: '库位', dataIndex: 'location' },
+        { title: '批次 / 序列号', render: (_, pos) => [pos.lot, pos.serial].filter(Boolean).join(' / ') || '—' },
+        { title: '本单占用', render: (_, pos) => pos.qty + ' ' + pos.uom },
+        { title: '供料状态', render: (_, pos) => pos.usable ? '有效占用' : '受阻，核实质量、库位和效期' }]} />}
     <Typography.Text type="secondary">插单影响量表示优先本次会使其他需求失去覆盖的数量。测算不执行调配，也不代表生产交期。</Typography.Text>
   </Card>;
 }
@@ -144,7 +154,7 @@ function Simulation() {
   </>;
 }
 
-function Detail({ id, analyse, reload }: { id: number; analyse: boolean; reload: () => void }) {
+export function ProductionDetail({ id, analyse, reload }: { id: number; analyse: boolean; reload: () => void }) {
   const { can } = useSession();
   const { data, loading, error, reload: refresh } = useCapabilityRead<Listing>(read, { order_id: id });
   const row = data?.rows.find(item => item.id === id);
@@ -172,6 +182,15 @@ function Detail({ id, analyse, reload }: { id: number; analyse: boolean; reload:
         base={{ action: 'release', ...scopeKey(row) }} fields={[]} onDone={done}
         description="确认工单、全部物料和交接责任。下达不会直接发料或确认消耗。" />}
     </DocumentReview>
+    {row.state === 'released' && can('production.write') && can('stock.read') && <Space wrap>
+      <OperationForm capabilityId="CAP-PROD-004" title="预占或补足物料" buttonLabel="预占或补足物料"
+        base={{ ...scopeKey(row), action: 'reserve' }} fields={[]} onDone={done}
+        description="按本单未占用需求预占符合供料日期的库存。允许部分保障，请在提交后核对各物料实际占用与缺口。" />
+      <OperationForm capabilityId="CAP-PROD-004" title="释放未执行占用" buttonLabel="释放未执行占用"
+        base={{ ...scopeKey(row), action: 'release_claims' }} buttonProps={{ danger: true }}
+        description="仅释放本单尚未执行的整单占用，工单仍为已下达。"
+        fields={[{ name: 'reason', label: '释放原因', rules: required }]} onDone={done} />
+    </Space>}
     {draft && <Space>
       <EditOrder row={row} done={done} />
       <OperationForm capabilityId={write} buttonLabel="取消草稿" title="取消生产需求" buttonProps={{ danger: true }}
@@ -229,7 +248,7 @@ function Orders() {
       ]} />
     <Drawer title="工单需求与物料保障" width="min(1100px, 95vw)" open={!!selected} onClose={() => select(undefined)}>
       <div ref={detail} tabIndex={-1}>
-        {selected && <Detail key={selected} id={selected} analyse={analyse} reload={refreshOrder} />}
+        {selected && <ProductionDetail key={selected} id={selected} analyse={analyse} reload={refreshOrder} />}
       </div>
     </Drawer>
   </Card>;

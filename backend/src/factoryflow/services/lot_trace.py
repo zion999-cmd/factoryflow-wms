@@ -10,6 +10,8 @@ from factoryflow.domain.masterdata import Lot, Serial
 from factoryflow.domain.models import InventoryIdentity as Identity, Location, PostingCommand, Product
 from factoryflow.domain.models import StockBalance as Balance, StockLedger as Ledger
 from factoryflow.domain.outbound import OutboundLine, OutboundOrder, Shipment, ShipmentLine, StagingBinding
+from factoryflow.domain.production import ProductionOrder, ProductionLine
+from factoryflow.services.production_reservation import claims as production_claims
 from factoryflow.domain.reservation import ReservationAllocation as Piece, ReservationGroup as Group
 from factoryflow.errors import ValidationError
 from factoryflow.security import PermissionDenied, ScopeViolation
@@ -110,7 +112,7 @@ def query(session, scope, context, payload):
     scope.assert_warehouse(wh)
     scope.assert_owner(owner)
     view = payload.get("view", "lots")
-    permission = {"receipts": "inbound.read", "reserved": "outbound.read", "shipped": "outbound.read"}.get(view)
+    permission = {"production": "production.read", "receipts": "inbound.read", "reserved": "outbound.read", "shipped": "outbound.read"}.get(view)
     if permission:
         if not context:
             raise PermissionDenied("查看相关单据需要相应的业务权限。")
@@ -139,6 +141,13 @@ def query(session, scope, context, payload):
         raise ScopeViolation("未找到可追溯的批次。")
     if view == "positions":
         stmt = _positions(wh)
+    elif view == "production":
+        stmt = (production_claims(wh, owner).where(
+            Location.warehouse_id == wh, ProductionLine.product_id == Identity.product_id,
+            ProductionLine.uom == Identity.uom, Group.uom == Identity.uom)
+            .with_only_columns(Piece.id, Group.created_at.label("at"), Location.code.label("location"),
+                               ProductionOrder.id.label("order_id"), ProductionOrder.order_no, Identity.uom,
+                               (Piece.qty - Piece.fulfilled_qty).label("qty")))
     elif view == "reserved":
         stmt = _reserved(wh, owner)
     elif view == "shipped":
