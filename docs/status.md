@@ -2,12 +2,16 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（2026-12-18，P0007 DOING）
+## 当前阶段（P0007 DOING，0060 成果收口）
 
-项目负责人已签发[全周期任务书](proposals/P0007-codex.md)。Codex 在 `p0007-codex` 连续推进剩余授权范围，
-[交接](handoffs/P0007.md)记录基线和恢复步骤。已恢复项目上下文，已复现[隔离基线回归](evidence/p0007/baseline/README.md)。
-[能力矩阵](research/P0007-product-benchmark.md) §7 和[单据及履约设计](product/P0007-documents-and-fulfilment.md)已建立，已复现预占装箱拒绝。未选仓库的策略页错误已修复并回归。D0020 按订单实装、撤装、封箱、绑定发运和已发退货已通过[专项实测](evidence/p0007/packing/README.md)。D0019 已接入入库下发和出库首次分配，已验证[审批规则、岗位待办及并发](evidence/p0007/review/README.md)。[短拣余量、补分配及续拣](evidence/p0007/remaining/README.md)已通过专项回归。0048 [出库履约、占用与跟进](evidence/p0007/fulfilment/README.md)已验证。0049 [剩余需求处置与计划重选](evidence/p0007/disposition/README.md)已通过专项验证。0050 [拣货实绩、短拣与多行部分过账](evidence/p0007/picking/README.md)已通过专项验证。0051 [现场复核、装卸和换车重验](evidence/p0007/dispatch/README.md)已通过专项验证。0052 [未发实物退拣](evidence/p0007/putback/README.md)已实现并通过专项验证。[分批到货与短收审批](evidence/p0007/receipt/README.md)已通过专项验证。[质量转换和分次上架](evidence/p0007/putaway/README.md)已通过专项验证。0053 [预计到货、月台预约与实到](evidence/p0007/arrival/README.md)已通过专项验证。0054 [批次、效期与库存排序](evidence/p0007/shelf-life/README.md)已通过专项及扩展回归。[水位补货及退料](evidence/p0007/replenishment/README.md)已通过专项验证。0055 [仓储抽检及判定](evidence/p0007/inspection/README.md)已通过专项验证。[批次在库、占用及收发定位](evidence/p0007/lot-trace/README.md)已通过专项验证。0056 [工单需求、签核与只读测算](evidence/p0007/production/README.md)已通过专项验证。工单部分预占、补占、批次定位及未执行释放已通过专项验证。0057 生产备料、送达、交接、消耗、仓管退料和批次去向已通过专项验证。0058 完工通知、制造接管后退料和不良隔离实收已通过专项验证。0059 停供、已下达未执行取消和结单已通过专项验证。0060 在库异常隔离、判定、恢复或批准报废、实物去向与结案已通过[专项验证](evidence/p0007/incidents/README.md)。库存保护和人工解冻已通过专项验证。接续[原案实际换装](product/P0007-incidents.md)。综合验收尚未完成。
-完成后由 ChatGPT 独立技术审查，项目负责人验收。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
+项目负责人决定在当前成果处收口，本阶段只整理[完整交接](handoffs/P0007.md)，不开发代码。
+保留 `p0007-codex`，产品提交 `449fa96b97bc029038520f2bf3007e8606599570`，迁移 head `0060`。
+Pi 从该分支交付基线接续，复用现有成果。Pi 完成一个有实际产品意义的阶段后，Codex 集中独立审查。
+项目负责人判定发现是否阻断验收并安排必要整改。此安排取代[原任务书](proposals/P0007-codex.md)的连续推进约定，详见 [P0007 §17.3](proposals/P0007.md)。
+
+- 已验证路径涵盖部分单据审批、原单装箱与履约、到货收货上架、效期与抽检、补货、批次去向、生产物流及[库存异常与保护](evidence/p0007/incidents/README.md)。各项提交及证据见交接，实际差距见[能力矩阵 §7](research/P0007-product-benchmark.md)。
+- [同位换装](product/P0007-incidents.md) 0061 草稿只在原机保存，未合入。资格分类检查和浏览器场景各有一项失败，后续契约未跑。交接列有校验值、故障位置与各隔离库版本。
+- [接管全量验证](evidence/p0007/baseline/README.md)仅适用于当时基线。综合工程验收、最终升级对账和全量回归未完成。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
 
 ### Foundation 验收与原 Pi 授权记录（历史，最终结论以 Handoff §12 为准）
 
