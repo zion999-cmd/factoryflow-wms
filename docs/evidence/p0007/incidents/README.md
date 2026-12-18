@@ -36,7 +36,7 @@
 ## 同位换装（0061，Pi 接续交付）
 
 2026-12-19。基线 `a60922f00faa63fc453b84d8ed1155c2e4d4c82c`（Codex 0060 收口交接），迁移 head
-`0061`，契约 147。Pi 在独立工作树 `/Users/bx/Workspace/factoryflow-wms-p0007` 的 `p0007-codex`
+`0061`，契约 147。交付提交 `af5bfeb6666820db950446041fa4deed176d4ec3`（`p0007-codex`）。Pi 在独立工作树 `/Users/bx/Workspace/factoryflow-wms-p0007` 的 `p0007-codex`
 分支实施；沿用原隔离容器 `ffwms-codex-p0007`（127.0.0.1:55437），本轮使用自有库
 `factoryflow_pi_dev`、`factoryflow_test_pi`、`factoryflow_e2e_pi` 与端口 18091/18092，未使用试用库。
 
