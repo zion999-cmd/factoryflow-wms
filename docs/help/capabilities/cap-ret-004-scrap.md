@@ -40,3 +40,7 @@ high
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 与 `services/return_service.py`。
+
+## 库存异常原案
+
+以 WMS-LOSS- 开头的单号保留给异常判定。责任人须同时拥有异常经办和冻结权限，通过[原案](incidents.md)提交本版本的单号、原因、实物明细和立即过账模式。退回重查后原审批失效。有效盘点范围内不得核销，失败保留冻结和审批。已过账后另行记录实物处置。

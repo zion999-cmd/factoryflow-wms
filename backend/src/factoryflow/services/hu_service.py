@@ -350,6 +350,10 @@ def _guard_occupancy(
     assert_balance_integrity(rows)
 
     holds = _open_holds_for(session, hu_ids, rows)
+    if holds:
+        from factoryflow.domain.incident import StockIncident
+        if session.scalar(select(StockIncident.id).where(StockIncident.hold_id.in_([h.id for h in holds]))):
+            raise ConflictError("容器内有异常保护，请先从库存异常原案处理。")
     if holds and not allow_held:
         raise ConflictError(
             f"HU is frozen ({action} refused): {len(holds)} open hold(s)",

@@ -96,7 +96,8 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|
 |任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
 |盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|H/H2，人员分派和模式待验证|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|已有基础，需要产品化|
-|异常损耗 §5.14|§2，专项待补|StockHold、ReverseDocument、IE/RET、质量和逆向页|I 只证实报废路径，未见独立调查闭环|复用隔离与核销，区分现场处置|损毁登记不扣账，调查恢复或批准报废，核销和实物分别确认|实际缺失（独立管理闭环）|
+|在库异常 §5.14|[Dynamics 不合格、SAP 仓内报废](../product/P0007-incidents.md)|StockIncident、StockHold、ReverseDocument、INC-001–003、RET-004、库存与异常页|[三账户、实物及审批反例](../evidence/p0007/incidents/README.md)|原案隔离、退回、独立判定、恢复或强制审批后核销，不绕过盘点|损毁登记不扣账，恢复仅解本案，核销后实物另确认|已实现且已验证（可完整冻结实物的两条路径）|
+|异常扩展及损耗 §5.14、§6|[专项](../product/P0007-incidents.md)|原案、在途丢失、盘点、逆向、HU|现有分散保护，普通冻结列表及页面待整改|核实既有保护，避免重复扣减，按真实来源衔接|换装、维修、异常退货、找回冲销、损耗分析与积压|已有基础，需要产品化|
 |退货退料 §5.15|EWM 出库追溯，专项待补|ShipmentLine、ReturnOrder、RET、逆向页|I 未覆盖真实原发运退货|复用原始发运关联，防超退|客户部分退回检验、供应商退货、工单退料可对账|已有基础，需要产品化|
 |工单意图及测算 §5.7、§5.16、§6.2|[SAP EWM、Dynamics 生产释放](../product/P0007-production.md)|PROD-001–003、DOC-009/010、ProductionOrder、工单及审核工作台|[工单实测](../evidence/p0007/production/README.md)，原无已展开需求|复用签核、统一可分配量、出库占用和分车到货|版本失效、整单限域、供给分层、突发需求只读|工单、审批、实作及当前物料测算已验，跨期综合预测待验|
 |生产预占 §5.16、§6.2|[EWM PMR、Dynamics](../product/P0007-production.md)|PROD-004、INV-001、ReservationGroup、工单详情与批次追溯|[分次保障与释放实测](../evidence/p0007/production/README.md)，原无工单行来源|复用真实预占切片，约束在途、跨仓、供料日期和失效|不得复扣争用、盗用其他订单或提前出账|已实现且已验证|

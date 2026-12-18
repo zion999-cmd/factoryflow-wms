@@ -1191,6 +1191,10 @@ def _reverse_available(
     )
     if frozen is not None:
         return Decimal(0), "count_freeze"
+    # 有其他部分冻结或已过账一行时，盘点范围仍有效，但本库位可能没有盘点冻结行。
+    if session.scalar(select(CountScope.id).where(
+            CountScope.location_id == location_id, CountScope.state == "active")):
+        return Decimal(0), "active_count"
     gate = scope_gate(session, location_id=location_id, identity_id=identity_id)
     if gate.blocked:
         return Decimal(0), gate.reason or "count_freeze"
@@ -1222,6 +1226,8 @@ def _assert_lines_postable(session: Session, document: ReverseDocument) -> None:
         )
         identity = session.get(InventoryIdentity, line.identity_id)
         product_id = identity.product_id if identity is not None else 0
+        if reason == "active_count":
+            raise ConflictError("该库位仍在盘点，请完成或取消盘点后再处理。")
         if reason != "ok" and reason != "no_balance":
             raise ReturnError(
                 f"line {line.line_no}: stock at this location is protected ({reason}); "

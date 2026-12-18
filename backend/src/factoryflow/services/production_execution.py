@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from factoryflow.audit import record_audit
 from factoryflow.domain.hu import HandlingUnit
-from factoryflow.domain.masterdata import Lot, Serial
+from factoryflow.services.inventory_service import identity_labels as _facts
 from factoryflow.domain.models import InventoryIdentity as Identity, Location
 from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.production import ProductionEvent as Event, ProductionOrder as Order
@@ -21,16 +21,6 @@ from factoryflow.services.outbound_service import _assert_pick_reachable
 from factoryflow.services.staging_pack_service import _balance, transfer_claim
 
 PERMISSIONS = ("production.write", "stock.read", "task.execute", "task.write", "task.post")
-
-
-def _facts(session, identity):
-    lot = session.get(Lot, identity.lot_id) if identity.lot_id else None
-    serial = session.get(Serial, identity.serial_id) if identity.serial_id else None
-    hu = session.get(HandlingUnit, identity.hu_id) if identity.hu_id else None
-    if (lot and lot.product_id != identity.product_id) or (serial and serial.product_id != identity.product_id):
-        raise ScopeViolation("请核对生产物料的批次和序列。")
-    return {"lot": lot.code if lot else None, "serial": serial.serial_no if serial else None,
-            "hu": hu.code if hu else None}
 
 
 def _check_task(session, scope, order, events):

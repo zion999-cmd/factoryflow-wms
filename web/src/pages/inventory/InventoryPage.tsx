@@ -26,6 +26,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
+import { ReportIncident } from './IncidentsPage';
 import { LotTrace } from './LotTrace';
 import { allocationReason, lifeText } from './shelfLife';
 import { loadStock, type StockRow } from '../../api/console';
@@ -126,7 +127,7 @@ function StockWorkbench() {
         ))}
       </Space>
       {query.error && <Alert type="error" showIcon message={query.error} />}
-      <Table<StockRow> scroll={{ x: 1990 }}
+      <Table<StockRow> scroll={{ x: 2110 }}
         size="small"
         rowKey={(row) => `${row.identity_id}-${row.location_id}`}
         loading={query.loading}
@@ -190,6 +191,8 @@ function StockWorkbench() {
             render: value => value ? new Date(value).toLocaleString() : '历史不足' },
           { title: '仓内其他库位', dataIndex: 'other_locations', width: 90,
             render: (value: number) => value > 0 ? <Badge count={value} color="blue" /> : '—' },
+          { title: '异常', width: 105, fixed: 'right', render: (_, row) =>
+            <ReportIncident row={row} done={query.reload} /> },
         ]}
       />
       {data?.range_on_hand_by_uom && (

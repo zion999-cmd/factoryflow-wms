@@ -248,6 +248,10 @@ def create_freeze(session: Session, *, identity_id: int, location_id: int,
 def release_freeze(session: Session, *, hold_id: int, qty: Decimal | str | None = None,
                    release_note: str | None = None) -> dict[str, Any]:
     """Release a freeze fully, or only part of its remaining quantity."""
+    # 异常关联不可变。先拒绝通用解冻，避免持有其行锁后再等异常所在仓锁。
+    from factoryflow.domain.incident import StockIncident
+    if session.scalar(select(StockIncident.id).where(StockIncident.hold_id == hold_id)):
+        raise ConflictError("异常保护须从库存异常原案处理。")
     # Lock the hold before reading its allocations: two concurrent partial releases would
     # otherwise both see the same remaining quantity and over-release.
     hold = session.execute(select(StockHold).where(

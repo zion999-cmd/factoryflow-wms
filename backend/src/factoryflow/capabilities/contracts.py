@@ -3459,10 +3459,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             idempotency="by doc_no and per-line posting command ref",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
-            audit_events=("reverse.created", "reverse.approved", "reverse.posted"),
-            # A reverse document is created by the call that needs the approval, so
-            # the database id cannot be bound beforehand: the subject is the document
-            # number, the action and the SHA-256 of the business facts (W4-5 batch 2).
+            audit_events=("reverse.created", "reverse.approved", "reverse.posted", "incident.post"),
+            # The subject binds the document, action and digest before creation.
             approval_scope_fields=("doc_no", "action", "digest"),
             documentation_ref="help/capabilities/cap-ret-004-scrap.md",
         )
@@ -4236,6 +4234,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     register_reviews(registry)
     from factoryflow.capabilities.production import register as register_production
     register_production(registry)
+    from factoryflow.capabilities.incidents import register as register_incidents
+    register_incidents(registry)
     register_fulfilment(registry)
     from factoryflow.capabilities.disposition import register as register_disposition
 
@@ -8582,8 +8582,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         data_scope = _require_scope()
         # Object authorisation happens inside the service, before anything is written:
         # a refused request leaves no document, no approval and no ledger row.
+        from factoryflow.services import incident_service
+        case = incident_service.begin_scrap(session, data_scope, context, kind, payload)
         document = return_service.create_reverse_document(
-            session,
+            session, actor=_actor(),
             doc_no=payload["doc_no"],
             kind=kind,
             warehouse_id=payload["warehouse_id"],
@@ -8602,14 +8604,16 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         )
         grant = payload.get("_approval_grant")
         return_service.approve_reverse_document(
-            session, document.id, grant=grant, data_scope=data_scope,
+            session, document.id, grant=grant, actor=_actor(), data_scope=data_scope,
             mode="post" if payload.get("post", True) else "approve",
         )
         result: dict = {"document_id": document.id, "state": "approved", "lines": []}
         if payload.get("post", True):
             result = return_service.post_reverse_document(
-                session, document.id, data_scope=data_scope
+                session, document.id, actor=_actor(), data_scope=data_scope
             )
+        if case is not None:
+            incident_service.finish_scrap(session, case, document)
         session.flush()
         return result
 
@@ -8834,6 +8838,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(review_handlers(session, scope, context))
     from factoryflow.capabilities.production import handlers as production_handlers
     handlers.update(production_handlers(session, scope, context))
+    from factoryflow.capabilities.incidents import handlers as incident_handlers
+    handlers.update(incident_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))
     from factoryflow.capabilities.disposition import handlers as disposition_handlers
 

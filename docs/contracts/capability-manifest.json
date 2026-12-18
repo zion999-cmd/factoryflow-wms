@@ -5454,6 +5454,422 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-INC-001",
+    "name": "查询库存异常与处置历史",
+    "description": "查询库存异常与处置历史。判定与核销分开，核销后须确认实物去向。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "incident_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "category": {
+          "enum": [
+            "damage",
+            "contamination",
+            "deterioration",
+            "expiry",
+            "packaging",
+            "loss",
+            "quality"
+          ]
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "state": {
+          "enum": [
+            "open",
+            "investigated",
+            "restore",
+            "scrap",
+            "posted",
+            "recovered",
+            "disposed",
+            "closed"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "preconditions": [
+      "按实物仓库和货主授权，按原案版本和经办职责处理"
+    ],
+    "permissions": [
+      "incident.read",
+      "stock.read"
+    ],
+    "effects": [
+      "read:incident"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/incidents.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-INC-002",
+    "name": "登记隔离、调查、恢复、实物处置与结案",
+    "description": "登记隔离、调查、恢复、实物处置与结案。判定与核销分开，核销后须确认实物去向。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "report"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "stage": {
+              "enum": [
+                "receiving",
+                "storage",
+                "picking",
+                "transfer",
+                "production",
+                "return",
+                "counting"
+              ]
+            },
+            "category": {
+              "enum": [
+                "damage",
+                "contamination",
+                "deterioration",
+                "expiry",
+                "packaging",
+                "loss",
+                "quality"
+              ]
+            },
+            "identity_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "location_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "reference",
+            "stage",
+            "category",
+            "identity_id",
+            "location_id",
+            "qty",
+            "note",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "enum": [
+                "take",
+                "investigate",
+                "recover",
+                "dispose",
+                "close"
+              ]
+            },
+            "incident_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "required": [
+            "action",
+            "incident_id",
+            "version",
+            "note",
+            "evidence"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "state",
+        "reference"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "preconditions": [
+      "按实物仓库和货主授权，按原案版本和经办职责处理"
+    ],
+    "permissions": [
+      "incident.read",
+      "stock.read",
+      "incident.write",
+      "count.write"
+    ],
+    "effects": [
+      "write:incident",
+      "write:hold"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封、仓库货主发现单号、版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "incident.report",
+      "incident.take",
+      "incident.investigate",
+      "incident.recover",
+      "incident.dispose",
+      "incident.close"
+    ],
+    "documentation_ref": "help/capabilities/incidents.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-INC-003",
+    "name": "独立判定异常恢复、报废或退回重查",
+    "description": "独立判定异常恢复、报废或退回重查。判定与核销分开，核销后须确认实物去向。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "restore",
+            "scrap",
+            "reject"
+          ]
+        },
+        "incident_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "action",
+        "incident_id",
+        "version",
+        "note",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "state",
+        "reference"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "preconditions": [
+      "按实物仓库和货主授权，按原案版本和经办职责处理"
+    ],
+    "permissions": [
+      "incident.read",
+      "stock.read",
+      "incident.decide"
+    ],
+    "effects": [
+      "write:incident"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封、仓库货主发现单号、版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "incident.restore",
+      "incident.scrap",
+      "incident.reject"
+    ],
+    "documentation_ref": "help/capabilities/incidents.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-INV-001",
     "name": "Business trace of stock facts",
     "description": "Read the chain stock ledger → document → task → execution evidence → compensations, filtered by warehouse and owner. Missing links remain unknown. lot_trace locates historical batches by warehouse and owner. Receipts require inbound.read, outbound reservations and shipments require outbound.read, production reservations and actual usage require production.read.",
@@ -11927,7 +12343,8 @@
     "audit_events": [
       "reverse.created",
       "reverse.approved",
-      "reverse.posted"
+      "reverse.posted",
+      "incident.post"
     ],
     "documentation_ref": "help/capabilities/cap-ret-004-scrap.md",
     "contract_version": "1.0.0",

@@ -14,6 +14,7 @@ const zh = {
   'nav.onboarding': '初始化向导',
   'nav.inbound': '入库管理',
   'nav.production': '生产物流',
+  'nav.incidents': '库存异常',
   'nav.inventory': '库存管理',
   'nav.outbound': '出库管理',
   'nav.putaway': '上架作业',

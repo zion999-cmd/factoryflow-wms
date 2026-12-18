@@ -50,6 +50,7 @@ _AREA_PREFIXES: tuple[tuple[str, str], ...] = (
     ("designer.", "仓库设计"),
     ("inbound.", "入库"),
     ("outbound.", "出库"),
+    ("incident.", "库存异常"),
     ("production.", "生产物流"),
     ("stock.", "库存"),
     ("count.", "盘点"),

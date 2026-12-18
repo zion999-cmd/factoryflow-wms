@@ -14,7 +14,7 @@ describe('navigation model', () => {
     // every operational module is real, so the console entries are all present
     expect(NAV_ITEMS.map((item) => item.key)).toEqual([
       'dashboard', 'masterdata', 'designer', 'definitions', 'partners', 'onboarding',
-      'inbound', 'putaway', 'inspection', 'inventory',
+      'inbound', 'putaway', 'inspection', 'incidents', 'inventory',
       'outbound', 'production', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
       'approvals', 'admin',
     ]);

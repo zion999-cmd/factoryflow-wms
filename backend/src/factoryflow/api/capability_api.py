@@ -371,6 +371,11 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
+            if capability_id == "CAP-RET-004":
+                from factoryflow.services.incident_service import PREFIX, WRITE
+                if body.payload["doc_no"].startswith(PREFIX):
+                    # 原案核销还要求异常经办权限，命令查询和幂等重放同样校验。
+                    record.required_permissions = sorted(set(contract.permissions).union(WRITE))
         audit_business(db, action="capability.invoked", entity="capability",
                        entity_id=capability_id, actor=context.principal.principal_id,
                        metadata={"command_ref": body.command_ref or "",

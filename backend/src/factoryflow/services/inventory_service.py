@@ -672,3 +672,18 @@ def total_on_hand(session: Session, *, product_id: int) -> Decimal:
 
 #: Public alias — the derived in-transit protection of one balance key.
 protected_free = protected_free_of
+
+
+def identity_labels(session, identity):
+    """按已授权的库存身份解析批次、序列及容器。"""
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.masterdata import Lot, Serial
+    from factoryflow.security import ScopeViolation
+
+    lot = session.get(Lot, identity.lot_id) if identity.lot_id else None
+    serial = session.get(Serial, identity.serial_id) if identity.serial_id else None
+    hu = session.get(HandlingUnit, identity.hu_id) if identity.hu_id else None
+    if (lot and lot.product_id != identity.product_id) or (serial and serial.product_id != identity.product_id):
+        raise ScopeViolation("请核对库存物料的批次和序列。")
+    return {"lot": lot.code if lot else None, "serial": serial.serial_no if serial else None,
+            "hu": hu.code if hu else None}
