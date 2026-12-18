@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 
 from factoryflow.audit import record_audit
-from factoryflow.domain.incident import StockIncident as Case, IncidentAction as Event
+from factoryflow.domain.incident import IncidentRepack, StockIncident as Case, IncidentAction as Event
 from factoryflow.domain.masterdata import Owner
 from factoryflow.domain.models import InventoryIdentity as Identity, Location, Product, Warehouse
 from factoryflow.domain.reservation import StockHold as Hold, StockHoldAllocation as Slice
@@ -18,12 +18,15 @@ from factoryflow.services.inventory_service import identity_labels as _facts
 READ = ("incident.read", "stock.read")
 WRITE = (*READ, "incident.write", "count.write")
 DECIDE = (*READ, "incident.decide")
+REPACK = (*WRITE, "hu.write")
 PREFIX = "WMS-LOSS-"
 NEXT = {
     "open": {"investigate": "investigated"},
-    "investigated": {"restore": "restore", "scrap": "scrap", "reject": "open"},
+    "investigated": {"restore": "restore", "scrap": "scrap", "repack": "repack", "reject": "open"},
     "restore": {"recover": "recovered", "reject": "open"},
     "scrap": {"reject": "open"},
+    "repack": {"package": "repacked", "reject": "open"},
+    "repacked": {"close": "closed"},
     "posted": {"dispose": "disposed"},
     "recovered": {"close": "closed"},
     "disposed": {"close": "closed"},
@@ -72,6 +75,8 @@ def _row(session, scope, case, details):
            "category": case.category, "stage": case.stage, "reporter": case.reporter,
            "created_at": case.created_at.isoformat()}
     if details:
+        replacement = session.get(IncidentRepack, case.id)
+        row["replacement"] = replacement.container if replacement else None
         events = list(session.scalars(select(Event).where(
             Event.incident_id == case.id, Event.version <= case.version).order_by(Event.version)))
         row.update(history=[{"action": e.action, "actor": e.actor, "version": e.version, "note": e.note,
@@ -129,11 +134,17 @@ def _record(session, case, actor, action, note, evidence):
     session.add(Event(incident_id=case.id, actor=actor, action=action, note=note,
                       evidence=evidence, version=case.version, scrap_no=case.scrap_no))
     session.flush()
+    metadata = {"state": case.state, "version": case.version, "hold_id": case.hold_id,
+                "document_id": case.document_id, "reference": case.reference, "evidence": evidence,
+                "responsible": case.responsible, "qty": str(case.qty)}
+    if action == "package":
+        # Traceability of a repack: which container received the pieces and by which posting.
+        link = session.get(IncidentRepack, case.id)
+        if link is not None:
+            metadata.update(replacement=link.container, replacement_identity_id=link.identity_id,
+                            posting_command_id=link.command_id)
     record_audit(session, action="incident." + action, actor_type="user", actor_id=actor,
-                 entity_type="stock_incident", entity_id=case.id, metadata={
-                     "state": case.state, "version": case.version, "hold_id": case.hold_id,
-                     "document_id": case.document_id, "reference": case.reference, "evidence": evidence,
-                     "responsible": case.responsible, "qty": str(case.qty)})
+                 entity_type="stock_incident", entity_id=case.id, metadata=metadata)
     return {"id": case.id, "reference": case.reference, "version": case.version, "state": case.state}
 
 
@@ -207,12 +218,13 @@ def change(session, scope, actor, body):
         case = _open(session, scope, actor, body)
     else:
         case = _locked(session, scope, Case.id == body["incident_id"])
-        decision = action in ("restore", "scrap", "reject")
-        _authorize(session, scope, actor, case, DECIDE if decision else WRITE)
+        decision = action in ("restore", "scrap", "reject", "repack")
+        permissions = REPACK if action == "package" else DECIDE if decision else WRITE
+        _authorize(session, scope, actor, case, permissions)
         if case.version != body["version"] or case.state == "closed":
             raise ConflictError("原案已更新或关闭，请刷新后核实。")
         if action == "take":
-            if actor == case.responsible or case.state in ("restore", "scrap"):
+            if actor == case.responsible or case.state in ("restore", "scrap", "repack"):
                 raise ConflictError("请勿重复接手。已判定待执行的异常须先退回重查。")
             case.responsible = actor
         else:
@@ -227,6 +239,9 @@ def change(session, scope, actor, body):
                 raise PermissionDenied("请由当前责任人处理，交接时须先接手。")
             if action == "recover":
                 _release(session, scope, case)
+            elif action == "package":
+                from factoryflow.services import incident_repack
+                incident_repack.execute(session, scope, case, body, actor)
             elif action == "scrap":
                 case.scrap_no = f"{PREFIX}{case.version + 1}-{uuid4().hex}"
             elif action == "reject":

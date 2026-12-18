@@ -2,16 +2,38 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（P0007 DOING，0060 成果收口）
+## 当前阶段（P0007 DOING，Pi 接续交付 0061 同位换装）
 
-项目负责人决定在当前成果处收口，本阶段只整理[完整交接](handoffs/P0007.md)，不开发代码。
-保留 `p0007-codex`，产品提交 `449fa96b97bc029038520f2bf3007e8606599570`，迁移 head `0060`。
-Pi 从该分支交付基线接续，复用现有成果。Pi 完成一个有实际产品意义的阶段后，Codex 集中独立审查。
-项目负责人判定发现是否阻断验收并安排必要整改。此安排取代[原任务书](proposals/P0007-codex.md)的连续推进约定，详见 [P0007 §17.3](proposals/P0007.md)。
+保留 `p0007-codex`；Pi 自 `a60922f`（Codex 0060 收口交接）在独立工作树接续，迁移 head **`0061`**，
+契约 **147**。Pi 完成一个有实际产品意义的阶段后，由 Codex 集中独立审查；**技术验收阻断项由
+ChatGPT 判定**，重大问题业务决策与产品验收由用户负责。详见 [P0007 §17.3](proposals/P0007.md) 与
+[阶段交接](handoffs/P0007.md)。
 
-- 已验证路径涵盖部分单据审批、原单装箱与履约、到货收货上架、效期与抽检、补货、批次去向、生产物流及[库存异常与保护](evidence/p0007/incidents/README.md)。各项提交及证据见交接，实际差距见[能力矩阵 §7](research/P0007-product-benchmark.md)。
-- [同位换装](product/P0007-incidents.md) 0061 草稿只在原机保存，未合入。资格分类检查和浏览器场景各有一项失败，后续契约未跑。交接列有校验值、故障位置与各隔离库版本。
-- [接管全量验证](evidence/p0007/baseline/README.md)仅适用于当时基线。综合工程验收、最终升级对账和全量回归未完成。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
+- **本轮交付：库存异常同位换装（0061，`CAP-INC-004` + `CAP-INC-003` 判定 `repack`）。** 复用
+  `hu_service.load/repack` 与 Posting Core，无第二账本、第二审批或独立扣减路径。实现要点：独立判定
+  换装后由本案责任人（还需 `hu.write`）整笔执行；同仓同主同实际库位；散件装入与旧容器换新；批次、
+  序列、质量与总量守恒；容器容量、承重、载具与库位限制沿既有 `check_loaded_hu`；活动盘点、其他占用、
+  在途、嵌套、堆叠库位与发运包装关联一律先按原作业处理；失败整笔回滚；版本与命令重放幂等；换装后
+  可追溯（`incident_repack` 关联原过账命令与新身份、审计记录容器与命令）并核实结案。
+  验证：同位换装专项 **10 项**通过（含批次/序列/质量守恒、活动盘点与其他占用拒绝、嵌套与非责任
+  权限拒绝、承重超限回滚、两个并发操作者只产生一次换装、审计与结案），异常与保护、装箱、容器流程、
+  H 迁移（head 0061）、生产与逆向相关回归通过；`make ci` 结果见下方失败记录；浏览器
+  `p0007-incidents`（报废 + 换装）2 项、`p0007-protection` 1 项、`console.spec` 9 项通过；
+  `make web-check`（Vitest 54）与 `make web-build` 通过。证据
+  [库存异常与换装](evidence/p0007/incidents/README.md)。
+- **未解决 / 预存失败（非本轮引入，已按基线 `a60922f` 复现确认）**：后端全量 `make ci`
+  **2027 passed / 28 failed**，28 项在基线提交同样失败（`test_cross_lifecycle` 10、
+  `test_putaway_tasks` 6、`test_p00051_capability_matrix` 7、`test_domain_foundation` 1、
+  `test_p00052_final` 1、`test_p00052_task_and_ship_gate` 1、`test_task_capabilities` 1、
+  `test_transfer_transit` 1），事由为旧套件与现行契约/文档口径漂移及旧业务链不变量，本轮未改动
+  其所属业务，留待独立审查判定。详见 [交接](handoffs/P0007.md) §Pi 接续交付。
+- **未验证范围**：与发运包装关联的容器拒绝、载具超限拒绝、跨位搬运的独立用例未单列（共用同一
+  `check_loaded_hu`/`_container` 守卫，仅经代码路径核对）；多实例并发压测仍为 Foundation 既有非阻断项。
+- 已验证路径涵盖部分单据审批、原单装箱与履约、到货收货上架、效期与抽检、补货、批次去向、生产物流
+  及[库存异常与保护](evidence/p0007/incidents/README.md)。各项提交及证据见交接，实际差距见
+  [能力矩阵 §7](research/P0007-product-benchmark.md)。
+- [接管全量验证](evidence/p0007/baseline/README.md)仅适用于当时基线。综合工程验收、最终升级对账和
+  全量回归未完成。P0006.3 待产品验收，PDA 与 Copilot Runtime 冻结。
 
 ### Foundation 验收与原 Pi 授权记录（历史，最终结论以 Handoff §12 为准）
 

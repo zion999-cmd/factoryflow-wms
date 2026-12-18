@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **146** 项，含 P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **147** 项，含 P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 146 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 147 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
 
 ## 二、三处安全事实（B-F01）
 
@@ -137,7 +137,8 @@
 | `CAP-DOC-010` | CAP-DOC-010 | 生产需求签核进度与历史 | read | production.read | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 生产需求，运行时冻结 | `backend/tests/test_p0007_production.py` |
 | `CAP-INC-001` | CAP-INC-001 | 查询库存异常与处置历史 | read | incident.read, stock.read | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 库存异常，运行时冻结 | `backend/tests/test_p0007_incidents.py` |
 | `CAP-INC-002` | CAP-INC-002 | 登记隔离、调查、恢复、实物处置与结案 | write | incident.read, stock.read, incident.write, count.write | 否 | 仓库和货主范围 | HUMAN_ONLY | **NOT_READY** | 库存异常，运行时冻结 | `backend/tests/test_p0007_incidents.py` |
-| `CAP-INC-003` | CAP-INC-003 | 独立判定异常恢复、报废或退回重查 | write | incident.read, stock.read, incident.decide | 否 | 仓库和货主范围 | HUMAN_ONLY | **NOT_READY** | 库存异常，运行时冻结 | `backend/tests/test_p0007_incidents.py` |
+| `CAP-INC-004` | CAP-INC-004 | 按异常判定实际装入或更换容器 | write | incident.read, stock.read, incident.write, count.write, hu.write | 否 | 仓库和货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 异常换装，运行时冻结；effects 含 `write:stock`（过账换装），按规则第 3 条归此类别，B4 契约无 `approval_scope_fields` | `backend/tests/test_p0007_incident_repack.py` |
+| `CAP-INC-003` | CAP-INC-003 | 独立判定异常恢复、换装、报废或退回重查 | write | incident.read, stock.read, incident.decide | 否 | 仓库和货主范围 | HUMAN_ONLY | **NOT_READY** | 库存异常，运行时冻结 | `backend/tests/test_p0007_incidents.py` |
 | `CAP-PROD-001` | CAP-PROD-001 | 按仓库货主查询工单与展开物料需求 | read | production.read | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 生产需求，运行时冻结 | `backend/tests/test_p0007_production.py` |
 | `CAP-PROD-002` | CAP-PROD-002 | 登记、修订、取消草稿及下达工单需求 | write | production.write | 否 | 仓库和货主范围 | HUMAN_ONLY | **NOT_READY** | 生产需求，运行时冻结 | `backend/tests/test_p0007_production.py` |
 | `CAP-PROD-003` | CAP-PROD-003 | 工单齐套与突发物料需求只读测算 | read | production.read, stock.read, inbound.read, outbound.read | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 生产需求，运行时冻结 | `backend/tests/test_p0007_production.py` |
@@ -165,7 +166,7 @@
 | AI Eligibility | 数量 |
 |---|---:|
 | `READ_ONLY_ELIGIBLE` | 56 |
-| `APPROVAL_REQUIRED` | 24 |
+| `APPROVAL_REQUIRED` | 25 |
 | `HUMAN_ONLY` | 66 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
@@ -186,13 +187,13 @@
 | `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
-| **合计** | **146** |
+| **合计** | **147** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 146 |
+| NOT_READY | 147 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -204,7 +205,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 146 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
+当前 147 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

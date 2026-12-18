@@ -23,7 +23,15 @@ REPORT = schema({"action": {"const": "report"}, "warehouse_id": ID, "owner_id": 
                  "stage": STAGE, "category": CATEGORY, "identity_id": ID, "location_id": ID,
                  "qty": {"type": "string", "pattern": r"^[0-9]{1,16}([.][0-9]{1,4})?$"}, **EVIDENCE})
 WORK = ["take", "investigate", "recover", "dispose", "close"]
-DECIDE = ["restore", "scrap", "reject"]
+DECIDE = ["restore", "scrap", "reject", "repack"]
+PACK = schema({**KEY, "target_id": ID, "target": CODE, "source": CODE,
+               "serial": {**CODE, "maxLength": 128}, "location": CODE},
+              [*KEY, "target_id", "target", "location"])
+
+
+#: Refusals a capability documents beyond the two common ones: repacking checks container and
+#: location limits through the equipment rules, so that outcome is part of its contract.
+EXTRA_ERRORS = {"CAP-INC-004": ("EQUIPMENT_RULE_VIOLATION",)}
 
 
 def register(registry):
@@ -32,7 +40,9 @@ def register(registry):
         ("CAP-INC-002", "登记隔离、调查、恢复、实物处置与结案", service.WRITE,
          {"type": "object", "oneOf": [REPORT, schema({"action": {"enum": WORK}, **KEY})]},
          ("write:incident", "write:hold"), ["report", *WORK]),
-        ("CAP-INC-003", "独立判定异常恢复、报废或退回重查", service.DECIDE,
+        ("CAP-INC-004", "按异常判定实际装入或更换容器", service.REPACK,
+         PACK, ("write:incident", "write:hold", "write:stock"), ["package"]),
+        ("CAP-INC-003", "独立判定异常恢复、换装、报废或退回重查", service.DECIDE,
          schema({"action": {"enum": DECIDE}, **KEY}), ("write:incident",), DECIDE),
     ):
         registry.register(CapabilityContract(
@@ -45,7 +55,8 @@ def register(registry):
             side_effect_level=SideEffect.WRITE if actions else SideEffect.READ,
             preconditions=("按实物仓库和货主授权，按原案版本和经办职责处理",),
             idempotency="命令信封、仓库货主发现单号、版本" if actions else "只读",
-            error_codes=("VALIDATION_ERROR", "CONFLICT"), audit_events=tuple("incident." + a for a in actions),
+            error_codes=("VALIDATION_ERROR", "CONFLICT", *EXTRA_ERRORS.get(cid, ())),
+            audit_events=tuple("incident." + a for a in actions),
             documentation_ref="help/capabilities/incidents.md"))
 
 
@@ -54,5 +65,9 @@ def handlers(session, scope, context):
         if not context or context.delegation or context.principal.principal_type.value != "user":
             raise PermissionDenied("请由异常经办人本人登录。")
         return service.change(session, scope, context.principal.principal_id, payload)
+    def package(payload):
+        # The execution contract names its own action; the state machine keeps one entry point.
+        return change({**payload, "action": "package"})
+
     return {"CAP-INC-001": lambda data: service.page(session, scope, data, context),
-            "CAP-INC-002": change, "CAP-INC-003": change}
+            "CAP-INC-002": change, "CAP-INC-003": change, "CAP-INC-004": package}

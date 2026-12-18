@@ -9,6 +9,7 @@ import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
 import { ApprovalAction } from '../../components/console/ApprovalAction';
+import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
@@ -43,6 +44,21 @@ export function ReportIncident({ row, done }: { row: StockRow; done: () => void 
     ]} onDone={done} />;
 }
 
+function Repack({ row, done }: { row: Detail; done: () => void }) {
+  return <OperationForm clearOnClose title="确认实际换装" buttonLabel="确认实际换装"
+    capabilityId="CAP-INC-004" buttonProps={{ size: 'small', type: 'primary' }}
+    description={row.reference + ' · ' + row.sku + ' · ' + row.qty + ' ' + row.uom +
+      '。按本案数量一次换入同位空容器。请在现场核实并扫描，质量状态保持不变。'}
+    base={{ incident_id: row.id, version: row.version }} fields={[
+      { name: 'location', label: '扫描原库位', rules },
+      ...(row.hu ? [{ name: 'source', label: '扫描原容器', rules }] : []),
+      ...(row.serial ? [{ name: 'serial', label: '扫描序列号', rules }] : []),
+      { name: 'target_id', label: '目标空容器', rules, render: () =>
+        <ObjectPicker kind="hu" ownerId={row.owner_id} warehouseId={row.warehouse_id} /> },
+      { name: 'target', label: '扫描目标容器', rules }, ...evidence('实际换装说明'),
+    ]} onDone={done} />;
+}
+
 export function DetailPanel({ id, reload }: { id: number; reload: () => void }) {
   const { canAll, can, session } = useSession();
   const { write: submit } = useSubmission();
@@ -65,13 +81,15 @@ export function DetailPanel({ id, reload }: { id: number; reload: () => void }) 
       {row.warehouse} · {row.owner} · {row.location} · {row.sku} · {row.qty} {row.uom}
       <div>登记时批次 {row.lot ?? '无'} · 序列 {row.serial ?? '无'} · 容器 {row.hu ?? '散件'} ·
         <StatusTag state={row.quality} /></div>
+      {row.replacement && <div>实际换入容器 {row.replacement}</div>}
       {row.document && <div>核销单号 {row.document}</div>}
     </Card>
     {row.state === 'posted' && <Alert type="warning" showIcon message="已完成库存扣减。请核实实物去向并记录现场凭据。" />}
     {row.state === 'investigated' && !allowed.includes('restore') &&
       <Alert type="info" message="等待登记人、调查人和责任人以外的授权人员判定。" />}
     <Space wrap>
-      {allowed.filter(action => actions[action]).map(action => <OperationForm key={action} clearOnClose title={actions[action] ?? "处理异常"}
+      {allowed.includes('package') && can('hu.write') && <Repack row={row} done={done} />}
+      {allowed.filter(action => actions[action] && action !== 'package').map(action => <OperationForm key={action} clearOnClose title={actions[action] ?? "处理异常"}
         buttonLabel={actions[action]} buttonProps={{ size: 'small', danger: action === 'scrap' }}
         description={row.reference + ' · ' + row.sku + ' · ' + row.qty + ' ' + row.uom +
           (action === 'scrap' ? '。判定后仍需申请独立审批并核销。' :
