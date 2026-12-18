@@ -1205,6 +1205,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "owner_id": {
                                 "type": "integer"
                 },
+                "expected": {"type": "object", "additionalProperties": False,
+                             "required": ["identity_id", "location_id", "remaining"],
+                             "properties": {"identity_id": _IDENTITY_ID, "location_id": _LOCATION_ID,
+                                            "remaining": _QTY_STR}},
                 "include_released": {
                                 "type": "boolean"
                 }
@@ -4236,6 +4240,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     register_production(registry)
     from factoryflow.capabilities.incidents import register as register_incidents
     register_incidents(registry)
+    from factoryflow.capabilities.protection import register as register_protection
+    register_protection(registry)
     register_fulfilment(registry)
     from factoryflow.capabilities.disposition import register as register_disposition
 
@@ -5148,12 +5154,39 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         action = payload["action"]
         if action == "list":
+            if not payload.get("warehouse_id"):
+                raise ValidationError("请先选择仓库。")
+            scope.assert_warehouse(payload["warehouse_id"])
             return {"action": action, "rows": freeze_service.list_freezes(
                 session, warehouse_id=payload["warehouse_id"],
                 owner_id=_owner_scope(payload.get("owner_id")),
                 identity_id=payload.get("identity_id"),
                 include_released=bool(payload.get("include_released", False))), "result": {}}
+        from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
+        from factoryflow.services.document_review_service import _author
+        from factoryflow.security.authorization import authorize_hu
+
+        def _verify(item, place):
+            authorize_object(session, scope, item)
+            authorize_object(session, scope, place)
+            authorize_hu(session, scope, hu_id=item.hu_id, expected_warehouse=place.warehouse_id,
+                         expected_owner=item.owner_id)
+            if context and context.principal.principal_type.value == "user" and not context.delegation:
+                _author(session, _actor(), "count.write", place.warehouse_id, item.owner_id)
+            if action == "release" and payload.get("qty"):
+                from factoryflow.domain.models import Product as _Product
+                if (Decimal(payload["qty"]) % 1 and not session.get(_Product, item.product_id).decimals_allowed
+                        and Decimal(payload["qty"]) != hold.allocated_qty):
+                    raise ValidationError("请按基本单位解冻整数或全部释放。")
+
+        acquire_admin_lock(session)
+        if "qty" in payload:
+            import re
+            if not re.fullmatch(r"[0-9]{1,16}([.][0-9]{1,4})?", payload["qty"]) or Decimal(payload["qty"]) <= 0:
+                raise ValidationError("请输入正数，最多四位小数。")
         if action == "release":
+            if not payload.get("hold_id"):
+                raise ValidationError("请先选择要解冻的记录。")
             from factoryflow.domain.reservation import StockHold as _Hold
             from factoryflow.domain.models import InventoryIdentity as _I2
             from factoryflow.domain.models import Location as _L2
@@ -5166,11 +5199,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 if obj is not None:
                     authorize_object(session, scope, obj)
             view = freeze_service.release_freeze(
-                session, hold_id=payload["hold_id"], qty=payload.get("qty"))
+                session, hold_id=payload["hold_id"], qty=payload.get("qty"),
+                authorize=_verify, expected=payload.get("expected"))
             audit_business(session, action="freeze.released", entity="stock_hold",
                            entity_id=str(payload["hold_id"]), actor=_actor(),
                            metadata={"remaining": view["remaining"]})
             return {"action": action, "result": view, "rows": []}
+        if (not payload.get("reason_code", "").strip() or not payload.get("responsible", "").strip()
+                or payload["reason_code"].startswith(("position_mismatch:", "in_transit_lost:"))):
+            raise ValidationError("请核对人工冻结原因与责任人。")
         if payload.get("freeze_scope") in ("hu", "location"):
             # 范围冻结按 HU / 库位对象授权，不需要（也不应要求）identity_id
             ref_id = payload.get("hu_id") or payload.get("location_id")
@@ -5190,8 +5227,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 authorize_object(session, scope, loc_row)
             def _authorize_row(identity, location) -> None:
                 """Every balance in the range must be in scope: a partial view is a refusal."""
-                authorize_object(session, scope, identity)
-                authorize_object(session, scope, location)
+                _verify(identity, location)
 
             holds = freeze_service.freeze_scope(
                 session, scope=payload["freeze_scope"], ref_id=ref_id,
@@ -5203,12 +5239,24 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                                metadata={"qty": view_row["qty"],
                                          "scope": payload["freeze_scope"]})
             return {"action": action, "result": holds[0], "rows": holds}
+        if not all(payload.get(key) for key in ("qty", "identity_id", "location_id")):
+            raise ValidationError("请从实际库存行选择实物并填写冻结数量。")
         identity_row = session.get(_Identity, payload["identity_id"])
         location_row = session.get(_Location, payload["location_id"])
         if identity_row is None or location_row is None:
             raise ValidationError("unknown stock identity or location")
         authorize_object(session, scope, identity_row)
         authorize_object(session, scope, location_row)
+        warehouse = location_row.warehouse_id
+        acquire_scope_lock(session, warehouse)
+        session.expire_all()
+        _verify(identity_row, location_row)
+        if location_row.warehouse_id != warehouse:
+            raise ValidationError("仓库已变化，请刷新后重试。")
+        from factoryflow.domain.models import Product as _Product
+        if (not session.get(_Product, identity_row.product_id).decimals_allowed
+                and Decimal(payload["qty"]) % 1):
+            raise ValidationError("请按物料的基本单位填写整数。")
         view = freeze_service.create_freeze(
             session, identity_id=payload["identity_id"],
             location_id=payload["location_id"], qty=payload["qty"],
@@ -8840,6 +8888,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(production_handlers(session, scope, context))
     from factoryflow.capabilities.incidents import handlers as incident_handlers
     handlers.update(incident_handlers(session, scope, context))
+    from factoryflow.capabilities.protection import handlers as protection_handlers
+    handlers.update(protection_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))
     from factoryflow.capabilities.disposition import handlers as disposition_handlers
 

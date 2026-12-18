@@ -43,7 +43,7 @@ export function ReportIncident({ row, done }: { row: StockRow; done: () => void 
     ]} onDone={done} />;
 }
 
-function DetailPanel({ id, reload }: { id: number; reload: () => void }) {
+export function DetailPanel({ id, reload }: { id: number; reload: () => void }) {
   const { canAll, can, session } = useSession();
   const { write: submit } = useSubmission();
   const { data, error, loading, reload: refresh } = useCapabilityRead<{ rows: Detail[] }>(read, { incident_id: id });

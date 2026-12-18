@@ -220,7 +220,7 @@ def create_freeze(session: Session, *, identity_id: int, location_id: int,
                   actor: str = "system") -> dict[str, Any]:
     """Freeze part or all of an identity's stock at a location."""
     quantity = D(str(qty))
-    if quantity <= 0:
+    if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -4:
         raise ValidationError("a freeze needs a positive quantity")
     if not reason_code or not responsible:
         raise ValidationError("a freeze needs a reason code and a responsible party")
@@ -236,6 +236,16 @@ def create_freeze(session: Session, *, identity_id: int, location_id: int,
     if balance is None:
         raise ConflictError(
             f"identity {identity_id} has no stock at location {location.code}")
+    from factoryflow.services.inventory_service import protected_free_of, scope_gate
+
+    acquire_scope_lock(session, location.warehouse_id)
+    session.refresh(balance)
+    if identity.serial_id and quantity != 1:
+        raise ValidationError("请按物料基本单位核对数量，序列件只能整件冻结。")
+    protected = protected_free_of(session, location_id=location_id, identity_id=identity_id)
+    if (scope_gate(session, location_id=location_id, identity_id=identity_id).blocked
+            or protected > 0 and quantity > balance.on_hand - balance.held - balance.reserved - protected):
+        raise ConflictError("实物已有在途或范围保护，请核对库存。")
     hold = reservation_service.create_hold(
         session, scope="identity", scope_ref=scope_ref or f"{identity.id}@{location.id}",
         qty=quantity, uom=balance.uom, reason_code=reason_code,
@@ -245,61 +255,64 @@ def create_freeze(session: Session, *, identity_id: int, location_id: int,
     return _view(session, hold)
 
 
+def is_manual(hold):
+    """还须排除有关联异常的冻结，不能以可输入的原因码判断。"""
+    return hold.scope == "identity" and hold.count_scope_id is None
+
+
 def release_freeze(session: Session, *, hold_id: int, qty: Decimal | str | None = None,
-                   release_note: str | None = None) -> dict[str, Any]:
-    """Release a freeze fully, or only part of its remaining quantity."""
-    # 异常关联不可变。先拒绝通用解冻，避免持有其行锁后再等异常所在仓锁。
+                   release_note: str | None = None, expected=None, authorize=None) -> dict[str, Any]:
+    """先仓锁，再锁定冻结和切片。只允许释放原人工冻结。"""
     from factoryflow.domain.incident import StockIncident
+
+    probe = session.get(StockHold, hold_id)
+    if probe is None:
+        raise ValidationError(f"unknown freeze {hold_id}")
+    if not is_manual(probe) or not probe.location_id or not probe.identity_id:
+        raise ConflictError("请通过原业务处理此项保护。")
+    key = (probe.location_id, probe.identity_id)
+    warehouse = session.get(Location, key[0]).warehouse_id
+    acquire_scope_lock(session, warehouse)
+    session.expire_all()
+    hold = session.scalar(select(StockHold).where(StockHold.id == hold_id).with_for_update())
+    if not hold or not is_manual(hold) or (hold.location_id, hold.identity_id) != key:
+        raise ConflictError("冻结位置已变化，请刷新后核对。")
+    identity, location = session.get(InventoryIdentity, key[1]), session.get(Location, key[0])
+    if not location or location.warehouse_id != warehouse or not identity or identity.uom != hold.uom:
+        raise ConflictError("冻结实物与原位置不一致，请核查。")
+    if authorize:
+        authorize(identity, location)
     if session.scalar(select(StockIncident.id).where(StockIncident.hold_id == hold_id)):
         raise ConflictError("异常保护须从库存异常原案处理。")
-    # Lock the hold before reading its allocations: two concurrent partial releases would
-    # otherwise both see the same remaining quantity and over-release.
-    hold = session.execute(select(StockHold).where(
-        StockHold.id == hold_id).with_for_update()).scalar_one_or_none()
-    if hold is None:
-        raise ValidationError(f"unknown freeze {hold_id}")
     if hold.state != "open":
         raise ConflictError(f"freeze {hold_id} is {hold.state}")
-    if hold.scope != "identity" or hold.count_scope_id is not None:
-        # Count freezes, quality holds and other controlled protections have their own
-        # lifecycle; the generic unfreeze must not be able to release them.
-        raise ConflictError(
-            f"hold {hold_id} is a {hold.scope} protection, not a manual freeze; "
-            "release it through the business that created it"
-        )
-    if qty is None:
+    pieces = list(session.scalars(select(StockHoldAllocation).where(
+        StockHoldAllocation.hold_id == hold_id).with_for_update()))
+    if (len(pieces) != 1 or (pieces[0].location_id, pieces[0].identity_id) != key
+            or pieces[0].uom != hold.uom or pieces[0].qty != hold.allocated_qty or hold.allocated_qty > hold.qty):
+        raise ConflictError("冻结分配不一致，请核对原始冻结。")
+    allocation = pieces[0]
+    remaining = allocation.qty
+    if expected and (key != (expected["location_id"], expected["identity_id"])
+                     or D(expected["remaining"]) != remaining):
+        raise ConflictError("剩余数量或实物位置已变化，请刷新后核对。")
+    quantity = remaining if qty is None else D(str(qty))
+    if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -4:
+        raise ValidationError("请核对解冻数量和小数精度。")
+    if quantity > remaining:
+        raise ConflictError(f"freeze {hold_id} has {remaining} frozen; cannot release {quantity}")
+    if quantity == remaining:
         reservation_service.release_hold(session, hold_id=hold.id)
         return _view(session, hold)
-    quantity = D(str(qty))
-    if quantity <= 0:
-        raise ValidationError("a partial release needs a positive quantity")
-    remaining = _remaining(session, hold)
-    if quantity > remaining:
-        raise ConflictError(
-            f"freeze {hold_id} has {remaining} frozen; cannot release {quantity}")
-    allocation = session.scalar(select(StockHoldAllocation).where(
-        StockHoldAllocation.hold_id == hold.id).order_by(StockHoldAllocation.id))
-    if allocation is None:
-        raise ConflictError(f"freeze {hold_id} has no allocation row")
-    warehouse_id = session.get(Location, allocation.location_id).warehouse_id
-    acquire_scope_lock(session, warehouse_id)
+    if identity.serial_id:
+        raise ValidationError("请按基本单位核对解冻数量，序列件只能整件解冻。")
     balance = session.scalar(select(StockBalance).where(
-        StockBalance.identity_id == allocation.identity_id,
-        StockBalance.location_id == allocation.location_id).with_for_update())
-    if balance is None or D(balance.held) < quantity:
-        raise ConflictError("the frozen quantity is not on that balance; refusing to guess")
-    balance.held = D(balance.held) - quantity
-    remainder = D(allocation.qty) - quantity
-    hold.allocated_qty = D(hold.allocated_qty) - quantity
-    if remainder <= 0:
-        session.delete(allocation)
-    else:
-        allocation.qty = remainder
-    if _remaining(session, hold) <= 0:
-        hold.state = "released"
-        from datetime import datetime, timezone
-
-        hold.released_at = datetime.now(timezone.utc)
+        StockBalance.identity_id == key[1], StockBalance.location_id == key[0]).with_for_update())
+    if balance is None or D(balance.held) < remaining:
+        raise ConflictError("实际冻结不足，请核对库存明细。")
+    balance.held -= quantity
+    hold.allocated_qty -= quantity
+    allocation.qty -= quantity
     session.flush()
     return _view(session, hold)
 
@@ -308,28 +321,24 @@ def list_freezes(session: Session, *, warehouse_id: int, owner_id: int | None = 
                  identity_id: int | None = None, location_id: int | None = None,
                  include_released: bool = False,
                  limit: int = 200) -> list[dict[str, Any]]:
-    stmt = select(StockHold)
+    stmt = (select(StockHold).join(Location, Location.id == StockHold.location_id)
+            .join(InventoryIdentity, InventoryIdentity.id == StockHold.identity_id)
+            .where(Location.warehouse_id == warehouse_id))
+    if owner_id is not None:
+        stmt = stmt.where(InventoryIdentity.owner_id == owner_id)
     if identity_id is not None:
         stmt = stmt.where(StockHold.identity_id == identity_id)
     if location_id is not None:
         stmt = stmt.where(StockHold.location_id == location_id)
-    rows = session.scalars(stmt.order_by(StockHold.id.desc()).limit(limit)).all()
-    out = []
-    for row in rows:
-        view = _view(session, row)
-        if view["warehouse_id"] != warehouse_id:
-            continue
-        if owner_id is not None and view["owner_id"] != owner_id:
-            continue
-        if not include_released and D(view["remaining"]) <= 0:
-            continue
-        out.append(view)
-    return out
+    if not include_released:
+        stmt = stmt.where(select(StockHoldAllocation.id).where(
+            StockHoldAllocation.hold_id == StockHold.id, StockHoldAllocation.qty > 0).exists())
+    rows = session.scalars(stmt.order_by(StockHold.id.desc()).limit(limit))
+    return [_view(session, row) for row in rows]
 
 
 def _remaining(session: Session, hold: StockHold) -> Decimal:
     """Remaining frozen quantity, read from the materialised allocation rows."""
-    session.expire(hold, ["allocated_qty"]) if hold in session else None
     rows = session.execute(select(StockHoldAllocation.qty).where(
         StockHoldAllocation.hold_id == hold.id)).all()
     return sum((D(qty) for (qty,) in rows), D(0))

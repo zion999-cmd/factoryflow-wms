@@ -26,6 +26,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
+import { FreezeItem, ProtectionWorkbench } from './ProtectionWorkbench';
 import { ReportIncident } from './IncidentsPage';
 import { LotTrace } from './LotTrace';
 import { allocationReason, lifeText } from './shelfLife';
@@ -127,7 +128,7 @@ function StockWorkbench() {
         ))}
       </Space>
       {query.error && <Alert type="error" showIcon message={query.error} />}
-      <Table<StockRow> scroll={{ x: 2110 }}
+      <Table<StockRow> scroll={{ x: 2200 }}
         size="small"
         rowKey={(row) => `${row.identity_id}-${row.location_id}`}
         loading={query.loading}
@@ -191,8 +192,9 @@ function StockWorkbench() {
             render: value => value ? new Date(value).toLocaleString() : '历史不足' },
           { title: '仓内其他库位', dataIndex: 'other_locations', width: 90,
             render: (value: number) => value > 0 ? <Badge count={value} color="blue" /> : '—' },
-          { title: '异常', width: 105, fixed: 'right', render: (_, row) =>
-            <ReportIncident row={row} done={query.reload} /> },
+          { title: '库存保护', width: 195, fixed: 'right', render: (_, row) => <Space>
+            <FreezeItem row={row} done={query.reload} /><ReportIncident row={row} done={query.reload} />
+          </Space> },
         ]}
       />
       {data?.range_on_hand_by_uom && (
@@ -488,90 +490,6 @@ function HuOperations({ huCode, huId, onChanged }:
         onDone={onChanged}
       />
     </Space>
-  );
-}
-
-function ProtectionWorkbench() {
-  const { can } = useSession();
-  const { data, error, reload } = useCapabilityRead<Record<string, unknown>[]>(
-    'CAP-IE-002', { action: 'list' },
-    (result) => (Array.isArray(result) ? result as Record<string, unknown>[]
-      : ((result as { holds?: Record<string, unknown>[] }).holds ?? [])),
-  );
-  return (
-    <Card size="small" title="库存冻结（剩余数量为准）"
-      extra={can('count.write') ? (
-        <Space>
-          <OperationForm
-            capabilityId="CAP-IE-002"
-            title="冻结库存"
-            buttonLabel="冻结"
-            buttonProps={{ type: 'primary', size: 'small' }}
-            base={{ action: 'freeze' }}
-            description="冻结按身份 / HU / 库位范围建立真实占用；不会改变在手数量。"
-            fields={[
-              { name: 'scope', label: '冻结范围', initialValue: 'identity',
-                render: () => (
-                  <select className="ant-input" defaultValue="identity">
-                    <option value="identity">按库存身份</option>
-                    <option value="hu">按容器范围</option>
-                    <option value="location">按库位范围</option>
-                  </select>
-                ) },
-              { name: 'identity_id', label: '库存身份（按身份时）',
-                render: () => <IdentityPicker /> },
-              { name: 'hu_id', label: '容器（按 HU 时）',
-                render: () => <ObjectPicker kind="hu" /> },
-              { name: 'location_id', label: '库位（按库位时）',
-                render: () => <ObjectPicker kind="location" /> },
-              { name: 'qty', label: '冻结数量', rules: [{ required: true, message: '需要数量' }] },
-              { name: 'reason_code', label: '原因代码',
-                rules: [{ required: true, message: '需要原因' }] },
-              { name: 'responsible', label: '责任人',
-                rules: [{ required: true, message: '需要责任人' }] },
-            ]}
-            onDone={() => void reload()}
-          />
-          <OperationForm
-            capabilityId="CAP-IE-002"
-            title="部分或全部解冻"
-            buttonLabel="解冻"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'release' }}
-            fields={[
-              { name: 'hold_id', label: '冻结记录', rules: [{ required: true, message: '需要记录' }] },
-              { name: 'qty', label: '解冻数量（留空为全部）' },
-            ]}
-            onDone={() => void reload()}
-          />
-        </Space>
-      ) : null}
-    >
-      {error && <Alert type="warning" showIcon message={`无法读取冻结记录：${error}`} />}
-      <Table
-        size="small"
-        rowKey={(row) => String(row.id ?? row.hold_id)}
-        pagination={false}
-        dataSource={data ?? []}
-        columns={[
-          { title: '记录', dataIndex: 'id', width: 90 },
-          { title: '范围', dataIndex: 'scope', width: 100 },
-          { title: '库位', dataIndex: 'location_id', width: 110 },
-          { title: '身份', dataIndex: 'identity_id', width: 110 },
-          { title: '原始数量', dataIndex: 'qty', width: 110 },
-          { title: '已释放', dataIndex: 'allocated_qty', width: 110 },
-          { title: '剩余', width: 110,
-            render: (_: unknown, row) => (
-              <Quantity value={String(Number(row.qty ?? 0) - Number(row.allocated_qty ?? 0))}
-                uom={String(row.uom ?? '')} />
-            ) },
-          { title: '原因', dataIndex: 'reason_code', width: 130 },
-          { title: '责任人', dataIndex: 'responsible', width: 120 },
-          { title: '状态', dataIndex: 'state', width: 100,
-            render: (value: string) => <StatusTag state={value} /> },
-        ]}
-      />
-    </Card>
   );
 }
 

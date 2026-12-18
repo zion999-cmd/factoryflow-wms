@@ -49,6 +49,12 @@ test('异常登记、独立判定、审批恢复、核销、实物处置与结�
   await modal.getByLabel('凭据或关联单号').fill('照片' + suffix);
   await submitOperation(page, /登记异常：已完成/);
   expect(stock()).toBe('10|4');
+  await page.getByRole('tab', { name: '库存保护' }).click();
+  const protectedRow = page.getByRole('row').filter({ hasText: f.sku });
+  await expect(protectedRow).toContainText('异常隔离');
+  await expect(protectedRow.getByRole('button', { name: '办理解冻' })).toHaveCount(0);
+  await protectedRow.getByRole('button', { name: reference }).click();
+  await expect(page.locator('.ant-drawer-content:visible').getByText('待调查', { exact: true })).toBeVisible();
   const drawer = await open(page);
   await act(page, '记录调查结论', '核实无法修复');
   await expect(drawer.getByText('待判定', { exact: true })).toBeVisible();

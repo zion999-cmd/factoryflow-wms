@@ -24,3 +24,11 @@
 ## 限制
 
 首批仅覆盖有可冻结在库数量、判定恢复与报废。未将生产退回、运输异常、盘盈亏等既有事实自动转为异常单，未完成换装、供应商退货、维修、冲销和损耗经营分析等后续场景。不得以本次结果替代全链路验收。
+
+## 保护查询和人工释放
+
+2026-12-18，基于 be6baf1 的本提交，head 0060。库存保护原页未指定仓库，使用错误的返回字段和释放数量，旧服务在仓主过滤前截断。读取改用 CAP-INV-017，旧入口仍保留多货主显式指定规则。原部分释放在关闭自动刷新时会先丢弃未落库的缓存变化，现在核对唯一实际切片并同事务更新缓存，释放全部走既有服务。
+
+- 在 backend 的 factoryflow_test_codex 上执行 `pytest -vv --tb=short tests/test_p00055_freeze_quality.py tests/test_p00061_console_correctness.py tests/test_p00062_designer.py tests/test_p0007_incidents.py tests/test_p0007_inventory_protection.py`，109 通过。初次回归旧公斤保护 2.5 被新整数校验拒绝，校验已放回人工录入入口。没有放宽原物料约束。含冻结、质量、Designer、仓库与货主隔离、整范围拒绝、库存异常。
+- 新增撤权反例后，factoryflow_test_codex_remaining 执行 `pytest -vv --tb=short tests/test_p0007_inventory_protection.py`，4 通过。先创建 1 条仍有效和 201 条后续已释放的真实记录，历史列表共 202 条，第 201 条后仍能查到首笔，旧接口也返回该有效记录。双连接通过 pg_blocking_pids 确认等待，原余量 7，第一人释放 2 后第二人按旧余量重提被拒绝，保护及余额均为 5。撤权后原命令重放 404。
+- `make lint capabilities docs-check contract` 通过，83 项契约。保护环境只读确认同前。Web 类型、Lint、Vitest 53 项及构建通过。web 中使用独立浏览器库执行 `npx playwright test e2e/p0007-protection.spec.ts --reporter=list` 和相同命令的 p0007-incidents.spec.ts 各 1 通过。在手 10 先人工冻结 6，释放 2 后余 4，释放剩余查看已解冻历史，最终在手 10 冻结 0。异常行没有解冻按钮，可下钻实际原案。截图见 tmp/codex/browser/p0007-protection/screenshots/manual.png。
