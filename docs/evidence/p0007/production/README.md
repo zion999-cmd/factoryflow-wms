@@ -29,3 +29,12 @@
 - `make web-check web-build` 通过，Vitest 49 项。独立 factoryflow_e2e_codex 重建后在 web 分别执行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list` 和相同命令的 p0007-lot-trace.spec.ts，各 1 通过。实收 10、备料 5、消耗 3、退回 2 后核对在手 7、预占 4、增加 5 行流水及现场凭据。[现场记录](feed.png)。
 - console.spec.ts 初次回归 1 通过、1 失败、7 未运行。原因是通用任务类型列被整体改为中文，原拣货行定位失败。改为仅对新增生产任务展示中文类型，未改旧断言。重新运行 `make web-check web-build` 及 `npx playwright test e2e/console.spec.ts --reporter=list`，49 项前端与 9 项控制台全部通过。
 - 这些是生产作业专项，不含真实 MES 对端、制造接管后的实际退料收货、完工收货、长期连续运营或最终升级对账。
+
+## 生产入库通知与制造退料
+
+2026-12-18，基于 d5bbbc2 的本提交，0058。沿用独立环境。首次收集因 SQLAlchemy case 参数误写 else 失败，修正为 else_ 后重跑。
+
+- 在 backend 的 factoryflow_test_codex_remaining 执行 `pytest -vv --tb=short tests/test_p0007_production_notice.py tests/test_p0007_production_execution.py tests/test_p00051_migration_upgrade.py tests/test_p0007_receipt.py tests/test_p0007_arrival.py tests/test_p0007_inspection.py tests/test_inbound_receiving.py tests/test_capability_admission.py` 通过 87 项。完工 5，生成入库草稿时无新增库存，实收 2 后未上架，续收 3 后入位累计 5。制造接管 8，消耗 3，不良退回 2 必须隔离，另退 3，不允许重复消耗、超收或超退。验证异主、不同信封重复凭据、回滚及另一个真实连接等待锁后拒绝旧版本。
+- 在 factoryflow_test_codex 追加原序列件退料、入库权限及签核反例后执行 `pytest -vv --tb=short tests/test_p0007_production_notice.py tests/test_p0007_document_review.py tests/test_p0007_putaway.py tests/test_p0007_shelf_life.py`，37 通过。错误序列拒绝，无新增库存流水；原序列件接收一次。原单审批未通过前拒绝下达。
+- `make web-check web-build` 通过，Vitest 49 项，保留既有包体积提示。factoryflow_e2e_codex 的 web 中执行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list`，Chromium 1 通过。供料、消耗、退回后登记完工通知，核对仍待下达、无新增流水、可打开入库原单。制造退回未单独执行浏览器自动化。
+- `make lint capabilities docs-check contract` 通过，契约 83 项。只读复查试用库 0043、5 行，8090 未见监听。未改 main 或 Pi 分支。未计作真实外部联调。

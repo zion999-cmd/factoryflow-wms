@@ -73,3 +73,23 @@ class ProductionEvent(Base):
     actor: Mapped[str] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(String(200))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProductionNotice(Base):
+    """完工或制造退回通知。一份现场凭据只生成一张可分批实收的入库单。"""
+    __tablename__ = "production_notice"
+    __table_args__ = (
+        UniqueConstraint("warehouse_id", "owner_id", "reference", name="uq_production_notice"),
+        CheckConstraint("(kind = 'finished' AND task_id IS NULL) OR "
+                        "(kind IN ('unused','defect') AND task_id IS NOT NULL)", name="ck_production_notice_kind"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
+    order_id: Mapped[int] = mapped_column(ForeignKey("production_order.id"), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("warehouse_task.id"), index=True)
+    inbound_id: Mapped[int] = mapped_column(ForeignKey("inbound_order.id"), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    reference: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

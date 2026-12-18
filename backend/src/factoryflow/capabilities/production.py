@@ -1,7 +1,7 @@
 """标准生产物流。查询与写入分开，不允许经工单接口直接写在手。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
-from factoryflow.services import production_execution as execution
+from factoryflow.services import production_execution as execution, production_notice as notice
 from factoryflow.services import production_service as service, material_coverage, production_reservation
 
 ID = {"type": "integer", "minimum": 1}
@@ -34,6 +34,33 @@ for action, fields in {
 
 
 def register(registry):
+    base = {**KEY, "reference": CODE}
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-007", name="登记完工或制造退回并关联入库草稿",
+        description="按已下达工单登记单一产出批次或按接管任务登记余料、不良退回，须单独实收。",
+        input_schema={"type": "object", "oneOf": [
+            schema({**base, "kind": {"const": "finished"}, "item": LINES["items"], "lot": CODE},
+                   [*base, "kind", "item"]),
+            schema({**base, "kind": {"enum": ["unused", "defect"]}, "task_id": ID,
+                    "qty": LINES["items"]["properties"]["qty"]})]},
+        output_schema={"type": "object", "required": ["version", "reference", "inbound_id", "inbound_no", "kind"],
+            "properties": {"version": ID, "reference": CODE, "inbound_id": ID, "inbound_no": CODE, "kind": CODE}},
+        permissions=notice.PERMISSIONS, effects=("write:production", "write:inbound_order"),
+        side_effect_level=SideEffect.WRITE, completion_semantics=Completion.SYNC,
+        preconditions=("已下达工单，制造退料须有实际接管和剩余量",),
+        idempotency="命令信封、仓库货主通知引用和版本", error_codes=("VALIDATION_ERROR", "CONFLICT"),
+        audit_events=("production.notice", "inbound_order.created"), documentation_ref="help/capabilities/production.md"))
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-008", name="按工单核实完工与退料入库进度",
+        description="分页核对每笔原始通知、入库草稿、实际接收和已完成上架。",
+        input_schema=schema({**KEY, "limit": READ["properties"]["limit"], "offset": READ["properties"]["offset"]},
+                            list(KEY)),
+        output_schema={"type": "object", "required": ["rows", "total"], "properties": {
+            "rows": {"type": "array"}, "total": {"type": "integer"}}},
+        permissions=("production.read", "inbound.read", "stock.read"), effects=("read:production",),
+        side_effect_level=SideEffect.READ, completion_semantics=Completion.SYNC,
+        preconditions=("原工单及相关收货范围",), idempotency="只读", error_codes=("CONFLICT",),
+        audit_events=(), documentation_ref="help/capabilities/production.md"))
     forms = []
     for action in ("prepare", "withdraw", "deliver", "handover", "consume", "return"):
         props = {**KEY, "action": {"const": action}, "event_no": CODE, "qty": LINES["items"]["properties"]["qty"],
@@ -118,7 +145,9 @@ def handlers(session, scope, context):
             raise PermissionDenied("请由生产物料经办人登录后操作。")
         return service_method(session, scope, context.principal.principal_id, payload)
 
-    return {"CAP-PROD-005": lambda body: change(body, execution.apply),
+    return {"CAP-PROD-007": lambda body: change(body, notice.create),
+            "CAP-PROD-008": lambda body: notice.view(session, scope, body),
+            "CAP-PROD-005": lambda body: change(body, execution.apply),
             "CAP-PROD-006": lambda body: execution.view(session, scope, body),
             "CAP-PROD-004": lambda body: change(body, production_reservation.apply),
             "CAP-PROD-003": lambda body: material_coverage.analyse(session, scope, body),

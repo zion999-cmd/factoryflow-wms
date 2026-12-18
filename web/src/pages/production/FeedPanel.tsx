@@ -2,6 +2,7 @@ import { Alert, Card, Space, Table, Tag, Typography } from 'antd';
 import { useSession } from '../../app/session-context';
 import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { ReturnNotice } from './NoticePanel';
 import { scopeKey, feedActions, type Production } from './facts';
 
 type Material = { from_location: string; sku: string; qty: string; uom: string;
@@ -14,7 +15,7 @@ const labels = new Map(Object.entries({
   return: '退回余料', withdraw: '撤销备料',
 }));
 const stages = new Map(Object.entries({
-  prepare: '待送达', deliver: '已送达', handover: '已交接', withdraw: '已撤销', done: '已处理完',
+  committed: '已安排退回', prepare: '待送达', deliver: '已送达', handover: '已交接', withdraw: '已撤销', done: '已处理完',
 }));
 const required = [{ required: true, message: '请核实并填写' }];
 
@@ -86,6 +87,8 @@ export function FeedPanel({ order, done }: { order: Production; done: () => void
         { title: '待处理 / 备料', render: (_, item) => item.remaining + ' / ' + item.qty + ' ' + item.uom },
         { title: '现场操作', render: (_, item) => <Space wrap>
           {feedActions(item.state, order.custody).map(action => operation(action, item))}
+          {item.state === 'handover' && order.custody === 'mes' && order.state === 'released' &&
+            <ReturnNotice order={order} task={item.task_id} qty={item.remaining} done={done} />}
         </Space> },
       ]} />
   </Card>;

@@ -96,5 +96,17 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   await drawer.locator('.ant-table-row-expand-icon').first().click();
   await expect(drawer.getByText('E' + suffix)).toBeVisible();
   await page.screenshot({ animations: 'disabled', path: evidence + '/screenshots/feed.png', fullPage: true });
+  const beforeReport = ledger();
+  await drawer.getByRole('button', { name: '登记完工通知' }).click();
+  await form.getByLabel('原始通知号').fill('FIN-' + suffix);
+  await searchPick(page, form.locator('.ant-select-selector').first(), f.sku);
+  await expect(form.getByLabel('基本单位')).toHaveValue('EA');
+  await form.getByLabel('本次产量').fill('2');
+  await submitOperation(page, /登记完工通知：已完成/);
+  const notice = drawer.getByRole('row').filter({ hasText: 'FIN-' + suffix });
+  await expect(notice).toContainText('待下达');
+  expect(ledger()).toBe(beforeReport);
+  await notice.getByRole('button').click();
+  await expect(page.getByText('生产关联入库单')).toBeVisible();
   expect(errors).toEqual([]);
 });

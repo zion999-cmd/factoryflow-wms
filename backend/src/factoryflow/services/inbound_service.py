@@ -743,6 +743,8 @@ def confirm_receipt_line(
         serials=scanned,
     )
 
+    from factoryflow.services.production_notice import guard_receipt
+    guard_receipt(session, order, line, allocations, excess)
     ledger_rows = 0
     replayed = False
     if allocations:

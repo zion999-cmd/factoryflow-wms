@@ -10240,6 +10240,247 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-PROD-007",
+    "name": "登记完工或制造退回并关联入库草稿",
+    "description": "按已下达工单登记单一产出批次或按接管任务登记余料、不良退回，须单独实收。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "const": "finished"
+            },
+            "item": {
+              "type": "object",
+              "properties": {
+                "product_id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "qty": {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+                },
+                "uom": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16
+                }
+              },
+              "required": [
+                "product_id",
+                "qty",
+                "uom"
+              ],
+              "additionalProperties": false
+            },
+            "lot": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "reference",
+            "kind",
+            "item"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "enum": [
+                "unused",
+                "defect"
+              ]
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            }
+          },
+          "required": [
+            "order_id",
+            "version",
+            "reference",
+            "kind",
+            "task_id",
+            "qty"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "version",
+        "reference",
+        "inbound_id",
+        "inbound_no",
+        "kind"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "inbound_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "inbound_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "preconditions": [
+      "已下达工单，制造退料须有实际接管和剩余量"
+    ],
+    "permissions": [
+      "production.write",
+      "inbound.write",
+      "stock.read",
+      "task.read"
+    ],
+    "effects": [
+      "write:production",
+      "write:inbound_order"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令信封、仓库货主通知引用和版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT"
+    ],
+    "audit_events": [
+      "production.notice",
+      "inbound_order.created"
+    ],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-PROD-008",
+    "name": "按工单核实完工与退料入库进度",
+    "description": "分页核对每笔原始通知、入库草稿、实际接收和已完成上架。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "order_id",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        }
+      }
+    },
+    "preconditions": [
+      "原工单及相关收货范围"
+    ],
+    "permissions": [
+      "production.read",
+      "inbound.read",
+      "stock.read"
+    ],
+    "effects": [
+      "read:production"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/production.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-RES-008",
     "name": "Warehouse resource hierarchy and physical attributes",
     "description": "Maintain aisles, racks, location levels, workstation mapping and the physical limits of a location (mode, dimensions, capacity, weight, restrictions). Missing measurements stay unknown, never zero.",

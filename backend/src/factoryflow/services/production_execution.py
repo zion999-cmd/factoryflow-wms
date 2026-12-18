@@ -80,6 +80,11 @@ def view(session, scope, key):
     for events in progress.batches(session, line_ids=[line.id for line in order.lines]).values():
         task, line, item, identity, source = _check_task(session, scope, order, events)
         state, remaining = progress.progress(events)
+        if state == "handover" and order.custody == "mes":
+            from factoryflow.services.production_notice import budget
+            remaining -= budget(session, task.id)
+            if remaining == 0:
+                state = "committed"
         feeds.append({"task_id": task.id, "task_no": task.task_no, "state": state, "qty": str(item.qty),
                       "remaining": str(remaining), "from_location": source.code, "uom": item.uom,
                       "sku": production_service.product_for(session, owner, line.product_id, False).sku,
@@ -193,6 +198,9 @@ def _perform(session, scope, order, data, actor, target, qty):
     if facts["serial"] and (qty != 1 or data.get("serial") != facts["serial"]):
         raise ConflictError("请扫描本次实际使用的序列件。")
     if action == "consume" and order.custody == "mes":
+        from factoryflow.services.production_notice import budget
+        if qty > left - budget(session, task.id):
+            raise ConflictError("已通知退回的数量不可再登记消耗，请核对退料单。")
         return task, line, group_id, D(0)
     position = origin if state == "prepare" else target
     row = session.execute(reserved.claims(order.warehouse_id, order.owner_id).where(

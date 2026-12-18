@@ -8,6 +8,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { usePageBusinessContext } from '../../copilot/page-context';
+import { NoticePanel } from './NoticePanel';
 import { FeedPanel } from './FeedPanel';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { localTime, quantities, scopeKey, states, type Material, type Production } from './facts';
@@ -201,6 +202,8 @@ export function ProductionDetail({ id, analyse, reload }: { id: number; analyse:
     </Space>}
     {['released', 'closed'].includes(row.state) && can('task.read') && can('stock.read') &&
       <FeedPanel order={row} done={done} />}
+    {['released', 'closed'].includes(row.state) && can('stock.read') && can('inbound.read') &&
+      <NoticePanel order={row} done={done} />}
     {analyse && ['draft', 'released'].includes(row.state) && <Plan body={scopeKey(row)} />}
   </Space>;
 }
