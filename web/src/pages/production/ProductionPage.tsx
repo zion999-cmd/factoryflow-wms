@@ -8,6 +8,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { usePageBusinessContext } from '../../copilot/page-context';
+import { Settlement } from './Settlement';
 import { NoticePanel } from './NoticePanel';
 import { FeedPanel } from './FeedPanel';
 import { DocumentReview } from '../approvals/DocumentReview';
@@ -169,7 +170,7 @@ export function ProductionDetail({ id, analyse, reload }: { id: number; analyse:
   return <Space direction="vertical" style={{ width: '100%' }} key={row.version}>
     <Space wrap>
       <Typography.Title level={4}>{row.order_no}</Typography.Title>
-      <Tag>{states.get(row.state)}</Tag>第 {row.version} 版 · {row.owner} · 供料点 {row.location}
+      <Tag>{row.state === 'released' && row.stopped ? '已停供' : states.get(row.state)}</Tag>第 {row.version} 版 · {row.owner} · 供料点 {row.location}
       <Button size="small" onClick={done}>刷新原单</Button>
     </Space>
     <Typography.Text>
@@ -185,7 +186,7 @@ export function ProductionDetail({ id, analyse, reload }: { id: number; analyse:
         base={{ action: 'release', ...scopeKey(row) }} fields={[]} onDone={done}
         description="确认工单、全部物料和交接责任。下达不会直接发料或确认消耗。" />}
     </DocumentReview>
-    {row.state === 'released' && can('production.write') && can('stock.read') && <Space wrap>
+    {row.state === 'released' && !row.stopped && can('production.write') && can('stock.read') && <Space wrap>
       <OperationForm capabilityId="CAP-PROD-004" title="预占或补足物料" buttonLabel="预占或补足物料"
         base={{ ...scopeKey(row), action: 'reserve' }} fields={[]} onDone={done}
         description="按本单未占用需求预占符合供料日期的库存。允许部分保障，请在提交后核对各物料实际占用与缺口。" />
@@ -204,7 +205,9 @@ export function ProductionDetail({ id, analyse, reload }: { id: number; analyse:
       <FeedPanel order={row} done={done} />}
     {['released', 'closed'].includes(row.state) && can('stock.read') && can('inbound.read') &&
       <NoticePanel order={row} done={done} />}
-    {analyse && ['draft', 'released'].includes(row.state) && <Plan body={scopeKey(row)} />}
+    {row.state !== 'draft' && can('inbound.read') && can('task.read') && can('stock.read') &&
+      <Settlement order={row} done={done} />}
+    {analyse && !row.stopped && ['draft', 'released'].includes(row.state) && <Plan body={scopeKey(row)} />}
   </Space>;
 }
 
@@ -250,7 +253,7 @@ function Orders() {
         { title: '货主', dataIndex: 'owner' }, { title: '供料点', dataIndex: 'location' },
         { title: '需求时刻', render: (_, row) => new Date(row.required_at).toLocaleString() },
         { title: '优先级', render: (_, row) => priorities.find(p => p.value === row.priority)?.label },
-        { title: '状态', render: (_, row) => <Tag>{states.get(row.state)}</Tag> },
+        { title: '状态', render: (_, row) => <Tag>{row.state === 'released' && row.stopped ? '已停供' : states.get(row.state)}</Tag> },
         { title: '责任人', dataIndex: 'responsible' },
       ]} />
     <Drawer title="工单需求与物料保障" width="min(1100px, 95vw)" open={!!selected} onClose={() => select(undefined)}>

@@ -63,3 +63,12 @@ def unplanned(session, piece):
     if free < 0:
         raise ConflictError("备料任务与工单占用不符，请先核对实物。")
     return free
+
+
+def stop_exists(order_id):
+    from factoryflow.domain.production import ProductionDisposition as Decision
+    return select(Decision.id).where(Decision.order_id == order_id, Decision.action == "stop").exists()
+
+
+def stopped(session, order_id):
+    return session.scalar(select(stop_exists(order_id)))

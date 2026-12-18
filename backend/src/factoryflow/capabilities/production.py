@@ -1,6 +1,7 @@
 """标准生产物流。查询与写入分开，不允许经工单接口直接写在手。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
+from factoryflow.services import production_settlement as settlement
 from factoryflow.services import production_execution as execution, production_notice as notice
 from factoryflow.services import production_service as service, material_coverage, production_reservation
 
@@ -34,6 +35,29 @@ for action, fields in {
 
 
 def register(registry):
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-009", name="预览生产停供与结单影响及处置历史",
+        description="逐物料核实预占、出账、消耗、制造实退及未结工作。仅返回当前允许动作。",
+        input_schema=schema(KEY), output_schema={"type": "object",
+            "required": ["allowed", "lines", "blockers", "history"],
+            "properties": {key: {"type": "array"} for key in ("allowed", "lines", "blockers", "history")}},
+        permissions=settlement.READ, effects=("read:production",),
+        side_effect_level=SideEffect.READ, completion_semantics=Completion.SYNC,
+        preconditions=("工单版本及生产、库存、任务与入库读取范围",), idempotency="只读",
+        error_codes=("CONFLICT",), audit_events=(), documentation_ref="help/capabilities/production.md"))
+    registry.register(CapabilityContract(
+        capability_id="CAP-PROD-010", name="停止生产供料、撤销未实作需求或核清结单",
+        description="锁内核对现场及同一预览。停止供料不自动释放，取消与关闭只解除未用占用。",
+        input_schema=schema({**KEY, "action": {"enum": ["stop", "cancel", "close"]},
+                             "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "reason": TEXT}),
+        output_schema={"type": "object", "required": ["version", "order_no", "state", "action"],
+            "properties": {"version": ID, "order_no": CODE, "state": CODE, "action": CODE}},
+        permissions=settlement.WRITE, effects=("write:production", "write:reservation"),
+        side_effect_level=SideEffect.WRITE, completion_semantics=Completion.SYNC,
+        preconditions=("下达工单、全量现场预览及处置依据",), idempotency="命令信封、当前工单版本及摘要",
+        error_codes=("VALIDATION_ERROR", "CONFLICT"),
+        audit_events=("production.settle.stop", "production.settle.cancel", "production.settle.close"),
+        documentation_ref="help/capabilities/production.md"))
     base = {**KEY, "reference": CODE}
     registry.register(CapabilityContract(
         capability_id="CAP-PROD-007", name="登记完工或制造退回并关联入库草稿",
@@ -145,7 +169,12 @@ def handlers(session, scope, context):
             raise PermissionDenied("请由生产物料经办人登录后操作。")
         return service_method(session, scope, context.principal.principal_id, payload)
 
-    return {"CAP-PROD-007": lambda body: change(body, notice.create),
+    def settle(db, selected, actor, body):
+        return settlement.dispose(db, selected, actor, body, apply=True)
+
+    return {"CAP-PROD-009": lambda body: settlement.dispose(session, scope, None, body, apply=False),
+            "CAP-PROD-010": lambda body: change(body, settle),
+            "CAP-PROD-007": lambda body: change(body, notice.create),
             "CAP-PROD-008": lambda body: notice.view(session, scope, body),
             "CAP-PROD-005": lambda body: change(body, execution.apply),
             "CAP-PROD-006": lambda body: execution.view(session, scope, body),

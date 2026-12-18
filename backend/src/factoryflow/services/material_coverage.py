@@ -81,7 +81,8 @@ def _production(session, wh, owner, line, current):
             .select_from(ProductionLine).join(ProductionOrder, ProductionOrder.id == ProductionLine.order_id)
             .outerjoin(issued, issued.c.line_id == ProductionLine.id)
             .outerjoin(pieces, pieces.c.line_id == ProductionLine.id).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
-                ProductionOrder.state == "released", ProductionLine.product_id == line.product_id,
+                ProductionOrder.state == "released", ~progress.stop_exists(ProductionOrder.id),
+                ProductionLine.product_id == line.product_id,
                 ProductionLine.uom == line.uom))
     if current is not None:
         stmt = stmt.where(ProductionOrder.id != current)
@@ -139,8 +140,8 @@ def analyse(session, scope, data):
         order = review._document(session, scope, "production", current)
         if (order.warehouse_id, order.owner_id, order.version) != (wh, owner, data["version"]):
             raise ConflictError("工单版本发生变化，请重新查询。")
-        if order.state not in ("draft", "released"):
-            raise ConflictError("该工单已结束。")
+        if order.state not in ("draft", "released") or progress.stopped(session, order.id):
+            raise ConflictError("该工单已停供或结束，请从结单明细核对。")
         required_at, lines = order.required_at, order.lines
     now = session.scalar(select(func.clock_timestamp()))
     rows = [_analyse(session, scope, wh, owner, line, required_at, current, now) for line in lines]

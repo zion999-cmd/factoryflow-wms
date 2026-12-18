@@ -38,3 +38,11 @@
 - 在 factoryflow_test_codex 追加原序列件退料、入库权限及签核反例后执行 `pytest -vv --tb=short tests/test_p0007_production_notice.py tests/test_p0007_document_review.py tests/test_p0007_putaway.py tests/test_p0007_shelf_life.py`，37 通过。错误序列拒绝，无新增库存流水；原序列件接收一次。原单审批未通过前拒绝下达。
 - `make web-check web-build` 通过，Vitest 49 项，保留既有包体积提示。factoryflow_e2e_codex 的 web 中执行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list`，Chromium 1 通过。供料、消耗、退回后登记完工通知，核对仍待下达、无新增流水、可打开入库原单。制造退回未单独执行浏览器自动化。
 - `make lint capabilities docs-check contract` 通过，契约 83 项。只读复查试用库 0043、5 行，8090 未见监听。未改 main 或 Pi 分支。未计作真实外部联调。
+
+## 停供、未执行取消、结单与释放未用预占
+
+2026-12-18，基于 b5b26df 的本提交，迁移 0059。沿用独立环境。
+
+- backend 的 factoryflow_test_codex_remaining 上执行 `pytest -vv --tb=short tests/test_p0007_production_settlement.py tests/test_p0007_production_notice.py tests/test_p0007_production_execution.py tests/test_p0007_production_reservation.py tests/test_p0007_production.py tests/test_p00051_migration_upgrade.py tests/test_p0007_disposition.py tests/test_capability_admission.py` 通过 47 项。含取消前撤销备料、独立处置权限、停供后争用、真实锁竞争及回滚、实退前后预览变化和拒绝旧摘要。仓管分出 6 消耗 4 退回 2，结单前在手和预占均 6，结单后仅预占降至 0。制造接管 7、消耗 5、退回 2，必须实收并上架后才可结单。
+- `make lint capabilities docs-check contract` 通过，契约 83 项。只读复核试用库 0043、5 行，8090 未见监听。原分支未改变。
+- `make web-check web-build` 通过，Vitest 50 项。独立 factoryflow_e2e_codex 在 web 运行 `npx playwright test e2e/p0007-production.spec.ts --reporter=list` 和相同命令的 p0007-review.spec.ts 各 1 通过。浏览器停供时保留 4 件预占，不再显示新备料；登记完工通知后关闭操作被阻止。最终结清数量与流水以数据库场景为证。

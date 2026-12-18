@@ -119,6 +119,8 @@ def apply(session, scope, actor, body):
         review._author(session, actor, perm, wh, owner)
     reserve = body["action"] == "reserve"
     if reserve:
+        if progress.stopped(session, order.id):
+            raise ConflictError("工单已停供，不可追加占用。")
         production_service._location(session, wh, owner, order.location_id)
     elif not body["reason"].strip():
         raise ConflictError("释放占用须说明原因。")

@@ -33,7 +33,7 @@ export function FeedPanel({ order, done }: { order: Production; done: () => void
   if (loading || !data) return <Typography.Text>正在核对工单预占和现场记录…</Typography.Text>;
 
   function operation(action: string, item: Claim | Feed) {
-    if (!editable) return null;
+    if (!editable || (action === 'prepare' && order.stopped)) return null;
     const title = labels.get(action)!;
     const destination = action === 'return' ? item.from_location : order.location;
     const amount = 'remaining' in item ? item.remaining : item.qty;
@@ -86,7 +86,7 @@ export function FeedPanel({ order, done }: { order: Production; done: () => void
         { title: '进度', render: (_, item) => <Tag>{stages.get(item.state)}</Tag> },
         { title: '待处理 / 备料', render: (_, item) => item.remaining + ' / ' + item.qty + ' ' + item.uom },
         { title: '现场操作', render: (_, item) => <Space wrap>
-          {feedActions(item.state, order.custody).map(action => operation(action, item))}
+          {feedActions(item.state, order.custody, order.stopped).map(action => operation(action, item))}
           {item.state === 'handover' && order.custody === 'mes' && order.state === 'released' &&
             <ReturnNotice order={order} task={item.task_id} qty={item.remaining} done={done} />}
         </Space> },

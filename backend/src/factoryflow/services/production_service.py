@@ -10,7 +10,7 @@ from factoryflow.domain.models import Location, Product, Warehouse
 from factoryflow.domain.production import ProductionLine as Line, ProductionOrder as Order
 from factoryflow.errors import ConflictError, ValidationError
 from factoryflow.security import ScopeViolation
-from factoryflow.services import document_review_service as review
+from factoryflow.services import document_review_service as review, production_progress as progress
 
 
 def demand_time(value):
@@ -84,7 +84,7 @@ def _row(session, order, details=True):
 
 
 def page(session, scope, data):
-    stmt = select(Order)
+    stmt = select(Order, progress.stop_exists(Order.id))
     if not scope.is_global:
         stmt = stmt.where(*scope.predicates(Order))
     for key in ("warehouse_id", "owner_id", "state"):
@@ -97,8 +97,8 @@ def page(session, scope, data):
     if data.get("product_id"):
         stmt = stmt.where(Order.lines.any(Line.product_id == data["product_id"]))
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = session.scalars(stmt.order_by(Order.id.desc()).limit(data.get("limit", 20)).offset(data.get("offset", 0)))
-    return {"total": total, "rows": [_row(session, row, "order_id" in data) for row in rows]}
+    rows = session.execute(stmt.order_by(Order.id.desc()).limit(data.get("limit", 20)).offset(data.get("offset", 0)))
+    return {"total": total, "rows": [dict(_row(session, row, "order_id" in data), stopped=stop) for row, stop in rows]}
 
 
 def change(session, scope, actor, data):

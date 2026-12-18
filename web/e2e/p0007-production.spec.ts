@@ -97,6 +97,13 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   await expect(drawer.getByText('E' + suffix)).toBeVisible();
   await page.screenshot({ animations: 'disabled', path: evidence + '/screenshots/feed.png', fullPage: true });
   const beforeReport = ledger();
+  await drawer.getByRole('button', { name: '停止供料' }).click();
+  await form.getByLabel('处置依据').fill('产线已清场，核对完工通知');
+  await submitOperation(page, /停止供料：已完成/);
+  await expect(drawer.getByText('已停供', { exact: true })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: '核清结单' })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: '分批备料' })).toHaveCount(0);
+  expect(reserved()).toBe(4);
   await drawer.getByRole('button', { name: '登记完工通知' }).click();
   await form.getByLabel('原始通知号').fill('FIN-' + suffix);
   await searchPick(page, form.locator('.ant-select-selector').first(), f.sku);
@@ -106,6 +113,8 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   const notice = drawer.getByRole('row').filter({ hasText: 'FIN-' + suffix });
   await expect(notice).toContainText('待下达');
   expect(ledger()).toBe(beforeReport);
+  await expect(drawer.getByText('请先结清关联入库单。')).toBeVisible();
+  await expect(drawer.getByRole('button', { name: '核清结单' })).toHaveCount(0);
   await notice.getByRole('button').click();
   await expect(page.getByText('生产关联入库单')).toBeVisible();
   expect(errors).toEqual([]);

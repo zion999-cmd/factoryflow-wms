@@ -249,6 +249,8 @@ def apply(session, scope, actor, data):
     for permission in PERMISSIONS:
         review._author(session, actor, permission, wh, owner)
     action = data["action"]
+    if action in ("prepare", "deliver", "handover") and progress.stopped(session, order.id):
+        raise ConflictError("工单已停供，请撤销未送达任务或退回未交接物料。")
     target = production_service._location(session, wh, owner, order.location_id, action != "withdraw")
     number = data["event_no"].strip()
     if not number or session.scalar(select(Event.id).where(

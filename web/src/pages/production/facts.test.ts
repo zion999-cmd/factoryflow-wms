@@ -19,3 +19,9 @@ it('现场交接前不可登记消耗，交接后按实际线边责任决定退�
   expect(feedActions('handover', 'mes')).toEqual(['consume']);
   expect(feedActions('done', 'wms')).toEqual([]);
 });
+
+it('停供后只能撤销未送达任务、退回未交接实物并清理实际余料', () => {
+  expect(feedActions('prepare', 'wms', true)).toEqual(['withdraw']);
+  expect(feedActions('deliver', 'mes', true)).toEqual(['return']);
+  expect(feedActions('handover', 'wms', true)).toEqual(['consume', 'return']);
+});

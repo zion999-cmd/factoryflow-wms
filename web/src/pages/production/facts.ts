@@ -1,6 +1,6 @@
 export type Material = { product_id?: number; sku?: string; qty: string; uom?: string };
 export type Production = {
-  id: number; version: number; order_no: string; warehouse_id: number; owner_id: number; owner: string;
+  stopped?: boolean; id: number; version: number; order_no: string; warehouse_id: number; owner_id: number; owner: string;
   required_at: string; priority: string; custody: string; location_id: number; location: string;
   state: string; responsible: string; lines: Material[]; note?: string | null;
 };
@@ -25,7 +25,9 @@ export function scopeKey(row: Production) {
   return { order_id: row.id, version: row.version };
 }
 
-export function feedActions(state: string, custody: string) {
+export function feedActions(state: string, custody: string, stopped = false) {
+  if (stopped && state === 'prepare') return ['withdraw'];
+  if (stopped && state === 'deliver') return ['return'];
   if (state === 'prepare') return ['deliver', 'withdraw'];
   if (state === 'deliver') return ['handover', 'return'];
   if (state === 'handover') return custody === 'wms' ? ['consume', 'return'] : ['consume'];
