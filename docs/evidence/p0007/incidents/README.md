@@ -187,6 +187,10 @@ HU 与内容位置不变量、`input_schema` 改为 `oneOf` 后能力矩阵断�
 
 ### 6. 全量 CI 与已知限制
 
-（见本轮交付 Handoff 与 `docs/status.md` 的最终记录；若全量存在与本轮无关的既存失败，将逐项列明并附基线复现证据。）
+`make ci`（backend 全量 + lint + docs-check + capabilities + contract）在干净测试库执行：
+**2067 passed / 0 failed**、契约 **83 passed**、`docs-check` C1–C27 通过、`capabilities` 通过，`exit=0`。
+（同一个库整改前为 2059 passed / 8 failed，其余 20 项已在更早的 8 文件专项中确认通过。）
 
-未验证：多实例并发压测（Foundation 既有非阻断项）；发运包装关联、载具超限与在途任务拒绝只在 0061 阶段用审查探针覆盖，本轮未新增自动化用例；拣货过账的并发竞争在既有并发用例（`test_p00051_http_concurrency`）中覆盖，本轮未另加拣货交错用例。
+未验证：多实例并发压测（Foundation 既有非阻断项）；发运包装关联、载具超限与在途任务拒绝只在 0061
+阶段用审查探针覆盖，本轮未新增自动化用例；拣货过账的并发竞争在既有并发用例
+（`test_p00051_http_concurrency`）中覆盖，本轮未另加拣货交错用例。
