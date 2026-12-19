@@ -108,7 +108,7 @@ class HuRelation(Base):
     uom: Mapped[str | None] = mapped_column(String(16))
     command_ref: Mapped[str | None] = mapped_column(String(64), index=True)
     actor: Mapped[str] = mapped_column(String(64), default="system")
-    reason: Mapped[str | None] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(String(255))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

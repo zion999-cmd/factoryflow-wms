@@ -183,7 +183,8 @@ def test_shipping_a_sealed_box_that_was_never_linked_is_refused(db, scene):
 def test_shipping_only_part_of_a_sealed_box_is_refused(db, scene):
     """A box holding 6 with a shipment for 4: partial shipping needs a legal split first."""
     client, headers, stage, hu, identity = _shipped_setup(db, scene, 6)
-    shipment = _draft_shipment(db, scene, client, headers, stage, identity, 4)
+    # The whole container is picked and staged (6); the shipment names only 4 of its pieces.
+    shipment = _draft_shipment(db, scene, client, headers, stage, identity, 6, ship_qty=4)
     code = _open(db, hu)
     unit = db.scalar(select(PackingUnit).where(PackingUnit.code == code))
     packing_unit_service.seal_unit(db, unit=unit)

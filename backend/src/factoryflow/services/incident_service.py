@@ -135,8 +135,8 @@ def _record(session, case, actor, action, note, evidence):
                       evidence=evidence, version=case.version, scrap_no=case.scrap_no))
     session.flush()
     metadata = {"state": case.state, "version": case.version, "hold_id": case.hold_id,
-                "document_id": case.document_id, "reference": case.reference, "evidence": evidence,
-                "responsible": case.responsible, "qty": str(case.qty)}
+                "document_id": case.document_id, "reference": case.reference, "note": note,
+                "evidence": evidence, "responsible": case.responsible, "qty": str(case.qty)}
     if action == "package":
         # Traceability of a repack: which container received the pieces and by which posting.
         link = session.get(IncidentRepack, case.id)

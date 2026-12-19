@@ -146,7 +146,7 @@ def execute(session, scope, case, body, actor):
         # Loose stock into a container.
         new_identity_id = hu_service.load(
             session, hu=target, location_id=place.id, identity_id=item.id, qty=case.qty,
-            command_ref=ref, actor=actor)
+            command_ref=ref, actor=actor, reason=body["note"])
         suffix = ":load"
     session.flush()
 

@@ -47,6 +47,7 @@ Checks beyond CAP-ID existence:
       summary counts equal the per-row counts, READY count equals per-row READY
   C26 P0005-D acceptance: PS-01..PS-15 and AI-S01..AI-S12 each defined once, and the
       document restates AI READY = 0
+  C27 every contract's help page states its contract_version (all missing listed together)
 """
 import pathlib, re, sys, collections
 
@@ -655,7 +656,33 @@ if acc.exists():
             if ps not in body_road:
                 fails.append(f"C26 {ps} has no corresponding package in the roadmap")
 
-print("=== C1..C26 结果 ===")
+# C27: every contract's help page names its contract version.
+# A capability page that omits the version leaves implementers guessing which interface they
+# are reading; the check lists all missing pages at once instead of stopping at the first.
+_c27_manifest = ROOT / "contracts" / "capability-manifest.json"
+if _c27_manifest.exists():
+    _c27_items = _json.loads(_c27_manifest.read_text())
+    _c27_items = _c27_items.get("capabilities", _c27_items) if isinstance(_c27_items, dict) else _c27_items
+    _c27_missing: dict[str, list[str]] = {}
+    _c27_absent: list[str] = []
+    for _item in _c27_items:
+        _ref = _item.get("documentation_ref")
+        if not _ref:
+            continue
+        _doc = ROOT / _ref
+        if not _doc.exists():
+            _c27_absent.append(_item["capability_id"])
+            continue
+        if _item.get("contract_version", "") not in _doc.read_text(encoding="utf-8"):
+            _c27_missing.setdefault(_ref, []).append(_item["capability_id"])
+    if _c27_absent:
+        fails.append(f"C27 help page missing for {len(_c27_absent)} contract(s): {sorted(_c27_absent)}")
+    for _ref, _ids in sorted(_c27_missing.items()):
+        fails.append(
+            f"C27 {_ref} does not state the contract version of {len(_ids)} contract(s): "
+            f"{sorted(_ids)}")
+
+print("=== C1..C27 结果 ===")
 print(f"能力定义数: {len(defined)}  引用数: {len(referenced)}  悬空: {len(dangling)}")
 print("Scope/Status 统计:", dict(sorted(stat.items())))
 print("Scope 合计:", dict(totals))

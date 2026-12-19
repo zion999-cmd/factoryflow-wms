@@ -53,6 +53,23 @@ def _balance_rows_for_hus(session: Session, hu_ids: list[int]) -> list[StockBala
     )
 
 
+#: `hu_relation.reason` carries the operator's reason for a container relation. The container
+#: capabilities accept up to 255 characters for it, so the column holds the whole text and an
+#: over-long reason is a clear refusal instead of a database error.
+REASON_MAX = 255
+
+
+def relation_reason(reason: str | None) -> str | None:
+    """The reason as it may be stored on a HU relation; never truncated."""
+    if reason is None:
+        return None
+    text = str(reason)
+    if len(text) > REASON_MAX:
+        raise ValidationError(
+            f"reason may not exceed {REASON_MAX} characters (got {len(text)})")
+    return text
+
+
 def _open_allocations_for(
     session: Session, balance_rows: list[StockBalance]
 ) -> list[ReservationAllocation]:
@@ -791,7 +808,7 @@ def move(
     # Frozen quantity follows the stock too, or it is left behind as an orphan.
     move_held_with_stock(session, rows=occupancy_rows, to_location_id=to_location_id)
     session.add(HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=None,
-                           actor=actor, reason=reason or "move"))
+                           actor=actor, reason=relation_reason(reason) or "move"))
     from factoryflow.services import equipment_service as _equipment
 
     _equipment.check_loaded_hu(session, hu)
@@ -907,6 +924,7 @@ def load(
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:load", actor=actor, location_id=location_id,
         from_identity_id=identity_id, to_hu_id=hu.id, qty=qty, kind="load",
+        reason=relation_reason(reason),
     )
     hu.status = "loading" if hu.status == "empty" else hu.status
     # the container follows its content: leaving a stale position makes every later in-place
@@ -985,7 +1003,7 @@ def repack(
     )
     session.add(HuRelation(kind="repack", from_hu_id=from_hu.id, to_hu_id=to_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
-                           command_ref=command_ref, reason=reason))
+                           command_ref=command_ref, reason=relation_reason(reason)))
     equipment_service.check_loaded_hu(session, from_hu, allow_relief=True)
     equipment_service.check_loaded_hu(session, to_hu)
     session.flush()

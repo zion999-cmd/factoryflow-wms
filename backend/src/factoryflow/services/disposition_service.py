@@ -108,9 +108,15 @@ def _facts(session, scope, order, action):
             pieces.append([part.id, part.identity_id, part.location_id, part.state,
                            str(part.qty), str(part.fulfilled_qty)])
             if part.state == "open":
+                # The claim stays on its own identity while it waits at the allocation's place;
+                # after a partial pick from a container the slice follows the loose stock that
+                # the pick really staged, which is proved by the binding at that place.
+                at_home = part.location_id == a.location_id
                 _verify(group.state in ACTIVE_GROUP_STATES and part.remaining > 0
-                        and part.identity_id == a.identity_id)
-                if part.location_id != a.location_id:
+                        and (part.identity_id == a.identity_id or (
+                            not at_home and staged_claims.get(
+                                (a.id, part.location_id, part.identity_id), 0) >= part.remaining)))
+                if not at_home:
                     _verify(staged_claims.pop((a.id, part.location_id, part.identity_id), None) == part.remaining)
                 held[a.id] += part.remaining
         _verify(held[a.id] + a.shipped_qty == a.qty)

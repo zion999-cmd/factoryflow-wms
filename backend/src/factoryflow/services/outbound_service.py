@@ -659,6 +659,7 @@ def _move_reservation_slice(
     to_location_id: int,
     qty: Decimal,
     group_id: int | None = None,
+    to_identity_id: int | None = None,
 ) -> int:
     """Move exactly `qty` of reserved stock between two locations.
 
@@ -705,11 +706,12 @@ def _move_reservation_slice(
             )
             .with_for_update()
         ).scalar_one_or_none()
+        target_identity_id = identity_id if to_identity_id is None else to_identity_id
         target_balance = session.execute(
             select(StockBalance)
             .where(
                 StockBalance.location_id == to_location_id,
-                StockBalance.identity_id == identity_id,
+                StockBalance.identity_id == target_identity_id,
             )
             .with_for_update()
         ).scalar_one_or_none()
@@ -720,7 +722,8 @@ def _move_reservation_slice(
             )
         if target_balance is None:
             raise OutboundError(
-                f"destination {to_location_id} has no balance row for identity {identity_id}"
+                f"destination {to_location_id} has no balance row for identity "
+                f"{target_identity_id}"
             )
         transfer_claim(session, source=source_balance, target=target_balance,
                        qty=take, piece=alloc)
@@ -733,6 +736,54 @@ def _move_reservation_slice(
             f"the order's own reservation only covers {qty - remaining}"
         )
     return moved
+
+
+def _picks_the_whole_container(
+    session: Session, *, hu_id: int | None, identity_id: int, from_location_id: int,
+    qty: Decimal,
+) -> bool:
+    """True when this pick empties the container: all of its content, all from one place.
+
+    A container is one physical thing (I-B6). Picking all of its content moves the container
+    itself and keeps the HU identity; anything less is a split fact - the picked pieces leave
+    the container and become loose stock at the staging location.
+    """
+    if hu_id is None:
+        return False
+    rows = session.execute(
+        select(StockBalance.location_id, StockBalance.identity_id, StockBalance.on_hand)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(InventoryIdentity.hu_id == hu_id, StockBalance.on_hand > 0)
+    ).all()
+    if not rows:
+        return False
+    if {row.location_id for row in rows} != {from_location_id}:
+        return False
+    total = sum((_dec(row.on_hand) for row in rows), Decimal(0))
+    own = sum((_dec(row.on_hand) for row in rows if row.identity_id == identity_id), Decimal(0))
+    return total == qty and own == qty
+
+
+def _staged_identity(session: Session, identity: InventoryIdentity) -> InventoryIdentity:
+    """The loose identity that carries the same goods as `identity` (脱托, D0007).
+
+    Picking part of a container takes those pieces out of it: the same owner, product, unit,
+    lot, serial and quality, but no container. Resolution reuses the identity rules, so an
+    existing loose identity at the staging location is found instead of creating a duplicate.
+    """
+    from factoryflow.domain.posting import resolve_identity
+
+    labels = inventory_service.identity_labels(session, identity)
+    return resolve_identity(
+        session,
+        product_id=identity.product_id,
+        owner_id=identity.owner_id,
+        uom=identity.uom,
+        lot_code=labels["lot"],
+        serial_no=labels["serial"],
+        quality_status=identity.quality_status,
+        hu_id=None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1075,19 +1126,28 @@ def post_pick_task(
         if staging is None:
             raise ValidationError(f"unknown location {staging_id}")
 
+        # What physically arrives at the stage: a whole container travels as itself; a part
+        # taken out of a container arrives as loose stock. The split is a real identity, not
+        # the same container reported in two places (I-B6).
+        whole_container = _picks_the_whole_container(
+            session, hu_id=line.hu_id, identity_id=identity.id,
+            from_location_id=line.from_location_id, qty=qty)
+        staged = identity
+        if line.hu_id is not None and not whole_container:
+            staged = _staged_identity(session, identity)
         common = dict(
             product_id=identity.product_id,
             uom=line.uom,
             movement_type="pick",
             actor=actor,
-            identity_id=identity.id,
-            hu_id=line.hu_id,
             note=f"pick {task.task_no}",
             task_ref=task.task_no,
         )
         posting = [
-            PostingLine(location_id=line.from_location_id, qty_change=-qty, **common),
-            PostingLine(location_id=staging_id, qty_change=qty, **common),
+            PostingLine(location_id=line.from_location_id, qty_change=-qty,
+                        identity_id=identity.id, hu_id=line.hu_id, **common),
+            PostingLine(location_id=staging_id, qty_change=qty,
+                        identity_id=staged.id, hu_id=staged.hu_id, **common),
         ]
         post(
             session,
@@ -1108,6 +1168,7 @@ def post_pick_task(
             to_location_id=staging_id,
             qty=qty,
             group_id=allocation.reservation_group_id,
+            to_identity_id=staged.id,
         )
         if moved_reserved:
             # The claim follows the stock it protects: the picked quantity is
@@ -1129,8 +1190,8 @@ def post_pick_task(
         binding = StagingBinding(
             outbound_line_id=allocation.order_line_id,
             allocation_id=allocation.id,
-            identity_id=identity.id,
-            hu_id=line.hu_id,
+            identity_id=staged.id,
+            hu_id=staged.hu_id,
             staging_location_id=staging_id,
             qty=qty,
             shipped_qty=Decimal(0),
@@ -1184,8 +1245,13 @@ def post_pick_task(
 
     for hu_id in {line.hu_id for line in task.lines if line.hu_id is not None}:
         hu = session.get(HandlingUnit, hu_id)
-        if hu is not None:
-            hu_service.sync_position(session, hu)
+        if hu is None:
+            continue
+        if hu_service.sync_position(session, hu) is None and hu_service.contents(session, hu):
+            # A container cannot stand in two places: refuse rather than leave a state that
+            # only a later inventory check would notice.
+            raise OutboundError(
+                f"容器 {hu.code} 的内容分布在多个库位，请按整托或拆托处理后再过账。")
 
     return {"task_id": task.id, "task_state": task.state, "posted_lines": posted}
 
@@ -1784,6 +1850,50 @@ def _cancelled_response(order: OutboundOrder) -> dict[str, Any]:
     }
 
 
+def return_split_to_container(
+    session: Session, *, binding: StagingBinding, allocation: OutboundAllocation,
+    identity: InventoryIdentity, qty: Decimal, actor: str, note: str, command_ref: str,
+) -> None:
+    """Put pieces that were picked off a container back onto it (conserving, checked).
+
+    A partial pick stages loose stock that came off a pallet. Returning it to the original
+    place means returning it to that pallet: the posting is loose -> the container's identity
+    at the original location, and the claim follows the stock back onto that identity. The
+    container is still checked for sealing, mixing and its load limits.
+    """
+    from factoryflow.services import equipment_service
+    from factoryflow.services.equipment_service import assert_ancestors_allow, assert_mixing_allowed
+
+    hu = session.get(HandlingUnit, allocation.hu_id)
+    if hu is None or hu.location_id != allocation.location_id:
+        raise ConflictError("原容器已不在原位，请先核对实物或改走退拣。")
+    hu_service.assert_content_changeable(session, hu)
+    assert_mixing_allowed(session, hu=hu, identity_ids=[allocation.identity_id])
+    assert_ancestors_allow(session, hu=hu, identity_ids=[allocation.identity_id])
+    common = dict(product_id=identity.product_id, uom=binding.uom,
+                  movement_type="pick_reverse", actor=actor, note=note)
+    posting = [
+        PostingLine(location_id=binding.staging_location_id, qty_change=-qty,
+                    identity_id=identity.id, **common),
+        PostingLine(location_id=allocation.location_id, qty_change=qty,
+                    identity_id=allocation.identity_id, hu_id=allocation.hu_id, **common),
+    ]
+    post(session, command_ref=command_ref, payload_hash=compute_payload_hash(posting),
+         lines=posting, conserving=True)
+    _move_reservation_slice(
+        session,
+        from_location_id=binding.staging_location_id,
+        identity_id=identity.id,
+        to_location_id=allocation.location_id,
+        qty=qty,
+        group_id=allocation.reservation_group_id,
+        to_identity_id=allocation.identity_id,
+    )
+    session.flush()
+    equipment_service.check_loaded_hu(session, hu)
+    hu_service.sync_position(session, hu)
+
+
 def cancel_outbound_order(
     session: Session,
     order_id: int,
@@ -1866,40 +1976,48 @@ def cancel_outbound_order(
         qty = _dec(binding.qty) - _dec(binding.shipped_qty)
         identity = session.get(InventoryIdentity, binding.identity_id)
         source = session.get(Location, binding.staging_location_id)
-        # Put it back where it came from, with a movement, not a bookkeeping edit.
-        common = dict(
-            product_id=identity.product_id,
-            uom=binding.uom,
-            movement_type="pick_reverse",
-            actor=actor,
-            identity_id=identity.id,
-            hu_id=binding.hu_id,
-            note=f"cancel {order.order_no}: {reason}",
-        )
-        posting = [
-            PostingLine(location_id=binding.staging_location_id, qty_change=-qty, **common),
-            PostingLine(location_id=allocation.location_id, qty_change=qty, **common),
-        ]
-        post(
-            session,
-            command_ref=f"pick-reverse:{order.order_no}:{binding.id}",
-            payload_hash=compute_payload_hash(posting),
-            lines=posting,
-            conserving=True,
-        )
         if allocation.reservation_group_id is None:
             raise OutboundError(
                 f"binding {binding.id} has no reservation group; refusing to return "
                 "stock against a global reservation search"
             )
-        _move_reservation_slice(
-            session,
-            from_location_id=binding.staging_location_id,
-            identity_id=binding.identity_id,
-            to_location_id=allocation.location_id,
-            qty=qty,
-            group_id=allocation.reservation_group_id,
-        )
+        note = f"cancel {order.order_no}: {reason}"
+        if binding.hu_id is None and allocation.hu_id is not None:
+            # Pieces taken off a container go back onto it, exactly as in a putback.
+            return_split_to_container(
+                session, binding=binding, allocation=allocation, identity=identity, qty=qty,
+                actor=actor, note=note,
+                command_ref=f"pick-reverse:{order.order_no}:{binding.id}")
+        else:
+            # Put it back where it came from, with a movement, not a bookkeeping edit.
+            common = dict(
+                product_id=identity.product_id,
+                uom=binding.uom,
+                movement_type="pick_reverse",
+                actor=actor,
+                identity_id=identity.id,
+                hu_id=binding.hu_id,
+                note=note,
+            )
+            posting = [
+                PostingLine(location_id=binding.staging_location_id, qty_change=-qty, **common),
+                PostingLine(location_id=allocation.location_id, qty_change=qty, **common),
+            ]
+            post(
+                session,
+                command_ref=f"pick-reverse:{order.order_no}:{binding.id}",
+                payload_hash=compute_payload_hash(posting),
+                lines=posting,
+                conserving=True,
+            )
+            _move_reservation_slice(
+                session,
+                from_location_id=binding.staging_location_id,
+                identity_id=binding.identity_id,
+                to_location_id=allocation.location_id,
+                qty=qty,
+                group_id=allocation.reservation_group_id,
+            )
         # A split binding may have siblings. Return them all before releasing the group.
         binding.state = "released"
         returned.append(

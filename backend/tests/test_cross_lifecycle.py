@@ -247,19 +247,31 @@ def ship_quantity(db, wh, qty: int):
     db.commit()
     outbound_service.post_pick_task(db, pick.id)
     db.commit()
-    binding = db.scalar(
+    # One outbound line may be staged in more than one binding: a pallet picked as a whole
+    # keeps its container, a part taken off another pallet arrives as loose stock. The
+    # shipment names every binding it really consumes, in binding order.
+    bindings = list(db.scalars(
         select(StagingBinding).where(
-            StagingBinding.outbound_line_id == order.lines[0].id
-        )
-    )
+            StagingBinding.outbound_line_id == order.lines[0].id,
+            StagingBinding.state == "bound",
+        ).order_by(StagingBinding.id)
+    ))
+    lines, remaining = [], D(qty)
+    for binding in bindings:
+        take = min(binding.remaining, remaining)
+        if take > 0:
+            lines.append({"binding_id": binding.id, "qty": take})
+            remaining -= take
+        if remaining <= 0:
+            break
+    assert remaining == 0, f"staged bindings only cover {qty - remaining} of {qty}"
     shipment = outbound_service.create_shipment(
-        db, order_id=order.id, shipment_no=uniq("SHP"),
-        lines=[{"binding_id": binding.id, "qty": D(qty)}],
+        db, order_id=order.id, shipment_no=uniq("SHP"), lines=lines,
     )
     db.commit()
     outbound_service.ship(db, shipment.id)
     db.commit()
-    return order, pick, shipment, binding
+    return order, pick, shipment, bindings
 
 
 def all_invariant_violations(db) -> list[dict]:
@@ -332,7 +344,7 @@ def test_a1_full_forward_chain(db, wh):
     assert on_hand_at(db, wh.bin_b.id) == D("80")
     assert ledger_movement(db, wh, "transfer") == D("0")
 
-    out_order, pick, shipment, binding = ship_quantity(db, wh, 60)
+    out_order, pick, shipment, bindings = ship_quantity(db, wh, 60)
     assert total_on_hand(db, wh) == D("140"), "shipping is the only reduction"
     assert on_hand_at(db, wh.stage.id) == D("0"), "no staged stock left behind"
     assert ledger_movement(db, wh, "shipment") == D("-60")
@@ -385,11 +397,13 @@ def test_a1_full_forward_chain(db, wh):
     # Business document states tell the same story.
     db.refresh(out_order)
     db.refresh(shipment)
-    db.refresh(binding)
     db.refresh(pick)
     assert out_order.state in ("shipped", "closed")
     assert shipment.state == "shipped"
-    assert binding.state == "fulfilled"
+    assert bindings, "the shipment consumed real staged bindings"
+    for binding in bindings:
+        db.refresh(binding)
+        assert binding.state == "fulfilled"
     assert pick.state == "posted"
 
     # Five-tuple traceability: every movement has a command and an audit trail.

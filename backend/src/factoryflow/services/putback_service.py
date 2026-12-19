@@ -23,6 +23,16 @@ from factoryflow.services.outbound_service import _lock_order, _move_reservation
 PERMISSIONS = ("outbound.read", "outbound.cancel", "task.execute", "task.post")
 
 
+def _same_goods(session, allocation_identity_id: int, binding_identity_id: int) -> bool:
+    """The two identities carry the same goods (owner, product, unit, lot, serial, quality)."""
+    from factoryflow.services import packing_unit_service
+
+    old = session.get(InventoryIdentity, allocation_identity_id)
+    new = session.get(InventoryIdentity, binding_identity_id)
+    return (old is not None and new is not None
+            and packing_unit_service._goods_key(old) == packing_unit_service._goods_key(new))
+
+
 def _plan(session, order, bindings):
     if not bindings:
         raise ConflictError("没有可退回的未发暂存实物。")
@@ -32,27 +42,41 @@ def _plan(session, order, bindings):
         line = session.get(OutboundLine, b.outbound_line_id)
         source, target = session.get(Location, b.staging_location_id), session.get(Location, a.location_id)
         identity = session.get(InventoryIdentity, b.identity_id)
-        hu = session.get(HandlingUnit, b.hu_id) if b.hu_id else None
-        _verify(a.identity_id == b.identity_id and identity.hu_id == a.hu_id == b.hu_id
+        # A whole container was staged as itself; a partial pick staged loose pieces that came
+        # off that container, so the binding names the loose sibling of the allocation identity.
+        same_container = (a.identity_id == b.identity_id and identity.hu_id == a.hu_id == b.hu_id)
+        split_off = (b.hu_id is None and a.hu_id is not None and identity.hu_id is None
+                     and _same_goods(session, a.identity_id, b.identity_id))
+        _verify((same_container or split_off)
                 and b.staging_location_id == order.staging_location_id and b.remaining > 0
                 and identity.quality_status == "AVAILABLE" and source.active)
-        if hu and (hu.location_id != source.id or hu.parent_hu_id or list(hu_service.descendants(session, hu))):
+        # A whole container staged as itself must still be standing at the stage alone. Pieces
+        # that came off a container go back onto it, so the operator scans that container; it
+        # stays at the original place by definition and is checked there before the move.
+        hu = session.get(HandlingUnit, b.hu_id or a.hu_id)
+        if same_container and hu and (
+                hu.location_id != source.id or hu.parent_hu_id
+                or list(hu_service.descendants(session, hu))):
             raise ConflictError("请先核对整托位置和嵌套关系，不能连带移动其他货物。")
         item = {"step": number, "line_no": line.line_no, "sku": session.get(Product, line.product_id).sku,
                 "from_code": source.code, "to_code": target.code, "qty": str(b.remaining), "uom": b.uom,
                 "hu_code": hu.code if hu else None,
                 "lot_code": session.get(Lot, identity.lot_id).code if identity.lot_id else None,
                 "serial_no": session.get(Serial, identity.serial_id).serial_no if identity.serial_id else None}
-        ref = f"putback:{order.id}:hu:{hu.id}" if hu else f"putback:{order.id}:binding:{b.id}"
-        if hu:
-            ref += f":{min(other.id for other in bindings if other.hu_id == hu.id)}"
+        # The posting reference names what really moves: a whole container, or one binding's
+        # pieces (loose stock, or pieces returning onto their own container).
+        if b.hu_id is not None:
+            ref = f"putback:{order.id}:hu:{b.hu_id}"
+            ref += f":{min(other.id for other in bindings if other.hu_id == b.hu_id)}"
+        else:
+            ref = f"putback:{order.id}:binding:{b.id}"
         records.append(dict(item, binding=b.id, identity=b.identity_id, allocation=a.id, group=a.reservation_group_id,
                             original_qty=str(b.qty), shipped=str(b.shipped_qty), posting_ref=ref))
         # 使用现场行承载物理校验的输入，不插入虚构的上架任务。
         move = TaskLine(line_no=number, identity_id=identity.id, from_location_id=source.id,
                         actual_to_location_id=target.id, hu_id=b.hu_id, qty=b.remaining,
                         confirmed_qty=b.remaining, uom=b.uom)
-        moves.append((move, identity, target, b, a, line, ref))
+        moves.append((move, identity, target, b, a, line, ref, split_off))
     return records, moves
 
 
@@ -72,7 +96,7 @@ def _preflight(session, order, moves, *, lock):
     groups = task_service._plan_hu_moves(session, [m[0] for m in moves], task_no=order.order_no)
     arriving = defaultdict(list)
     required = defaultdict(Decimal)
-    for move, identity, target, b, a, line, ref in moves:
+    for move, identity, target, b, a, line, ref, split in moves:
         arriving[target.id].append((move, identity, target))
         required[(move.from_location_id, identity.id)] += move.qty
         if identity.serial_id and move.qty != 1:
@@ -98,7 +122,7 @@ def _preflight(session, order, moves, *, lock):
         task_service._validate_location_rules(
             session, line=first, identity=identity, target=target,
             qty=sum(item[0].qty for item in rows), identities=[item[1] for item in rows])
-    for move, identity, target, b, a, line, ref in moves:
+    for move, identity, target, b, a, line, ref, split in moves:
         task_service._validate_physical(session, location=target, hu_id=b.hu_id, identity=identity,
                                         qty=move.qty, uom=move.uom)
     return groups
@@ -106,7 +130,7 @@ def _preflight(session, order, moves, *, lock):
 
 def _execute(session, order, moves, actor, reason, groups):
     handled = set()
-    for move, identity, target, b, a, line, ref in moves:
+    for move, identity, target, b, a, line, ref, split in moves:
         if b.hu_id is not None:
             if b.hu_id not in handled:
                 group = groups[b.hu_id]
@@ -116,6 +140,13 @@ def _execute(session, order, moves, actor, reason, groups):
                 hu_service.move(session, hu=group.hu, to_location_id=target.id, command_ref=ref, actor=actor,
                                 movement_type="pick_reverse", reason=reason)
                 handled.add(b.hu_id)
+        elif split:
+            # Pieces picked off a container return onto it (shared with order cancellation).
+            from factoryflow.services.outbound_service import return_split_to_container
+
+            return_split_to_container(
+                session, binding=b, allocation=a, identity=identity, qty=move.qty,
+                actor=actor, note=f"退拣 {order.order_no}", command_ref=ref)
         else:
             task_service._validate_placement(session, line=move, identity=identity, target=target, qty=move.qty)
             common = dict(product_id=identity.product_id, identity_id=identity.id, uom=b.uom,

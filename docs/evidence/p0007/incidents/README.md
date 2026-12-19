@@ -128,3 +128,65 @@ HU 与内容位置不变量、`input_schema` 改为 `oneOf` 后能力矩阵断�
   与既有 `check_loaded_hu`，只有代码核对，未各写独立用例。
 - 多实例（多进程）并发压测仍未做（Foundation 既有非阻断项）；本轮并发证据为同一实例两连接且真实锁等待。
 - 未使用试用库；未合并 main；未改动 P0006.3 与 Foundation 代码。
+
+## 0061 独立审查整改（2026-12-20）
+
+2026-12-19 基线与审查对象 `7f4d4ea`（产品 `af5bfeb`，迁移 0061，契约 147）；整改后迁移 head **0062**，
+契约仍 147。使用同一隔离容器 `ffwms-codex-p0007`（127.0.0.1:55437），自有库 `factoryflow_pi_dev`、
+`factoryflow_test_pi`、`factoryflow_test_rework`（回归）、`factoryflow_e2e_pi`（浏览器），未触碰试用库。
+
+### 1. 换装说明长度（旧箱换新箱 65/240 字触发 HTTP 500）
+
+| 项 | 结论 |
+|---|---|
+| 根因 | 契约与界面允许说明最多 240 字；`hu_service.repack` 把说明写入 `hu_relation.reason`，该列 `String(64)`，超过 64 字时数据库报 `StringDataRightTruncation` → 500。散件路径（`load`）不写该列，故 240 字成功 |
+| 语义核实 | `hu_relation.reason` 一直是“发生该容器关系的原因”本身（补货写 `replenishment <任务号>`，容器能力允许 255 字），并非只存短码；契约允许的长度应完整落入该列 |
+| 修复 | 迁移 **`0062_hu_relation_reason_length.py`** 把 `hu_relation.reason` 扩到 `String(255)`（向前兼容，旧值不变）；ORM 同步；`hu_service.relation_reason()` 在写入前校验 ≤255，超长给出明确 `VALIDATION_ERROR` 而非数据库异常；`incident_repack` 散件路径把说明一并写入过账备注；审计元数据增加 `note`，处置记录、审计、过账备注、容器关系均保留完整说明。契约长度未降低，无截断 |
+| 降级保护 | `alembic downgrade` 在存在 >64 字原因时拒绝缩窄（实测报错并保持 255）；无长值时缩回 64 |
+| 测试 | `tests/test_p0007_incident_repack.py`：`test_repack_accepts_the_full_contract_note_length_on_both_paths[64|65|240]`（先散件装入、再旧箱换新，说明在处置记录、审计、过账备注、容器关系中逐字相等）；`test_repack_refuses_a_note_over_the_contract_limit`（241 字在过账前被拒，冻结/容器/版本不变，随后仍可完成） |
+
+### 2. 容器位置不变量（I-B6，部分拣货）
+
+| 项 | 结论 |
+|---|---|
+| 复现 | 100 件在托，拣 40：旧过账在同一身份与同一容器上记原位 −40、暂存 +40，托盘同时在两个库位，`I-B6-hu-position-mismatch` 随后使 19 项全库不变量用例失败 |
+| 修复 | `outbound_service.post_pick_task`：整托拣货（拣量等于该容器单库位全部内容）容器随实物移动并保留容器身份；部分拣货按脱托事实过账——原位扣减容器身份、暂存增加同货主同物料同单位同批次序列质量的散件身份（`resolve_identity`，不虚构目标容器），预占切片随之移到散件身份，暂存绑定指向散件身份；散件拣货不变。过账后容器位置由 `sync_position` 推导，若仍分布多处则拒绝整笔 |
+| 配套路径 | `staging_pack_service.valid_binding` 增加脱托证明（守恒拣货过账两行、数量与容器身份匹配），授权/发运/装箱沿同一证明而不放宽其他检查；`putback_service` 与 `cancel_outbound_order` 用共享 `return_split_to_container` 把脱托散件退回原容器（守恒过账散件→容器身份、预占切片回到容器身份、复核封箱/混放/装载限制），容器不在原位时拒绝；`disposition_service._facts` 认可暂存切片位于脱托身份（由暂存绑定证明） |
+| 测试夹具 | `test_cross_lifecycle.ship_quantity` 由“只取首条绑定”改为按绑定顺序组行（一个行可对应整托 20 与散件 40 两条绑定）；`test_p00052_task_and_ship_gate` 的封箱部分发运场景改为“整托 6 件入箱、发运行只发 4”，保持原业务断言（封箱只能整箱发运） |
+| 测试 | 新增 `tests/test_p0007_hu_pick_split.py` 10 项：100 拣 40（原位 60 仍在托、暂存 40 散件、一对流水、预占随货、不变量空）；整托 30 移动容器；散件部分拣不变；同一托续拣 20（两单各自切片）；部分发运 20 后退拣 20 回到托上（托 80、预占回到容器身份）；托已移走时退拣拒绝；取消订单把脱托件退回托；已过账任务不能二次过账；过账中途失败整笔回滚（无散件身份、无绑定、预占未动，随后仍可完成）；既有多处内容数据被报告而不改写（`sync_position` 不动位置） |
+| 其他 | 过账后若容器内容仍分布在多个库位，`post_pick_task` 以 `OutboundError` 拒绝整笔，不留下只靠事后检查发现的坏状态 |
+
+### 3. 历史回归 28 项（四组根因）
+
+| 组 | 数量 | 根因 | 处理 |
+|---|---|---|---|
+| A 发运场景 | 1 | 部分拣货破坏 HU 唯一位置；夹具只读首条绑定却申请 60 | 修业务过账（上）并修夹具按绑定组行；单绑定超量校验保留 |
+| B 全库检查 | 19 | 同一 I-B6 被全库不变量遍历命中（上架 6、跨生命周期 9、换装任务 2、任务能力 1、在途 1） | 修 I-B6 根因后全部通过，未逐项改断言 |
+| C 能力描述 | 7 | 断言要求顶层 `properties`，而 `CAP-IN-014`、`CAP-INC-002`、`CAP-PROD-002/003/004/005/007` 是 `oneOf` 组合契约 | `test_p00051_capability_matrix` 改为验证每个被接受形状：对象类型、非空 `properties`、`required ⊆ properties`；组合契约各分支关闭（`additionalProperties=false`）、动作或必填组合互不重复；扁平对象的 `oneOf` 只允许收窄必填且互不相同。保留原断言，未只加空 `properties` |
+| D 帮助契约 | 1 | 9 份帮助页（到货通知、单据审批、库存异常、出库交接、余量处置、履约、退拣、生产、短收）未写契约版本 | 9 份帮助页在标题下补“契约版本（与 manifest 同源）”并列出各自契约与版本；`tools/docs-check/xdoc_consistency.py` 新增 **C27**，逐契约检查帮助页是否写明版本并一次列出全部缺项（负向自检：改错版本号时列出 4 个契约并失败） |
+
+### 4. 审查建议的非阻断补强
+
+- **并发证据**：`test_concurrent_repack_admits_exactly_one_and_refuses_the_stale_version` 改为：连接 A 写入整笔业务事实但不提交，线程 B 用同版本提交；第三连接查询 `pg_locks`，确认 B 在管理锁或仓库锁上排队（`granted=false` 且持有者是 A 的连接）；A 提交后 B 返回 `ConflictError` 且消息含“原案已更新”，两线程都结束，只有一条换装关联与两条守恒流水。超时只作挂起保护。
+- **浏览器**：`web/e2e/p0007-incidents.spec.ts` 换装场景新增“旧箱换新箱”：以仅含 `stock.read/incident.read/incident.write/count.write/hu.write` 五权限的经办账号登记 2 件、调查、由独立判定岗判定换装，再扫描原库位/原箱/目标空箱并填写 **>64 字（125 字）** 说明；断言换入新箱、原箱剩 2、新箱 2、在手 10 冻结 0、`hu_relation.reason` 长度等于说明全文，随后结案。截图 `screenshots/repacked-box.png`。
+- **操作说明校准**：`docs/help/capabilities/incidents.md` 改为“只核对已配置的限制；配置了限制时对应物理属性必须已知且不超限；未设置限制的项不做判定”，不再写成所有皮重尺寸都必须声明。
+
+### 5. 实测结果
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_p0007_incident_repack.py tests/test_p0007_incidents.py` | 17 passed（换装 14 + 异常 3 组既有） |
+| `pytest tests/test_p0007_hu_pick_split.py` | 10 passed |
+| 审查所列 8 个文件（`cross_lifecycle`、`domain_foundation`、`p00051_capability_matrix`、`p00052_final`、`p00052_task_and_ship_gate`、`putaway_tasks`、`task_capabilities`、`transfer_transit`）在干净隔离库 | **535 passed**（整改前 507 passed / 28 failed） |
+| 相关领域回归（`outbound`、`p0007_putback/disposition/packing/fulfilment/dispatch/remaining/pick_evidence`、`p00052_container_flows`、`hu_pick_split`、`incident_repack`、`incidents`）在干净库 | 92 passed |
+| `pytest tests/test_p00051_migration_upgrade.py` | 2 passed（head 0062） |
+| `make lint capabilities docs-check contract` | 通过，契约 83，C27 新增 |
+| `make web-check` / `make web-build` | 通过（Vitest 54）/ 构建通过 |
+| 浏览器 `e2e/p0007-incidents.spec.ts` | 2 passed（报废闭环 + 换装含旧箱换新与 125 字说明） |
+| 全量 `make ci` | 见下节 |
+
+### 6. 全量 CI 与已知限制
+
+（见本轮交付 Handoff 与 `docs/status.md` 的最终记录；若全量存在与本轮无关的既存失败，将逐项列明并附基线复现证据。）
+
+未验证：多实例并发压测（Foundation 既有非阻断项）；发运包装关联、载具超限与在途任务拒绝只在 0061 阶段用审查探针覆盖，本轮未新增自动化用例；拣货过账的并发竞争在既有并发用例（`test_p00051_http_concurrency`）中覆盖，本轮未另加拣货交错用例。

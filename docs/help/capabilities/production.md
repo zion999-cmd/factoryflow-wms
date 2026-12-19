@@ -1,5 +1,7 @@
 # 生产物流与物料保障
 
+> 契约版本（与 `docs/contracts/capability-manifest.json` 同源）：`CAP-PROD-001` 1.0.0、`CAP-PROD-002` 1.0.0、`CAP-PROD-003` 1.0.0、`CAP-PROD-004` 1.0.0、`CAP-PROD-005` 1.0.0、`CAP-PROD-006` 1.0.0、`CAP-PROD-007` 1.0.0、`CAP-PROD-008` 1.0.0、`CAP-PROD-009` 1.0.0、`CAP-PROD-010` 1.0.0。
+
 按生产计划分配 production.read、production.write 与主数据查询权限。测算人员还需 stock.read、inbound.read、outbound.read。审批人使用业务待办，审批规则由有配置权限的管理员在审批中心选择生产工单，按仓库货主、最低行数或基本单位下限配置。变更前核对受影响草稿和失效审批。
 
 ## 需求单

@@ -64,8 +64,8 @@ def test_empty_database_migrates_to_head(temp_databases):
     try:
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            # 0046 增加装箱证据，0047 增加业务审批，0048 增加履约跟进，0049 登记余量处置，0050 增加短拣原因，0051 增加复核装卸记录，0052 允许退拣，0053 分车预约，0054 明细最短效期，0055 抽检，0056 生产需求，0057 生产交接事件，0058 生产入库通知，0059 工单结单，0060 库存异常，0061 异常换装。
-            assert version == "0061"
+            # 0046 增加装箱证据，0047 增加业务审批，0048 增加履约跟进，0049 登记余量处置，0050 增加短拣原因，0051 增加复核装卸记录，0052 允许退拣，0053 分车预约，0054 明细最短效期，0055 抽检，0056 生产需求，0057 生产交接事件，0058 生产入库通知，0059 工单结单，0060 库存异常，0061 异常换装，0062 容器关系原因长度。
+            assert version == "0062"
             assert conn.scalar(text(
                 "SELECT is_nullable FROM information_schema.columns WHERE table_schema='public' "
                 "AND table_name='quality_transition' AND column_name='inspection'")) == "YES"
@@ -162,7 +162,7 @@ def test_upgrade_from_0017_preserves_every_stock_fact(temp_databases):
     try:
         with engine.connect() as conn:
             assert conn.execute(text(
-                "SELECT version_num FROM alembic_version")).scalar() == "0061"
+                "SELECT version_num FROM alembic_version")).scalar() == "0062"
             # The new tables exist and are empty: identity facts are not back-filled
             # with guesses.
             for table in ("app_principal", "approval_request", "app_delegation", "staging_pack_event",

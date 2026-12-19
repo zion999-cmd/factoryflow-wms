@@ -23,6 +23,9 @@ def valid_binding(session, allocation, binding):
     """原分配保持不变。只有本行最新的实装和对应两条守恒流水能证明换箱。"""
     if allocation.identity_id == binding.identity_id:
         return allocation.hu_id == binding.hu_id
+    if (binding.hu_id is None and allocation.hu_id is not None
+            and not binding.packing_unit_id):
+        return _split_out_of_container(session, allocation, binding)
     if not binding.packing_unit_id or not binding.hu_id or allocation.hu_id is not None:
         return False
     event = session.scalar(select(StagingPackEvent).where(
@@ -45,6 +48,49 @@ def valid_binding(session, allocation, binding):
         and r.owner_id == old.owner_id and r.uom == old.uom for r in rows
     ) and {(r.identity_id, r.qty_change, r.movement_type) for r in rows} == {
         (old.id, -event.qty, "hu_load_out"), (new.id, event.qty, "hu_load_in")}
+
+
+def _split_out_of_container(session, allocation, binding) -> bool:
+    """部分拣货把散件从托上取下：暂存的是脱托身份，守恒过账就是脱托事实。
+
+    The claim (`allocation`) stays on the container's identity, and the binding names the loose
+    sibling that the pick posting really produced. The proof is that posting: conserving `pick`
+    commands of two rows each, out of the allocation's identity at its location and into the
+    binding's identity at the staging location. A binding may later shrink to what was actually
+    shipped, so the proof sums what the postings moved and asks for at least the binding's lot.
+    """
+    from factoryflow.domain.models import StockLedger
+
+    old = session.get(InventoryIdentity, allocation.identity_id)
+    new = session.get(InventoryIdentity, binding.identity_id)
+    if old is None or new is None or old.hu_id != allocation.hu_id or new.hu_id is not None:
+        return False
+    if (old.owner_id, old.product_id, old.uom) != (new.owner_id, new.product_id, new.uom):
+        return False
+    if packing_unit_service._goods_key(old) != packing_unit_service._goods_key(new):
+        return False
+    if binding.qty <= 0:
+        return False
+    incoming = session.scalars(select(StockLedger).where(
+        StockLedger.identity_id == new.id,
+        StockLedger.location_id == binding.staging_location_id,
+        StockLedger.movement_type == "pick",
+        StockLedger.qty_change > 0)).all()
+    moved = Decimal(0)
+    for row in incoming:
+        pairs = list(session.scalars(select(StockLedger).where(
+            StockLedger.command_id == row.command_id)).all())
+        if len(pairs) != 2:
+            continue
+        out = [p for p in pairs if p.identity_id == old.id
+               and p.location_id == allocation.location_id
+               and p.qty_change == -row.qty_change]
+        into = [p for p in pairs if p.identity_id == new.id
+                and p.location_id == binding.staging_location_id
+                and p.qty_change == row.qty_change]
+        if out and into:
+            moved += row.qty_change
+    return moved >= binding.qty
 
 
 def valid_slice(session, allocation, piece):

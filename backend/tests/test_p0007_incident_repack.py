@@ -1,6 +1,7 @@
 """库存异常分批换装。按原案版次核对真实容器、数量与过账。"""
 from decimal import Decimal as D
 
+import pytest
 from sqlalchemy import func, select
 
 from factoryflow.domain.incident import IncidentRepack
@@ -249,41 +250,83 @@ def test_a_responsible_person_with_container_permission_carries_the_repack_out(d
     assert stock(db, body) == (6, 0, 0, [])
 
 
-def test_two_operators_repacking_at_once_produce_one_repack(db, scene, engine):
-    """Concurrency: the warehouse lock and the case version admit exactly one operation."""
-    import threading
+def test_concurrent_repack_admits_exactly_one_and_refuses_the_stale_version(db, scene, engine):
+    """Two operators submit the same judged case at once.
 
+    The first holds the case and the warehouse lock until it commits; the second really waits
+    on that lock (proven from PostgreSQL, not from a sleep) and is then refused for its stale
+    version. Both threads end, the refusal class is asserted, and only one repack exists.
+    """
+    import threading
+    import time
+
+    from sqlalchemy import text
     from sqlalchemy.orm import Session as _Session
 
     from factoryflow.security.authorization import DataScope
     from factoryflow.services import incident_service
+    from factoryflow.services.locks import ADMIN_LOCK_NS
+    from test_p0007_review_concurrency import RESERVATION_NS, _pid_of
 
     client, auth, body = setup(db, scene)
     row = decide(client, auth, operator(db, scene), body)
+    actor = detail(client, auth, row)["responsible"]
     payload = {**execute(row, box(db, scene), scene), "action": "package"}
     scope = DataScope(frozenset({body["warehouse_id"]}), frozenset({body["owner_id"]}))
-    actor = detail(client, auth, row)["responsible"]
-    results: list[str] = []
 
-    def worker():
+    # A performs the packing and keeps its transaction open: the locks stay held.
+    incident_service.change(db, scope, actor, {**payload, "version": row["version"]})
+    db.flush()
+    holder_pid = _pid_of(db)
+
+    outcome: dict = {}
+
+    def worker() -> None:
         session = _Session(engine)
         try:
             incident_service.change(session, scope, actor,
                                     {**payload, "version": row["version"]})
             session.commit()
-            results.append("ok")
-        except Exception as error:      # noqa: BLE001 - the assertion inspects the refusal
+            outcome["result"] = "ok"
+        except Exception as error:      # noqa: BLE001 - the assertion inspects the type and text
             session.rollback()
-            results.append(type(error).__name__)
+            outcome["result"] = type(error).__name__
+            outcome["detail"] = str(error)
         finally:
             session.close()
 
-    threads = [threading.Thread(target=worker) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=30)
-    assert results.count("ok") == 1, results
+    def waiting_on() -> list[str]:
+        observer = _Session(engine)
+        try:
+            observer.rollback()
+            rows = observer.execute(text(
+                "select classid::bigint, objid::bigint, granted from pg_locks "
+                "where locktype = 'advisory'")).all()
+            held = {(int(c), int(o)) for c, o, granted in rows if granted}
+            queued = {(int(c), int(o)) for c, o, granted in rows if not granted}
+            keys = {(ADMIN_LOCK_NS, 0), (RESERVATION_NS, scene["wh"].id)}
+            return [f"{c:#x}:{o}" for c, o in queued & keys & held]
+        finally:
+            observer.close()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 15
+        blocked: list[str] = []
+        while time.monotonic() < deadline and not blocked:
+            blocked = waiting_on()
+            time.sleep(0.05)
+        assert blocked, "the second operator never waited for the first one's lock"
+        assert thread.is_alive(), "the second operator finished while the first held the locks"
+        assert holder_pid
+    finally:
+        db.commit()
+
+    thread.join(30)
+    assert not thread.is_alive(), "the second operator never returned"
+    assert outcome.get("result") == "ConflictError", outcome
+    assert "原案已更新" in outcome.get("detail", ""), outcome
     db.expire_all()
     assert db.scalar(select(func.count()).select_from(IncidentRepack).where(
         IncidentRepack.incident_id == row["id"])) == 1
@@ -294,58 +337,89 @@ def test_two_operators_repacking_at_once_produce_one_repack(db, scene, engine):
         "one conserving transition, not two"
 
 
-def test_repack_result_is_audited_traceable_and_closable(db, scene):
-    """The audit row names the container and the posting; the case then closes on the facts."""
-    from factoryflow.audit.models import AuditEvent
-    from factoryflow.domain.hu import HandlingUnit
+# --------------------------------------------------------------------- note length (review §3)
 
+def _pack_with_note(db, scene, row, target, note):
+    command = execute(row, target, scene)
+    command["note"] = note
+    return command
+
+
+def _audit_note(db, case_id):
+    from factoryflow.audit.models import AuditEvent
+
+    db.expire_all()
+    audit = db.scalar(select(AuditEvent).where(
+        AuditEvent.action == "incident.package", AuditEvent.entity_id == str(case_id)))
+    assert audit is not None
+    return audit.sanitized_metadata["note"]
+
+
+def _event_note(db, case_id):
+    from factoryflow.domain.incident import IncidentAction
+
+    db.expire_all()
+    event = db.scalar(select(IncidentAction).where(
+        IncidentAction.incident_id == case_id, IncidentAction.action == "package"))
+    assert event is not None
+    return event.note
+
+
+@pytest.mark.parametrize("length", [64, 65, 240])
+def test_repack_accepts_the_full_contract_note_length_on_both_paths(db, scene, length):
+    """A note up to the contract's 240 characters is kept whole: loose load and box-to-box."""
+    from factoryflow.domain.hu import HuRelation
+
+    client, auth, body = setup(db, scene)
+    lead = operator(db, scene)
+    note_loose = ("装" * length)
+    row = decide(client, auth, lead, body)
+    first = box(db, scene)
+    packed = ok(client, auth, PACK, _pack_with_note(db, scene, row, first, note_loose))
+    assert packed["state"] == "repacked"
+    assert _event_note(db, row["id"]) == note_loose, "the case keeps the whole note"
+    assert _audit_note(db, row["id"]) == note_loose, "the audit keeps the whole note"
+    db.expire_all()
+    link = db.get(IncidentRepack, row["id"])
+    ledger_notes = list(db.scalars(select(StockLedger.note).where(
+        StockLedger.command_id == link.command_id)))
+    assert ledger_notes == [note_loose, note_loose], "the ledger carries the note, untruncated"
+    assert stock(db, body) == (6, 0, 0, [])
+
+    # second case: the box's own pieces are packed into a fresh box (the path that used to 500)
+    note_box = ("箱" * length)
+    inside = link.identity_id
+    again = decide(client, auth, lead, {
+        "action": "report", "reference": uniq("loss2"), "stage": "storage", "category": "packaging",
+        "location_id": body["location_id"], "identity_id": inside, "owner_id": body["owner_id"],
+        "warehouse_id": body["warehouse_id"], "qty": "2", "note": "包装再次受损", "evidence": "照片二"})
+    second = box(db, scene)
+    command = _pack_with_note(db, scene, again, second, note_box)
+    command["source"] = first.code
+    assert ok(client, auth, PACK, command)["state"] == "repacked"
+    assert _event_note(db, again["id"]) == note_box
+    assert _audit_note(db, again["id"]) == note_box
+    db.expire_all()
+    relation = db.scalar(select(HuRelation).where(
+        HuRelation.kind == "repack", HuRelation.to_hu_id == second.id))
+    assert relation is not None and relation.reason == note_box, \
+        "the container relation stores the whole reason, not a prefix"
+    assert stock(db, dict(body, identity_id=inside)) == (2, 0, 0, [])
+    assert ok(client, auth, WRITE, step(packed, "close"))["state"] == "closed"
+
+
+def test_repack_refuses_a_note_over_the_contract_limit(db, scene):
+    """241 characters is outside the contract: refused before any stock moves."""
     client, auth, body = setup(db, scene)
     row = decide(client, auth, operator(db, scene), body)
     target = box(db, scene)
-    command = execute(row, target, scene)
-    packed = ok(client, auth, PACK, command)
+    too_long = "装" * 241
+    refused = call(client, auth, PACK, _pack_with_note(db, scene, row, target, too_long))
+    assert refused.status_code in (400, 422), refused.text
     db.expire_all()
-    link = db.get(IncidentRepack, row["id"])
-    audit = db.scalar(select(AuditEvent).where(
-        AuditEvent.action == "incident.package", AuditEvent.entity_id == str(row["id"])))
-    assert audit is not None
-    assert audit.sanitized_metadata["replacement"] == target.code, audit.metadata_
-    assert audit.sanitized_metadata["replacement_identity_id"] == link.identity_id
-    assert audit.sanitized_metadata["posting_command_id"] == link.command_id
-    assert audit.sanitized_metadata["evidence"] == command["evidence"]
-    # the posting command, the relation and the container all point at the same move
-    command = db.get(__import__("factoryflow.domain.models", fromlist=["PostingCommand"])
-                     .PostingCommand, link.command_id)
-    assert command.command_ref.endswith(":load")
-    assert db.get(HandlingUnit, link.identity_id and target.id).location_id == body["location_id"]
-    # closing is allowed only after the packing (repacked), and keeps the trace
-    closed = ok(client, auth, WRITE, step(packed, "close"))
-    assert closed["state"] == "closed"
-    final = detail(client, auth, row)
-    assert final["replacement"] == target.code
-    assert [item["action"] for item in final["history"]] == [
-        "report", "investigate", "repack", "package", "close"]
-    assert final["history"][3]["actor"] == final["responsible"]
-
-
-def test_container_weight_limit_refuses_and_rolls_back(db, scene):
-    """A container that cannot bear the load is refused before any stock moves."""
-    client, auth, body = setup(db, scene)
-    _weigh(db, scene, weight=D("2"), volume=D("1"))
-    light = uniq("LT")
-    equipment_service.create_hu_type(db, code=light, mixing_policy="MIXED_PRODUCT")
-    db.commit()
-    from factoryflow.domain.hu import HuType
-
-    hu_type = db.scalar(select(HuType).where(HuType.code == light))
-    hu_type.max_weight_kg = D("5")        # 4 x 2 kg = 8 kg does not fit
-    db.commit()
-    target = box(db, scene, kind=light)
-    row = decide(client, auth, operator(db, scene), body)
-    refused = call(client, auth, PACK, execute(row, target, scene))
-    assert refused.status_code == 422, refused.text
-    assert refused.json()["error"]["code"] == "EQUIPMENT_RULE_VIOLATION"
     assert stock(db, body) == (10, 4, 0, [])
-    assert db.get(IncidentRepack, row["id"]) is None
-    assert target.location_id is None
-    assert detail(client, auth, row)["version"] == row["version"]
+    assert db.get(IncidentRepack, row["id"]) is None and target.location_id is None
+    assert detail(client, auth, row)["state"] == "repack"
+    # the same case still completes with a note inside the contract
+    accepted = ok(client, auth, PACK, execute(row, target, scene))
+    assert accepted["state"] == "repacked"

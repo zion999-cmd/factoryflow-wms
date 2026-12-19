@@ -327,8 +327,12 @@ def test_unbind_requires_scope_over_the_bound_hu(db, scene):
 
 
 # ---------------------------------------- packing / shipment consistency
-def _draft_shipment(db, scene, client, headers, stage, identity, qty):
-    """Order → allocate → reserve → pick to the stage → draft shipment for that stock."""
+def _draft_shipment(db, scene, client, headers, stage, identity, qty, *, ship_qty=None):
+    """Order → allocate → reserve → pick to the stage → draft shipment for that stock.
+
+    `ship_qty` smaller than `qty` leaves a partly-shipped binding: the stock is staged as a
+    whole container and the shipment names only part of it.
+    """
     from factoryflow.domain.task import TaskLine
     from factoryflow.services import outbound_service
 
@@ -352,7 +356,8 @@ def _draft_shipment(db, scene, client, headers, stage, identity, qty):
     binding = view["lines"][0]["bindings"][0]
     shipment = outbound_service.create_shipment(
         db, order_id=order_id, shipment_no=uniq("SHP"),
-        lines=[{"binding_id": binding["id"], "qty": D(qty)}], actor="test")
+        lines=[{"binding_id": binding["id"], "qty": D(qty if ship_qty is None else ship_qty)}],
+        actor="test")
     db.commit()
     return shipment
 

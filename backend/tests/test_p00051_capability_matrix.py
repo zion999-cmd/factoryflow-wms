@@ -57,6 +57,39 @@ def test_registry_equals_admission(client_and_headers):
     assert len(ADMITTED) == len(registered), "admission must track the registry"
 
 
+def _input_shapes(schema: dict) -> list[dict]:
+    """The object shapes a capability accepts: itself, or every `oneOf` branch.
+
+    Two kinds of `oneOf` exist. A *union* declares complete object branches and no top-level
+    fields (create / revise / cancel …): the fields live per branch, so a top-level
+    `properties` is neither present nor meaningful. A *flat* object keeps its fields at the top
+    and narrows only which of them must be sent — that is `_requirement_alternatives`.
+    """
+    assert schema.get("type") == "object", "a capability input is an object schema"
+    branches = schema.get("oneOf")
+    if branches is None or "properties" in schema:
+        return [schema]
+    assert isinstance(branches, list) and branches, "oneOf must declare its branches"
+    return branches
+
+
+def _requirement_alternatives(schema: dict) -> list[list[str]]:
+    """`oneOf` entries on a flat object: each names the fields it requires."""
+    branches = schema.get("oneOf") or []
+    if "properties" not in schema or not branches:
+        return []
+    assert all(set(branch) == {"required"} and branch["required"] for branch in branches), \
+        "a flat object's oneOf may only narrow which fields are required"
+    return [list(branch["required"]) for branch in branches]
+
+
+def _branch_actions(shape: dict) -> set[str]:
+    action = shape["properties"].get("action") or {}
+    if "const" in action:
+        return {action["const"]}
+    return set(action.get("enum") or [])
+
+
 @pytest.mark.parametrize("capability_id", ADMITTED)
 def test_capability_is_discoverable_and_described(client_and_headers, capability_id):
     client, headers = client_and_headers
@@ -68,8 +101,41 @@ def test_capability_is_discoverable_and_described(client_and_headers, capability
     described = client.get(f"/v1/capabilities/{capability_id}", headers=headers)
     assert described.status_code == 200, described.text
     body = described.json()
-    assert body["input_schema"]["type"] == "object"
-    assert "properties" in body["input_schema"]
+    schema = body["input_schema"]
+    shapes = _input_shapes(schema)
+    for shape in shapes:
+        properties = shape.get("properties")
+        assert isinstance(properties, dict) and properties, "every accepted shape names its fields"
+        # required fields must really be declared; nothing is required that cannot be sent
+        assert set(shape.get("required", ())) <= set(properties), \
+            f"{capability_id}: required names an undeclared field"
+    # A flat object's `oneOf` says "send one of these": every alternative must name real
+    # fields, and the alternatives must be different from each other.
+    alternatives = _requirement_alternatives(schema)
+    for names in alternatives:
+        assert set(names) <= set(schema["properties"]), \
+            f"{capability_id}: an alternative requires an undeclared field"
+    if alternatives:
+        assert len({frozenset(names) for names in alternatives}) == len(alternatives), \
+            f"{capability_id}: two required-field alternatives are identical"
+    if len(shapes) > 1:
+        # A union of payloads must be a closed set of distinguishable shapes: each branch
+        # refuses unknown fields, and no two branches claim the same action or the same
+        # required combination.
+        for shape in shapes:
+            assert shape.get("additionalProperties") is False, \
+                f"{capability_id}: a union branch must refuse unknown fields"
+        signatures = []
+        claimed: dict[str, int] = {}
+        for index, shape in enumerate(shapes):
+            actions = _branch_actions(shape)
+            for value in actions:
+                assert value not in claimed, \
+                    f"{capability_id}: action {value!r} appears in two branches"
+                claimed[value] = index
+            signatures.append((frozenset(shape.get("required", ())), frozenset(actions)))
+        assert len(set(signatures)) == len(signatures), \
+            f"{capability_id}: two union branches describe the same payload"
     assert body["side_effect_level"]
     assert isinstance(body["permissions"], list)
     assert isinstance(body["error_codes"], list)
