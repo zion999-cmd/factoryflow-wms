@@ -1,0 +1,57 @@
+{
+  "A_packed": {
+    "binding_id": 3,
+    "order_id": 1,
+    "moved": "20",
+    "posting_ref": "pack:563bf4ea76669c29289f5a8168ae70953ae90d33d0561cb3531cff50",
+    "from_identity_id": 2,
+    "to_identity_id": 3
+  },
+  "A_packing_unit_state": "shipped",
+  "A_putback": [
+    {
+      "step": 1,
+      "line_no": 1,
+      "sku": "SKU62",
+      "from_code": "STG62",
+      "to_code": "BIN62",
+      "qty": "20.0000",
+      "uom": "EA",
+      "hu_code": "HU62",
+      "lot_code": null,
+      "serial_no": null
+    }
+  ],
+  "A_final": {
+    "order_state": "closed",
+    "shipped_qty": "20.0000",
+    "waived_qty": "20.0000"
+  },
+  "B_cancel": {
+    "order_id": 2,
+    "state": "cancelled",
+    "returned": [
+      {
+        "binding_id": 2,
+        "qty": "30.0000",
+        "from_location_id": 3,
+        "to_location_id": 2,
+        "source_location_code": "STG62"
+      }
+    ],
+    "released_groups": [
+      2
+    ]
+  },
+  "final": {
+    "pallet_balance_by_location": {
+      "2": [
+        "80.0000",
+        "0.0000"
+      ]
+    },
+    "warehouse_on_hand": "80.0000",
+    "loose_identity_hu": null,
+    "loose_identity_on_hand": "0"
+  }
+}

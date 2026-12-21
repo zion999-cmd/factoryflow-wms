@@ -1,7 +1,7 @@
 # 脱托链：装箱、撤装与单笔拣货证明（0063）
 
 2026-12-21。基线 `ac297912827b169f3100a59d1765f899bd7ca315`（`p0007-codex`，0061 审查整改交付），迁移 head
-`0063`，契约 **147**（未增减）。在独立工作树 `/Users/bx/Workspace/factoryflow-wms-p0007` 实施；沿用隔离容器
+**`0064`**（0063 暂存绑定拣货证明 + 0064 存量脱托绑定历史证明回填，见本文 §0062→0064 升级兼容性），契约 **147**（未增减）。在独立工作树 `/Users/bx/Workspace/factoryflow-wms-p0007` 实施；沿用隔离容器
 `ffwms-codex-p0007`（127.0.0.1:55437）与自有库 `factoryflow_pi_dev`、`factoryflow_test_*`、`factoryflow_e2e_pi`，
 端口 18091/18092；未触碰 `main`、`p0006.3`、Foundation 功能代码与试用库 `factoryflow_trial`（只读核实仍 0043、5 行）。
 
@@ -70,3 +70,51 @@
 - 浏览器场景只覆盖单托部分拣货（5/6）脱托→装箱→封箱→发运；装箱数量等于暂存全量时不拆行（同一行转换身份），
   部分装箱拆行由服务端用例覆盖。
 - 既有坏数据（容器内容分处两地或无从证明的脱托绑定）不自动改写；`task_invariant_violations` 报告，不静默修正。
+
+## 0062 → 0064 存量业务升级兼容性（2026-12-21）
+
+独立库 `factoryflow_upgrade_0062_0063`（隔离容器 `ffwms-codex-p0007`），不在任何既有库上操作。
+
+### 过程与结果
+
+1. **0062 真实业务造数**（0062 基线代码 `ac29791` 的源码树，`seed_0062.py`）：托盘 HU62 在 BIN62 收 100 件 →
+   出库单 OUT62-A 部分拣 40 → OUT62-B 部分拣 30：两次都从容器身份脱托到同一暂存散件身份（STG62，
+   `hu_id` 为空），绑定 1 = 40 件、绑定 2 = 30 件，状态 `bound`。输出见 `upgrade-0062-0063/seed-0062.txt`。
+2. **升级 0063 后确认拒绝**（`verify_refusal_0063.py`，带真实数据作用域，只读探测后回滚）：
+   两个绑定的 `valid_binding` 均为 `False`；A 装箱 20、A/B 建发运单、A 退拣预览、B 取消全部被拒绝
+   （`ScopeViolation`）。输出见 `upgrade-0062-0063/refusal-0063.txt`。
+3. **迁移 0064 回填**（`alembic upgrade 0064`）：`staging_binding 1 <- pick_command 2`（`pick:PICK62-A:1`）、
+   `staging_binding 2 <- pick_command 3`（`pick:PICK62-B:1`）；汇总 `proven=2 unproven=0 ambiguous=0`。
+   两单落在同一暂存散件身份上，各自的证明由**本分配**的已过账任务行区分，不是猜测或按数量匹配。
+   输出见 `upgrade-0062-0063/upgrade-0064.txt`。
+4. **升级不改业务事实**：17 张业务事实表（库存流水、余额、身份、容器、预占组/切片、冻结、出库单/行/分配、
+   暂存绑定、任务/任务行、过账命令、包装单元、装箱事件、处置记录）逐表排序摘要比对，升级前后
+   **全部一致**（`staging_binding` 比对时排除新增列 `pick_command_id`）。见 `fingerprint-0062.json`、
+   `fingerprint-0064.json`、`fingerprint-compare.txt`（`{"tables": 17, "changed": []}`）。
+5. **升级后继续真实业务**（`continue_0064.py`，当前代码 + 真实在职人员权限作用域）：
+   - OUT62-A：装箱 20 → 封箱 → 建发运单 → 关联包装单元 → 发运 20 → 余下 20 退拣回原托 HU62 → 终止未发余量 20
+     → 关单；装箱拆行与原行都保留同一拣货证明，最终 `closed`、`shipped 20 / waived 20`；
+   - OUT62-B：取消出库单 → 30 件退回原托、释放其预占组（`released_groups [2]`）、单据 `cancelled`；
+   - 每步后库存/出库/任务不变量为空集；结束托盘在 BIN62 `on_hand 80 / reserved 0`，全仓在手 80（收 100、实发 20），
+     散件身份在手 0。输出见 `upgrade-0062-0063/continue-0064.txt`。
+
+### 自动化验证
+
+- 新增 `backend/tests/test_p0007_binding_proof_backfill.py` **6 通过**：唯一回填且不改任何库存/余额/任务事实；
+  同一托盘两单各得各的命令；任务行非 `posted` → 不证明且报告 `no_proving_pick_command`；重复过账命令导致
+  候选不唯一 → 报告候选并保持为空、不改任何事实；已取消（`released`）的脱托绑定同样可回填；迁移在真实
+  `0063 → 0064` 升级路径上输出逐条报告（`proven=1 unproven=1 ambiguous=1`）且数据库状态符合预期。
+- `tests/test_p00051_migration_upgrade.py` 断言 head `0064`（2 通过）。
+- 相关回归（干净隔离库）：`test_p0007_binding_proof_backfill` + `test_p00051_migration_upgrade` + `test_p0007_depallet_pack_chain` +
+  `test_p0007_packing` + `test_p0007_putback` + `test_p0007_disposition` + `test_p0007_hu_pick_split` 47 通过。
+
+### 复现
+
+脚本在 `tools/wms-ops/upgrade_0062_0063/`（`seed_0062.py`、`verify_refusal_0063.py`、`continue_0064.py`、`fingerprint.py`）。
+命令与结果见 `upgrade-0062-0063/` 各文件；`seed_0062.py` 必须用 0062 基线代码的 `PYTHONPATH` 运行，其余用当前代码。
+
+### 边界（据实）
+
+- 无法证明或候选不唯一的存量记录：迁移保持 `pick_command_id` 为空并在升级输出逐条报告，业务继续拒绝，
+  需人工按实物核实；本轮未遇到真实业务产生的此类记录（真实 0062 造数全部可唯一证明），其行为由自动化测试覆盖。
+- 仅验证 0062 → 0064 的脱托暂存绑定衔接；未重做其他领域的升级对账，未扩大 HU 审计范围。

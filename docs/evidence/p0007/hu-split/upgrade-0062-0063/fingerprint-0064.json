@@ -1,0 +1,326 @@
+{
+  "handling_unit": {
+    "columns": [
+      "id",
+      "code",
+      "sscc",
+      "owner_id",
+      "hu_type",
+      "warehouse_id",
+      "location_id",
+      "parent_hu_id",
+      "status",
+      "weight_kg",
+      "carrier_id",
+      "created_at",
+      "closed_at",
+      "hu_type_code",
+      "tare_weight_kg",
+      "net_weight_kg",
+      "length_cm",
+      "width_cm",
+      "height_cm",
+      "net_weight_digest"
+    ],
+    "rows": 1,
+    "sha256": "99877ca0cdc9dd3af98b96009f0c4f63fc7e675f168262d7a0e44c7600ebf576"
+  },
+  "inventory_identity": {
+    "columns": [
+      "id",
+      "owner_id",
+      "product_id",
+      "uom",
+      "lot_id",
+      "serial_id",
+      "quality_status",
+      "hu_id",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "bd070ab20869433d0e7523193f3dba482233e7e464a6033fd873cd866c3f4f60"
+  },
+  "outbound_allocation": {
+    "columns": [
+      "id",
+      "order_line_id",
+      "identity_id",
+      "location_id",
+      "hu_id",
+      "qty",
+      "uom",
+      "state",
+      "reservation_group_id",
+      "picked_qty",
+      "shipped_qty",
+      "command_ref",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "7e0d6b9d24c253875b43e9053e9cb1eb315dc6757625fad67e1541a662d84bf9"
+  },
+  "outbound_disposition": {
+    "columns": [
+      "id",
+      "order_id",
+      "action",
+      "digest",
+      "snapshot",
+      "actor",
+      "reason",
+      "created_at"
+    ],
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "outbound_line": {
+    "columns": [
+      "id",
+      "order_id",
+      "line_no",
+      "product_id",
+      "qty",
+      "uom",
+      "lot_code",
+      "allocated_qty",
+      "short_qty",
+      "picked_qty",
+      "shipped_qty",
+      "state",
+      "waived_qty",
+      "min_remaining_days"
+    ],
+    "rows": 2,
+    "sha256": "3f5d98a274fa51ec648d8080919a31da06aef472ea6e1f56de8d4ca86bd97d10"
+  },
+  "outbound_order": {
+    "columns": [
+      "id",
+      "order_no",
+      "warehouse_id",
+      "owner_id",
+      "customer_ref",
+      "state",
+      "staging_location_id",
+      "note",
+      "created_at",
+      "closed_at",
+      "created_by",
+      "responsible",
+      "promised_at",
+      "priority",
+      "dispatch_mode"
+    ],
+    "rows": 2,
+    "sha256": "cd2f60bc89705ff3d37b4f83048d78f3c2b8567969bac3efc7701d3ba3eb5798"
+  },
+  "packing_unit": {
+    "columns": [
+      "id",
+      "code",
+      "hu_id",
+      "shipment_id",
+      "created_at",
+      "warehouse_id",
+      "packaging_spec_id",
+      "state",
+      "sealed_at",
+      "sealed_by",
+      "repack_of_id",
+      "note"
+    ],
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "posting_command": {
+    "columns": [
+      "id",
+      "command_ref",
+      "payload_hash",
+      "created_at",
+      "compensates_command_id",
+      "approval_ref"
+    ],
+    "rows": 3,
+    "sha256": "41e108bd7f8477b61d21d694b286461ca8f061fc35bbd10afbbee73e50e5314a"
+  },
+  "reservation_allocation": {
+    "columns": [
+      "id",
+      "group_id",
+      "location_id",
+      "identity_id",
+      "qty",
+      "fulfilled_qty",
+      "state"
+    ],
+    "rows": 2,
+    "sha256": "e1cc63d8302079be7744daf0df7308e07134c9ea159e5db5d4d994efbf2d29b7"
+  },
+  "reservation_group": {
+    "columns": [
+      "id",
+      "source_type",
+      "source_id",
+      "source_line",
+      "generation",
+      "total_qty",
+      "uom",
+      "state",
+      "created_at",
+      "closed_at",
+      "allocated_qty",
+      "shortfall_qty"
+    ],
+    "rows": 2,
+    "sha256": "5a6b99f4d3f1551ef7c9031280a0e08d09b14143ddbed9fc397a3259c3274fd6"
+  },
+  "staging_binding": {
+    "columns": [
+      "id",
+      "outbound_line_id",
+      "allocation_id",
+      "identity_id",
+      "hu_id",
+      "packing_unit_id",
+      "staging_location_id",
+      "qty",
+      "shipped_qty",
+      "uom",
+      "state",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "4c07cad24614d4bc659b1b60214079379fed256b203aab2e64f60609cf6e2a42"
+  },
+  "staging_pack_event": {
+    "columns": [
+      "id",
+      "binding_id",
+      "allocation_id",
+      "packing_unit_id",
+      "command_id",
+      "from_identity_id",
+      "to_identity_id",
+      "kind",
+      "qty",
+      "actor",
+      "at"
+    ],
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stock_balance": {
+    "columns": [
+      "id",
+      "warehouse_id",
+      "location_id",
+      "product_id",
+      "batch",
+      "on_hand",
+      "reserved",
+      "uom",
+      "updated_at",
+      "held",
+      "identity_id"
+    ],
+    "rows": 2,
+    "sha256": "87c622894d58bd4f2f5283ffcb54902bbac6459b381c33a582ddd01e7b717f61"
+  },
+  "stock_hold": {
+    "columns": [
+      "id",
+      "scope",
+      "scope_ref",
+      "location_id",
+      "identity_id",
+      "qty",
+      "uom",
+      "reason_code",
+      "responsible",
+      "state",
+      "expires_at",
+      "created_at",
+      "released_at",
+      "allocated_qty",
+      "count_scope_id"
+    ],
+    "rows": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "stock_ledger": {
+    "columns": [
+      "id",
+      "at",
+      "warehouse_id",
+      "location_id",
+      "product_id",
+      "batch",
+      "qty_change",
+      "uom",
+      "movement_type",
+      "task_ref",
+      "actor",
+      "note",
+      "command_id",
+      "identity_id",
+      "hu_id",
+      "owner_id",
+      "received_at"
+    ],
+    "rows": 5,
+    "sha256": "b6a6493ab88eac090d14126ba168dd5f71aa7932bf47c0f2aa1eb7ad406ae33f"
+  },
+  "task_line": {
+    "columns": [
+      "id",
+      "task_id",
+      "line_no",
+      "product_id",
+      "identity_id",
+      "hu_id",
+      "qty",
+      "uom",
+      "from_location_id",
+      "suggested_location_id",
+      "actual_to_location_id",
+      "state",
+      "confirmed_qty",
+      "posted_qty",
+      "putaway_demand_id",
+      "confirmed_at",
+      "posted_at",
+      "transfer_line_id",
+      "outbound_allocation_id"
+    ],
+    "rows": 2,
+    "sha256": "6035e4616797ea3493fa67d53de1ecb371284771c932665b117f31ead9e31c1a"
+  },
+  "warehouse_task": {
+    "columns": [
+      "id",
+      "task_no",
+      "kind",
+      "warehouse_id",
+      "state",
+      "priority",
+      "source_type",
+      "source_id",
+      "assigned_to",
+      "device",
+      "note",
+      "created_at",
+      "assigned_at",
+      "started_at",
+      "confirmed_at",
+      "posted_at",
+      "closed_at",
+      "cancelled_at",
+      "cancel_reason",
+      "cancelled_from_state",
+      "params"
+    ],
+    "rows": 2,
+    "sha256": "6ac6f875c0fb47399bbcced66a34598470ace4e7bafac19daea81a78b30cd04c"
+  }
+}

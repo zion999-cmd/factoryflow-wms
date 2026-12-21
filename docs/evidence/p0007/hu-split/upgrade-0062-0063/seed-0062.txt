@@ -1,0 +1,38 @@
+{
+  "warehouse_id": 1,
+  "owner_id": 2,
+  "product_id": 1,
+  "bin_id": 2,
+  "stage_id": 3,
+  "pallet_hu_id": 1,
+  "orders": {
+    "A": 1,
+    "B": 2
+  },
+  "tasks": {
+    "A": 1,
+    "B": 2
+  },
+  "bindings": {
+    "A": 1,
+    "B": 2
+  },
+  "bindings_detail": [
+    {
+      "id": 1,
+      "allocation_id": 1,
+      "identity_id": 2,
+      "hu_id": null,
+      "qty": "40.0000",
+      "state": "bound"
+    },
+    {
+      "id": 2,
+      "allocation_id": 2,
+      "identity_id": 2,
+      "hu_id": null,
+      "qty": "30.0000",
+      "state": "bound"
+    }
+  ]
+}

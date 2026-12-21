@@ -1,0 +1,6 @@
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade 0063 -> 0064, 0064 存量脱托暂存绑定的证明回填（0062 → 0063 兼容性）。
+[0064] 回填脱托证明: staging_binding 1 <- pick_command 2
+[0064] 回填脱托证明: staging_binding 2 <- pick_command 3
+[0064] 汇总: proven=2 unproven=0 ambiguous=0

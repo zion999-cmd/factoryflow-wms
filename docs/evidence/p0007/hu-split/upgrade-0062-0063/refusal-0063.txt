@@ -1,0 +1,7 @@
+order OUT62-A binding 1: valid_binding=False
+order OUT62-B binding 2: valid_binding=False
+A create_shipment(20): REFUSED ScopeViolation: not found
+B create_shipment(30): REFUSED ScopeViolation: not found
+A pack 20: REFUSED ScopeViolation: not found
+A putback preview: REFUSED ScopeViolation: not found
+B cancel: REFUSED ScopeViolation: not found
