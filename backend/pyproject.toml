@@ -52,5 +52,9 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A stuck test must never hold a run open: `signal` does not interrupt a test blocked inside
+# the TestClient portal (a second connection waiting on a row lock), while `thread` dumps the
+# stacks and terminates the process, which then exits non-zero.
 timeout = 120
+timeout_method = "thread"
 addopts = "-q"

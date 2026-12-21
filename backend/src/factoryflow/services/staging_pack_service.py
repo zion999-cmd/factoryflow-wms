@@ -20,23 +20,45 @@ from factoryflow.services.locks import acquire_scope_lock
 
 
 def valid_binding(session, allocation, binding):
-    """原分配保持不变。只有本行最新的实装和对应两条守恒流水能证明换箱。"""
+    """一个暂存行只能是下列三种事实之一，且各有其精确证明。
+
+    * 原位暂存（整托或散件未换身份）：身份与分配相同，容器相同；
+    * 脱托暂存（部分拣货从容器里取出）：身份是散件身份，容器为空，且由绑定的拣货过账命令
+      在**本分配**的拣货任务行上证明（`_split_out_of_container`）；
+    * 装箱（散件装进包装单元）：本行最新的实装事件 + 两条守恒流水，来源是原分配身份
+      （散件分配）或本分配的脱托身份（整托分配，`_loaded_into_unit`）。
+
+    撤装回到事件记录的来源身份，因此装箱后再次进入本判断时，链条与刚装箱时完全一致。
+    """
     if allocation.identity_id == binding.identity_id:
         return allocation.hu_id == binding.hu_id
-    if (binding.hu_id is None and allocation.hu_id is not None
-            and not binding.packing_unit_id):
+    if binding.packing_unit_id:
+        return _loaded_into_unit(session, allocation, binding)
+    if binding.hu_id is None and allocation.hu_id is not None:
         return _split_out_of_container(session, allocation, binding)
-    if not binding.packing_unit_id or not binding.hu_id or allocation.hu_id is not None:
+    return False
+
+
+def _loaded_into_unit(session, allocation, binding) -> bool:
+    """装箱：本行最新事件把来源身份装进包装单元，两条守恒流水与之一致。"""
+    if not binding.hu_id:
         return False
     event = session.scalar(select(StagingPackEvent).where(
         StagingPackEvent.binding_id == binding.id).order_by(StagingPackEvent.id.desc()).limit(1))
     if (not event or event.kind != "load" or event.allocation_id != allocation.id
             or event.packing_unit_id != binding.packing_unit_id or event.qty != binding.qty
-            or event.from_identity_id != allocation.identity_id
             or event.to_identity_id != binding.identity_id):
         return False
+    if event.from_identity_id == allocation.identity_id:
+        # a loose allocation packs its own identity
+        if allocation.hu_id is not None:
+            return False
+    elif not _split_proven(session, allocation, binding, event.from_identity_id,
+                           binding.qty):
+        # a container allocation packs the loose identity its pick posting produced
+        return False
     unit = session.get(PackingUnit, binding.packing_unit_id)
-    old = session.get(InventoryIdentity, allocation.identity_id)
+    old = session.get(InventoryIdentity, event.from_identity_id)
     new = session.get(InventoryIdentity, binding.identity_id)
     if (not unit or unit.hu_id != binding.hu_id or not old or not new
             or old.hu_id is not None or new.hu_id != binding.hu_id or new.uom != binding.uom
@@ -51,46 +73,86 @@ def valid_binding(session, allocation, binding):
 
 
 def _split_out_of_container(session, allocation, binding) -> bool:
-    """部分拣货把散件从托上取下：暂存的是脱托身份，守恒过账就是脱托事实。
+    """脱托暂存：绑定的拣货过账把本分配容器里的散件取到暂存位，身份是脱托散件身份。"""
+    if binding.hu_id is not None or allocation.hu_id is None:
+        return False
+    return _split_proven(session, allocation, binding, binding.identity_id, binding.qty)
 
-    The claim (`allocation`) stays on the container's identity, and the binding names the loose
-    sibling that the pick posting really produced. The proof is that posting: conserving `pick`
-    commands of two rows each, out of the allocation's identity at its location and into the
-    binding's identity at the staging location. A binding may later shrink to what was actually
-    shipped, so the proof sums what the postings moved and asks for at least the binding's lot.
+
+def _split_proven(session, allocation, binding, staged_identity_id: int, qty) -> bool:
+    """Is `staged_identity_id` really the loose stock this allocation's container was picked into?
+
+    The proof is one exact pick posting whose command id is recorded on the binding
+    (`pick_command_id`) and a posted pick task line of *this* allocation:
+
+    * exactly two conserving `pick` rows: out of the allocation's identity and container at the
+      allocation's location, into the loose identity at the staging location;
+    * the task line the rows name belongs to this allocation, starts at the allocation's
+      identity, container and location, ends at the staging location, is posted, and its
+      posted quantity is exactly what the posting moved;
+    * owner, product, unit, lot, serial and quality are the same goods;
+    * the posting moved at least the quantity being proved (a binding may have shrunk after a
+      partial shipment, and a packing split inherits the same provenance).
+
+    Another order's picking, or any older posting on the same identity, cannot satisfy this: the
+    command id lives on the binding itself and the task line must name this allocation.
     """
-    from factoryflow.domain.models import StockLedger
-
+    command_id = binding.pick_command_id
+    if command_id is None:
+        return False
+    rows = list(session.scalars(select(StockLedger).where(
+        StockLedger.command_id == command_id)).all())
+    if len(rows) != 2:
+        return False
+    outs = [row for row in rows if row.qty_change < 0]
+    ins = [row for row in rows if row.qty_change > 0]
+    if len(outs) != 1 or len(ins) != 1:
+        return False
+    out, into = outs[0], ins[0]
+    if out.qty_change != -into.qty_change or out.qty_change >= 0:
+        return False
+    if out.movement_type != "pick" or into.movement_type != "pick":
+        return False
     old = session.get(InventoryIdentity, allocation.identity_id)
-    new = session.get(InventoryIdentity, binding.identity_id)
-    if old is None or new is None or old.hu_id != allocation.hu_id or new.hu_id is not None:
+    new = session.get(InventoryIdentity, staged_identity_id)
+    if old is None or new is None or allocation.hu_id is None:
         return False
-    if (old.owner_id, old.product_id, old.uom) != (new.owner_id, new.product_id, new.uom):
+    if (out.identity_id != allocation.identity_id or out.hu_id != allocation.hu_id
+            or out.location_id != allocation.location_id):
         return False
-    if packing_unit_service._goods_key(old) != packing_unit_service._goods_key(new):
+    if (into.identity_id != staged_identity_id
+            or into.location_id != binding.staging_location_id or into.hu_id is not None):
         return False
-    if binding.qty <= 0:
+    if old.hu_id != allocation.hu_id or new.hu_id is not None:
         return False
-    incoming = session.scalars(select(StockLedger).where(
-        StockLedger.identity_id == new.id,
-        StockLedger.location_id == binding.staging_location_id,
-        StockLedger.movement_type == "pick",
-        StockLedger.qty_change > 0)).all()
-    moved = Decimal(0)
-    for row in incoming:
-        pairs = list(session.scalars(select(StockLedger).where(
-            StockLedger.command_id == row.command_id)).all())
-        if len(pairs) != 2:
-            continue
-        out = [p for p in pairs if p.identity_id == old.id
-               and p.location_id == allocation.location_id
-               and p.qty_change == -row.qty_change]
-        into = [p for p in pairs if p.identity_id == new.id
-                and p.location_id == binding.staging_location_id
-                and p.qty_change == row.qty_change]
-        if out and into:
-            moved += row.qty_change
-    return moved >= binding.qty
+    if old.uom != allocation.uom or into.uom != allocation.uom or new.uom != binding.uom:
+        return False
+    if (out.owner_id != into.owner_id or out.batch != into.batch
+            or packing_unit_service._goods_key(old) != packing_unit_service._goods_key(new)):
+        return False
+    line = _allocation_pick_line(session, task_no=out.task_ref, allocation_id=allocation.id)
+    if line is None:
+        return False
+    if (line.identity_id != allocation.identity_id or line.hu_id != allocation.hu_id
+            or line.from_location_id != allocation.location_id
+            or line.actual_to_location_id != binding.staging_location_id
+            or line.state != "posted" or line.posted_qty != into.qty_change):
+        return False
+    return into.qty_change >= qty
+
+
+def _allocation_pick_line(session, *, task_no: str | None, allocation_id: int):
+    """The posted pick task line of one allocation (the task a pick posting names)."""
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    if not task_no:
+        return None
+    task = session.scalar(select(WarehouseTask).where(WarehouseTask.task_no == task_no))
+    if task is None or task.kind != "pick":
+        return None
+    return session.scalar(select(TaskLine).where(
+        TaskLine.task_id == task.id, TaskLine.outbound_allocation_id == allocation_id)
+        .order_by(TaskLine.line_no))
 
 
 def valid_slice(session, allocation, piece):
@@ -234,7 +296,16 @@ def change_staged(session: Session, *, scope, unit: PackingUnit, order_id: int,
         session, command_ref=ref, actor=actor, location_id=location_id,
         from_identity_id=identity.id, to_hu_id=None if unload else hu.id,
         qty=amount, kind=kind, reason=f"{order.order_no} / {unit.code}")
-    if target_id == identity.id or (unload and target_id != allocation.identity_id):
+    # 撤装回到装入前的那个身份：散件分配回到分配身份，从容器脱托的暂存回到暂存时的脱托
+    # 散件身份（不是原托身份）。装入事件记录的来源就是它。
+    origin_id = allocation.identity_id
+    if binding.packing_unit_id:
+        packed_from = session.scalar(select(StagingPackEvent).where(
+            StagingPackEvent.binding_id == binding.id)
+            .order_by(StagingPackEvent.id.desc()).limit(1))
+        if packed_from is not None and packed_from.kind == "load":
+            origin_id = packed_from.from_identity_id
+    if target_id == identity.id or (unload and target_id != origin_id):
         raise ConflictError("撤装后的库存身份与原分配不一致。")
     target = _balance(session, location_id, target_id)
     if not target or target.held or hu_service._open_holds_for(session, [hu.id], [target]):
@@ -245,7 +316,9 @@ def change_staged(session: Session, *, scope, unit: PackingUnit, order_id: int,
         if binding.qty == binding.shipped_qty:
             binding.state = "fulfilled"
         binding = StagingBinding(allocation_id=allocation.id, outbound_line_id=line.id,
-                                 staging_location_id=location_id, qty=amount, uom=identity.uom)
+                                 staging_location_id=location_id, qty=amount, uom=identity.uom,
+                                 # 拆分出来的行继承同一拣货过账证明（部分装箱时两行同源）
+                                 pick_command_id=binding.pick_command_id)
         session.add(binding)
     binding.identity_id = target_id
     binding.hu_id = None if unload else hu.id

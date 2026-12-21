@@ -197,3 +197,14 @@ Celery/Dramatiq（无需异步工作队列）、通用 BPMN 引擎（任务书 �
 - ADAPT 扩展暂存绑定、预占切片与包装接口。Q7 d0b1cbe（MIT）的预占、容器思路已在本地适配，不额外复制第三方源码。
 - DESIGN_REUSE 采用[官方对标](P0007-product-benchmark.md) §7 的角色审批、包装区核量、关箱和换装语义。商业产品文档仅用作业务参考，不引入软件、素材或协议 SDK。
 - BUILD 限于本项目单据版本和七维库存身份所需的衔接。原操作令牌缺单据意见与分级流转语义，通用装载缺订单归属，无法直接复用两者替代。无新增外部依赖。
+
+## P0007 脱托链与拣货证明（2026-12-21）
+
+| 能力 | 复用方式 | 依据 |
+|---|---|---|
+| 脱托证明 | ADAPT | 复用既有 Posting Core 命令（`posting_command`/`stock_ledger.command_id`）与拣货任务行，仅在 `staging_binding` 记录产生它的拣货命令；未新建证明表、账本或审批路径。 |
+| 撤装目标身份 | DIRECT_REUSE | 复用 `staging_pack_event.from_identity_id` 已记录的真实来源身份与 `change_staged` 既有校验；未增加第二套包装状态机。 |
+| 退回容器守卫 | DIRECT_REUSE | 复用 `equipment_service.assert_hu_type_active`、`stack_service.assert_reachable`、`hu_service.assert_content_changeable`、`reservation_service` 冻结范围与 `scope_gate`；未自研可达性或冻结判定。 |
+| 嵌套容器来源守卫 | DIRECT_REUSE | 复用 `hu_service.descendants`/`parent_hu_id` 既有嵌套事实；未新增嵌套规则。 |
+
+未引入新第三方依赖，未复制任何外部源码。

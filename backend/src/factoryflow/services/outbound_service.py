@@ -1129,6 +1129,15 @@ def post_pick_task(
         # What physically arrives at the stage: a whole container travels as itself; a part
         # taken out of a container arrives as loose stock. The split is a real identity, not
         # the same container reported in two places (I-B6).
+        if line.hu_id is not None:
+            # A nested container cannot be picked in part or moved out of its parent by a pick
+            # line: un-nest it with its own operation first.
+            source_hu = session.get(HandlingUnit, line.hu_id)
+            if source_hu is not None and (
+                    source_hu.parent_hu_id is not None
+                    or hu_service.descendants(session, source_hu)):
+                raise OutboundError(
+                    f"容器 {source_hu.code} 处于嵌套关系中，请先解除嵌套后再拣货。")
         whole_container = _picks_the_whole_container(
             session, hu_id=line.hu_id, identity_id=identity.id,
             from_location_id=line.from_location_id, qty=qty)
@@ -1149,7 +1158,7 @@ def post_pick_task(
             PostingLine(location_id=staging_id, qty_change=qty,
                         identity_id=staged.id, hu_id=staged.hu_id, **common),
         ]
-        post(
+        movement = post(
             session,
             command_ref=f"pick:{task.task_no}:{line.line_no}",
             payload_hash=compute_payload_hash(posting),
@@ -1192,6 +1201,10 @@ def post_pick_task(
             allocation_id=allocation.id,
             identity_id=staged.id,
             hu_id=staged.hu_id,
+            # the pick posting that produced this staged stock: the exact proof that a part
+            # taken off a container became this loose identity (and for the whole container,
+            # the movement that put it at the stage)
+            pick_command_id=movement.command_id,
             staging_location_id=staging_id,
             qty=qty,
             shipped_qty=Decimal(0),
@@ -1240,14 +1253,17 @@ def post_pick_task(
     # A pallet picked as a whole physically sits at the stage now, so its position follows
     # its content. A partial pick leaves the content in two locations and is reported by
     # I-B6 instead of being silently teleported.
-    from factoryflow.domain.hu import HandlingUnit
-    from factoryflow.services import hu_service
-
     for hu_id in {line.hu_id for line in task.lines if line.hu_id is not None}:
         hu = session.get(HandlingUnit, hu_id)
         if hu is None:
             continue
-        if hu_service.sync_position(session, hu) is None and hu_service.contents(session, hu):
+        if not hu_service.contents(session, hu):
+            # Everything that was on it has been picked off (for instance every identity of a
+            # mixed pallet, one line at a time): the container is empty where it stands.
+            hu.status = "empty"
+            session.flush()
+            continue
+        if hu_service.sync_position(session, hu) is None:
             # A container cannot stand in two places: refuse rather than leave a state that
             # only a later inventory check would notice.
             raise OutboundError(
@@ -1864,12 +1880,33 @@ def return_split_to_container(
     from factoryflow.services import equipment_service
     from factoryflow.services.equipment_service import assert_ancestors_allow, assert_mixing_allowed
 
+    from factoryflow.services import stack_service
+
     hu = session.get(HandlingUnit, allocation.hu_id)
     if hu is None or hu.location_id != allocation.location_id:
         raise ConflictError("原容器已不在原位，请先核对实物或改走退拣。")
+    # The container has to be a valid, reachable, unfrozen destination: a sealed unit, a
+    # disposable type, a container buried in a stack, or stock that is frozen anywhere on the
+    # way cannot silently receive the pieces back.
     hu_service.assert_content_changeable(session, hu)
+    equipment_service.assert_hu_type_active(session, hu)
+    stack_service.assert_reachable(session, hu)
     assert_mixing_allowed(session, hu=hu, identity_ids=[allocation.identity_id])
     assert_ancestors_allow(session, hu=hu, identity_ids=[allocation.identity_id])
+    if hu_service._open_holds_for(session, [hu.id], []):
+        raise ConflictError("原容器或其中库存已被冻结，请先处理冻结原因。")
+    for location_id, identity_id in (
+            (allocation.location_id, allocation.identity_id),
+            (binding.staging_location_id, identity.id)):
+        row = session.scalar(select(StockBalance).where(
+            StockBalance.location_id == location_id, StockBalance.identity_id == identity_id)
+            .with_for_update())
+        if row is not None and row.held:
+            raise ConflictError("实物已冻结，请先处理冻结原因。")
+        gate = inventory_service.scope_gate(session, location_id=location_id,
+                                            identity_id=identity_id)
+        if gate.blocked:
+            raise ConflictError("实物或货位已冻结，请先核实冻结原因。")
     common = dict(product_id=identity.product_id, uom=binding.uom,
                   movement_type="pick_reverse", actor=actor, note=note)
     posting = [

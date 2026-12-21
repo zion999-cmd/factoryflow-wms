@@ -265,6 +265,11 @@ class StagingBinding(Base):
     shipped_qty: Mapped[Decimal] = mapped_column(Numeric(20, 4), default=Decimal(0))
     uom: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(24), default="bound", index=True)
+    #: The pick posting that produced this staged stock. A whole container arrives as itself; a
+    #: part taken out of a container arrives as loose stock, and this command is the proof that
+    #: the two identities are the same goods (migration 0063).
+    pick_command_id: Mapped[int | None] = mapped_column(
+        ForeignKey("posting_command.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
