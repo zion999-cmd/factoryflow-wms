@@ -1514,3 +1514,7 @@ P0004.1 模块映射（22 模块）：`ADAPT` 13 · `DESIGN_REUSE` 3 · `DIRECT_
 - 专项 `tests/test_p00055_freeze_quality.py` **19/19**（新增幂等重放、错误用途审批、首检落地、范围冻结核销原子性）。
 - 回归：能力矩阵 / 审批 / 身份 / 收货 / 补货 / 盘点 / 退货 / 容器 / 资源 / 出库 全部通过；
   `make capabilities` 与 `make docs-check` 通过；迁移 head 0040。
+
+### 大仓回归（3769133 后）
+[综合复测](evidence/p0007/combined/README.md)已覆盖 Designer A–J 分段实测、大仓推荐、工作站距离和库存对账。
+继续独立空库与持续运营浏览器分组、完整 CI，待独立验收。

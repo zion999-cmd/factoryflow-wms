@@ -21,9 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ValidationError
-from factoryflow.domain.masterdata import StrategyConfig
-from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
-from factoryflow.services import abc_service, resource_service, space_service
+from factoryflow.domain.masterdata import LocationDistance, StrategyConfig, Workstation
+from factoryflow.domain.models import InventoryIdentity, StockBalance
+from factoryflow.services import abc_service, resource_service
 
 D = Decimal
 STRATEGY_CODE = "slotting"
@@ -100,9 +100,10 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
     excluded = {int(item) for item in exclude_location_ids}
     rejected: list[dict[str, Any]] = []
     legal = []
+    inputs = {}
     for verdict in resource_service.legal_candidates(
             session, warehouse_id=warehouse_id, hu=hu, product_id=product_id,
-            qty=qty, uom=uom, owner_id=owner_id):
+            qty=qty, uom=uom, owner_id=owner_id, _score_inputs=inputs):
         if verdict["location_id"] in excluded:
             rejected.append({"location_id": verdict["location_id"],
                              "code": verdict["code"],
@@ -132,7 +133,9 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                                 "explanation": ["strategy disabled: deterministic ordering"]},
                 "reason": None}
 
-    scored = [_score(session, verdict=item, warehouse_id=warehouse_id,
+    distances = _workstation_distances(session, warehouse_id)
+    scored = [_score(session, verdict=item, context=inputs[item["location_id"]],
+                     distance=distances.get(item["code"]),
                      product_id=product_id, lot_id=lot_id, klass=abc["class"],
                      weights=weights)
               for item in legal]
@@ -149,9 +152,9 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
             "rejected": [], "reason": None}
 
 
-def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: int,
+def _score(session: Session, *, verdict: dict, product_id: int, context, distance,
            lot_id: int | None, klass: str, weights: dict) -> dict[str, Any]:
-    location = session.get(Location, verdict["location_id"])
+    location, plain_empty = context
     breakdown: dict[str, float] = {}
     explanation: list[str] = []
 
@@ -159,7 +162,7 @@ def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: in
         breakdown["fixed_assignment"] = float(weights.get("fixed_assignment", 0))
         explanation.append("fixed location (explicit assignment)")
 
-    same_product = session.scalar(select(StockBalance.id).join(
+    same_product = not plain_empty and session.scalar(select(StockBalance.id).join(
         InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id).where(
         StockBalance.location_id == location.id,
         StockBalance.on_hand > 0,
@@ -179,8 +182,10 @@ def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: in
                 explanation.append("consolidates with the same lot (FIFO/FEFO friendly)")
 
     # Emptiness is a fact about the location, not about whether a capacity was configured.
-    occupancy = resource_service.location_occupancy(session, location)
-    empty = (not occupancy["quantity_by_uom"]) and occupancy["hu_count"] == 0
+    empty = plain_empty
+    if not empty:
+        occupancy = resource_service.location_occupancy(session, location)
+        empty = (not occupancy["quantity_by_uom"]) and occupancy["hu_count"] == 0
     if empty:
         breakdown["empty_location"] = float(weights.get("empty_location", 0))
         explanation.append("empty location")
@@ -190,9 +195,7 @@ def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: in
         breakdown["abc_match"] = float(weights.get("abc_match", 0))
         explanation.append(f"location kind {location.kind} matches class {klass}")
 
-    distance = _workstation_distance(session, warehouse_id=warehouse_id,
-                                     location_code=location.code)
-    if distance["known"]:
+    if distance is not None:
         # Closer is better; the score is the weight for a zero-metre distance, reduced
         # proportionally. Only *stated* distances count.
         metres = D(str(distance["distance_m"]))
@@ -218,28 +221,25 @@ def _score(session: Session, *, verdict: dict, warehouse_id: int, product_id: in
             "facts": verdict["facts"]}
 
 
-def _workstation_distance(session: Session, *, warehouse_id: int,
-                          location_code: str) -> dict[str, Any]:
-    """Distance from the nearest workstation that a shipment would leave from."""
-    from factoryflow.domain.masterdata import Workstation
-
-    stations = session.scalars(select(Workstation).where(
-        Workstation.warehouse_id == warehouse_id,
-        Workstation.active.is_(True))).all()
-    best = {"distance_m": None, "kind": "unknown", "known": False}
-    for station in stations:
-        found = space_service.distance(session, warehouse_id=warehouse_id,
-                                       from_ref=location_code, to_ref=station.code,
-                                       from_kind="location", to_kind="workstation")
-        if not found["known"]:
-            # A caller may have recorded the distance to the station's *location*
-            # (same target, other endpoint kind); accept it rather than ignoring a fact
-            # that was explicitly configured.
-            found = space_service.distance(session, warehouse_id=warehouse_id,
-                                           from_ref=location_code, to_ref=station.code,
-                                           from_kind="location", to_kind="location")
-        if not found["known"]:
-            continue
-        if best["distance_m"] is None or D(found["distance_m"]) < D(best["distance_m"]):
-            best = found
-    return best
+def _workstation_distances(session: Session, warehouse_id: int) -> dict[str, dict]:
+    """Prefer the explicit station endpoint per pair, then take the nearest active station."""
+    d = LocationDistance
+    rows = session.execute(select(d.from_ref, d.to_ref, d.to_kind, d.distance_m, d.distance_kind)
+        .join(Workstation, (Workstation.warehouse_id == d.warehouse_id) &
+                           (Workstation.code == d.to_ref))
+        .where(d.warehouse_id == warehouse_id, Workstation.active.is_(True),
+               d.from_kind == "location", d.to_kind.in_(("location", "workstation")),
+               d.distance_kind.in_(("travel", "geometric")))
+        .order_by(Workstation.id))
+    # uq_distance_pair permits only one distance per endpoint kind.
+    pairs = {}
+    for row in rows:
+        key = row.from_ref, row.to_ref
+        if key not in pairs or row.to_kind == "workstation":
+            pairs[key] = row
+    nearest = {}
+    for row in pairs.values():
+        best = nearest.get(row.from_ref)
+        if best is None or row.distance_m < best["distance_m"]:
+            nearest[row.from_ref] = {"distance_m": row.distance_m, "kind": row.distance_kind}
+    return nearest

@@ -17,7 +17,7 @@ from decimal import Decimal
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.masterdata import Owner
+from factoryflow.domain.masterdata import Owner, Uom
 from factoryflow.domain.models import Location, Product, Warehouse
 from factoryflow.services import inbound_service, masterdata_service, task_service
 from factoryflow.services.inbound_service import InboundLineInput
@@ -25,19 +25,17 @@ from factoryflow.services.inbound_service import InboundLineInput
 
 def ensure_product(session) -> Product:
     """A product to receive: created through the master-data service when the DB is empty."""
-    product = session.scalars(select(Product)).first()
-    if product is not None:
-        return product
-    owner = session.scalars(select(Owner)).first()
+    owner = session.scalar(select(Owner).where(Owner.code == "DSN-OWNER"))
     if owner is None:
         owner = masterdata_service.create_owner(session, code="DSN-OWNER",
                                                 name="Designer fixture owner")
-    try:
-        # Namespaced so this fixture never collides with the P0006.1 acceptance run,
-        # which creates the unit "EA" itself on a fresh database.
+    product = session.scalar(select(Product).where(Product.sku == "DSN-SKU", Product.owner_id == owner.id))
+    if product is not None:
+        if product.uom != "DSN-EA":
+            raise SystemExit("Designer fixture product has another unit")
+        return product
+    if session.scalar(select(Uom).where(Uom.code == "DSN-EA")) is None:
         masterdata_service.create_uom(session, code="DSN-EA", name="设计器件")
-    except Exception:  # noqa: BLE001 - already present is fine
-        pass
     session.flush()
     return masterdata_service.create_product(
         session, sku="DSN-SKU", name="Designer 验收物料", uom="DSN-EA",

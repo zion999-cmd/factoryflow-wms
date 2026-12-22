@@ -73,3 +73,21 @@ Playwright trace 最后在目标选项重复报告不可见。两个下拉均包
   72 小时两入口均无命中，不能据此声称验证了满 72 小时。CAP-RPT-022 取该行物料的销售来源核实已占 2。
   订单在拣货中，无人工原因和责任记录，未推断为某种延误。原仓实物 8、占用 2、流水 3 条前后相同。
   跟进录入、解除与保留历史另见[履约专项](../fulfilment/README.md)。
+
+### 累积环境与大仓复测（3769133 后同提交，0070）
+
+* 4c7dbff 累积浏览器回归 49 通过、3 失败、17 未执行，退出 1。移库弹层定位已按当前控件修正并单测通过。
+  web-console B 的新货主前有 51 个货主，不在首页。按原套件空库前提在 3769133 独立安装，10 项通过，未改断言。
+* Designer A 原来在首页点新仓，改为按仓码搜索并确认选中。累积仓 A/B 通过，C 导入 640 个库位等待应用超时，
+  并发构建结束后 C/D/E 复跑通过。未将超时解释成业务结果。F 种入库存原取全局首件，单位与 DSN-EA 不匹配，
+  且逐位推荐反复读容器、货架。仓内无新增目标余额，观察期间无阻塞 PID。改为按货主和物料取专用对象，
+  单位冲突报错。原验收时限下 F–J 5 项 38.9 秒通过，含实入 4 及拒绝容量低于占用。未重写 Designer。
+* 在 backend 运行 .venv/bin/pytest -vv --tb=short tests/test_p0007_slotting_scale.py tests/test_p00054_space_abc_slotting.py tests/test_p00053_resources.py tests/test_p00053_stacking.py tests/test_p0007_putaway.py tests/test_p0007_supply.py。
+  64 库位比较逐位判定与批量结果，原始 731 条 SQL、首次优化 95 条均未通过。固定库位共用分配判定后通过。
+  加工作站复现 131 条。按仓联查活动站点和已知距离，显式端点优先于同码库位，缺失不推断。
+  保留少于 60 条的断言及每个可用位的物理事实、承重和容量余量比对，最终 41 通过，退出 0。
+  原浏览器库只读调用 slotting_service.recommend（DSN-WH、DSN-OWNER、DSN-SKU、4 DSN-EA），
+  SQLAlchemy before_cursor_execute 计数 15，5122 个库位、5121 个合法，首位 BIG-A-A01-R01-L1-S1。
+* make docs-check lint capabilities、make web-check（27 文件 67 项）、make web-build 均退出 0，保留 Vite 大块提示。
+  两个累积库各用 verify_invariants.py 和 reconcile.py --check all 只读复核，均退出 0。
+  原 Designer 累积库 164 流水、103 余额，4c7dbff 回归库 198 流水、103 余额。

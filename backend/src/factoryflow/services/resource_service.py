@@ -500,6 +500,22 @@ def evaluate(
     owner_id: int | None = None,
     exclude_hu_id: int | None = None,
 ) -> dict[str, Any]:
+    return _evaluate(session, location=location, hu=hu, product_id=product_id, qty=qty, uom=uom,
+                     owner_id=owner_id, exclude_hu_id=exclude_hu_id, plain_empty=False)
+
+
+def _evaluate(
+    session: Session,
+    *,
+    location: Location,
+    plain_empty: bool,
+    hu: HandlingUnit | None = None,
+    product_id: int | None = None,
+    qty: Decimal | str | None = None,
+    uom: str | None = None,
+    owner_id: int | None = None,
+    exclude_hu_id: int | None = None,
+) -> dict[str, Any]:
     """Can this load stand here? `{allowed, reasons[], facts{}}`, evaluated once.
 
     A whole-pallet check derives product, owner, quantity and unit **from the HU itself**
@@ -512,8 +528,10 @@ def evaluate(
     if not location.active:
         reasons.append("location_inactive")
     for field in ("aisle", "rack"):
-        reference = session.get(Aisle if field == "aisle" else Rack,
-                               getattr(location, f"{field}_id") or 0)
+        key = getattr(location, f"{field}_id")
+        if key is None:
+            continue
+        reference = session.get(Aisle if field == "aisle" else Rack, key)
         if reference is not None and not reference.active:
             reasons.append(f"{field}_inactive")
 
@@ -526,14 +544,14 @@ def evaluate(
         uom = uom if uom is not None else derived["uom"]
         facts["derived_from_hu"] = True
 
-    mode_reason = evaluate_storage_mode(session, location=location, hu=hu,
-                                        product_id=product_id)
+    restrictions = [] if plain_empty else session.scalars(select(LocationRestriction).where(
+        LocationRestriction.location_id == location.id,
+        LocationRestriction.active.is_(True))).all()
+    assignments = [r for r in restrictions if r.kind in ("product", "product_category")]
+    mode_reason = _assignment_reason(session, location.storage_mode, assignments, product_id)
     if mode_reason:
         reasons.append(mode_reason)
 
-    restrictions = session.scalars(select(LocationRestriction).where(
-        LocationRestriction.location_id == location.id,
-        LocationRestriction.active.is_(True))).all()
     product = session.get(Product, product_id) if product_id is not None else None
     incoming_products = list(_incoming_products(session, hu=hu, product_id=product_id))
     hu_type_code = (hu.hu_type_code or hu.hu_type) if hu is not None else None
@@ -557,7 +575,10 @@ def evaluate(
             if row.ref_code != str(owner_id):
                 reasons.append(f"owner_not_allowed:{row.ref_code}")
 
-    occupancy = location_occupancy(session, location, exclude_hu_id=exclude_hu_id)
+    if plain_empty:
+        occupancy = {"quantity_by_uom": {}, "occupied_weight_kg": "0", "occupied_volume_l": "0"}
+    else:
+        occupancy = location_occupancy(session, location, exclude_hu_id=exclude_hu_id)
 
     # --- quantity: only comparable inside one unit of measure -------------------
     if location.capacity is not None:
@@ -715,6 +736,12 @@ def evaluate_storage_mode(session: Session, *, location: Location,
         LocationRestriction.location_id == location.id,
         LocationRestriction.active.is_(True),
         LocationRestriction.kind.in_(("product", "product_category")))).all()
+    return _assignment_reason(session, mode, assignments, product_id)
+
+
+def _assignment_reason(session, mode, assignments, product_id):
+    if mode == "random":
+        return None
     if mode == "fixed" and not assignments:
         return "fixed_without_assignment"
     if not assignments:
@@ -748,6 +775,19 @@ def _hu_load(session: Session, hu: HandlingUnit) -> dict[str, Any]:
             "mixed": len(products) > 1 or len(uoms) > 1}
 
 
+def _plain_empty_ids(session, warehouse_id):
+    """仅给本轮散件推荐使用。任一占用、实际分配、堆叠或限制均沿原路径逐项核查。"""
+    stmt = select(Location.id).where(
+        Location.warehouse_id == warehouse_id, Location.active.is_(True),
+        Location.storage_mode.in_(("random", "mixed", "fixed")),
+        ~select(StockBalance.id).where(StockBalance.location_id == Location.id, StockBalance.on_hand > 0).exists(),
+        ~select(HandlingUnit.id).where(HandlingUnit.location_id == Location.id).exists(),
+        ~select(LocationRestriction.id).where(LocationRestriction.location_id == Location.id,
+                                              LocationRestriction.active.is_(True)).exists(),
+        ~select(StorageStack.id).where(StorageStack.location_id == Location.id, StorageStack.active.is_(True)).exists())
+    return set(session.scalars(stmt))
+
+
 def legal_candidates(
     session: Session,
     *,
@@ -758,6 +798,7 @@ def legal_candidates(
     uom: str | None = None,
     owner_id: int | None = None,
     include_fixed: bool = True,
+    _score_inputs: dict | None = None,
     exclude_location_ids: Iterable[int] = (),
 ) -> list[dict[str, Any]]:
     """Locations that are genuinely usable for this load, in the established order.
@@ -774,19 +815,34 @@ def legal_candidates(
             .where(Location.warehouse_id == warehouse_id, Location.active.is_(True))
             .order_by(Location.pick_sequence, Location.code))
     out: list[dict[str, Any]] = []
-    for location in session.scalars(stmt).all():
+    locations = session.scalars(stmt).all()
+    plain = set()
+    if hu is None and locations:
+        from factoryflow.domain.masterdata import Zone, LocationType
+        plain = _plain_empty_ids(session, warehouse_id)
+        # 保持引用，避免逐位读取相同的资源及物料。判定仍使用当前会话的原对象。
+        references = []
+        for model, field in ((Zone, "zone_id"), (LocationType, "location_type_id"),
+                             (Aisle, "aisle_id"), (Rack, "rack_id")):
+            keys = {getattr(loc, field) for loc in locations} - {None}
+            if keys:
+                references.extend(session.scalars(select(model).where(model.id.in_(keys))))
+        if product_id is not None:
+            references.append(session.get(Product, product_id))
+    for location in locations:
         if location.id in excluded:
             continue
         if location.storage_mode == "fixed" and not include_fixed:
             continue
         if not masterdata_service.location_is_allocatable(session, location):
             continue
-        verdict = evaluate(session, location=location, hu=hu, product_id=product_id,
+        empty = location.id in plain
+        verdict = _evaluate(session, plain_empty=empty, location=location, hu=hu, product_id=product_id,
                            qty=qty, uom=uom, owner_id=owner_id,
                            exclude_hu_id=hu.id if hu is not None else None)
         if not verdict["allowed"]:
             continue
-        stack = stack_of(session, location_id=location.id)
+        stack = None if empty else stack_of(session, location_id=location.id)
         if stack is not None:
             if hu is not None and session.scalar(select(StackPosition).where(
                     StackPosition.stack_id == stack.id,
@@ -794,9 +850,11 @@ def legal_candidates(
                 pass  # already standing there: its own position is fine
             elif not stack_service._has_free_position(session, stack):
                 continue
-        out.append({**verdict,
-                    "remaining": location_occupancy(session, location)["remaining"],
-                    "storage_mode": location.storage_mode})
+        if _score_inputs is not None:
+            _score_inputs[location.id] = (location, empty)
+        remaining = (_remaining(location, {}, ZERO, ZERO) if empty else
+                     location_occupancy(session, location)["remaining"])
+        out.append({**verdict, "remaining": remaining, "storage_mode": location.storage_mode})
     return out
 
 

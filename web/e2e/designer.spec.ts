@@ -6,6 +6,7 @@
  * Excel upload, the DXF calibration and the label batch. The API is used for arranging facts and
  * for reading them back - never as a substitute for the interaction under test.
  */
+import { selectWarehouse } from './support/console';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
@@ -96,15 +97,7 @@ async function openTab(page: import('@playwright/test').Page, name: string) {
 
 async function pickWarehouse(page: import('@playwright/test').Page, code: string,
                              expectZone?: string) {
-  const select = page.locator('.ant-layout-header .ant-select').first();
-  await select.click();
-  // The tree reloads from the server for the new scope; wait for that read, not for a timeout.
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option')
-    .filter({ hasText: code }).first().click();
-  // The tree reloads for the new scope; give the request a moment, then (when the caller knows
-  // which zone must appear) wait for that zone specifically.
-  await page.waitForTimeout(1200);
-  // The tree reloaded for the new scope (waited on the server response above).
+  await selectWarehouse(page, code);
   if (expectZone) {
     // The tree is reloaded for the new scope; wait for *its* zone, not just any text.
     await expect(page.locator('#designer-tree')

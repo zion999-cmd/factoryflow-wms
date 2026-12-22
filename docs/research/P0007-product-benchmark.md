@@ -95,7 +95,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页、报表 RPT-002/003/004/015/022|[时点、期间、健康及档案](../evidence/p0007/intelligence/README.md)|授权 SQL、真实供需与任务，缺失历史显示未知，已离仓不可再分配|时点、区间、占用和在途下钻，多页导出与账实一致|已专项验证，待独立验收|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|[部分交接、余量实返和损失](../evidence/p0007/operations/README.md)|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|跨仓实返、随货预占和补货组合验证完成|
 |标签、打印与扫码 §5.20|[Dynamics 365 标签](../product/P0007-operations.md)|原库位打印、HU、包装及单据，新增 OPS-001/002 及库内作业打印入口|[查询、盲盘、实收首印和补打](../evidence/p0007/operations/README.md)|复用对象权限、审计和二维码，防过期重复请求|扫码不越仓、补打留因、无库存影响|岗位验证完成，实体设备待现场核对|
-|任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
+|任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，[人员设备及打印](../evidence/p0007/operations/README.md)、[推荐](../evidence/p0007/combined/README.md)|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|专项已验证，物理打印需现场验证|
 |盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|[0065–0066 岗位与存量升级](../evidence/p0007/counting/README.md)|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|技术验收通过，CLOSED（6ba7188）|
 |在库异常 §5.14|[Dynamics 不合格、SAP 仓内报废](../product/P0007-incidents.md)|StockIncident、StockHold、ReverseDocument、INC-001–003、RET-004、库存与异常页|[三账户、实物及审批反例](../evidence/p0007/incidents/README.md)|原案隔离、退回、独立判定、恢复或强制审批后核销，不绕过盘点|损毁登记不扣账，恢复仅解本案，核销后实物另确认|已实现且已验证（可完整冻结实物的两条路径）|
 |库存保护 §5.9、§5.14|[Dynamics 365 库存冻结](../product/P0007-incidents.md)|StockHold、分配切片、INV-017、IE-002、库存保护页|[分页与解冻](../evidence/p0007/incidents/README.md)|授权先于分页，剩余以切片为准，业务冻结按原案处理|部分及全部释放、陈旧拒绝、异常关联、整范围越权拒绝|已实现且已验证|
