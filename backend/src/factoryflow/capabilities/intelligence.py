@@ -1,6 +1,7 @@
 """统一经营情报查询，仓库和货主均由调用人明确选择。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
-from factoryflow.services import stock_history
+from factoryflow.capabilities.production import LINES, schema
+from factoryflow.services import stock_history, supply_projection
 
 ID = {"type": "integer", "minimum": 1}
 WHEN = {"type": "string", "minLength": 10, "maxLength": 42}
@@ -14,6 +15,27 @@ VIEWS = {"CAP-RPT-002": ("历史时点、收发存和模拟库龄", "view", ["sk
 
 
 def register(registry):
+    material = LINES["items"]
+    properties = material["properties"]
+    item = {**material, "properties": {**properties, "safety": properties["qty"]}}
+    inputs = {"warehouse_id": ID, "owner_id": ID, "required_at": WHEN, "lines": {**LINES, "items": item}}
+    registry.register(CapabilityContract(
+        capability_id="CAP-RPT-004", name="突发订单和生产供需测算",
+        description="按物料分别核对占用来源和争用、效期、供需时间与可用缺口，使用上游明确展开的物料行。",
+        input_schema={"type": "object", "oneOf": [
+            schema({**inputs, "kind": {"const": "production"}}),
+            schema({**inputs, "kind": {"const": "customer"}, "finished": item,
+                    "lines": {**inputs["lines"], "minItems": 0}})]},
+        output_schema=schema({"as_of": WHEN, "required_at": WHEN, "kind": {"enum": ["production", "customer"]},
+            "rows": {"type": "array", "items": {"type": "object", "required": [
+                "sku", "uom", "physical", "available", "gap", "sources", "curve", "protected_gap"]}},
+            "estimated_material_at": {"type": ["string", "null"]},
+            "materials_ready": {"type": ["boolean", "null"]}, "delivery_at": {"type": "null"}}),
+        permissions=("stock.read", "production.read", "inbound.read", "outbound.read", "task.read"),
+        effects=("read:supply_projection",), completion_semantics=Completion.SYNC,
+        side_effect_level=SideEffect.READ, preconditions=("授权内单仓单货主，明确基本单位和将来的需用时间",),
+        idempotency="只读，按本次业务事实重算", audit_events=(),
+        error_codes=("CONFLICT", "VALIDATION_ERROR"), documentation_ref="help/capabilities/intelligence.md"))
     for cid, (label, dimension, choices, permissions, effects) in VIEWS.items():
         registry.register(CapabilityContract(
             capability_id=cid, name=label,
@@ -33,4 +55,6 @@ def register(registry):
 
 
 def handlers(db, scope):
-    return {cid: lambda payload: stock_history.query(db, scope, payload) for cid in VIEWS}
+    queries = {cid: lambda payload: stock_history.query(db, scope, payload) for cid in VIEWS}
+    queries["CAP-RPT-004"] = lambda payload: supply_projection.simulate(db, scope, payload)
+    return queries

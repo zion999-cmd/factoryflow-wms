@@ -17,57 +17,83 @@ from factoryflow.domain.reservation import ReservationAllocation as Piece
 from factoryflow.domain.models import Location
 
 
-def _supply(session, wh, owner, line, required_at, now):
-    orders = (select(InboundLine.id, (InboundLine.expected_qty - InboundLine.received_qty).label("open"))
+def _supply(session, wh, owner, line, required_at, now, sources=None):
+    orders = (select(InboundLine.id, InboundOrder.order_no, InboundLine.line_no, (InboundLine.expected_qty - InboundLine.received_qty).label("open"))
               .join(InboundOrder).where(
                   InboundOrder.warehouse_id == wh, InboundOrder.owner_id == owner,
                   InboundOrder.state.in_(("open", "partially_received")), InboundLine.state.in_(("open", "partial")),
                   InboundLine.product_id == line.product_id, InboundLine.uom == line.uom,
                   InboundLine.expected_qty > InboundLine.received_qty))
-    remaining = dict(session.execute(orders).all())
+    details = {key: (number, index, qty) for key, number, index, qty in session.execute(orders)}
+    remaining = {key: entry[2] for key, entry in details.items()}
     scheduled = D(0)
     expected = D(0)
-    delayed = D(0)
+    delayed = later = D(0)
     if remaining:
         plans = session.execute(select(ArrivalPlanLine.inbound_line_id, ArrivalNotice.state,
-                                       ArrivalPlanLine.qty, ArrivalNotice.expected_at)
+                                       ArrivalPlanLine.qty, ArrivalNotice.expected_at, ArrivalNotice.notice_no)
             .join(ArrivalNotice, ArrivalNotice.id == ArrivalPlanLine.notice_id)
             .join(InboundLine, InboundLine.id == ArrivalPlanLine.inbound_line_id)
             .where(InboundLine.order_id == ArrivalNotice.order_id, ArrivalPlanLine.inbound_line_id.in_(remaining),
                    ArrivalNotice.state.in_(("expected", "scheduled")))
             .order_by(ArrivalNotice.expected_at, ArrivalNotice.id))
-        for key, state, qty, at in plans:
+        for key, state, qty, at, ref in plans:
             take = min(qty, remaining[key])
+            if sources is not None and take:
+                number, index, _ = details[key]
+                sources.append(dict(kind="delayed" if at < now else state, number=number, line=index,
+                                    notice=ref, at=at, qty=take))
             remaining[key] -= take
             if at < now:
                 delayed += take
             elif at > required_at:
-                remaining[key] += take
+                later += take
             elif state == "scheduled":
                 scheduled += take
             else:
                 expected += take
+    if sources is not None:
+        for key, qty in remaining.items():
+            if qty:
+                number, index, _ = details[key]
+                sources.append(dict(kind="unknown", number=number, line=index, at=None, qty=qty))
     return {"scheduled": str(scheduled), "expected": str(expected), "delayed": str(delayed),
-            "later_or_unknown": str(sum(remaining.values(), D(0)))}
+            "later_or_unknown": str(sum(remaining.values(), later))}
 
 
-def _sales(session, wh, owner, line):
+def _demand(session, stmt, sources, kind):
+    if sources is None:
+        rows = stmt.subquery()
+        return session.scalar(select(func.coalesce(func.sum(rows.c.needed), 0)))
+    total = D(0)
+    for number, index, at, priority, state, needed, held in session.execute(stmt):
+        if needed or held:
+            sources.append(dict(kind=kind, number=number, line=index, at=at,
+                                priority=priority, state=state, qty=needed, held=held))
+            total += needed
+    return total
+
+
+def _sales(session, wh, owner, line, sources=None):
     # 已预占部分已从可分配量扣除，只有剩余未占用部分参与争用。
     claims = fulfilment_service._claims().where(OutboundOrder.warehouse_id == wh,
         OutboundOrder.owner_id == owner, OutboundLine.product_id == line.product_id).subquery()
     booked = (select(claims.c.line_id, func.sum(claims.c.remaining).label("qty"))
               .group_by(claims.c.line_id).subquery())
     open_qty = OutboundLine.qty - OutboundLine.shipped_qty - OutboundLine.waived_qty
-    return session.scalar(select(func.coalesce(func.sum(func.greatest(
-        0, open_qty - func.coalesce(booked.c.qty, 0))), 0))
+    held = func.coalesce(booked.c.qty, 0)
+    stmt = (select(OutboundOrder.order_no, OutboundLine.line_no, OutboundOrder.promised_at,
+                   OutboundOrder.priority, OutboundOrder.state,
+                   func.greatest(0, open_qty - held).label("needed"), held)
         .select_from(OutboundLine).join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
         .outerjoin(booked, booked.c.line_id == OutboundLine.id)
         .where(OutboundOrder.warehouse_id == wh, OutboundOrder.owner_id == owner,
                OutboundOrder.state.not_in(OUTBOUND_TERMINAL), OutboundLine.state != "cancelled",
                OutboundLine.product_id == line.product_id, OutboundLine.uom == line.uom))
+    return _demand(session, stmt, sources, "sales")
 
 
-def _production(session, wh, owner, line, current):
+def _production(session, wh, owner, line, current, sources=None):
     issued = (select(ProductionEvent.line_id, func.sum(ProductionEvent.issued_qty).label("qty"))
               .where(ProductionEvent.warehouse_id == wh, ProductionEvent.owner_id == owner)
               .group_by(ProductionEvent.line_id).subquery())
@@ -76,8 +102,11 @@ def _production(session, wh, owner, line, current):
         InventoryIdentity.owner_id == owner, InventoryIdentity.uom == line.uom, Location.warehouse_id == wh
     ).with_only_columns(ProductionLine.id.label("line_id"),
                         func.sum(Piece.qty - Piece.fulfilled_qty).label("held")).group_by(ProductionLine.id).subquery()
-    stmt = (select(func.coalesce(func.sum(func.greatest(
-        0, ProductionLine.qty - func.coalesce(issued.c.qty, 0) - func.coalesce(pieces.c.held, 0))), 0))
+    held = func.coalesce(pieces.c.held, 0)
+    stmt = (select(ProductionOrder.order_no, ProductionLine.line_no, ProductionOrder.required_at,
+                   ProductionOrder.priority, ProductionOrder.state,
+                   func.greatest(0, ProductionLine.qty - func.coalesce(issued.c.qty, 0) - held).label("needed"),
+                   held)
             .select_from(ProductionLine).join(ProductionOrder, ProductionOrder.id == ProductionLine.order_id)
             .outerjoin(issued, issued.c.line_id == ProductionLine.id)
             .outerjoin(pieces, pieces.c.line_id == ProductionLine.id).where(ProductionOrder.warehouse_id == wh, ProductionOrder.owner_id == owner,
@@ -86,10 +115,10 @@ def _production(session, wh, owner, line, current):
                 ProductionLine.uom == line.uom))
     if current is not None:
         stmt = stmt.where(ProductionOrder.id != current)
-    return session.scalar(stmt)
+    return _demand(session, stmt, sources, "production")
 
 
-def _analyse(session, scope, wh, owner, line, required_at, current, now):
+def _analyse(session, scope, wh, owner, line, required_at, current, now, sources=None):
     product = production_service.product_for(session, owner, line.product_id)
     if line.uom != product.uom:
         raise ConflictError("物料单位已变化，请核实需求及库存。")
@@ -104,8 +133,8 @@ def _analyse(session, scope, wh, owner, line, required_at, current, now):
         stock += item.allocatable
         if shelf_life.for_identity(session, identity, wh, promised_at=required_at):
             expiring += item.allocatable
-    sales = _sales(session, wh, owner, line)
-    production = _production(session, wh, owner, line, current)
+    sales = _sales(session, wh, owner, line, sources)
+    production = _production(session, wh, owner, line, current, sources)
     need = sales + production
     valid = stock - expiring
     left = max(D(0), valid - need)
@@ -120,7 +149,7 @@ def _analyse(session, scope, wh, owner, line, required_at, current, now):
             "production": str(production), "remaining": str(left), "gap": str(gap),
             "prior_gap": str(max(D(0), need - valid)),
             "at_risk_if_prioritised": str(min(need, valid) - min(need, max(D(0), valid - outstanding))),
-            **_supply(session, wh, owner, line, required_at, now)}
+            **_supply(session, wh, owner, line, required_at, now, sources)}
 
 
 def analyse(session, scope, data):

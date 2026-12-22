@@ -10,6 +10,7 @@
  */
 import { Alert, Button, Card, DatePicker, Input, Space, Table, Tabs, Typography } from 'antd';
 import { useState } from 'react';
+import { Supply } from './Supply';
 import { History } from './History';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -30,8 +31,8 @@ const TABS: { key: ReportKind; label: string; description: string }[] = [
 ];
 
 export function ReportsPage() {
-  const { scopeGeneration } = useSession();
-  const [kind, setKind] = useState<ReportKind | 'history'>('balance');
+  const { scopeGeneration, canAll } = useSession();
+  const [kind, setKind] = useState<ReportKind | 'history' | 'supply'>('balance');
   usePageBusinessContext({ module: 'reports' });
   return (
     <Page
@@ -41,8 +42,11 @@ export function ReportsPage() {
     >
       <Tabs
         activeKey={kind}
-        onChange={(key) => setKind(key as ReportKind | 'history')}
-        items={[{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }, ...TABS.map((tab) => ({
+        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply')}
+        items={[{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> },
+          ...(canAll(['stock.read', 'inbound.read', 'production.read', 'outbound.read', 'task.read'])
+            ? [{ key: 'supply', label: '分时供需测算', children: <Supply key={scopeGeneration} /> }] : []),
+          ...TABS.map((tab) => ({
           key: tab.key,
           label: tab.label,
           children: <ReportView kind={tab.key} description={tab.description} />,

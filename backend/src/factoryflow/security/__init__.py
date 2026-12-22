@@ -582,7 +582,7 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-TASK-002",
         "CAP-TASK-005",
         # P0006.1: the console's read-only operations overview
-        "CAP-RPT-001", "CAP-RPT-002", "CAP-RPT-003",
+        "CAP-RPT-001", "CAP-RPT-002", "CAP-RPT-003", "CAP-RPT-004",
     }
 )
 

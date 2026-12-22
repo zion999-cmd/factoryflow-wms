@@ -1,3 +1,4 @@
+import { Materials } from './Materials';
 import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Tag, Typography } from 'antd';
 import { type ComponentRef, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
@@ -28,26 +29,6 @@ type Projection = {
     remaining: string; gap: string; scheduled: string; expected: string; delayed: string; later_or_unknown: string;
     expires_before_need: string; prior_gap: string; at_risk_if_prioritised: string }[];
 };
-
-function Materials({ value, onChange, owner }: {
-  value?: Material[]; onChange?: (items: Material[]) => void; owner?: number | null;
-}) {
-  const rows = value ?? [{ qty: '' }];
-  const patch = (index: number, fields: Partial<Material>) => {
-    onChange?.(rows.map((row, i) => i === index ? { ...row, ...fields } : row));
-  };
-  return <Space direction="vertical">
-    {rows.map((row, index) => <Space key={index}>
-      <ObjectPicker kind="product" disabled={!owner} ownerId={owner} value={row.product_id}
-        placeholder="检索物料" style={{ width: 240 }} onChange={(id, p) =>
-          patch(index, { product_id: id ?? undefined, uom: p?.uom, sku: p?.code })} />
-      <Input value={row.qty} placeholder="需求数量" style={{ width: 155 }} addonAfter={row.uom || '单位'}
-        onChange={e => patch(index, { qty: e.target.value })} />
-      <Button disabled={rows.length === 1} onClick={() => onChange?.(rows.filter((_, i) => i !== index))}>移除</Button>
-    </Space>)}
-    <Button disabled={rows.length >= 100} onClick={() => onChange?.([...rows, { qty: '' }])}>增加物料</Button>
-  </Space>;
-}
 
 function WorkLines({ value, onChange, owner }: { value?: Material[]; onChange?: (items: Material[]) => void; owner?: number }) {
   const selected = Form.useWatch('owner_id', Form.useFormInstance());

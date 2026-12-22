@@ -1,4 +1,4 @@
-export type Material = { product_id?: number; sku?: string; qty: string; uom?: string };
+export type Material = { safety?: string; product_id?: number; sku?: string; qty: string; uom?: string };
 export type Production = {
   stopped?: boolean; id: number; version: number; order_no: string; warehouse_id: number; owner_id: number; owner: string;
   required_at: string; priority: string; custody: string; location_id: number; location: string;
