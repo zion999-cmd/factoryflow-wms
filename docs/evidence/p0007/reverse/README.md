@@ -65,3 +65,11 @@ Web 仅在所有输入分支均声明命令号时注入。RET 矩阵复测通过
 .venv/bin/pytest -vv --tb=short tests/test_w4_2a_write_authorization.py tests/test_cross_lifecycle.py::test_a2_forward_then_reverse_loop tests/test_returns.py::test_fractional_batch_returns_never_cross_lots tests/test_p0007_reverse.py tests/test_p00051_http_returns_inventory.py
 .venv/bin/pytest -vv --tb=short tests/test_p00055_cross_warehouse.py tests/test_transfer_transit.py tests/test_p0007_replenishment.py tests/test_p0007_production_reservation.py tests/test_p00051_http_movement.py tests/test_p00053_resources.py tests/test_w4_2b_task_authorization.py
 ```
+
+## 逆向交付完整 CI
+
+2026-12-23 从产品提交 2e2c287459f20abfafc7feb7a3c726ad8b61eba9 以 git archive 展开独立快照，
+复用隔离虚拟环境，将 PYTHONPATH 显式指向快照 backend/src，确认导入路径后运行。
+独立 PostgreSQL 16.16，factoryflow_test_ret67_ci，0067，PYTEST_ADDOPTS=-vv，执行 make ci 退出 0。
+编译、文档与能力检查均通过，RCS 通用合同 83 passed（1 warning），后端 2133 passed（21 warnings，1946.30 秒）。
+保留既有告警，包括 putback_service.py 中空主键的 SQLAlchemy 提示。仅对应逆向快照，不覆盖后续库内等提交。

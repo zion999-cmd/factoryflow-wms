@@ -49,3 +49,6 @@ medium：中断期间必须**保持**保护，否则库存会被重复承诺
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 中 `CAP-TASK-004`。
+
+人工接管先核对当前执行人，使用[执行人检索](cap-task-008-assign-task.md)选择接班人并填写原因。
+接管不会确认现场实绩或执行库存过账。当前执行人发生变化时，请刷新后重新交接。

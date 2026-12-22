@@ -47,3 +47,37 @@
   `node_modules/.bin/playwright test e2e/console-tasks.spec.ts e2e/console-movements.spec.ts --reporter=list`。
   F、G、J 均通过，exit 0。此轮由主管操作，下一步验证接班人实际登录执行。
 - 最终 factoryflow_test_ret67_claim4，64 passed，exit 0。容量不足拒绝返原位。正常撤回恢复原仓 6、预占 3，在途两项均为 0。首收到 3 后到货过账，返余 3，目标仓 3 含原占用 3，原仓 3 可用。整行先声明短少、带实际独立批准核销也不能留下无实物的预占。
+
+## 执行人和作业组合
+
+基于 e861160，0067。任务分派、接管沿用 TASK-008/004，本地人员选择经 OPS-003，合计 158 项。
+在 backend 用 `.venv/bin/pytest -vv --tb=short tests/test_p0007_task_roster.py tests/test_p00051_http_movement.py tests/test_p00051_http_outbound.py tests/test_p0007_packing.py tests/test_p0007_transfer_remainder.py`，
+独立 factoryflow_test_ret67_roster1，18 passed，exit 0。整单授权后分页，单边仓库、异主及无权人员排除，
+撤掉目标仓后复核拒绝，账号标识错配和过时交接拒绝，接班人按双仓数据权限自行接收及过账。
+make capabilities docs-check、make web-build web-check 退出 0，54 项前端单测通过。
+
+浏览器复用已累积的独立 0067 库，web 下执行 node_modules/.bin/playwright test 加以下文件及 --reporter=list。
+
+- e861160 作业实现上，18168 端口 factoryflow_e2e_ret67_ops。console-strategy、p0007-arrival、
+  p0007-production 通过，覆盖上架推荐、ABC、波次、优化、预约月台分车核收和插单测算。
+  同组 p0007-replenishment 选目标时误命中收起中的来源列表，3 passed / 1 failed，exit 1。
+  按输入框实际关联的下拉列表定位并核对选中值，单跑补货 1 passed，exit 0。
+- 本节实现，18167 端口 factoryflow_e2e_ret67，`e2e/console-tasks.spec.ts e2e/p0007-replenishment.spec.ts`，
+  2 passed，exit 0。按账号检索分派和接管，实际切换至受限接班人登录，
+  [接班人确认及过账](j1-task-recovered.png)并校验执行明细 actor。原 6 件仍合计 6、目标 2。
+  [补货与退料](replenishment.png)在 20 件中补入 10，退料取消不动账，再交接 3 后分别 13、7。
+- 线上识别按岗位账号，外部设备按 D0004 保留现场标识。没有现场设备联调。
+
+### 授权、恢复与生产组合回归
+
+在 backend 执行 `.venv/bin/pytest -vv --tb=short tests/test_w4_2b_task_authorization.py tests/test_w4_3_outbound_movement.py tests/test_recovery.py tests/test_p0007_replenishment.py tests/test_p0007_production*.py tests/test_p0007_dispatch.py tests/test_p0007_arrival.py tests/test_p0007_printing.py`。
+首次 factoryflow_test_ret67_roster2 上 132 passed、1 failed。发运成功后的全库不变量发现另一单
+已分配 5、已拣 0、已发 1，以及 5 件暂存失去身份绑定。独立库只跑 test_p0007_dispatch.py 6 passed。
+追至 test_w4_3_outbound_movement.py 两项负向夹具，其中篡改暂存绑定只需当前会话 flush，
+另一项保留第二连接真实提交和原拒绝断言，终结时校验并仅恢复注入的已发量。未调整产品发运规则及不变量。
+按上述顺序原命令新库 factoryflow_test_ret67_roster3 复跑 133 passed、3 warnings，exit 0。
+
+另以同样参数运行 tests/test_p0007_putaway.py tests/test_p00055_serial_trace.py
+tests/test_p0007_task_roster.py tests/test_p00051_http_contract.py。factoryflow_test_ret67_roster4，
+41 passed、1 warning，exit 0。各组重叠不求和。覆盖双责任工单领用、消耗、余料及停供，
+独立检验、原承诺保护、装卸证据和交接，真实设备现场与连续整厂验收另记。

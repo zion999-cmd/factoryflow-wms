@@ -30,7 +30,18 @@ test('补货策略计算、下达、确认，退料取消和再移交', async ({
   await searchPick(page, selectors.nth(1), f.sku);
   await expect(modal.getByLabel('基本单位')).toHaveValue('EA');
   await searchPick(page, selectors.nth(2), reserve.code);
-  await searchPick(page, selectors.nth(3), target);
+  // Source and target use the same catalogue. The closing source popup still
+  // contains the target code, so match only the target combobox's own list.
+  await selectors.nth(3).click();
+  const destination = modal.getByLabel('目标库位');
+  await destination.fill(target);
+  const listId = await destination.getAttribute('aria-controls');
+  expect(listId).toBeTruthy();
+  const popup = page.locator('.ant-select-dropdown:visible').filter({
+    has: page.locator(`[id="${listId}"]`),
+  });
+  await popup.locator(`.ant-select-item-option[title="${target}"]:visible`).click();
+  await expect(selectors.nth(3)).toContainText(target);
   await modal.getByLabel('最小量').fill('4');
   await modal.getByLabel('目标量').fill('11');
   await modal.getByLabel('安全库存').fill('3');

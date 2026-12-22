@@ -306,7 +306,9 @@ def test_out008_refuses_a_binding_of_foreign_stock(db, world):
         select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
     ).scalars().first()
     binding.identity_id = foreign
-    db.commit()
+    # The client uses this session. Flush the negative fixture and let the
+    # per-test rollback discard it, without leaving orphan staging stock.
+    db.flush()
     before = _facts(db)
     with pytest.raises(ScopeViolation):
         _client(db, world, owners={world["ox"].id, world["oy"].id}).invoke(
@@ -990,7 +992,7 @@ def test_a_out004_target_location_swapped_while_waiting(db, world, monkeypatch):
         fresh.close()
 
 
-def test_b_partially_shipped_order_cannot_be_cancelled(db, world, monkeypatch):
+def test_b_partially_shipped_order_cannot_be_cancelled(db, world, monkeypatch, request):
     """The rule is about shipped quantity, not only the order state."""
     from factoryflow.domain.outbound import OutboundLine
     from factoryflow.services import outbound_service
@@ -1003,6 +1005,19 @@ def test_b_partially_shipped_order_cannot_be_cancelled(db, world, monkeypatch):
         line = other.execute(
             select(OutboundLine).where(OutboundLine.order_id == order.id)
         ).scalars().first()
+        # This interleaving must really commit on connection B. Restore just
+        # its synthetic change after all refusal checks, also on test failure.
+        line_id, original = line.id, line.shipped_qty
+
+        def restore_probe():
+            db.rollback()
+            with engine_session() as cleanup:
+                target = cleanup.get(OutboundLine, line_id, with_for_update=True)
+                assert target.shipped_qty == D(1)
+                target.shipped_qty = original
+                cleanup.commit()
+
+        request.addfinalizer(restore_probe)
         line.shipped_qty = D(1)  # partially shipped, order state deliberately not "shipped"
 
     state = _lock_hook(monkeypatch, mutate=mutate)

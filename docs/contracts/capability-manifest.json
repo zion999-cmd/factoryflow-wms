@@ -8217,6 +8217,97 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-OPS-003",
+    "name": "查询任务可选执行人",
+    "description": "覆盖整单仓库、货主和所需操作权限的人员。调用人另需分派或接管权。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "task_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "account_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "code",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "total": {
+          "type": "integer"
+        }
+      }
+    },
+    "preconditions": [
+      "任务完整可见，另需任务分派或接管权"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [
+      "read:task_executor"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "PERMISSION_DENIED",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-task-008-assign-task.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-OUT-001",
     "name": "Create outbound order",
     "description": "Register a customer demand with its lines. Creates the order in `open`; allocates nothing and moves nothing.",
@@ -14069,6 +14160,17 @@
           "type": "string",
           "maxLength": 64
         },
+        "account_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_assignee": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
         "to_actor": {
           "type": "string",
           "maxLength": 64
@@ -14231,6 +14333,17 @@
         "task_id": {
           "type": "integer",
           "minimum": 1
+        },
+        "account_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_assignee": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
         },
         "assignee": {
           "type": "string",

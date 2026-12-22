@@ -42,3 +42,11 @@ low：只改归属，不动库存
 ## 相关契约
 
 `backend/src/factoryflow/capabilities/contracts.py` 中 `CAP-TASK-008`。
+
+## 按任务选择执行人
+
+CAP-OPS-003（契约版本 1.0.0）要求 task.read 且具有 task.write 或 task.execute。
+在任务中心展开任务，在分派或人工接管中按账号、姓名搜索。被分派人员需有效且能读取、执行整项任务，
+拣货同时要求过账权。设备填写实际现场设备号，不能用它代替人员登录。
+账号模式同时提交 account_id、执行人账号和 expected_assignee，未分派填 null。范围或账号变化后须重新选人。
+仅旧设备等外部标识可沿用文字执行人，不能以标识取得任何权限。

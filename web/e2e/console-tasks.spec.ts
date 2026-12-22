@@ -8,7 +8,7 @@
 import { expect, test } from '@playwright/test';
 import {
   buildWarehouse, expandRow, login, pickLocation, relogin, searchPick, selectWarehouse, sql,
-  stockOnShelf, submitOperation, token, api,
+  stockOnShelf, submitOperation, token, api, switchUser,
 } from './support/console';
 
 import { role, staff } from './support/staff';
@@ -71,7 +71,7 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
 
   // 1) assign while the task is still `created` (a started task cannot be assigned), then start
   await page.getByRole('button', { name: /分\s*派/ }).first().click();
-  await page.locator('.ant-modal-content').getByLabel('执行人').fill(operator);
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), operator);
   await page.locator('.ant-modal-content').getByLabel('设备（可选）').fill('LIFT-' + suffix);
   await submitOperation(page, /分派任务 .*：已完成/);
 
@@ -123,11 +123,15 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '人工接管' }).first().click();
   const takeover = page.locator('.ant-modal-content');
-  await takeover.getByLabel('接管人').fill(supervisor);
+  await searchPick(page, takeover.locator('.ant-select-selector').first(), supervisor);
   await takeover.getByLabel('交接原因').fill('当班人员接回异常作业');
   await submitOperation(page, /人工接管 .*：已完成/);
   expect(sql(`select assigned_to from warehouse_task where task_no='${taskNo}'`)).toBe(supervisor);
 
+  await switchUser(page, supervisor);
+  auth = await token(page);
+  await page.goto('/app/tasks');
+  await selectWarehouse(page, fixture.warehouseCode);
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '确认执行' }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
@@ -139,6 +143,8 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
 
   // the movement is conserving: total is unchanged, and the target location holds the 2 units
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('posted');
+  expect(sql(`select distinct actor from task_execution where kind='confirm' and task_line_id in
+    (select id from task_line where task_id=(select id from warehouse_task where task_no='${taskNo}'))`)).toBe(supervisor);
   const after = (await api(page).call(auth, 'CAP-WEB-003', {
     warehouse_id: fixture.warehouseId, product_id: fixture.productId }))
     .body.result as { rows: { on_hand: string; location_id: number }[] };

@@ -6,6 +6,7 @@
  * the two can never be confused, and a confirmed-but-unposted task looks exactly like one - because
  * that is the state in which a stock error is usually introduced.
  */
+import { TaskExecutor, accountPayload } from '../operations/TaskExecutor';
 import { PickConfirmation } from '../outbound/PickConfirmation';
 import { shortReasons } from '../outbound/pickEvidence';
 import { Alert, Button, Card, Input, InputNumber, Select, Space, Table, Tag, Typography } from 'antd';
@@ -272,12 +273,17 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
       {can('task.write') && canAssign && (
         <OperationForm
           capabilityId="CAP-TASK-008"
+          clearOnClose
+          payload={values => {
+            const { code, ...account } = accountPayload(values.assignee, task.assigned_to);
+            return { ...account, assignee: code, device: values.device || undefined };
+          }}
           title={`分派任务 ${task.task_no}`}
           buttonLabel="分派"
           buttonProps={{ size: 'small' }}
           base={{ task_id: task.id }}
           fields={[
-            { name: 'assignee', label: '执行人', rules: [{ required: true, message: '需要执行人' }] },
+            { name: 'assignee', label: '执行人', render: () => <TaskExecutor taskId={task.id} />, rules: [{ required: true, message: '需要执行人' }] },
             { name: 'device', label: '设备（可选）' },
           ]}
           onDone={onChanged}
@@ -324,19 +330,21 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
       {can('task.execute') && canTakeover && (
         <OperationForm
           capabilityId="CAP-TASK-004"
+          clearOnClose
           title={`人工接管 ${task.task_no}`}
           buttonLabel="人工接管"
           buttonProps={{ size: 'small' }}
           base={{ task_id: task.id }}
           fields={[
-            { name: 'to_actor', label: '接管人',
+            { name: 'to_actor', label: '接管人', render: () => <TaskExecutor taskId={task.id} />,
               rules: [{ required: true, message: '需要接管人' }] },
             { name: 'reason', label: '交接原因', rules: [{ required: true, message: '请说明交接原因' }] },
           ]}
-          payload={(values) => ({ action: 'takeover', ...values,
-            reason: values.reason || undefined,
-            from_actor: task.assigned_to || undefined,
-            to_actor: String(values.to_actor) })}
+          payload={values => {
+            const { code, ...account } = accountPayload(values.to_actor, task.assigned_to);
+            return { ...account, action: 'takeover', reason: values.reason,
+              from_actor: task.assigned_to || undefined, to_actor: code };
+          }}
           onDone={onChanged}
         />
       )}

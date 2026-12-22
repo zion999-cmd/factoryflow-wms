@@ -2020,6 +2020,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
+    from factoryflow.capabilities.task_roster import ASSIGNMENT
     registry.register(
         CapabilityContract(
             capability_id="CAP-TASK-008",
@@ -2035,6 +2036,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "task_id": _RECEIPT_ID,
+                    **ASSIGNMENT,
                     "assignee": {"type": "string", "minLength": 1, "maxLength": 64},
                     "device": {"type": "string", "maxLength": 64},
                 },
@@ -2437,6 +2439,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "reason": {"type": "string", "maxLength": 200},
                     "reason_code": {"type": "string", "maxLength": 64},
                     "from_actor": {"type": "string", "maxLength": 64},
+                    **ASSIGNMENT,
                     "to_actor": {"type": "string", "maxLength": 64},
                 },
             },
@@ -4441,8 +4444,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     register_incidents(registry)
     from factoryflow.capabilities.reverse import register as register_reverse
     register_reverse(registry)
-    from factoryflow.capabilities import printing
+    from factoryflow.capabilities import printing, task_roster
     printing.register(registry)
+    task_roster.register(registry)
     from factoryflow.capabilities.protection import register as register_protection
     register_protection(registry)
     register_fulfilment(registry)
@@ -7980,6 +7984,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
+        from factoryflow.services.task_roster import validate
+        validate(session, _require_scope(), task, context, payload, takeover=False)
         task = task_service.assign_task(
             session,
             actor=_actor(),
@@ -8276,6 +8282,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _authorize_task(task)
 
         action = payload["action"]
+        if action == "takeover":
+            from factoryflow.services.task_roster import validate
+            validate(session, _require_scope(), task, context, payload, takeover=True)
+        elif "account_id" in payload or "expected_assignee" in payload:
+            raise ValidationError("只有接管时可以指定接班人。")
+        elif task.kind == "transfer":
+            _movement_lock(task, "task.execute")
         if task.kind == "putaway":
             from factoryflow.services import task_service
 
@@ -9175,6 +9188,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(reverse_handlers(session, scope, context))
     from factoryflow.capabilities import printing
     handlers.update(printing.handlers(session, context))
+    from factoryflow.services import task_roster
+    handlers["CAP-OPS-003"] = lambda data: task_roster.page(session, scope, context, data)
     from factoryflow.capabilities.protection import handlers as protection_handlers
     handlers.update(protection_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))
