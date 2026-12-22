@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import type { Rows } from '../dashboard/riskCatalog';
 import { Facts } from './IntegrationPage';
-import { fields, labels, phases, read, type Commit, type Context, type Data, type Envelope } from './model';
+import { fields, labels, read, type Commit, type Context, type Data, type Envelope } from './model';
 
 type Paths = Record<string, string>;
 type Mapping = { header?: Paths; fields?: Paths; items?: Paths; codes?: Record<string, Paths>;
@@ -153,7 +153,8 @@ function Impact({ request, note, busy, commit }: Props & { request: Data; note: 
       <Typography.Text strong>正例通过，反例已拒绝。{data.sample.external_ref} · {labels[data.sample.action]}
         · 第 {data.sample.revision} 版 · 拟{request.enabled ? '启用' : '停用'}交换</Typography.Text>
       <Facts data={data.sample.data} />
-      <div>原消息保留接收时的映射。{Object.entries(data.impact).map(([s, [n]]) => phases[s] + ' ' + n).join('，')}</div>
+      <div>原消息保留接收时的映射。停用期间中断拉取与签收。按消息与反馈分别列示。
+        {Object.entries(data.impact).map(([s, [n]]) => labels[s] + ' ' + n).join('，')}</div>
       <Button type="primary" disabled={!note || busy} onClick={() => void commit('CAP-IGW-003',
         { ...request, action: 'publish', digest: data.digest, note })}>确认发布</Button>
     </>}

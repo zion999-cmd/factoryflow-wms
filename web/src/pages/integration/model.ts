@@ -29,6 +29,7 @@ export const phases: Record<string, string> = {
   rejected: '已拒绝', disputed: '库存待核实', resolved: '已核清',
 };
 export const labels: Record<string, string> = {
+  unconfirmed: '待签收反馈', unresolved: '待核清反馈',
   ...phases, create: '创建', cancel: '取消', revise: '修订', release: '下达', observe: '记录观察', compare: '核对库存',
   unknown: '数据不足', different: '结果不一致', difference: '库存差异', matched: '一致', review: '更正待复查',
   verified: '已复查', observed: '仅登记', draft: '草稿', cancelled: '已取消', released: '已下达',

@@ -6,8 +6,10 @@ from sqlalchemy import func, select, text
 from factoryflow.errors import ConflictError, ValidationError
 
 # 不在所有者之外做“全局校准”。无可解析货主的旧流水不参与任何货主的汇总。
-_FACTS = """
-WITH entries AS (
+def _fact_ctes(ledger_filter, balance_filter):
+    # 仅由下方两个固定查询模板调用，外部值一律使用绑定参数。
+    return f"""
+entries AS (
     SELECT l.id, l.at, l.product_id, l.uom, l.location_id, coalesce(l.identity_id,-1) AS identity_id, l.qty_change AS qty,
            l.command_id, l.movement_type, l.task_ref,
            (i.id IS NOT NULL AND l.command_id IS NOT NULL) AS proven
@@ -16,7 +18,7 @@ WITH entries AS (
     LEFT JOIN inventory_identity i ON i.id=l.identity_id AND i.owner_id=:owner_id
         AND i.product_id=l.product_id AND i.uom=l.uom
     WHERE l.warehouse_id=:warehouse_id AND l.owner_id=:owner_id
-        AND (CAST(:product_id AS integer) IS NULL OR l.product_id=:product_id)
+        AND {ledger_filter}
 ), current_stock AS (
     SELECT b.product_id,b.uom,b.location_id,b.identity_id,b.on_hand
     FROM stock_balance b
@@ -24,7 +26,7 @@ WITH entries AS (
     JOIN inventory_identity i ON i.id=b.identity_id AND i.owner_id=:owner_id
         AND i.product_id=b.product_id AND i.uom=b.uom
     WHERE b.warehouse_id=:warehouse_id
-        AND (CAST(:product_id AS integer) IS NULL OR b.product_id=:product_id)
+        AND {balance_filter}
 ), running AS (
     SELECT *, sum(qty) OVER (PARTITION BY product_id,uom,location_id,identity_id
                               ORDER BY at RANGE UNBOUNDED PRECEDING) AS running_qty
@@ -38,6 +40,12 @@ WITH entries AS (
     HAVING count(id)>0 OR coalesce(on_hand,0)<>0
 )
 """
+
+_FACTS = "WITH " + _fact_ctes(
+    "(CAST(:product_id AS integer) IS NULL OR l.product_id=:product_id)",
+    "(CAST(:product_id AS integer) IS NULL OR b.product_id=:product_id)")
+REQUESTED_FACTS = _fact_ctes("l.product_id IN (SELECT product FROM requested)",
+                             "b.product_id IN (SELECT product FROM requested)")
 
 _SKU = """
 , good AS (

@@ -58,3 +58,19 @@
 2 通过 1 失败，报表主题标签同时命中外框与输入框，改按唯一组合框定位。重跑
 `node_modules/.bin/playwright test e2e/p0007-integration.spec.ts -g 实施岗`，1 passed，退出 0，
 复查完成后标准报表明细显示比对一致，点击回到同一货主和来源的实际消息。
+
+### 在途对账与路由影响（2026-12-23，3475b7b 后，0070）
+
+- 新增 test_p0007_exchange_transit，在途区普通库位承接真实调拨，旧实现把 10 件分成仓内 10、
+  在途 0，1 failed 退出 1。统一库存健康分桶并在单条 SQL 对账后，发出在途 10、到达 4 后在途 6，
+  重查原时点在途 10。初次组合 19 passed、2 failed，提取 SQL 时消耗查询也误用了模板占位符。
+  修正后单独重跑库存历史、在途及 test_s11_manifest_matches_help_docs 共 8 passed 退出 0。
+- 3475b7b 的 make ci 快照发现帮助文档编号缩写造成不一致。逐项点明 CAP-RPT-017、018、019、021
+  完整编号与权限后原断言通过，未改原测试。
+- backend 内 `.venv/bin/pytest -vv --tb=short` 新建两独立库，分别执行
+  `tests/test_p0007_transfer_remainder.py tests/test_p0007_stock_history.py tests/test_p0007_exchange_transit.py tests/test_domain_foundation.py::test_s11_manifest_matches_help_docs`
+  14 passed 和 `tests/test_p0007_integration.py tests/test_p0007_standard_mapping.py tests/test_p0007_exchange_transit.py`
+  32 passed，均退出 0。两套均覆盖在途。对端签收、对账差异分别使停用旧预览返回 409，重查明确待核反馈数。
+  `make web-check web-build` 退出 0，67 Vitest 通过，保留体积提示。
+- web 下 `node_modules/.bin/playwright test e2e/p0007-integration.spec.ts --reporter=list`，
+  累计 0070 库 Chromium 2 passed，退出 0。服务主体停用后再次拉取返回预期 401。

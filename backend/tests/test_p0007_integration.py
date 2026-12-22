@@ -334,3 +334,28 @@ def test_disconnected_peer_recovers_after_gateway_starts(db, link, tmp_path):
     assert handle(link, msg)["state"] == "executed"
     assert db.scalar(select(func.count()).select_from(ProductionOrder).filter_by(
         warehouse_id=key["warehouse_id"])) == 1
+
+
+def test_publish_rechecks_delivery_impact_after_peer_ack(db, link):
+    client, admin, service, key, msg, _ = link
+    publish(client, admin, key, msg)
+    send(link, msg)
+    handle(link, msg)
+    event, = ok(client, service, EXCHANGE, dict(key, action="poll"))["events"]
+    change = dict(key, peer=msg["source"], enabled=False, version=1, sample=msg, mapping={},
+                  negative=dict(msg, schema_version="2.1"))
+    old = ok(client, admin, READ, dict(change, action="preview"))
+    assert old["impact"]["unconfirmed"][0] == 1
+    ok(client, service, EXCHANGE, dict(key, action="ack", event=event["message_id"]))
+    commit = dict(change, action="publish", note="暂停交换", digest=old["digest"])
+    assert call(client, admin, CONFIG, commit).status_code == 409
+    current = ok(client, admin, READ, dict(change, action="preview"))
+    assert "unconfirmed" not in current["impact"]
+    assert current["impact"]["executed"] == old["impact"]["executed"]
+    wrong = dict(event["data"]["feedback"], state="closed")
+    ok(client, service, EXCHANGE, dict(key, action="compare", event=event["message_id"],
+                                      observed=wrong, check_version=1))
+    assert call(client, admin, CONFIG, dict(commit, digest=current["digest"])).status_code == 409
+    changed = ok(client, admin, READ, dict(change, action="preview"))
+    assert changed["impact"]["unresolved"][0] == 1
+    assert ok(client, admin, CONFIG, dict(commit, digest=changed["digest"]))["enabled"] is False

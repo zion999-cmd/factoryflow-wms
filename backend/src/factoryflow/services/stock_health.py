@@ -12,10 +12,12 @@ STATES = {
 }
 FILTERS = ("product_id", "category", "quality", "zone", "location", "lot", "serial", "hu", "carrier")
 
-CURRENT = """
+TRANSIT = "coalesce(z.kind='in_transit' OR l.kind='in_transit',false)"
+
+CURRENT = f"""
 SELECT b.id, b.product_id, p.sku, p.name, p.category, b.uom, b.on_hand, b.held, b.reserved,
        i.quality_status AS quality, l.code AS location, z.code AS zone,
-       coalesce(z.kind='in_transit' OR l.kind='in_transit',false) AS transit,
+       {TRANSIT} AS transit,
        lot.code AS lot, lot.expiry_date AS expires, lot.expiry_date - CAST(:today AS date) AS remaining,
        lot.batch_blocked AS lot_blocked, s.serial_no AS serial, i.hu_id IS NULL AS loose,
        h.code AS hu, parent.code AS parent_hu, c.code AS carrier, c.carrier_status

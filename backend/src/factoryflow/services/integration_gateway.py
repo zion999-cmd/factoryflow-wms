@@ -125,7 +125,18 @@ def _publish(db, data, actor, wh, owner, peer, route):
     pending = [] if not route else db.execute(select(Inbox.state, func.count(), func.max(Inbox.id))
         .where(Inbox.route_id == route.id).group_by(Inbox.state).order_by(Inbox.state)).all()
     impact = {state: [count, latest] for state, count, latest in pending}
-    proposal = dict(actor=actor, peer=peer.id, warehouse=wh.id, owner=owner.id, version=data["version"],
+    # 入站可能保持 executed，签收、实绩更新与对账仍会改变停用影响。
+    if route:
+        for label, predicate in (
+            ("unconfirmed", Outbox.confirmed_at.is_(None)),
+            ("unresolved", Outbox.comparison.in_(("different", "review"))),
+        ):
+            n, latest = db.execute(select(func.count(), func.max(Outbox.id)).join(
+                Inbox, Inbox.id == Outbox.request_id).where(Inbox.route_id == route.id, predicate)).one()
+            if n:
+                impact[label] = [n, latest]
+    revision_total = db.scalar(select(func.sum(Inbox.version)).where(Inbox.route_id == route.id)) if route else 0
+    proposal = dict(revision_total=int(revision_total or 0), actor=actor, peer=peer.id, warehouse=wh.id, owner=owner.id, version=data["version"],
                     kind=data["kind"], enabled=data["enabled"], mapping=mapping, impact=impact,
                     positive=digest_scope(data["sample"]), negative=digest_scope(data["negative"]),
                     normalized=digest_scope(sample), restore=data.get("restore"))

@@ -1,4 +1,5 @@
 """首批业务适配。只在网关上下文中调用原能力。外部修订不得覆盖现场的变更。"""
+import json
 from decimal import Decimal, DecimalException, Inexact, localcontext
 
 from sqlalchemy import select
@@ -169,36 +170,56 @@ def invoke(db, ctx, route, item, old):
     bound = func(db, CapabilityClient(db, context=ctx), route, item, old)
     return {**bound, "feedback": progress(db, route, bound)}
 
+
 def compare(db, route, data):
     """以库存历史使用的相同证明计算各申报维度。不可由当前余额倒推缺失历史。"""
     from sqlalchemy import func, text
     from factoryflow.adapters.standard.schema import timestamp
-    from factoryflow.services.stock_history import _FACTS
+    from factoryflow.services.stock_health import TRANSIT
+    from factoryflow.services.stock_history import REQUESTED_FACTS
 
     as_of = timestamp(data["as_of"])
     if as_of > db.scalar(select(func.clock_timestamp())):
         raise ValidationError("不能对账未来快照。")
-    dims, result = set(), []
-    sql = text(_FACTS + """
-        SELECT (SELECT bool_and(known) FROM verified) AS known,
-               coalesce(sum(e.qty),0) AS actual
-          FROM entries e JOIN inventory_identity i ON i.id=e.identity_id
-          JOIN location l ON l.id=e.location_id LEFT JOIN lot b ON i.lot_id=b.id
-         WHERE e.at<=:as_of AND i.quality_status=:quality AND i.uom=:unit
-           AND b.code IS NOT DISTINCT FROM CAST(:lot AS text)
-           AND (l.kind='in_transit')=:transit
-    """)
+
+    dims, requested, result = set(), [], []
     for line in data["lines"]:
         product, claimed = product_qty(db, route, line, "on_hand")
         dim = (product.id, line["lot"], line["quality"], line["bucket"])
         if dim in dims:
             raise ValidationError("同一个快照维度不能重复申报。")
         dims.add(dim)
-        known, actual = db.execute(sql, dict(warehouse_id=route.warehouse_id, owner_id=route.owner_id,
-            product_id=product.id, as_of=as_of, quality=line["quality"], lot=line["lot"],
-            transit=line["bucket"] == "transit", unit=product.uom)).one()
-        result.append(dict(line_ref=line["line_ref"], unit=product.uom, declared_qty=str(claimed),
-            actual_qty=str(actual) if known else None, state=("matched" if actual == claimed else "difference")
-            if known else "unknown"))
+        requested.append(dict(product=product.id, unit=product.uom, lot=line["lot"], quality=line["quality"],
+                              transit=line["bucket"] == "transit", ref=line["line_ref"], claimed=str(claimed)))
+
+    # 同一 SQL 快照验证全部申报行。保留收发存的逐身份校验，未申报物料不参与计算。
+    sql = text("""
+        WITH requested AS (
+            SELECT * FROM jsonb_to_recordset(CAST(:claims AS jsonb)) AS req(
+                product integer, unit text, lot text, quality text, transit boolean, ref text)
+        ),
+    """ + REQUESTED_FACTS + f"""
+        , proven AS (SELECT product_id, bool_and(known) AS known FROM verified GROUP BY product_id),
+        position AS (
+            SELECT e.product_id, i.uom, i.quality_status, b.code AS lot, {TRANSIT} AS transit, sum(e.qty) AS qty
+            FROM entries e JOIN inventory_identity i ON i.id=e.identity_id AND i.owner_id=:owner_id
+            JOIN location l ON l.id=e.location_id AND l.warehouse_id=:warehouse_id
+            LEFT JOIN zone z ON z.id=l.zone_id AND z.warehouse_id=:warehouse_id
+            LEFT JOIN lot b ON i.lot_id=b.id AND b.product_id=i.product_id
+            WHERE e.at<=:as_of GROUP BY 1,2,3,4,5
+        )
+        SELECT r.ref, p.known, coalesce(a.qty,0) AS actual FROM requested r
+        LEFT JOIN proven p ON p.product_id=r.product
+        LEFT JOIN position a ON a.product_id=r.product AND a.uom=r.unit AND a.quality_status=r.quality
+             AND a.lot IS NOT DISTINCT FROM r.lot AND a.transit=r.transit
+    """)
+    rows = db.execute(sql, dict(warehouse_id=route.warehouse_id, owner_id=route.owner_id,
+                                claims=json.dumps(requested), as_of=as_of))
+    by_ref = {r.ref: r for r in rows}
+    for line in requested:
+        row = by_ref[line["ref"]]
+        state = "matched" if row.actual == Decimal(line["claimed"]) else "difference"
+        result.append(dict(line_ref=row.ref, unit=line["unit"], declared_qty=line["claimed"],
+                           actual_qty=str(row.actual) if row.known else None, state=state if row.known else "unknown"))
     return dict(state="matched" if all(r["state"] == "matched" for r in result) else "disputed",
                 as_of=data["as_of"], lines=result)
