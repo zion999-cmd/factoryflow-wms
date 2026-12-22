@@ -470,6 +470,7 @@ export async function loadCountWorklist(
 }
 
 export interface CountProgress {
+  recovery_issue?: string | null;
   plan_id: number;
   plan_no: string;
   state: string;

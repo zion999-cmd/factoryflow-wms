@@ -56,7 +56,7 @@ from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 from factoryflow.domain.reservation import StockHold
 from factoryflow.domain.task import TaskExecution, TaskLine, WarehouseTask
 from factoryflow.services import equipment_service, hu_service, inventory_service, reservation_service
-from factoryflow.services.locks import acquire_scope_lock
+from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 from factoryflow.services.task_service import TaskStateError, _now, _task
 
 ADJUST_CAPABILITY = "CAP-CNT-005"
@@ -487,12 +487,20 @@ def record_count(
     if plan.state in ("posted", "closed", "cancelled"):
         raise TaskStateError(f"plan {plan.plan_no} is {plan.state}")
 
+    if plan.recovery_issue:
+        raise CountError("旧计划范围待核实，不能继续实盘。")
+    if scope_kind_of(plan) == "product":
+        selected = session.get(InventoryIdentity, identity_id) if identity_id is not None else None
+        if selected is None or selected.product_id != plan.product_id:
+            raise CountError("库存身份不属于计划指定物料，请核对后重新录入。")
+
     previous = session.scalar(
         select(CountResult).where(CountResult.command_ref == command_ref)
     )
     if previous is not None:
         if (
-            previous.plan_id != plan.id
+            previous.counted_by != counted_by
+            or previous.plan_id != plan.id
             or previous.location_id != location_id
             or previous.identity_id != identity_id
             or _dec(previous.counted_qty) != _dec(counted_qty)
@@ -537,6 +545,9 @@ def record_count(
                                  identity_id=None)
         if active and not recount:
             raise ConflictError("该空库位已核实；如需复核请使用复盘。")
+        for old in active:
+            old.state = "superseded"
+        session.flush()
         round_no = _next_round(session, plan_id=plan.id, location_id=location_id,
                                identity_id=None, recount=recount)
         result = CountResult(
@@ -675,6 +686,17 @@ def _next_round(session: Session, *, plan_id: int, location_id: int,
     return highest + 1 if (recount or highest > 0) else 1
 
 
+def _require_live_variance(session, plan, variance):
+    if plan.state in ("closed", "cancelled"):
+        raise CountError(f"plan {plan.plan_no} is {plan.state}")
+    if plan.recovery_issue:
+        raise CountError("旧计划范围待核实，不能继续处置差异。")
+    if plan.scope_kind == "product":
+        identity = session.get(InventoryIdentity, variance.identity_id)
+        if not identity or identity.product_id != plan.product_id:
+            raise CountError("历史差异超出指定物料范围，请核实原计划。")
+
+
 def review_variance(
     session: Session,
     variance_id: int,
@@ -703,6 +725,7 @@ def review_variance(
 
         authorize_count_variance(session, data_scope, variance_id)
 
+    _require_live_variance(session, plan, variance)
     if variance.state != "open":
         raise CountError(f"variance {variance_id} is already {variance.state}")
     result = session.get(CountResult, variance.count_result_id)
@@ -775,6 +798,7 @@ def approve_adjustment(
         # never substitutes for it (the grant scope keeps its own variable name).
         authorize_count_variance(session, data_scope, variance_id)
 
+    _require_live_variance(session, plan, variance)
     if variance.state != "reviewed":
         raise CountError(
             f"variance {variance_id} is {variance.state}; it must be reviewed first"
@@ -899,6 +923,7 @@ def post_adjustment(
         return {"adjustment_id": adjustment.id, "state": "posted", "replayed": True}
     if plan.state in ("closed", "cancelled"):
         raise CountError(f"plan {plan.plan_no} is {plan.state}; its adjustments cannot post")
+    _require_live_variance(session, plan, session.get(CountVariance, adjustment.variance_id))
     if adjustment.state != "approved":
         raise CountError(f"adjustment {adjustment_id} is {adjustment.state}")
 
@@ -1022,56 +1047,49 @@ def close_plan(
     *,
     actor: str = "system",
     reason: str | None = None,
-    allow_open_variances: bool = False,
     scope=None,
 ) -> dict[str, Any]:
-    """Finish the plan, release its freezes, and prove the book is right."""
+    return _finish_plan(session, plan_id, actor, reason, scope, cancel=False)
+
+
+def cancel_plan(
+    session: Session, plan_id: int, *, reason: str, actor: str = "system", scope=None
+) -> dict[str, Any]:
+    if not reason or not reason.strip():
+        raise ValidationError("a cancellation reason is required")
+    return _finish_plan(session, plan_id, actor, reason, scope, cancel=True)
+
+
+def _finish_plan(session, plan_id, actor, reason, scope, *, cancel):
     plan = session.get(CountPlan, plan_id)
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
-    if plan.state == "closed":
-        if scope is not None:
-            # Early return still authorises: a foreign principal must not learn or
-            # "succeed" from the already-closed state (W4-4.1 F03).
-            from factoryflow.security.authorization import authorize_count_plan
-
-            authorize_count_plan(session, scope, plan_id)
-        return {"plan_id": plan.id, "state": plan.state, "released": []}
-
-    # E-2: release only the freezes this plan opened. Another plan, or an
-    # unrelated quality hold at the same location, must survive.
     if scope is not None:
-        from factoryflow.security.authorization import (
-            authorize_count_freezes,
-            authorize_count_plan,
-        )
-
-        acquire_scope_lock(session, plan.warehouse_id)
-        session.expire_all()
-        plan = session.get(CountPlan, plan_id)
+        scope.assert_warehouse(plan.warehouse_id)
+    acquire_scope_lock(session, plan.warehouse_id)
+    session.expire_all()
+    plan = session.get(CountPlan, plan_id)
+    if scope is not None:
+        from factoryflow.security.authorization import authorize_count_freezes, authorize_count_plan
         authorize_count_plan(session, scope, plan_id)
-        # Authorise the freezes this close would release before any business decision:
-        # a misfiled or foreign hold refuses the whole close with ScopeViolation.
         authorize_count_freezes(session, scope, plan_id)
-    else:
-        acquire_scope_lock(session, plan.warehouse_id)
 
-    # Every business condition is re-decided under the lock, never from the pre-lock
-    # read: the plan state, adjustments still waiting to be posted and undecided
-    # variances may all have changed while this call waited for the lock.
-    if plan.state == "closed":
-        return {"plan_id": plan.id, "state": plan.state, "released": []}
+    target = "cancelled" if cancel else "closed"
+    if plan.state == target:
+        return {"plan_id": plan.id, "state": target, "released": []}
+    if plan.state in ("closed", "cancelled"):
+        raise CountError(f"plan {plan.plan_no} is already {plan.state}")
 
     unposted = session.scalar(
         select(func.count())
         .select_from(CountAdjustment)
         .where(CountAdjustment.plan_id == plan.id, CountAdjustment.state == "approved")
     )
-    if unposted and not allow_open_variances:
+    if unposted and not cancel:
         raise CountError(
             f"plan {plan.plan_no} has {unposted} approved adjustment(s) not yet posted"
         )
-    if allow_open_variances:
+    if cancel:
         # Cancelling abandons the plan: an approved-but-unposted instruction must not stay
         # postable afterwards. The row and its approval stay as history, marked cancelled.
         for adjustment in session.scalars(select(CountAdjustment).where(
@@ -1079,9 +1097,18 @@ def close_plan(
                 CountAdjustment.state == "approved")).all():
             adjustment.state = "cancelled"
         session.flush()
-    if not allow_open_variances:
+    if not cancel:
         # A normal close means every expected item was really counted (an empty balance is
         # not evidence that a location was checked) and every active variance was settled.
+        if plan.recovery_issue:
+            raise CountError(f"历史盘点范围待核实，不能关闭：{plan.recovery_issue}")
+        missing = session.scalar(select(CountScope.id).where(
+            CountScope.plan_id == plan.id,
+            ~select(CountItem.id).where(CountItem.scope_id == CountScope.id,
+                                        CountItem.plan_id == plan.id,
+                                        CountItem.location_id == CountScope.location_id).exists()))
+        if missing is not None or not plan.scopes:
+            raise CountError("盘点范围缺失应盘项目，不能关闭。")
         pending_items = session.scalar(
             select(func.count()).select_from(CountItem).where(
                 CountItem.plan_id == plan.id, CountItem.state == "pending")
@@ -1091,6 +1118,17 @@ def close_plan(
                 f"plan {plan.plan_no} still has {pending_items} pending item(s) to count; "
                 "verify them or cancel the plan explicitly"
             )
+        unsupported = session.scalar(select(CountItem.id).where(
+            CountItem.plan_id == plan.id,
+            ~select(CountResult.id).where(
+                CountResult.plan_id == plan.id,
+                CountResult.scope_id == CountItem.scope_id,
+                CountResult.location_id == CountItem.location_id,
+                CountResult.identity_id.is_not_distinct_from(CountItem.identity_id),
+                CountResult.state == "counted",
+            ).exists()))
+        if unsupported is not None:
+            raise CountError("应盘项目缺少有效实盘凭证，不能关闭。")
         # E-1: undecided or rejected (recount-required) variances are not silently dropped.
         pending = session.scalar(
             select(func.count())
@@ -1123,98 +1161,35 @@ def close_plan(
         scope_row.state = "released"
         scope_row.released_at = _now()
 
-    plan.state = "closed"
+    plan.state = target
     plan.closed_at = _now()
     session.flush()
     record_audit(
-        session,
-        action="count.plan_closed",
-        entity_type="count_plan",
-        entity_id=plan.id,
-        actor_id=actor,
+        session, action="count.plan_" + target, entity_type="count_plan",
+        entity_id=plan.id, actor_id=actor,
+        reason_code="count_cancelled" if cancel else None,
         metadata={"plan_no": plan.plan_no, "released": len(released), "reason": reason},
     )
-    return {"plan_id": plan.id, "state": plan.state, "released": released}
+    return {"plan_id": plan.id, "state": target, "released": released}
 
 
-def cancel_plan(
-    session: Session, plan_id: int, *, reason: str, actor: str = "system", scope=None
-) -> dict[str, Any]:
-    """Abandon the plan without leaving freezes behind (E §4.5)."""
-    plan = session.get(CountPlan, plan_id)
-    if plan is None:
-        raise ValidationError(f"unknown count plan {plan_id}")
-    if not reason:
-        raise ValidationError("a cancellation reason is required")
-    if plan.state == "closed":
-        raise CountError(f"plan {plan.plan_no} is already closed")
-
-    if scope is not None:
-        from factoryflow.security.authorization import authorize_count_plan
-
-        # Re-judged under the lock: the plan may have been closed while this call
-        # waited, and cancelling a closed plan is refused by the existing rule.
-        acquire_scope_lock(session, plan.warehouse_id)
-        session.expire_all()
-        plan = session.get(CountPlan, plan_id)
-        authorize_count_plan(session, scope, plan_id)
-        if plan.state == "closed":
-            raise CountError(f"plan {plan.plan_no} is already closed")
-
-    # Cancelling is the explicit path for a plan whose differences will not be
-    # adjusted; it is audited with a reason, unlike a normal close.
-    result = close_plan(
-        session, plan_id, actor=actor, reason=reason, allow_open_variances=True,
-        scope=scope,
-    )
-    plan.state = "cancelled"
-    session.flush()
-    record_audit(
-        session,
-        action="count.plan_cancelled",
-        entity_type="count_plan",
-        entity_id=plan.id,
-        actor_id=actor,
-        reason_code="count_cancelled",
-        metadata={"plan_no": plan.plan_no, "reason": reason},
-    )
-    return {"plan_id": plan.id, "state": plan.state, "released": result["released"]}
-
-
-# ---------------------------------------------------------------------------
-# read side / invariants
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# counting task assignment / claim (real principal decides who counts)
-# ---------------------------------------------------------------------------
-
-
-def _plan_owner_ids(session: Session, plan_id: int) -> set[int]:
-    rows = session.scalars(
-        select(InventoryIdentity.owner_id)
-        .join(CountItem, CountItem.identity_id == InventoryIdentity.id)
-        .where(CountItem.plan_id == plan_id, CountItem.identity_id.is_not(None))
-        .distinct()).all()
-    return set(rows)
-
-
-def _active_counter(session: Session, code: str, *, warehouse_id: int,
-                    owner_ids: set[int]) -> "object":
+def _active_counter(session: Session, code: str, plan_id: int):
     from factoryflow.identity import AppPrincipal, principal_permissions, principal_scopes
+    from factoryflow.security.authorization import DataScope, authorize_count_plan
+    from factoryflow.security import ScopeViolation
 
     person = session.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
     if person is None or person.kind != "user" or person.status != "active":
         raise ValidationError("盘点任务须分派给有效的在职人员账号。")
     permissions = principal_permissions(session, person)
+    if "count.execute" not in permissions:
+        raise ValidationError("被分派人没有实盘执行权限。")
     warehouses, owners = principal_scopes(session, person)
-    if "*.global" not in permissions:
-        if warehouse_id not in warehouses:
-            raise ValidationError("被分派人不具备该仓库的数据范围。")
-        missing = owner_ids - owners
-        if missing:
-            raise ValidationError("被分派人不具备本计划全部货主的数据范围。")
+    target = DataScope(frozenset(warehouses), frozenset(owners), "*.global" in permissions)
+    try:
+        authorize_count_plan(session, target, plan_id)
+    except ScopeViolation as exc:
+        raise ValidationError("被分派人不具备本计划完整仓库及货主范围。") from exc
     return person
 
 
@@ -1224,6 +1199,7 @@ def assign_count_task(session: Session, plan_id: int, *, assignee: str,
     plan = session.get(CountPlan, plan_id)
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
+    acquire_admin_lock(session)
     acquire_scope_lock(session, plan.warehouse_id)
     session.expire_all()
     plan = session.get(CountPlan, plan_id)
@@ -1235,8 +1211,7 @@ def assign_count_task(session: Session, plan_id: int, *, assignee: str,
         raise CountError(f"plan {plan.plan_no} is {plan.state}; it cannot be assigned")
     if not assignee or not assignee.strip():
         raise ValidationError("盘点任务须指定被分派人。")
-    person = _active_counter(session, assignee.strip(), warehouse_id=plan.warehouse_id,
-                             owner_ids=_plan_owner_ids(session, plan.id))
+    person = _active_counter(session, assignee.strip(), plan.id)
     plan.assigned_to = person.code
     plan.assigned_by = actor
     plan.assigned_at = _now()
@@ -1254,6 +1229,7 @@ def claim_count_task(session: Session, plan_id: int, *, actor: str,
     plan = session.get(CountPlan, plan_id)
     if plan is None:
         raise ValidationError(f"unknown count plan {plan_id}")
+    acquire_admin_lock(session)
     acquire_scope_lock(session, plan.warehouse_id)
     session.expire_all()
     plan = session.get(CountPlan, plan_id)
@@ -1263,8 +1239,7 @@ def claim_count_task(session: Session, plan_id: int, *, actor: str,
         authorize_count_plan(session, scope, plan_id)
     if plan.state != "counting":
         raise CountError(f"plan {plan.plan_no} is {plan.state}; it cannot be claimed")
-    _active_counter(session, actor, warehouse_id=plan.warehouse_id,
-                    owner_ids=_plan_owner_ids(session, plan.id))
+    _active_counter(session, actor, plan.id)
     if plan.assigned_to is None:
         plan.assigned_to = actor
         plan.assigned_by = actor
@@ -1364,8 +1339,11 @@ def count_worklist(session: Session, *, plan_id: int | None, scope,
     locations = {row.id: row for row in session.scalars(
         select(Location).where(Location.id.in_(
             {item.location_id for item in all_items} | ({location_id} if location_id else set()))))}
+    if not actor:
+        raise ValidationError("盲盘明细必须使用登录账号。")
     active_results = session.scalars(
         select(CountResult).where(CountResult.plan_id == plan.id,
+                                  CountResult.counted_by == actor,
                                   CountResult.state == "counted")).all()
     by_key = {(row.location_id, row.identity_id): row for row in active_results}
 
@@ -1472,10 +1450,13 @@ def count_progress(session: Session, *, plan_id: int, scope) -> dict[str, Any]:
     ]
     overall = (accuracy[0]["accuracy_percent"]
                if len(accuracy) == 1 else None)
+    if plan.state == "cancelled":
+        waiting = dict.fromkeys(waiting, 0)
     return {
         "plan_id": plan.id,
         "plan_no": plan.plan_no,
         "state": plan.state,
+        "recovery_issue": plan.recovery_issue,
         "progress": {
             "expected_items": len(items),
             "counted_items": sum(1 for item in items if item.state == "counted"),

@@ -1669,6 +1669,12 @@
             "string",
             "null"
           ]
+        },
+        "recovery_issue": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -1697,7 +1703,7 @@
   {
     "capability_id": "CAP-CNT-014",
     "name": "Assign a count task",
-    "description": "Hand a counting plan to a real active user principal who is authorised for the plan's warehouse and owners. The assignee is validated against the identity master, not taken as free text; the actor and time are recorded.",
+    "description": "Hand a counting plan to an active user with count.execute who is authorised for the plan's warehouse and owners. The assignee is validated against the identity master, not taken as free text; the actor and time are recorded.",
     "input_schema": {
       "type": "object",
       "required": [

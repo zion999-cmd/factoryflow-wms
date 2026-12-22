@@ -174,3 +174,34 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
     fullPage: true, animations: 'disabled' });
   expect(failures).toEqual([]);
 });
+
+test('交接空库位后只显示本人的实盘并默认进入复盘', async ({ page }) => {
+  await login(page);
+  const suffix = Date.now().toString(36).slice(-6).toUpperCase();
+  const f = await buildWarehouse(page, await token(page), suffix);
+  await relogin(page);
+  const admin = await token(page);
+  const next = 'next' + suffix;
+  await role(page, admin, 'cc' + suffix, '接班盘点员' + suffix, ['count.execute']);
+  await staff(page, admin, next, 'cc' + suffix, { warehouses: [f.warehouseId], owners: [f.ownerId] });
+  const planNo = 'RE' + suffix;
+  const plan = await business(page, admin, 'CAP-CNT-001', {
+    warehouse_id: f.warehouseId, plan_no: planNo, locations: [f.rack.id],
+  });
+  await business(page, admin, 'CAP-CNT-002', {
+    plan_id: plan.plan_id, location_id: f.rack.id, counted_qty: '0', evidence_ref: '上一班原始凭据',
+  });
+  await business(page, admin, 'CAP-CNT-014', { plan_id: plan.plan_id, assignee: next });
+  await switchUser(page, next);
+  await page.goto('/app/counting');
+  await selectWarehouse(page, f.warehouseCode);
+  await page.getByRole('row').filter({ hasText: planNo }).getByRole('button', { name: '进入执行' }).click();
+  const row = page.getByRole('row').filter({ hasText: '空库位核实' });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText('第 1 轮');
+  await row.getByRole('button', { name: /复\s*盘/ }).click();
+  await submitOperation(page, /空库位核实.*：已完成/);
+  await expect(row).toContainText('第 2 轮');
+  expect(sql(`select string_agg(state, ',' order by round) from count_result where plan_id=${plan.plan_id}`))
+    .toBe('superseded,counted');
+});

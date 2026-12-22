@@ -12,7 +12,7 @@
  * plan as finished because a number was typed; every expected item counted and the adjustment's
  * own posting decide that.
  */
-import { Button, Descriptions, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Descriptions, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { Page } from '../../components/Page';
@@ -240,6 +240,8 @@ function ProgressPanel({ planId, reloadKey }: { planId: number; reloadKey: numbe
   }, [token, planId, reloadKey]);
   if (error) return <Typography.Text type="danger">{error}</Typography.Text>;
   if (!data) return <Typography.Text type="secondary">读取进度…</Typography.Text>;
+  if (data.recovery_issue) return <Alert type="warning" message="历史盘点范围待核实"
+    description={data.recovery_issue + '。请核对原始记录，未核实前不能正常关闭。'} />;
   return (
     <Descriptions size="small" column={3} bordered>
       <Descriptions.Item label="应盘 / 已盘 / 待盘">
@@ -309,7 +311,7 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
                   { title: '状态', dataIndex: 'state', width: 110,
                     render: (value: string) => <StatusTag state={value} /> },
                   { title: '操作', width: 220, render: (_: unknown, item) => (
-                    <RecordItemForm plan={row} item={item} onDone={changed} />
+                    row.state === 'counting' && can('count.execute') ? <RecordItemForm plan={row} item={item} onDone={changed} /> : null
                   ) },
                 ]}
               />
@@ -339,7 +341,7 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
                     render: (value: boolean) => (value ? <Tag color="orange">已冻结</Tag>
                       : <Tag>已释放</Tag>) },
                   { title: '操作', width: 220, render: (_: unknown, scopeRow) => (
-                    <RecordForm planId={row.id} scope={scopeRow} onDone={changed} />
+                    row.state === 'counting' && can('count.execute') ? <RecordForm planId={row.id} scope={scopeRow} onDone={changed} /> : null
                   ) },
                 ]}
               />
@@ -577,10 +579,11 @@ function CountAdjustmentApproval({ varianceId, onDone }:
   );
 }
 
-function VarianceOps({ variance, onDone }: {
+function VarianceOps({ plan, variance, onDone }: {
   plan: CountPlanRow; variance: CountPlanRow['variances'][number]; onDone: () => void;
 }) {
   const { can } = useSession();
+  if (plan.state !== 'counting') return null;
   return (
     <Space wrap size={4}>
       {can('count.review') && variance.state === 'open' && (
@@ -672,6 +675,7 @@ function BlindWorkbench() {
   });
 
   if (selected !== null && work?.plan) {
+    const active = work.plan.state === 'counting';
     const locations = Array.from(new Map((work.items ?? []).map((row) =>
       [row.location_id, { id: row.location_id, code: row.location_code ?? String(row.location_id) }]))
       .values());
@@ -713,6 +717,7 @@ function BlindWorkbench() {
               onDone={refresh}
             />
           )}
+          {active && (<>
           <Table<CountWorklistItem>
             size="small"
             rowKey={(row) => `${row.location_id}-${row.identity_id ?? 'empty'}`}
@@ -745,7 +750,7 @@ function BlindWorkbench() {
                   capabilityId="CAP-CNT-002"
                   title={`录入实盘（${row.location_code ?? row.location_id}${
                     row.identity_id === null ? ' · 空库位核实' : ''}）`}
-                  buttonLabel={row.result ? '复盘' : '录入实盘'}
+                  buttonLabel={row.state === 'counted' ? '复盘' : '录入实盘'}
                   buttonProps={{ size: 'small', type: 'link' }}
                   base={{ plan_id: work.plan!.id, location_id: row.location_id,
                     identity_id: row.identity_id }}
@@ -759,9 +764,9 @@ function BlindWorkbench() {
                       render: () => <InputNumber min={0} placeholder="实盘数量"
                         style={{ width: 160 }} /> },
                     { name: 'evidence_ref', label: '证据引用（可选）' },
-                    { name: 'recount', label: '类型', initialValue: row.result ? 'true' : 'false',
+                    { name: 'recount', label: '类型', initialValue: row.state === 'counted' ? 'true' : 'false',
                       render: () => (
-                        <select className="ant-input" defaultValue={row.result ? 'true' : 'false'}>
+                        <select className="ant-input" defaultValue={row.state === 'counted' ? 'true' : 'false'}>
                           <option value="false">初次实盘</option>
                           <option value="true">复盘（保留原盘记录）</option>
                         </select>
@@ -851,6 +856,11 @@ function BlindWorkbench() {
                 rules: [{ required: true, message: '需要实盘数量' }],
                 render: () => <InputNumber min={0} style={{ width: 160 }} /> },
               { name: 'evidence_ref', label: '证据引用（可选）' },
+              { name: 'recount', label: '类型', initialValue: 'false',
+                render: () => <select className="ant-input">
+                  <option value="false">初次实盘</option>
+                  <option value="true">交接后复盘</option>
+                </select> },
             ]}
             payload={(values) => ({
               plan_id: work.plan!.id,
@@ -858,10 +868,11 @@ function BlindWorkbench() {
               identity_id: Number(values.identity_id),
               counted_qty: String(values.counted_qty),
               evidence_ref: values.evidence_ref || undefined,
-              recount: false,
+              recount: String(values.recount) === 'true',
             })}
             onDone={refresh}
           />
+          </>)}
         </Space>
       </Page>
     );

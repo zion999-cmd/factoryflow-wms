@@ -80,3 +80,102 @@
 - 浏览器场景覆盖单一产品单据的完整岗位闭环；多物料/多批次/多 HU、盘盈盘亏、复盘失效、未入账实物、空库位与过账
   守卫由服务端真实 PostgreSQL 用例覆盖。
 - 未入账实物的界面录入以“库存身份编号”字段完成（不引入条码/PDA 扫描，PDA 仍冻结）。
+
+## 0066 定点整改与升级复现
+
+以上 0065 数据为 Pi 的历史记录。此次从 `e6ee63ff6bf4d4724a4e9616224ddfcc50d5280b`（产品 `2d8d07f`）独立克隆，
+使用 Python 3.12.12、pytest 9.2.0、Node 22.22.0、Chromium、PostgreSQL 16.16。
+容器 `ff-cc66` 仅绑定 127.0.0.1:55466，开发库 `factoryflow_cc66_dev`，测试库前缀 `factoryflow_test_cc66`，
+浏览器库 `factoryflow_e2e_cc66`，Web 服务 127.0.0.1:18166。每次历史演练和全量 CI 分别使用新库。
+
+### 先复现，再验证
+
+|问题|原基线实测与原因|修复及证据|
+|---|---|---|
+|存量漏盘|原 0064 建单后仅升到 0065，清单 0 行。对未盘的 start 调 close_plan 得 closed 并释放一条冻结，复现事务回滚。原检查只统计待盘行|0066 按计划完整恢复，缺证保留原因。关单复查范围、清单、有效实盘、未结差异和调整。见下方升级演练|
+|按物料越界|指定第二种物料，录入同库位第一种物料返回 HTTP 200。原发现项只检查身份完整性|CAP-CNT-002 在仓库锁内校验指定物料。原位及异位发现均 422，实盘和差异无新增，合法身份成功。保持整库位冻结|
+|空库位复盘|连盘三次全部 counted。原分支漏掉旧轮次失效|先失效再写入，部分唯一索引兜底。三轮只计一个已盘、一个复盘项目，重复命令返回同一记录|
+|岗位与盲盘|仅具备复核和读权限的账号获派成功。接班人读到了前人 3.0000 的实盘量。原分派只验身份及数据范围，查询只筛有效状态|校验当前有效执行角色、仓库及全部货主。按登录人过滤清单实盘和发现项。换人后前一轮明细与发现均不可见，主管可读全部三条证据|
+|取消终态|旧服务在取消后仍允许复核、批准、转正常关闭。原取消复用正常关闭后再改状态|取消和关闭在同一仓库锁内明确互斥。真实双连接观测锁等待后提交取消，复核重读并拒绝，取消重放不重复记审计。真实网关审批执行失败后授权仍为 approved，未生成调整。历史过账保留|
+
+新用例位于 `backend/tests/test_count_integrity.py`。基线负测 exit 1，首次 7 项失败中两项是测试辅助函数漏前缀，
+修正后在原代码复测这两项，分别复现物料越界及取消后仍能批准。整改后首轮 30 通过、2 失败（exit 1），
+新测试按契约核准业务拒绝码 422 和管理视图 `result.plan.results` 路径后重测。前端首次检查漏导入 Alert（exit 2），已补。
+
+### 在独立测试库重演
+
+先创建两个**全新空库**，分别以 `COUNT64_URL`、`COUNT65_URL` 提供对应 SQLAlchemy PostgreSQL URL，
+库名必须为 `factoryflow_test_` 前缀。使用本分支已安装依赖的 backend/.venv，从仓库根执行以下 Bash 命令。
+旧代码只从提交归档提取，不切换任何工作树。升级前停止测试写入。
+
+```bash
+set -euo pipefail
+base=$(mktemp -d)
+py="$PWD/backend/.venv/bin/python"
+seed="$PWD/docs/evidence/p0007/counting"
+for rev in 0064 0065; do
+  if [[ "$rev" == 0064 ]]; then
+    sha=ce007b2f50dfe129b2a33c95d2b6dbaa92f05fa3
+    url="${COUNT64_URL:?}"
+  else
+    sha=e6ee63ff6bf4d4724a4e9616224ddfcc50d5280b
+    url="${COUNT65_URL:?}"
+  fi
+  export FFWMS_DATABASE_URL="$url" FFWMS_TEST_DATABASE_URL="$url"
+  "$py" - <<'PY'
+import os
+from sqlalchemy import create_engine, inspect
+from factoryflow.testing import assert_safe_test_database
+engine = create_engine(os.environ["FFWMS_DATABASE_URL"])
+assert_safe_test_database(engine.url.database)
+assert not inspect(engine).get_table_names()
+PY
+  mkdir "$base/$rev"
+  git archive "$sha" backend > "$base/$rev.tar"
+  tar xf "$base/$rev.tar" -C "$base/$rev"
+  (cd "$base/$rev/backend"
+   export PYTHONPATH="$PWD/src:$PWD/tests"
+   "$py" -m alembic upgrade head
+   "$py" "$seed/seed_$rev.py")
+  if [[ "$rev" == 0064 ]]; then
+    (cd backend && "$py" "$seed/verify_0066.py")
+  else
+    (cd backend && "$py" -m alembic upgrade 0066)
+    "$py" - <<'PY'
+import os
+from sqlalchemy import create_engine, text
+with create_engine(os.environ["FFWMS_DATABASE_URL"]).connect() as conn:
+    assert list(conn.scalars(text("select state from count_result order by round"))) == [
+        "superseded", "superseded", "counted"]
+PY
+  fi
+done
+```
+
+三次 0064 演练均 exit 0（第一次先停在 0065 复现，第二次直接从 0064 升级，第三次按本页 Bash 步骤在两个新库重演 0064 和 0065 升级）。种子使用原版本库存与盘点服务、
+原测试授权夹具和真实过账，不以 SQL 拼装盘点记录。独立审批 HTTP 路径另由岗位回归覆盖。
+
+|0064 计划|0066 应盘结果|接续|
+|---|---|---|
+|start 未开始|1 待盘|拒绝直接关闭，补盘、复核、关闭|
+|partial 部分实盘|1 已盘，1 待盘|拒绝直接关闭，驳回原差异、复盘、补盘、复核、关闭|
+|posted 部分已过账|1 已盘，1 待盘|拒绝直接关闭，仅处理剩余项目，关闭无重复过账|
+|closed 与 cancel|分别为 1 已盘、1 待盘|保持已关闭、已取消原终态，不重开|
+|empty 空位|1 待核实|不能自动视为已盘，核实 0 后关闭|
+|ambiguous 同身份两条有效实盘|0 回填，报告“同项目存在多条有效实盘”|拒绝正常关闭，原凭据保留|
+
+逐行比较升级前后 11 表完全一致。范围 9、实盘 5、差异 5、调整 2、余额 14、身份 6、流水 26、冻结 8、冻结分配 5、
+过账命令 18、审计 102。接续后仍为 26 条流水、2 条已过账调整。尝试退回 0064 被拒，版本仍为 0066，
+原失效差异保留。单独从真实 0065 空位三轮有效升级为 superseded / superseded / counted（exit 0）。
+若空位最高轮次无法唯一确定则整次升级回滚并报告计划，禁止猜测。生产存量未接触。
+
+### 本轮回归（批次存在重叠，不累加）
+
+- `make migrate` 空开发库升至 0066，exit 0。以下 pytest 均从 backend 目录执行，超时保护 120 秒，thread。
+- `.venv/bin/pytest -vv tests/test_count*.py tests/test_p00051_http_counting.py tests/test_p00051_migration_upgrade.py tests/test_p00055_freeze_quality.py tests/test_p0007_counting_closure.py tests/test_p0007_inventory_protection.py tests/test_w4_4*count*.py` 114 通过，exit 0（首轮定向回归）。
+- 加强关单凭证检查后，`.venv/bin/pytest -vv --tb=short tests/test_object_authorization.py tests/test_p00051_approval_authorization.py tests/test_p00063_authz.py tests/test_count_integrity.py tests/test_p0007_counting_closure.py tests/test_p00051_migration_upgrade.py` 84 通过，exit 0。补充角色、作用域及空位重放两测通过，exit 0。
+- `make web-check web-build` 通过，含 TypeScript、ESLint、Vitest 21 文件 54 测试、生产构建，exit 0。保留已有构建大包提示。
+- `bash web/e2e/prepare-db.sh` 后从 web 运行 `node_modules/.bin/playwright test e2e/p0007-counting.spec.ts --reporter=list` 2 通过，exit 0。
+- 最终版本在重建的浏览器库中连续执行 `node_modules/.bin/playwright test e2e/p0007-counting.spec.ts e2e/console.spec.ts --grep 'H2?\. 盘点|盘点闭环|交接空库位' --reporter=list`，4 通过，exit 0。包含取消解冻、调整关闭、独立岗位与换人空位复盘，数据库断言旧轮失效。
+- 收口后在全新 `factoryflow_test_cc66_ci` 库仅运行一次 `PYTEST_ADDOPTS=-vv make ci`（详细日志，不改变测试选择）。编译、跨文档检查、151 项能力校验通过。契约 83 通过、1 警告，后端 2115 通过、0 失败、21 警告（1889.97 秒），整体 exit 0。警告涉及测试类收集、框架 API 和退拣服务空主键查询，保留原提示。
+- 未使用生产或试用数据，未做多实例压力测试或全部非盘点浏览器回归。验证涵盖本页列明的历史形态，不能推断客户存量都能唯一还原。

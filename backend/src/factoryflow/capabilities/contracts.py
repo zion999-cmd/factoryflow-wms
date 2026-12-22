@@ -3267,6 +3267,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "waiting": {"type": "object"},
                     "accuracy": {"type": "array"},
                     "accuracy_percent": {"type": ["string", "null"]},
+                    "recovery_issue": {"type": ["string", "null"]},
                 },
             },
             preconditions=("the plan exists and is authorised for the caller",),
@@ -3286,7 +3287,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-CNT-014",
             name="Assign a count task",
             description=(
-                "Hand a counting plan to a real active user principal who is authorised "
+                "Hand a counting plan to an active user with count.execute who is authorised "
                 "for the plan's warehouse and owners. The assignee is validated against "
                 "the identity master, not taken as free text; the actor and time are "
                 "recorded."

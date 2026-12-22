@@ -96,6 +96,7 @@ class CountPlan(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovery_issue: Mapped[str | None] = mapped_column(String(240))
     #: Who the supervisor gave the counting task to (a real principal code), when, and by whom.
     assigned_to: Mapped[str | None] = mapped_column(String(64))
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -195,6 +196,8 @@ class CountResult(Base):
     __tablename__ = "count_result"
     __table_args__ = (
         UniqueConstraint("command_ref", name="uq_count_result_cmd"),
+        Index("uq_count_empty_effective", "plan_id", "location_id", unique=True,
+              postgresql_where=text("identity_id is null and state='counted'")),
         CheckConstraint("counted_qty >= 0", name="ck_count_result_qty"),
         CheckConstraint("book_qty >= 0", name="ck_count_result_book"),
         CheckConstraint(

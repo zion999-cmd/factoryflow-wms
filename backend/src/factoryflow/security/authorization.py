@@ -1211,6 +1211,11 @@ def authorize_count_plan(session: Session, scope: DataScope, plan_id: int):
         if scope_row.identity_id is not None:
             _assert_identity_owner(session, scope, scope_row.identity_id)
 
+    from factoryflow.domain.counting import CountItem
+    for identity_id in session.scalars(select(CountItem.identity_id).where(
+            CountItem.plan_id == plan_id, CountItem.identity_id.is_not(None)).distinct()):
+        _assert_identity_owner(session, scope, identity_id)
+
     # Persisted counting facts: results, variances and adjustments all name an identity.
     for model in (CountResult, CountVariance, CountAdjustment):
         for row in session.execute(
