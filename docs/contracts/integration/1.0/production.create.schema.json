@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factoryflow:1.0:production.create",
+  "type": "object",
+  "properties": {
+    "required_at": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "destination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "priority": {
+      "enum": [
+        "normal",
+        "urgent"
+      ]
+    },
+    "custody": {
+      "enum": [
+        "wms",
+        "mes"
+      ]
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "line_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "material": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "required_qty": {
+            "type": "string",
+            "pattern": "^[0-9]{1,16}(?:\\.[0-9]{1,4})?(?![\\s\\S])"
+          }
+        },
+        "required": [
+          "line_ref",
+          "material",
+          "unit",
+          "required_qty"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "required_at",
+    "destination",
+    "priority",
+    "custody",
+    "lines"
+  ],
+  "additionalProperties": false
+}

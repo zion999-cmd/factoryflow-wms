@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factoryflow:1.0:mapping",
+  "type": "object",
+  "properties": {
+    "header": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 96,
+        "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]*(?:\\.[a-zA-Z_][a-zA-Z0-9_-]*){0,3}(?![\\s\\S])"
+      },
+      "maxProperties": 40
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 96,
+        "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]*(?:\\.[a-zA-Z_][a-zA-Z0-9_-]*){0,3}(?![\\s\\S])"
+      },
+      "maxProperties": 40
+    },
+    "items": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 96,
+        "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]*(?:\\.[a-zA-Z_][a-zA-Z0-9_-]*){0,3}(?![\\s\\S])"
+      },
+      "maxProperties": 40
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "priority": {
+          "enum": [
+            "urgent",
+            "normal"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "codes": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "action": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "warehouse": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "owner": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "material": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "unit": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "destination": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "priority": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "custody": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "observation": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "quality": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "bucket": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        },
+        "position": {
+          "type": "object",
+          "maxProperties": 500,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "time_format": {
+      "enum": [
+        "iso",
+        "compact_utc"
+      ]
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

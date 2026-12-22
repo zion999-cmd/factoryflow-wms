@@ -1,0 +1,37 @@
+{
+  "canonical": {},
+  "partner": {
+    "header": {
+      "data": "document",
+      "type": "category",
+      "external_ref": "reference",
+      "message_id": "event.id",
+      "occurred_at": "event.time"
+    },
+    "fields": {
+      "lines": "items",
+      "required_at": "need_by",
+      "expected_at": "due",
+      "inbound_ref": "purchase",
+      "destination": "station"
+    },
+    "items": {
+      "material": "article",
+      "line_ref": "sequence",
+      "unit": "measure",
+      "required_qty": "demand",
+      "expected_qty": "planned"
+    },
+    "defaults": {
+      "priority": "normal"
+    },
+    "codes": {
+      "type": {
+        "order": "production",
+        "delivery": "supply",
+        "status": "device",
+        "stock": "snapshot"
+      }
+    }
+  }
+}

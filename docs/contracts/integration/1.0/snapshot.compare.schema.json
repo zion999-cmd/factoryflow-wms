@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factoryflow:1.0:snapshot.compare",
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "line_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "material": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "lot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "quality": {
+            "enum": [
+              "AVAILABLE",
+              "QUARANTINE",
+              "BLOCKED",
+              "SCRAPPED"
+            ]
+          },
+          "bucket": {
+            "enum": [
+              "warehouse",
+              "transit"
+            ]
+          },
+          "on_hand": {
+            "type": "string",
+            "pattern": "^[0-9]{1,16}(?:\\.[0-9]{1,4})?(?![\\s\\S])"
+          }
+        },
+        "required": [
+          "line_ref",
+          "material",
+          "unit",
+          "lot",
+          "quality",
+          "bucket",
+          "on_hand"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "as_of",
+    "lines"
+  ],
+  "additionalProperties": false
+}

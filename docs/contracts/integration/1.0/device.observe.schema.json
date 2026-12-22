@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factoryflow:1.0:device.observe",
+  "type": "object",
+  "properties": {
+    "task_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "unit_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "position": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "observation": {
+      "enum": [
+        "accepted",
+        "arrived",
+        "fault"
+      ]
+    }
+  },
+  "required": [
+    "task_ref",
+    "unit_ref",
+    "position",
+    "observation"
+  ],
+  "additionalProperties": false
+}
