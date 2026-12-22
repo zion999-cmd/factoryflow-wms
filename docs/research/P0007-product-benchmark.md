@@ -95,7 +95,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|F/G 需验证部分到达后各分支|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|已有基础，需要产品化|
 |任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
-|盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|H/H2，人员分派和模式待验证|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|已有基础，需要产品化|
+|盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|[0065–0066 岗位与存量升级](../evidence/p0007/counting/README.md)|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|技术验收通过，CLOSED（6ba7188）|
 |在库异常 §5.14|[Dynamics 不合格、SAP 仓内报废](../product/P0007-incidents.md)|StockIncident、StockHold、ReverseDocument、INC-001–003、RET-004、库存与异常页|[三账户、实物及审批反例](../evidence/p0007/incidents/README.md)|原案隔离、退回、独立判定、恢复或强制审批后核销，不绕过盘点|损毁登记不扣账，恢复仅解本案，核销后实物另确认|已实现且已验证（可完整冻结实物的两条路径）|
 |库存保护 §5.9、§5.14|[Dynamics 365 库存冻结](../product/P0007-incidents.md)|StockHold、分配切片、INV-017、IE-002、库存保护页|[分页与解冻](../evidence/p0007/incidents/README.md)|授权先于分页，剩余以切片为准，业务冻结按原案处理|部分及全部释放、陈旧拒绝、异常关联、整范围越权拒绝|已实现且已验证|
 |异常扩展及损耗 §5.14、§6|[专项](../product/P0007-incidents.md)|原案、在途丢失、盘点、逆向、HU|现有分散保护，异常其他来源待衔接|核实既有保护，避免重复扣减，按真实来源衔接|换装、维修、异常退货、找回冲销、损耗分析与积压|已有基础，需要产品化|
