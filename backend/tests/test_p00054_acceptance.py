@@ -196,11 +196,21 @@ def test_c_put_back_returns_only_free_stock(db, scene):
     balance = db.scalar(select(StockBalance).where(
         StockBalance.identity_id == identity.id,
         StockBalance.location_id == pickface.id))
-    balance.reserved = D(18)
-    db.commit()
-    with pytest.raises(ConflictError):
+    # Use a real pinned allocation. A committed balance-only edit leaves a
+    # global INV-A4 violation that later recovery scenarios must not inherit.
+    from factoryflow.services.reservation_service import create_reservation
+
+    create_reservation(db, warehouse_id=rule.warehouse_id, owner_id=rule.owner_id,
+                       source_type="demand", source_id=uniq("demand"), source_line="1",
+                       product_id=rule.product_id, qty=D(18), uom=rule.uom,
+                       command_ref=uniq("reserve"), pins=[(pickface.id, identity.id, D(18))])
+    db.flush()
+    db.refresh(balance)
+    assert balance.reserved == D(18)
+    with pytest.raises(ConflictError, match="reserved stock cannot be moved back"):
         replenishment_service.return_to_reserve(db, rule=rule, qty=D(1))
     db.rollback()
+    assert balance.reserved == 0
 
 
 # ---------------------------------------------------------------- scenario D

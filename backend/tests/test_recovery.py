@@ -203,14 +203,38 @@ def violations_touching(db, *, identity_ids=(), location_ids=()) -> list[dict]:
     they legitimately see other scenarios' transient rows; the report marks that
     as `invariant_scope: global`. A scenario-local assertion must therefore filter.
     """
-    wanted_ids = {str(i) for i in identity_ids}
-    wanted_locs = {str(item) for item in location_ids}
-    out = []
-    for problem in violations(db):
-        values = {str(v) for v in problem.values()}
-        if values & wanted_ids or values & wanted_locs:
-            out.append(problem)
-    return out
+    # The same integer can denote an unrelated location and identity.
+    # Include indirect findings keyed only by this movement's task or transit.
+    lines = select(TaskLine.id, TaskLine.task_id).where(
+        TaskLine.identity_id.in_(identity_ids) | TaskLine.from_location_id.in_(location_ids)
+        | TaskLine.suggested_location_id.in_(location_ids) | TaskLine.actual_to_location_id.in_(location_ids))
+    pairs = db.execute(lines).all()
+    line_ids = {row.id for row in pairs}
+    transits = db.scalars(select(TaskTransit.id).where(
+        TaskTransit.task_line_id.in_(line_ids) | TaskTransit.identity_id.in_(identity_ids)
+        | TaskTransit.from_location_id.in_(location_ids) | TaskTransit.to_location_id.in_(location_ids)))
+    keys = {"identity_id": set(identity_ids), "location_id": set(location_ids),
+            "task_line_id": line_ids, "task_id": {row.task_id for row in pairs},
+            "task_transit_id": set(transits)}
+    return [p for p in violations(db) if _touches(p, keys)]
+
+
+def _touches(problem, keys):
+    for name, value in problem.items():
+        for key, ids in keys.items():
+            if (name == key or name.endswith("_" + key)) and value in ids:
+                return True
+    return False
+
+
+def test_recovery_scope_distinguishes_identity_location_and_indirect_evidence():
+    keys = {"identity_id": {1359}, "location_id": {5878, 5879}, "task_line_id": {5},
+            "task_id": {6}, "task_transit_id": {7}}
+    assert not _touches({"identity_id": 761, "location_id": 1359, "reserved": "18.0000"}, keys)
+    assert not _touches({"identity_id": 5879, "task_id": 1359, "on_hand": 5878}, keys)
+    for field, value in (("identity_id", 1359), ("location_id", 5878), ("hu_location_id", 5879),
+                         ("task_line_id", 5), ("task_id", 6), ("task_transit_id", 7)):
+        assert _touches({field: value}, keys)
 
 
 def violations(db) -> list[dict]:

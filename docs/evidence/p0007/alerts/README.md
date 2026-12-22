@@ -41,3 +41,18 @@
   1 passed，退出 0，检查了无业务仓时的界面和无 5xx。
 - 在累计库执行 `node_modules/.bin/playwright test e2e/console-strategy.spec.ts --reporter=list`，
   已选仓下上架推荐、ABC、波次与布局优化 1 passed，退出 0。
+
+### 共享回归复核（4409bd0 后的测试修正）
+
+- `git archive e654ce30eb4c4bdbb312d40b31726221979bbb63` 独立解包，核对 Python 实际导入路径。
+  专用 PostgreSQL 库 factoryflow_test_ret67_ci171，0067，`PYTEST_ADDOPTS=-vv make ci` 退出 2。
+  后端 2211 passed / 1 failed / 21 warnings，1980.53s，后续目标未执行。
+- 唯一失败 `test_b3_failed_compensation_leaves_no_partial_state`。取锁、拒绝未过账补偿、回滚后的 40 和 0
+  断言通过。最后全库扫描发现另一仓库位 1359、身份 761 存在 INV-A4，预占 18、实际切片 0。
+  恢复用例的身份 1359、库位 5878/5879，被旧函数对所有字段字符串交集误判。独立同版本空库
+  `pytest -x -vv tests/test_recovery.py::test_b3_failed_compensation_leaves_no_partial_state` 1 passed。
+- 追至 `test_c_put_back_returns_only_free_stock`，其拣选位余额 18 直接提交模拟预占，未生成分配。
+  现用真实指定身份预占，断言 18、精确拒绝原因及回滚后 0。恢复核对按字段类型并取关联任务、行和在途键。
+  原失败库开只读可重复读事务复核，旧函数误收该条，新函数对恢复用例返回空，对真正的身份 761 仍检出原违规。
+  不修改其数据，不把全库负向样本当作生产账差。修正后 `pytest -x -vv --tb=short tests/test_p00054_acceptance.py::test_c_put_back_returns_only_free_stock tests/test_recovery.py`
+  18 passed，退出 0。完整回归另记。
