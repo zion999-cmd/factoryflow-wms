@@ -332,6 +332,7 @@ export async function loadStock(token: string | null, filters: Filters): Promise
 
 // ------------------------------------------------------------------ tasks
 export interface TaskRow {
+  loss_actions?: ('mark_lost' | 'write_off_loss' | 'restore_loss')[];
   receipt_no?: string | null;
   id: number;
   task_no: string;

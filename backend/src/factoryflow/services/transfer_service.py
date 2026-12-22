@@ -589,7 +589,7 @@ def start_transfer_task(
     }
 
 
-def loss_scope(session: Session, task) -> dict[str, Any]:
+def loss_scope(session: Session, task, *, include_pending=False) -> dict[str, Any]:
     """The exact loss facts an approval must bind.
 
     A digest over (transit record, identity, current location, quantity) means an approval
@@ -599,11 +599,12 @@ def loss_scope(session: Session, task) -> dict[str, Any]:
     import hashlib
     import json
 
+    states = ("PENDING", "SHORT", "LOST") if include_pending else ("LOST", "SHORT")
     rows = session.execute(
         select(TaskTransit, TaskLine)
         .join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
         .where(TaskLine.task_id == task.id,
-               TaskTransit.state.in_(("LOST", "SHORT")))
+               TaskTransit.state.in_(states))
         .order_by(TaskTransit.id)).all()
     facts = []
     identities: set[int] = set()
@@ -613,6 +614,8 @@ def loss_scope(session: Session, task) -> dict[str, Any]:
         facts.append({"transit_id": transit.id, "identity_id": transit.identity_id,
                       "location_id": location_id, "qty": str(_dec(transit.qty)),
                       "uom": line.uom})
+        if include_pending:
+            facts[-1]["state"] = transit.state
         identities.add(transit.identity_id)
     return {
         "task_id": task.id,
@@ -2346,18 +2349,20 @@ def mark_lost(
     from factoryflow.services import reservation_service
 
     task = _task(session, task_id)
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
+    task = _task(session, task_id)
     if task.state not in ("exception", "paused", "in_progress", "partially_posted"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; cannot mark loss")
     if not isinstance(grant, ApprovalGrant):
         raise TransitError("declaring a loss needs a verified approval grant")
     scope = {"task_id": task.id, "task_no": task.task_no, "action": "mark_lost",
-             "loss_digest": loss_scope(session, task)["loss_digest"]}
+             "loss_digest": loss_scope(session, task, include_pending=True)["loss_digest"]}
     if not grant.covers("CAP-TASK-005", scope):
         raise TransitError(
             f"approval grant {grant.grant_id} does not cover declaring this loss"
         )
 
-    acquire_scope_lock(session, task.warehouse_id)
     held: list[dict[str, Any]] = []
     for line in task.lines:
         # Units suspected lost are whatever has not arrived yet: still-protected quantity

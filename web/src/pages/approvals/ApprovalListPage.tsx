@@ -14,6 +14,19 @@ import { JsonBlock } from '../../components/JsonBlock';
 
 type View = 'pending' | 'mine' | 'all';
 
+function operation(row: ApprovalSummary) {
+  if (row.capability_id === 'CAP-MV-002') return '移库或调拨补偿';
+  if (row.capability_id === 'CAP-TASK-005') {
+    switch (row.task_review?.action) {
+      case 'mark_lost': return '登记在途丢失';
+      case 'restore_loss': return '找回并恢复';
+      case 'write_off_loss': return '核销在途损失';
+      default: return '在途损失处理';
+    }
+  }
+  return row.capability_id === 'CAP-IN-012' ? '入库短收' : row.capability_id;
+}
+
 export function ApprovalListPage() {
   const { token, can } = useSession();
   const [view, setView] = useState<View>('pending');
@@ -145,7 +158,7 @@ export function ApprovalListPage() {
             ),
           },
           { title: '业务操作', dataIndex: 'capability_id',
-            render: (id: string) => id === 'CAP-IN-012' ? '入库短收' : id },
+            render: (_, row) => operation(row) },
           { title: '状态', render: (_, row) => <StatusTag state={row.status} /> },
           {
             title: '可执行',
@@ -156,7 +169,9 @@ export function ApprovalListPage() {
             title: '业务范围',
             render: (_, row) => (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                仓 {row.warehouse_id ?? '—'} / 货主 {row.owner_id ?? '—'}
+                {row.task_review
+                  ? row.task_review.warehouses.join('、') || '待核对'
+                  : <>仓 {row.warehouse_id ?? '—'} / 货主 {row.owner_id ?? '—'}</>}
               </Typography.Text>
             ),
           },
@@ -168,7 +183,7 @@ export function ApprovalListPage() {
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="审批号">{detail.approval_id}</Descriptions.Item>
-              <Descriptions.Item label="业务操作">{detail.capability_id === 'CAP-IN-012' ? '入库短收' : detail.capability_id}</Descriptions.Item>
+              <Descriptions.Item label="业务操作">{operation(detail)}</Descriptions.Item>
               <Descriptions.Item label="状态"><StatusTag state={detail.status} /></Descriptions.Item>
               <Descriptions.Item label="申请人">{detail.requested_by}</Descriptions.Item>
               <Descriptions.Item label="审批人">{detail.decided_by ?? '—'}</Descriptions.Item>
@@ -178,7 +193,20 @@ export function ApprovalListPage() {
             </Descriptions>
             <div>
               <Typography.Title level={5}>审批依据</Typography.Title>
-              {detail.capability_id === 'CAP-IN-012' && detail.subject
+              {detail.task_review ? <>
+                <Descriptions size="small" column={1} bordered>
+                  <Descriptions.Item label="任务单号">{detail.task_review.task_no ?? '待核对'}</Descriptions.Item>
+                  <Descriptions.Item label="申请证明仓库">{detail.task_review.warehouses.join('、') || '待核对'}</Descriptions.Item>
+                  {detail.task_review.action === 'restore_loss'
+                    ? <Descriptions.Item label="找回入库">{detail.task_review.restore_location ?? '库位待核实'} · {detail.task_review.restore_qty}</Descriptions.Item>
+                    : detail.task_review.quantities.length > 0 && <Descriptions.Item label="涉及数量">
+                      {detail.task_review.quantities.map(q => q.qty + ' ' + q.uom).join('、')}
+                    </Descriptions.Item>}
+                  <Descriptions.Item label="原因">{String(detail.subject?.reason ?? '未登记')}</Descriptions.Item>
+                </Descriptions>
+                {!detail.task_review.covered && ['requested', 'approved'].includes(detail.status)
+                  && <Alert type="warning" showIcon message="原申请与任务仓库或当前在途实绩不符。请撤销或驳回，核实后重新申请。" />}
+              </> : detail.capability_id === 'CAP-IN-012' && detail.subject
                 ? <ShortEvidence facts={detail.subject as unknown as Evidence} />
                 : <JsonBlock value={detail.subject ?? {}} />}
             </div>
@@ -187,13 +215,17 @@ export function ApprovalListPage() {
                 <Input.TextArea rows={2} placeholder="审批意见（可选）" value={note}
                   onChange={(event) => setNote(event.target.value)} />
                 <Space>
-                  <Button type="primary" onClick={() => void decide(true)}>批准</Button>
-                  <Button danger onClick={() => void decide(false)}>拒绝</Button>
+                  {detail.status === 'requested' && <>
+                    <Button type="primary" disabled={detail.task_review?.covered === false} onClick={() => void decide(true)}>批准</Button>
+                    <Button danger onClick={() => void decide(false)}>拒绝</Button>
+                  </>}
                   <Button onClick={() => void revoke()}>撤销</Button>
                 </Space>
               </Space>
             )}
-            <Link to="/approvals/execute">去执行高风险业务（冻结/报废）</Link>
+            {detail.task_review
+              ? <Link to={detail.capability_id === 'CAP-MV-002' ? '/operations' : '/tasks?search=' + encodeURIComponent(detail.task_review.task_no ?? '')}>返回原作业核实</Link>
+              : <Link to="/approvals/execute">去执行高风险业务（冻结/报废）</Link>}
           </Space>
         )}
       </Drawer>

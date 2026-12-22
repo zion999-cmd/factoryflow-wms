@@ -86,11 +86,11 @@ def site(db):
     db.commit()
     identity = db.scalar(select(InventoryIdentity).where(
         InventoryIdentity.product_id == product.id))
-    return {"wh": wh, "ox": ox, "oy": oy, "bin": bin_a, "identity": identity}
+    return {"wh": wh, "ox": ox, "oy": oy, "bin": bin_a, "identity": identity, "task_id": task.id}
 
 
 def scope_of(site):
-    return {"task_id": 1, "warehouse_id": site["wh"].id, "action": "compensate"}
+    return {"task_id": site["task_id"], "warehouse_id": site["wh"].id, "action": "compensate"}
 
 
 # --------------------------------------------------------------- lifecycle

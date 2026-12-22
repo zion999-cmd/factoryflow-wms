@@ -131,7 +131,7 @@ def resolve_approval_scope(
             scope["warehouse_id"] = task.warehouse_id
             from factoryflow.services import transfer_service as _transfer
 
-            facts = _transfer.loss_scope(session, task)
+            facts = _transfer.loss_scope(session, task, include_pending=scope["action"] == "mark_lost")
             scope["loss_digest"] = facts["loss_digest"]
             scope["loss_facts"] = facts["loss_facts"]
             if scope["action"] == "restore_loss":

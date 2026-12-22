@@ -81,3 +81,35 @@ make capabilities docs-check、make web-build web-check 退出 0，54 项前端�
 tests/test_p0007_task_roster.py tests/test_p00051_http_contract.py。factoryflow_test_ret67_roster4，
 41 passed、1 warning，exit 0。各组重叠不求和。覆盖双责任工单领用、消耗、余料及停供，
 独立检验、原承诺保护、装卸证据和交接，真实设备现场与连续整厂验收另记。
+
+## 跨仓损失审批与分批找回（f179b92 后同提交，0070）
+
+在独立库上先跑 test_p0007_reports.py 的 test_pending_loss_uses_both_warehouses_in_all_views。
+旧路径只证明发起仓，单仓审批人待办 1，期待 0。改为以任务行涉及的所有仓库、货主及申请证明共同约束。
+原审批测试中固定任务编号 1 无法证明属于当前测试，改为建本例任务和对应货主行。拒绝、分页与独立审批断言均保留。
+在途 10 部分到达 4 后，旧批准仍有历史结论但不可执行，服务返回 400 approval_invalid，未核销批准。
+在途余 6 重新申请可继续。138 项回归退出 0。扩展任务中心明细、上架和拣货后 161 项退出 0。组间重叠。
+
+- 旧批准接续。4b830a0 的独立归档，PYTHONPATH 指向其 backend/src，在新库 factoryflow_test_ret67_legacygrantb
+  执行 `.venv/bin/pytest -vv --tb=short tests/test_p0007_reports.py::test_approval_report_participant_and_whole_scope`。
+  1 passed，退出 0。切回本次源码，PGOPTIONS 设置 default_transaction_read_only=on，读唯一 CAP-TASK-005。
+  历史 approved、仓库证明长度 1、未消费。_present_approval 的 covered 与 executable 均为假，
+  DatabaseApprovalVerifier.verify 按原执行人调用拒绝，原因包含“全部仓库”。在手 10，冻结 0，流水净额 10。
+  无迁移，无自动补签。正式环境需按原申请重新核实。
+- Playwright 首轮发现局部重复导入遮蔽任务在途模型。修复后沿用已有的整页在途记录。
+  第二轮等待状态与说明文字重名，精确匹配状态。第三轮找回审批未显示目标库位，窄审批摘要没有仓库字段。
+  改为按任务发起仓和库位重新读业务码，仅展示通过摘要复核的数量。第四轮运行
+  `playwright test e2e/console-movements.spec.ts --grep 'H\. 跨仓' --reporter=list`，独立库
+  factoryflow_e2e_ret67_move4，端口 18177。Chromium 两个独立登录上下文完成四次申请、独立批准及执行，
+  核销前离开再继续本人申请。源仓 6，进入在途 4，标记后仍 6，核销后 2，两次各找回 2 后依次 4 和 6。
+  原扣减 −4，找回 +4。1 passed，42.8 秒，退出 0。3 行余额、8 行流水，
+  verify_invariants.py 和 reconcile.py --check all 均退出 0。
+- `make web-build` 与 `make web-check` 退出 0。类型、ESLint 和 Vitest 28 文件 68 项通过。
+  构建保留大包提示。审批组件对历史已批准且当前不可执行的结论禁用执行入口。
+
+最终专项在 factoryflow_test_ret67_proof7，backend 目录执行下列命令。162 passed，123.59 秒，退出 0。
+仓库根目录 `make lint docs-check capabilities` 退出 0，契约清单无差异。
+
+```bash
+.venv/bin/pytest -vv --tb=short tests/test_p0007_reports.py tests/test_p00061_console_correctness.py tests/test_p00051_approvals.py tests/test_p00051_approval_authorization.py tests/test_p00055_cross_warehouse.py tests/test_p0007_transfer_remainder.py tests/test_transfer_transit.py tests/test_w4_5_high_risk.py tests/test_p00063_query.py tests/test_p0007_pick_evidence.py tests/test_p0007_putaway.py tests/test_domain_foundation.py::test_s11_manifest_matches_help_docs
+```

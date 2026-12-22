@@ -260,6 +260,11 @@ def decide(
                 raise ConflictError(
                     "the business facts changed since the approval was requested"
                 )
+            if row.capability_id == "CAP-TASK-005":
+                from factoryflow.approvals.authorization import task_proof_matches
+
+                if not task_proof_matches(session, row):
+                    raise ConflictError("申请所依据的在途实绩已改变，请重新申请。")
             if row.capability_id == "CAP-IN-012":
                 from factoryflow.services.inbound_service import lock_receipt
                 from factoryflow.services.receipt_settlement import authorize, subject
@@ -354,6 +359,10 @@ class DatabaseApprovalVerifier:
             row.status = "expired"
             self._session.flush()
             raise ApprovalError("approval expired")
+        from factoryflow.approvals.authorization import task_proof_matches
+
+        if not task_proof_matches(self._session, row):
+            raise ApprovalError("审批未覆盖任务的全部仓库或最新在途实绩，请撤销后重新申请。")
         return ApprovalGrant(
             grant_id=row.approval_id,
             capability_id=row.capability_id,

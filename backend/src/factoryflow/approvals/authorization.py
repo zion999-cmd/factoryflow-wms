@@ -154,6 +154,12 @@ def approval_objects(
         if task is None:
             raise ValidationError("the task is not resolvable")
         scope.assert_warehouse(task.warehouse_id)
+        if payload.get("action") == "restore_loss":
+            from factoryflow.domain.models import Location
+
+            location = session.get(Location, payload["location_id"]) if payload.get("location_id") else None
+            if location is None or location.warehouse_id != task.warehouse_id:
+                raise ValidationError("找回库存须核实原仓实际恢复库位。")
         owners: set[int] = set()
         for line in session.scalars(select(TaskLine).where(
                 TaskLine.task_id == task.id)).all():
@@ -164,7 +170,10 @@ def approval_objects(
             owners.add(identity.owner_id)
         if not owners:
             raise ValidationError("a task without lines cannot be written off")
-        return {task.warehouse_id}, owners
+        warehouses = task_warehouses(session, task)
+        for warehouse_id in warehouses:
+            scope.assert_warehouse(warehouse_id)
+        return warehouses, owners
 
     if kind == "transfer_compensation":
         task_id = payload.get("task_id")
@@ -179,7 +188,10 @@ def approval_objects(
         owners = {
             entry.identity.owner_id for entry in plan if entry.identity is not None
         }
-        return {task.warehouse_id}, owners
+        warehouses = task_warehouses(session, task)
+        for warehouse_id in warehouses:
+            scope.assert_warehouse(warehouse_id)
+        return warehouses, owners
 
     if kind == "reverse_document":
         # The document may not exist yet: the objects are the stock it names.
@@ -240,3 +252,83 @@ def approval_objects(
         if location is not None:
             warehouses.add(location.warehouse_id)
     return warehouses, owners
+
+
+TASK_APPROVALS = ("CAP-TASK-005", "CAP-MV-002")
+
+
+def task_warehouses(session, task):
+    """完整任务范围。建议目标与实际目标都参与，不用其中一个覆盖另一个。"""
+    from factoryflow.domain.models import Location
+    from factoryflow.domain.task import TaskLine
+
+    lines = session.execute(select(TaskLine.from_location_id, TaskLine.suggested_location_id,
+                                   TaskLine.actual_to_location_id).filter_by(task_id=task.id)).all()
+    ids = {value for line in lines for value in line if value is not None}
+    sites = session.scalars(select(Location.warehouse_id).where(Location.id.in_(ids))).all()
+    if not ids or len(sites) != len(ids):
+        raise ValidationError("任务库位无法完整核实，请核查调拨实绩。")
+    return {task.warehouse_id, *sites}
+
+
+def task_visibility(row, scope, warehouse_id=None):
+    """申请时的范围证明与当前任务同时成立。历史单只有发起仓时也按两端核对。"""
+    from sqlalchemy import String, func, or_, true
+    from factoryflow.domain.models import Location
+    from factoryflow.domain.task import TaskLine, WarehouseTask
+
+    if scope.is_global and warehouse_id is None:
+        return true()
+    ordinary = row.capability_id.not_in(TASK_APPROVALS)
+    if not scope.is_global and not (scope.warehouse_ids and scope.owner_ids):
+        return ordinary
+    tasks = select(WarehouseTask.id.cast(String)).where(*scope.predicates(WarehouseTask))
+    if warehouse_id is not None:
+        outside = select(Location.id).where(Location.warehouse_id != warehouse_id)
+        tasks = tasks.where(WarehouseTask.warehouse_id == warehouse_id,
+            ~select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id, or_(
+                TaskLine.from_location_id.in_(outside), TaskLine.suggested_location_id.in_(outside),
+                TaskLine.actual_to_location_id.in_(outside))).exists())
+    task_id = func.coalesce(row.scope["task_id"].as_string(), row.subject_facts["task_id"].as_string())
+    return or_(ordinary, task_id.in_(tasks))
+
+
+def task_proof_matches(session, row, *, review=None):
+    """按实作范围核对历史批准，无完整证据时不得继续执行。"""
+    from factoryflow.domain.task import WarehouseTask
+
+    if row.capability_id not in TASK_APPROVALS:
+        return True
+    subject = row.scope or {}
+    facts = row.subject_facts or {}
+    task_id = subject.get("task_id") or facts.get("task_id")
+    task = session.get(WarehouseTask, task_id) if task_id else None
+    if task is None:
+        return False
+    try:
+        if task_warehouses(session, task) != set(row.warehouse_ids or []):
+            return False
+        if row.capability_id == "CAP-TASK-005":
+            from factoryflow.services.transfer_service import loss_scope, restore_scope
+
+            action = subject.get("action")
+            facts = loss_scope(session, task, include_pending=action == "mark_lost")
+            if subject.get("loss_digest") != facts["loss_digest"]:
+                return False
+            if review is not None:
+                review["quantities"] = [{"qty": f["qty"], "uom": f["uom"]} for f in facts["loss_facts"]]
+            if action == "restore_loss":
+                current = restore_scope(session, task, location_id=subject.get("location_id"),
+                                        qty=(row.subject_facts or {}).get("qty"))
+                if subject.get("restore_digest") != current["restore_digest"]:
+                    return False
+                from factoryflow.domain.models import Location
+
+                code = session.scalar(select(Location.code).where(
+                    Location.id == subject.get("location_id"), Location.warehouse_id == task.warehouse_id))
+                if review is not None:
+                    review["restore_location"] = code
+                return code is not None
+        return True
+    except ValidationError:
+        return False

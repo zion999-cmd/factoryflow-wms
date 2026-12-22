@@ -1,3 +1,4 @@
+import { MovementApproval } from '../tasks/MovementApproval';
 /**
  * Unified task centre (P0006.3 §11).
  *
@@ -172,39 +173,8 @@ export function TaskCenterPage() {
                     description="诊断只读：给出停滞原因，不改变任务状态，也不判定库存丢失。"
                     onDone={() => void query.reload()}
                   />
-                  <OperationForm
-                    capabilityId="CAP-TASK-005"
-                    title={`标记丢失 ${row.task_no}`}
-                    buttonLabel="标记丢失（需审批）"
-                    buttonProps={{ size: 'small', danger: true }}
-                    base={{ task_id: row.id }}
-                    description="高风险：已发出但未到达的库存进入丢失处置，需要审批令牌。"
-                    fields={[{ name: 'note', label: '说明' }]}
-                    payload={(values) => ({ action: 'mark_lost', ...values })}
-                    onDone={() => void query.reload()}
-                  />
-                  <OperationForm
-                    capabilityId="CAP-TASK-005"
-                    title={`核销损失 ${row.task_no}`}
-                    buttonLabel="核销损失"
-                    buttonProps={{ size: 'small', danger: true }}
-                    base={{ task_id: row.id }}
-                    description="核销写负向流水并留痕；同一行不能重复核销。"
-                    fields={[{ name: 'note', label: '说明' }]}
-                    payload={(values) => ({ action: 'write_off_loss', ...values })}
-                    onDone={() => void query.reload()}
-                  />
-                  <OperationForm
-                    capabilityId="CAP-TASK-005"
-                    title={`恢复损失 ${row.task_no}`}
-                    buttonLabel="找回并恢复"
-                    buttonProps={{ size: 'small' }}
-                    base={{ task_id: row.id }}
-                    description="恢复是新的补偿过账，与被核销的过账关联留痕。"
-                    fields={[{ name: 'note', label: '说明' }]}
-                    payload={(values) => ({ action: 'restore_loss', ...values })}
-                    onDone={() => void query.reload()}
-                  />
+                  {row.loss_actions?.map(action =>
+                    <MovementApproval key={action} row={row} action={action} done={() => void query.reload()} />)}
                 </Space>
                   </>}
               </Space>

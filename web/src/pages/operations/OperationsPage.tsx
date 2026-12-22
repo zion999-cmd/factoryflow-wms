@@ -1,3 +1,4 @@
+import { MovementApproval } from '../tasks/MovementApproval';
 import { useSearchParams } from 'react-router-dom';
 /**
  * Internal operations console (P0006.3 §8): movement, replenishment, cross-warehouse transfer.
@@ -200,17 +201,9 @@ function MovementWorkbench() {
                     description="诊断只读：超时不会自动判定到达或丢失。"
                     onDone={() => { void tasks.reload(); void query.reload(); }}
                   />
-                  <OperationForm
-                    capabilityId="CAP-MV-002"
-                    title={`补偿已过账移库 ${row.task_no}`}
-                    buttonLabel="补偿（需审批）"
-                    buttonProps={{ size: 'small', danger: true }}
-                    base={{ task_id: row.id }}
-                    description="补偿是新的反向过账，必须携带审批令牌；同一行不能重复补偿。"
-                    fields={[{ name: 'reason', label: '原因', rules: [{ required: true, message: '需要原因' }] }]}
-                    payload={(values) => ({ ...values, action: 'compensate' })}
-                    onDone={() => { void tasks.reload(); void query.reload(); }}
-                  />
+                  {['posted', 'partially_posted'].includes(row.state) && row.kind === 'transfer' &&
+                    <MovementApproval row={row} action="compensate"
+                      done={() => { void tasks.reload(); void query.reload(); }} />}
                 </Space>
               </Space>
             ),

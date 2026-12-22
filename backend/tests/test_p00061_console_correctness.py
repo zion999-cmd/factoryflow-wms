@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -39,12 +40,31 @@ from factoryflow.services import overview_service
 
 
 # --------------------------------------------------------------------------- helpers
+def _approval_task(db, structure, *owners):
+    # 审批必须有真实可解析的任务行，不能借用全库编号 1。
+    lines = []
+    for owner in owners:
+        product = structure.product
+        if product.owner_id != owner:
+            product = Product(sku=f"{product.sku}-owner{owner}", name="第二货主", uom="EA", owner_id=owner)
+            db.add(product)
+            db.flush()
+        identity = db.scalar(select(InventoryIdentity).filter_by(product_id=product.id))
+        if identity is None:
+            identity = InventoryIdentity(product_id=product.id, owner_id=owner,
+                                         quality_status="AVAILABLE", uom=product.uom)
+            db.add(identity)
+            db.flush()
+        lines.append((identity, structure.loc_a, structure.loc_b))
+    return _task_with_lines(db, structure, lines).id
+
+
 def _approval(db, structure, *, requested_by: str, owner_id: int, ttl: timedelta | None = None,
               capability_id: str = "CAP-TASK-005"):
     row = request_approval(
         db,
         capability_id=capability_id,
-        scope={"task_id": 1, "quantity": "1"},
+        scope={"task_id": _approval_task(db, structure, owner_id), "quantity": "1"},
         requested_by=requested_by,
         warehouse_id=structure.warehouse.id,
         owner_id=owner_id,
@@ -140,7 +160,8 @@ def test_independent_approver_needs_every_owner_in_pending_list(db, structure):
     db.add(other)
     db.flush()
     row = request_approval(
-        db, capability_id="CAP-TASK-005", scope={"task_id": 1, "quantity": "1"},
+        db, capability_id="CAP-TASK-005",
+        scope={"task_id": _approval_task(db, structure, structure.owner.id, other.id), "quantity": "1"},
         requested_by="alice", warehouse_id=structure.warehouse.id, owner_id=None,
         authorised_warehouse_ids={structure.warehouse.id},
         authorised_owner_ids={structure.owner.id, other.id})
@@ -208,7 +229,7 @@ def test_approval_scope_filters_before_pagination(db, structure):
     row = request_approval(
         db,
         capability_id="CAP-TASK-005",
-        scope={"task_id": 1, "quantity": "1"},
+        scope={"task_id": _approval_task(db, structure, structure.owner.id), "quantity": "1"},
         requested_by="alice",
         warehouse_id=foreign.id,
         owner_id=structure.owner.id,
@@ -404,7 +425,7 @@ def _task_with_lines(db, structure, lines):
     from factoryflow.domain.task import TaskLine, WarehouseTask
 
     task = WarehouseTask(warehouse_id=structure.warehouse.id, kind="putaway",
-                         state="created", task_no=f"T-{len(lines)}-{lines[0][0].id}")
+                         state="created", task_no=f"T-{uuid4().hex[:16]}")
     db.add(task)
     db.flush()
     for index, (identity, source, target) in enumerate(lines, start=1):

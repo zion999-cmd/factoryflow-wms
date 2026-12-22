@@ -1017,6 +1017,9 @@ def list_approvals(
             proven = field.cast(JSONB)
             stmt = stmt.where(func.jsonb_typeof(proven) == "array", proven != [],
                               proven.contained_by(sorted(allowed)))
+    from factoryflow.approvals.authorization import task_visibility
+
+    stmt = stmt.where(task_visibility(ApprovalRequestRow, scope))
     if view == "mine":
         stmt = stmt.where(ApprovalRequestRow.requested_by == principal)
     elif view == "pending":
@@ -1031,15 +1034,15 @@ def list_approvals(
     rows = db.scalars(stmt.order_by(ApprovalRequestRow.id.desc())).all()
     visible = []
     for row in rows:
-        presented = _present_approval(row, now)
-        if status is not None and presented["status"] != status:
+        state = _approval_status(row, now)
+        if status is not None and state != status:
             continue
-        if pending_only and presented["status"] in ("expired", "consumed", "revoked", "rejected"):
+        if pending_only and state in ("expired", "consumed", "revoked", "rejected"):
             continue
-        visible.append(presented)
+        visible.append(row)
 
     total = len(visible)
-    page = visible[offset:offset + limit]
+    page = [_present_approval(db, row, now) for row in visible[offset:offset + limit]]
     return {"count": len(page), "total": total, "limit": limit, "offset": offset,
             "approvals": page}
 
@@ -1123,7 +1126,7 @@ def _assert_separation_of_duties(row, context: AuthorizationContext) -> None:
         raise PermissionDenied("the same delegation cannot approve its own request")
 
 
-def _may_view_approval(row, context: AuthorizationContext) -> bool:
+def _may_view_approval(db, row, context: AuthorizationContext) -> bool:
     """Requester / approver / executor / platform admin - always inside their scope.
 
     An identity administrator is *not* a data authority: `admin.identity` grants the
@@ -1136,14 +1139,14 @@ def _may_view_approval(row, context: AuthorizationContext) -> bool:
         row.requested_by, row.decided_by, row.approved_for, row.requester_delegator,
     )
     if is_admin:
-        return _scope_covers_row(row, context)
+        return _scope_covers_row(db, row, context)
     if participant:
-        return _scope_covers_row(row, context)
+        return _scope_covers_row(db, row, context)
     if _can_decide(context) and row.status in ("requested", "approved"):
         # Pending work the approver is expected to process - never its own request.
         if principal in (row.requested_by, row.requester_delegator):
             return False
-        return _scope_covers_row(row, context)
+        return _scope_covers_row(db, row, context)
     return False
 
 
@@ -1153,10 +1156,17 @@ def _can_decide(context: AuthorizationContext) -> bool:
     return {"approval.read", "approval.decide"} <= permissions
 
 
-def _scope_covers_row(row, context: AuthorizationContext) -> bool:
+def _scope_covers_row(db, row, context: AuthorizationContext) -> bool:
     """The caller's current scope must still cover the approval's proven sets."""
     if context.global_scope:
         return True
+    from factoryflow.approvals.authorization import TASK_APPROVALS, task_visibility
+
+    if row.capability_id in TASK_APPROVALS and not db.scalar(
+        select(ApprovalRequestRow.id).where(ApprovalRequestRow.id == row.id,
+            task_visibility(ApprovalRequestRow, DataScope.from_context(context)))
+    ):
+        return False
     required_warehouses = {int(x) for x in (row.warehouse_ids or [])}
     required_owners = {int(x) for x in (row.owner_ids or [])}
     if not required_warehouses or not required_owners:
@@ -1177,7 +1187,7 @@ def decide_approval(
     _ = row
     row = approval_request_row(db, approval_id)
     _assert_separation_of_duties(row, context)
-    if not _scope_covers_row(row, context):
+    if not _scope_covers_row(db, row, context):
         # Deciding *anything* (approve or reject) is an action on the object.
         raise HTTPException(status_code=404, detail="not found")
     # A `*.global` approver holds no explicit warehouse/owner list; passing the empty set
@@ -1204,7 +1214,7 @@ def revoke_approval(
     db: Session = Depends(get_session),
 ) -> dict:
     row = approval_request_row(db, approval_id)
-    if not _may_view_approval(row, context):
+    if not _may_view_approval(db, row, context):
         raise HTTPException(status_code=404, detail="not found")
     if context.principal.principal_id not in (row.requested_by, row.decided_by) \
             and ADMIN_PERMISSION not in set(context.permissions):
@@ -1217,7 +1227,13 @@ def revoke_approval(
     return {"approval_id": revoked.approval_id, "status": revoked.status}
 
 
-def _present_approval(row: ApprovalRequestRow, now: datetime) -> dict:
+def _approval_status(row, now):
+    if row.status == "approved" and row.expires_at is not None and row.expires_at <= now:
+        return "expired"
+    return row.status
+
+
+def _present_approval(db, row: ApprovalRequestRow, now: datetime) -> dict:
     """The approval as the caller may rely on it: expiry is a state, not a decoration.
 
     An approval whose window has passed is presented as `expired` and not executable, so a list,
@@ -1241,11 +1257,23 @@ def _present_approval(row: ApprovalRequestRow, now: datetime) -> dict:
         "scope_digest": row.scope_digest,
         "subject": row.subject_facts or {},
     }
-    if row.status == "approved" and row.expires_at is not None and row.expires_at <= now:
-        presented["status"] = "expired"
-        presented["executable"] = False
-    else:
-        presented["executable"] = row.status == "approved"
+    from factoryflow.approvals.authorization import TASK_APPROVALS, task_proof_matches
+
+    presented["status"] = _approval_status(row, now)
+    presented["executable"] = presented["status"] == "approved"
+    if row.capability_id in TASK_APPROVALS:
+        from factoryflow.domain.models import Warehouse
+
+        review = {"quantities": [], "restore_location": None}
+        proof = task_proof_matches(db, row, review=review)
+        codes = db.scalars(select(Warehouse.code).where(Warehouse.id.in_(row.warehouse_ids or []))
+                           .order_by(Warehouse.code)).all()
+        presented["task_review"] = {
+            "task_no": row.scope.get("task_no"), "action": row.scope.get("action"),
+            "warehouses": list(codes), "covered": proof,
+            **review, "restore_qty": row.scope.get("restore_qty"),
+        }
+        presented["executable"] = presented["executable"] and proof
     return presented
 
 
@@ -1256,11 +1284,11 @@ def get_approval(
     db: Session = Depends(get_session),
 ) -> dict:
     row = approval_request_row(db, approval_id)
-    if not _may_view_approval(row, context):
+    if not _may_view_approval(db, row, context):
         raise HTTPException(status_code=404, detail="not found")
     # `_present_approval` already resolves expiry into a state, so the list, this detail and
     # the execution attempt cannot disagree about whether a grant is still usable.
-    described = _present_approval(row, datetime.now(timezone.utc))
+    described = _present_approval(db, row, datetime.now(timezone.utc))
     # 审批依据: the facts the grant binds, so an approver decides on evidence rather than on
     # a label. They are shown only to a caller that may view this approval at all.
     described["subject"] = row.subject_facts or {}

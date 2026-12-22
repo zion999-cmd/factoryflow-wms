@@ -203,6 +203,10 @@ factoryflow_test_ret67_cont_final0043 和 factoryflow_test_ret67_cont_final0045�
 文档、编译、目录校验通过，合同 83 passed，1 warning。后端 2342 passed，22 warnings，
 3184.01 秒，退出 0。这一结果不覆盖后续物料档案、齐套预警和大仓推荐改动。
 
+4b830a0 另做相同隔离归档，factoryflow_test_ret67_ci187，make ci 退出 0。
+契约 83 passed、1 warning，后端 2350 passed、22 warnings、2326.36 秒。
+该次未涵盖 f179b92 后的跨仓审批修正。
+
 ### 双班同版复验
 
 1e57bd0 仅增加核验工具和文档，产品仍为 4b830a0。全新 factoryflow_test_ret67_plantfinal，

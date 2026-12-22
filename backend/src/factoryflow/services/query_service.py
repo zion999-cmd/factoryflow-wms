@@ -979,8 +979,21 @@ def task_centre(
                 TaskExecution.task_line_id.in_(picks), TaskExecution.kind == "confirm"
         ).order_by(TaskExecution.id)):
             picked[item.task_line_id] = item
+    from factoryflow.services.transfer_service import _written_off_facts
+
     rows = []
     for task in tasks:
+        actions = []
+        states = {item.state for line in lines.get(task.id, []) for item in transit.get(line.id, [])}
+        if task.kind != "transfer":
+            states.clear()
+        if states & {"PENDING", "SHORT"} and task.state in ("exception", "paused", "in_progress", "partially_posted"):
+            actions.append("mark_lost")
+        if states & {"LOST", "SHORT"}:
+            actions.append("write_off_loss")
+        if "LOST_WRITTEN_OFF" in states and any(
+                Decimal(f["open_qty"]) > 0 and f["loss_command_ref"] for f in _written_off_facts(session, task)):
+            actions.append("restore_loss")
         row_lines = []
         for line in lines.get(task.id, []):
             execution = picked.get(line.id)
@@ -1048,6 +1061,7 @@ def task_centre(
             "line_count": len(row_lines),
             "confirmed_lines": sum(1 for line in row_lines if line["confirmed_at"]),
             "posted_lines": sum(1 for line in row_lines if line["posted_at"]),
+            "loss_actions": actions,
             "lines": row_lines,
         })
     return {"total": int(total), "offset": start, "limit": size, "rows": rows,
@@ -1877,19 +1891,9 @@ def report(
                     verified = or_(verified, and_(or_(proof.is_(None), func.jsonb_typeof(proven) == "null"),
                                                    single.in_(ids)))
                 stmt = stmt.where(verified)
-        # 历史跨仓损失审批的证明可能只含发起仓，报表还要核实实际任务的两端。
-        if not scope.is_global or warehouse_id is not None:
-            from sqlalchemy import String
+        from factoryflow.approvals.authorization import task_visibility
 
-            tasks = select(WarehouseTask.id.cast(String)).where(*scope.predicates(WarehouseTask))
-            if warehouse_id is not None:
-                outside = select(Location.id).where(Location.warehouse_id != warehouse_id)
-                tasks = tasks.where(WarehouseTask.warehouse_id == warehouse_id,
-                    ~select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id, or_(
-                        TaskLine.from_location_id.in_(outside), TaskLine.suggested_location_id.in_(outside),
-                        TaskLine.actual_to_location_id.in_(outside))).exists())
-            stmt = stmt.where(or_(ApprovalRequest.capability_id.not_in(("CAP-TASK-005", "CAP-MV-002")),
-                                  ApprovalRequest.subject_facts["task_id"].as_string().in_(tasks)))
+        stmt = stmt.where(task_visibility(ApprovalRequest, scope, warehouse_id))
         now = session.scalar(select(func.clock_timestamp()))
         total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = [{

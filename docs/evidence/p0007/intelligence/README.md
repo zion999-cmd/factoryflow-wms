@@ -116,3 +116,8 @@ SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人�
   `playwright test e2e/p0007-profile.spec.ts e2e/p0007-history.spec.ts e2e/p0007-supply.spec.ts --reporter=list`
   4 passed，退出 0。受限物料岗将预占 4 与已下达工单 7 对照，可分配 6、缺口 1。
   核实全部来源 CSV、按工单筛选、流水 3 行、原工单跳转及库存前后一致。持续占用另见[累计核对](../combined/README.md)。
+
+### 跨仓审批接续
+
+上文批准主体范围问题已有[实际复现与修正](../operations/README.md)。审批中心、工作台和报表均复核整项任务范围。
+单仓查询不切出半张双仓批准。既有批准证据不足时保存历史并拒绝执行。

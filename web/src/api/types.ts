@@ -59,6 +59,9 @@ export interface ApprovalSummary {
   warehouse_id?: number | null;
   owner_id?: number | null;
   executable?: boolean;
+  subject?: Record<string, unknown>;
+  task_review?: { task_no?: string | null; action?: string | null; warehouses: string[]; covered: boolean;
+    restore_location?: string | null; restore_qty?: string | null; quantities: { qty: string; uom: string }[] };
 }
 
 export interface ApprovalDetail extends ApprovalSummary {

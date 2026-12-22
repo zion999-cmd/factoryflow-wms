@@ -4,9 +4,9 @@
 
 ## 当前阶段（P0007 DOING，§11.5、§12 综合验证）
 
-产品 4b830a0。独立空厂已验证初始角色登录、种子幂等和备份。[验收操作](help/P0007-acceptance.md)。
+4b830a0 后补齐[跨仓审批与找回](evidence/p0007/operations/README.md)，待最终回归。独立空厂已验证初始角色登录、种子幂等和备份。[验收操作](help/P0007-acceptance.md)。
 同厂第二班从原有期末接续，多物料、质检、跨仓实返、工单与水位补料、实耗与损耗核对通过。
-[19 项场景索引及接续步骤](evidence/p0007/combined/README.md)。[浏览器 71 项](evidence/p0007/combined/browser.md)全部通过，三库对账通过。9b931fe 全量通过，4b830a0 全量待收口。
+[19 项场景索引及接续步骤](evidence/p0007/combined/README.md)。[浏览器 71 项](evidence/p0007/combined/browser.md)全部通过，三库对账通过。9b931fe、4b830a0 各自全量通过。
 
 0065–0066 盘点与库存调整已通过技术验收，**CLOSED**。产品 `9047231`，交付 `6ba7188`。
 实现保持只读。按项目负责人授权，Codex 从该基线接续 §5.15 客户退货、供应商退货及生产退料。

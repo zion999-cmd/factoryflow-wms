@@ -196,13 +196,18 @@ def _approval_visibility(session, *, principal: str, permissions: set[str], scop
         ApprovalRow.requester_delegator == principal,
     )
     predicates = [participant] if not sees_all else [or_(participant, ApprovalRow.id.is_not(None))]
-    if not scope.is_global:
-        predicates.append(ApprovalRow.warehouse_id.in_(warehouses or [-1]))
-        predicates.append(ApprovalRow.owner_id.in_(owners or [-1]))
-    elif warehouses:
-        predicates.append(ApprovalRow.warehouse_id.in_(warehouses))
-    if owners:
-        predicates.append(ApprovalRow.owner_id.in_(owners))
+    from sqlalchemy.dialects.postgresql import JSONB
+    from factoryflow.approvals.authorization import task_visibility
+
+    for field, single, allowed in ((ApprovalRow.warehouse_ids, ApprovalRow.warehouse_id, warehouses),
+                                   (ApprovalRow.owner_ids, ApprovalRow.owner_id, owners)):
+        if scope.is_global and not allowed:
+            continue
+        proof = field.cast(JSONB)
+        predicates.append(or_(
+            and_(func.jsonb_typeof(proof) == "array", proof != [], proof.contained_by(allowed)),
+            and_(or_(field.is_(None), func.jsonb_typeof(proof) == "null"), single.in_(allowed))))
+    predicates.append(task_visibility(ApprovalRow, scope, warehouses[0] if len(warehouses) == 1 else None))
     return ApprovalRow, and_(*predicates)
 
 

@@ -29,9 +29,10 @@ import {
 import { newCommandRef } from '../../api/commands';
 
 export type ApprovalPhase = 'idle' | 'requested' | 'approved' | 'consumed' | 'refused'
-  | 'expired' | 'revoked';
+  | 'expired' | 'revoked' | 'incomplete';
 
-export function phaseOf(status: string | undefined): ApprovalPhase {
+export function phaseOf(status: string | undefined, executable?: boolean): ApprovalPhase {
+  if (status === 'approved' && executable === false) return 'incomplete';
   switch (status) {
     case undefined:
       return 'idle';
@@ -54,6 +55,7 @@ export function phaseOf(status: string | undefined): ApprovalPhase {
 }
 
 const PHASE_TEXT: Record<ApprovalPhase, string> = {
+  incomplete: '审批范围不完整，请撤销并重新申请',
   idle: '未申请',
   requested: '待独立审批',
   approved: '已批准，可执行',
@@ -159,12 +161,13 @@ export function useApproval(capabilityId: string, payload: Record<string, unknow
     }
   }, [approval, token, refresh]);
 
+  const phase = phaseOf(approval?.status, approval?.executable);
   const mine = approval?.requested_by === session?.principal_id;
   return {
-    approval, error, busy, phase: phaseOf(approval?.status), mine,
+    approval, error, busy, phase, mine,
     request, refresh, decide, revoke,
     /** the value the execution sends as `approval_token` */
-    token: phaseOf(approval?.status) === 'approved' ? approval?.approval_id ?? null : null,
+    token: phase === 'approved' ? approval?.approval_id ?? null : null,
     /** the payload the approval was requested for - the execution must send exactly this */
     boundPayload,
   };
@@ -232,7 +235,7 @@ export function ApprovalAction({
               onClick={() => void decide(false)}>拒绝</Button>
           </>
         )}
-        {phase === 'requested' && (
+        {(phase === 'requested' || phase === 'incomplete') && (
           <Popconfirm title="撤销这份审批申请？" onConfirm={() => void revoke()}>
             <Button size="small" type="link">撤销申请</Button>
           </Popconfirm>

@@ -112,8 +112,7 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await page.screenshot({ path: `${EVIDENCE}/screenshots/f1-replenishment.png`, fullPage: true });
 });
 
-test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) => {
-  test.setTimeout(300_000);
+async function transferInTransit(page: Page) {
   await login(page);
   let auth = await token(page);
   const suffix = Date.now().toString(36).slice(-5).toUpperCase();
@@ -168,6 +167,12 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   const transitRows = Number(sql(`select count(*) from task_transit where state='PENDING'`));
   expect(transitRows).toBeGreaterThan(0);
 
+  return { source, target, suffix, taskNo, auth };
+}
+
+test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) => {
+  test.setTimeout(300_000);
+  const { source, target, suffix, taskNo, auth } = await transferInTransit(page);
   // Receiving happens in the *destination* warehouse - that is where the clerk stands, and the
   // console's scope is what the receipt is attributed to.
   await page.goto('/app/operations');
@@ -229,4 +234,61 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   expect(Number(sql(`select sum(on_hand) from stock_balance where warehouse_id=${target.warehouseId}`))).toBe(3);
   expect(sql(`select state from transfer_order where order_no='C3GM${suffix}'`)).toBe('completed');
   await page.screenshot({ path: `${EVIDENCE}/screenshots/g3-returned.png`, fullPage: true });
+});
+
+test('H. 跨仓丢失、独立核销、分批找回与申请接续', async ({ page, browser }) => {
+  test.setTimeout(300_000);
+  const { source, target, taskNo } = await transferInTransit(page);
+  const other = await browser.newContext();
+  const approver = await other.newPage();
+  await login(approver, process.env.FFWMS_E2E_APPROVER ?? 'approver');
+  const modal = page.locator('.ant-modal-content:visible');
+  const open = async (title: string) => {
+    await page.goto('/app/tasks?search=' + taskNo);
+    await expandRow(page, new RegExp(taskNo));
+    await page.getByRole('button', { name: title + '（需审批）' }).click();
+  };
+  const actions = [
+    ['标记丢失', '登记在途丢失', '双方现场核实尚未到达', 6],
+    ['核销损失', '核销在途损失', '已确认四件全部丢失', 2],
+    ['找回并恢复', '找回并恢复', '已找回两件', 4],
+    ['找回并恢复', '找回并恢复', '已找回剩余两件', 6],
+  ] as const;
+  for (const [title, review, reason, stock] of actions) {
+    await open(title);
+    await modal.getByPlaceholder('处置依据（至少三字）').fill(reason);
+    if (title === '找回并恢复') {
+      await searchPick(page, modal.locator('.ant-select-selector').first(), source.rack.code);
+      await modal.getByPlaceholder('本次找回数量').fill('2');
+    }
+    await modal.getByRole('button', { name: '核对申请' }).click();
+    await modal.getByRole('button', { name: '申请独立审批' }).click();
+    await expect(modal.getByText('待独立审批', { exact: true })).toBeVisible();
+    await approver.goto('/app/approvals');
+    const row = approver.getByRole('row').filter({ hasText: review }).filter({ hasText: source.warehouseCode }).first();
+    await expect(row).toContainText(target.warehouseCode);
+    await row.getByRole('button', { name: /^[0-9a-f]{8}…$/ }).click();
+    const reviewPanel = approver.locator('.ant-drawer-content:visible').last();
+    await expect(reviewPanel).toContainText(taskNo);
+    await expect(reviewPanel).toContainText(reason);
+    if (title === '找回并恢复') {
+      await expect(reviewPanel).toContainText(source.rack.code);
+      await approver.screenshot({ path: EVIDENCE + '/screenshots/h-recovery.png' });
+    } else await expect(reviewPanel.getByRole('row', { name: /涉及数量 4/ })).toBeVisible();
+    await reviewPanel.getByRole('button', { name: /批\s*准/ }).click();
+    await expect(reviewPanel.getByRole('row', { name: '可执行 是' })).toBeVisible();
+    if (title === '核销损失') {
+      await open(title);
+      await modal.getByRole('button', { name: '继续本人申请' }).click();
+      await expect(modal).toContainText(reason);
+    }
+    await modal.getByRole('button', { name: '批准后' + title }).click({ timeout: 30_000 });
+    await expect(modal).toHaveCount(0);
+    expect(Number(sql(`select sum(on_hand) from stock_balance where warehouse_id=${source.warehouseId}`))).toBe(stock);
+  }
+  for (const [type, amount] of [['loss_write_off', -4], ['loss_recovery', 4]]) {
+    expect(Number(sql(`select sum(qty_change) from stock_ledger where movement_type='${type}'
+      and location_id in (select id from location where warehouse_id=${source.warehouseId})`))).toBe(amount);
+  }
+  await other.close();
 });
