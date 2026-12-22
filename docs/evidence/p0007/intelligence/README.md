@@ -97,3 +97,22 @@ SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人�
 - `make capabilities docs-check web-check web-build`、补显示单测后 `make web-check lint docs-check` 退出 0，
   最后 67 Vitest 通过，构建保留体积提示。web 内 `node_modules/.bin/playwright test e2e/p0007-carriers.spec.ts --reporter=list`
   Chromium 1 passed 退出 0，API 准备实际收货、绑定、上架和解绑，库存读岗通过页面按容器下钻三笔。
+
+## 物料档案及已起运货物（9b931fe 后本提交，0070）
+
+* 首次档案与帮助一致性 2 passed。新反例在实发后读取在途区中普通类型、可分配覆盖为真的库位，
+  首轮 1 failed，读到仓内 0、在途 10、可分配 10。修正可分配门禁、供需分桶后为 0、10、0。
+  `cd backend` 后以独立 PostgreSQL 16.16 库运行 `.venv/bin/pytest -vv --tb=short`
+  加 `tests/test_p0007_{profile,supply,exchange_transit,stock_history}.py`，14 passed。
+  扩充出库需求反例后 `tests/test_p0007_profile.py tests/test_p00055_cross_warehouse.py`，25 passed。
+  两组有重叠，均退出 0。新单 2 件全部缺货，未分配、未改库存。双仓人可见调出和对应任务，
+  仅原仓者不可查对端任务。原预占随货、分批接收、实返、丢失核销、找回及序列件正常。
+* 五项读权缺项和异货主返回 404。实物 10、订单预占 4 并生成任务，档案可分配 6，
+  原占用只扣一次。来源检索不改变汇总。新增需求后旧摘要跨页读取 409，重查缺 3。
+* 首次前端检查因表格行泛型不明确退出 2，显式声明类型后两次 make web-check 和隔离目录构建通过。
+  最终 TypeScript、ESLint、Vitest 27 文件 67 项、Vite 构建退出 0。构建仍提示大包。
+  浏览器初次断言销售单号也命中含该号的拣货任务，改用完整业务号及链接角色。
+  通过同一 Playwright 配置副本仅将静态目录指向独立构建，避免干扰存量回归。
+  `playwright test e2e/p0007-profile.spec.ts e2e/p0007-history.spec.ts e2e/p0007-supply.spec.ts --reporter=list`
+  4 passed，退出 0。受限物料岗将预占 4 与已下达工单 7 对照，可分配 6、缺口 1。
+  核实全部来源 CSV、按工单筛选、流水 3 行、原工单跳转及库存前后一致。持续占用另见[累计核对](../combined/README.md)。

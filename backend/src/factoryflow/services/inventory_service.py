@@ -152,6 +152,18 @@ def protected_free_of(
     return _as_decimal(total)
 
 
+def _can_promise(session: Session, location: Location) -> bool:
+    # 实物已离仓。即使存量库位有覆盖值或可分配的库位类型，也不能再次承诺在途量。
+    from factoryflow.domain.masterdata import Zone
+    if location.kind == "in_transit":
+        return False
+    if location.zone_id is not None:
+        zone = session.get(Zone, location.zone_id)
+        if zone is None or zone.kind == "in_transit" or zone.warehouse_id != location.warehouse_id:
+            return False
+    return masterdata_service.location_is_allocatable(session, location)
+
+
 def available(
     session: Session,
     *,
@@ -189,7 +201,7 @@ def available(
                          Decimal(0), reason="quality_gate")
 
     # Gate 2: zone / location allocatability.
-    if location is not None and not masterdata_service.location_is_allocatable(session, location):
+    if location is not None and not _can_promise(session, location):
         return Available(location_id, identity_id, on_hand, reserved, held, protected,
                          Decimal(0), reason="zone_gate")
 
@@ -317,7 +329,7 @@ def candidates(
 
     out: list[Available] = []
     for balance, location in session.execute(stmt).all():
-        if not masterdata_service.location_is_allocatable(session, location):
+        if not _can_promise(session, location):
             continue
         item = available(
             session, location_id=balance.location_id, identity_id=balance.identity_id

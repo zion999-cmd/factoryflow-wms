@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import { Materials } from './Materials';
 import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Tag, Typography } from 'antd';
 import { type ComponentRef, useRef, useState } from 'react';
@@ -210,14 +211,17 @@ function Orders() {
     void query.reload();
   };
   const analyse = ['stock.read', 'production.read', 'inbound.read', 'outbound.read'].every(p => can(p));
+  const [params] = useSearchParams();
+  const source = params.get('search') ?? '';
   const query = useConsoleQuery(async (token, filters) =>
-    (await invokeRead<Listing>(token, read, { ...filters, owner_id: scope.ownerId ?? undefined })).result);
+    (await invokeRead<Listing>(token, read, { ...filters, owner_id: scope.ownerId ?? undefined })).result,
+    { initial: { search: source || undefined } });
   return <Card size="small" title="工单物料需求" extra={<Space>
     {analyse && <Simulation />}
     {can('production.write') && <EditOrder done={query.reload} />}
   </Space>}>
     <Space wrap style={{ marginBottom: 12 }}>
-      <Input.Search placeholder="搜索工单号" allowClear onSearch={search => query.apply({ ...query.applied, search })} />
+      <Input.Search defaultValue={source} placeholder="搜索工单号" allowClear onSearch={search => query.apply({ ...query.applied, search })} />
       <Select allowClear options={Array.from(states, ([value, label]) => ({ value, label }))}
         placeholder="全部状态" style={{ width: 140 }}
         onChange={state => query.apply({ ...query.applied, state })} />

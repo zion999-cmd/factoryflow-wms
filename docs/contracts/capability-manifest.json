@@ -20029,6 +20029,121 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-022",
+    "name": "物料综合档案",
+    "description": "按物料核对当前库存、占用、供应、需求、在途、最近实耗与未结作业。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "product_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "summary": {
+          "type": "object",
+          "required": [
+            "sku",
+            "uom",
+            "physical",
+            "available",
+            "prior_gap"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "number",
+              "kind",
+              "line"
+            ]
+          }
+        }
+      },
+      "required": [
+        "as_of",
+        "snapshot",
+        "total",
+        "summary",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "授权内单仓单货主和物料"
+    ],
+    "permissions": [
+      "stock.read",
+      "production.read",
+      "inbound.read",
+      "outbound.read",
+      "task.read"
+    ],
+    "effects": [
+      "read:material_profile"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，跨页复用完整档案摘要",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",

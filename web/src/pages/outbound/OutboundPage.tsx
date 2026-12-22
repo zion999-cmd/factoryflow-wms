@@ -12,7 +12,7 @@ import { Disposition } from './Disposition';
 import { Fulfilment, priorities } from './Fulfilment';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { Alert, Button, Card, DatePicker, Drawer, Select, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
@@ -86,9 +86,10 @@ function OutboundOrders() {
       state: subject.state } : undefined,
   });
   const [state, setState] = useState<string[]>([]);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
   const query = useConsoleQuery((token, filters) => loadOutbound(token, { ...filters, owner_id: scope.ownerId }),
-    { pageSize: 25 });
+    { initial: { search: search || undefined }, pageSize: 25 });
   const data = query.rows as { rows?: OutboundOrderRow[] };
   const rows = data.rows ?? [];
 

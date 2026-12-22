@@ -12,7 +12,7 @@ import {
   Typography,
 } from 'antd';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { scannedSerials, suggestedReceipt } from './receiptFacts';
 import { ArrivalBoard, PlanArrival } from './ArrivalBoard';
 import { ShortClose } from './ShortClose';
@@ -71,12 +71,13 @@ function InboundWork() {
   // Two state machines, two filters: `draft/open/received` says nothing about a receipt.
   const [orderStates, setOrderStates] = useState<string[]>([]);
   const [receiptStates, setReceiptStates] = useState<string[]>([]);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
 
 
   const query = useConsoleQuery(
     (token, filters) => loadInbound(token, { ...filters, owner_id: scope.ownerId, queue_limit: 1 }),
-    { pageSize: 25 },
+    { initial: { search: search || undefined }, pageSize: 25 },
   );
   const data = query.rows as { orders?: { rows: InboundOrderRow[]; total: number };
     receipts?: { rows: ReceiptRow[]; total: number } };
@@ -85,7 +86,7 @@ function InboundWork() {
     <Space wrap>
       <Input.Search
         allowClear
-        placeholder="单据号 / 供应商参考"
+        value={search} placeholder="单据号 / 供应商参考"
         style={{ width: 240 }}
         onSearch={(value) => {
           setSearch(value);

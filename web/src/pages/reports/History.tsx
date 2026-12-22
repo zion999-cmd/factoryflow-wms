@@ -6,6 +6,7 @@ import { invokeRead } from '../../api/commands';
 import { describeError } from '../../api/errors';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
+import { MaterialProfile } from './MaterialProfile';
 import { csvCell, fullRange, headings, renderFact, type Fact, type Result, type View } from './historyFacts';
 
 const dimensions = { category: '分类', zone: '库区', location: '库位', lot: '批次', serial: '序列号', hu: '装载单元', carrier: '载具' };
@@ -29,7 +30,7 @@ const body: Record<View, string> = {
 };
 
 export function History() {
-  const { scope, can } = useSession();
+  const { scope, can, canAll } = useSession();
   const [owner, selectOwner] = useState<number | null>(scope.ownerId);
   const [product, choose] = useState<{ id: number; code: string } | null>(null);
   const [view, change] = useState<View>('sku');
@@ -55,6 +56,9 @@ export function History() {
         至
         <DatePicker value={until} showTime placeholder="当前时刻" onChange={v => { fixCut(undefined); to(v); }} /></>}
         <Button onClick={() => { fixCut(undefined); refresh(n => n + 1); }}>重新查询</Button>
+        {scope.warehouseId && owner && product && canAll(['stock.read', 'production.read', 'task.read', 'inbound.read', 'outbound.read']) &&
+          <MaterialProfile key={product.id} filter={{ warehouse_id: scope.warehouseId, owner_id: owner, product_id: product.id }}
+            jump={v => { update({}); fixCut(undefined); refresh(n => n + 1); change(v); }} />}
       </Space>
       <Space wrap>
         <Segmented value={view} options={choices.filter(o => o.value !== 'consume' || can('production.read'))}

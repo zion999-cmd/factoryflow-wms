@@ -1,7 +1,7 @@
 """统一经营情报查询，仓库和货主均由调用人明确选择。"""
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.capabilities.production import LINES, schema
-from factoryflow.services import stock_health, stock_history, supply_projection
+from factoryflow.services import material_profile, stock_health, stock_history, supply_projection
 
 ID = {"type": "integer", "minimum": 1}
 WHEN = {"type": "string", "minLength": 10, "maxLength": 42}
@@ -30,6 +30,20 @@ def register(registry):
         permissions=("stock.read",), effects=("read:stock_health",), completion_semantics=Completion.SYNC,
         side_effect_level=SideEffect.READ, preconditions=("授权内单仓单货主",),
         idempotency="只读，跨页复用全范围摘要", audit_events=(),
+        error_codes=("CONFLICT", "VALIDATION_ERROR"), documentation_ref="help/capabilities/intelligence.md"))
+    profile = {k: v for k, v in BASE.items() if k not in ("since", "until")}
+    profile["search"] = {"type": "string", "maxLength": 160}
+    registry.register(CapabilityContract(
+        capability_id="CAP-RPT-022", name="物料综合档案",
+        description="按物料核对当前库存、占用、供应、需求、在途、最近实耗与未结作业。",
+        input_schema=schema(profile, ["warehouse_id", "owner_id", "product_id"]),
+        output_schema=schema({"as_of": WHEN, "snapshot": {"type": "string"}, "total": {"type": "integer"},
+            "summary": {"type": "object", "required": ["sku", "uom", "physical", "available", "prior_gap"]},
+            "rows": {"type": "array", "items": {"type": "object", "required": ["number", "kind", "line"]}}}),
+        permissions=("stock.read", "production.read", "inbound.read", "outbound.read", "task.read"),
+        effects=("read:material_profile",), completion_semantics=Completion.SYNC,
+        side_effect_level=SideEffect.READ, preconditions=("授权内单仓单货主和物料",),
+        idempotency="只读，跨页复用完整档案摘要", audit_events=(),
         error_codes=("CONFLICT", "VALIDATION_ERROR"), documentation_ref="help/capabilities/intelligence.md"))
     material = LINES["items"]
     properties = material["properties"]
@@ -74,4 +88,5 @@ def handlers(db, scope):
     queries = {cid: lambda payload: stock_history.query(db, scope, payload) for cid in VIEWS}
     queries["CAP-RPT-004"] = lambda payload: supply_projection.simulate(db, scope, payload)
     queries["CAP-RPT-015"] = lambda payload: stock_health.query(db, scope, payload)
+    queries["CAP-RPT-022"] = lambda payload: material_profile.profile(db, scope, payload)
     return queries

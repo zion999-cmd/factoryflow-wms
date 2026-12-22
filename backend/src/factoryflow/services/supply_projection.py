@@ -46,14 +46,17 @@ def _history(db, wh, owner, line, now, free):
 
 def _stock(db, wh, owner, line):
     b, i = StockBalance, InventoryIdentity
-    physical, transit, held = db.execute(select(
-        func.sum(b.on_hand).filter(Zone.kind.is_distinct_from("in_transit")),
-        func.sum(b.on_hand).filter(Zone.kind == "in_transit"), func.sum(b.reserved))
+    travelling = func.coalesce(or_(Zone.kind == "in_transit", Location.kind == "in_transit"), False)
+    physical, transit, reserved, frozen, inspection = db.execute(select(
+        func.sum(b.on_hand).filter(~travelling), func.sum(b.on_hand).filter(travelling),
+        func.sum(b.reserved), func.sum(b.held),
+        func.sum(b.on_hand).filter(i.quality_status == "QUARANTINE"))
         .select_from(b).join(i, b.identity_id == i.id).join(Location, Location.id == b.location_id)
-        .outerjoin(Zone, Zone.id == Location.zone_id)
+        .outerjoin(Zone, (Zone.id == Location.zone_id) & (Zone.warehouse_id == wh))
         .where(b.warehouse_id == wh, Location.warehouse_id == wh, b.product_id == line.product_id,
                i.product_id == line.product_id, i.uom == line.uom, b.uom == line.uom, i.owner_id == owner)).one()
-    return dict(physical=str(physical or 0), transit=str(transit or 0), reserved=str(held or 0))
+    return dict(physical=str(physical or 0), transit=str(transit or 0), reserved=str(reserved or 0),
+                frozen=str(frozen or 0), inspection=str(inspection or 0))
 
 
 def _transfers(db, scope, wh, owner, line):

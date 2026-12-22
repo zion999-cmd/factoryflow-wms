@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 /**
  * Internal operations console (P0006.3 §8): movement, replenishment, cross-warehouse transfer.
  *
@@ -47,8 +48,9 @@ export function OperationsPage() {
 
 function MovementWorkbench() {
   const { can, scope } = useSession();
-  const [search, setSearch] = useState('');
-  const query = useConsoleQuery((token, filters) => loadMovements(token, filters), { pageSize: 25 });
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
+  const query = useConsoleQuery((token, filters) => loadMovements(token, filters), { initial: { search: search || undefined }, pageSize: 25 });
   const rows = (query.rows as { rows?: TransferRow[] }).rows ?? [];
   const tasks = useConsoleQuery((token, filters) => loadTasks(token, { ...filters,
     kind: ['move', 'transfer', 'putaway'] }), { pageSize: 25 });
