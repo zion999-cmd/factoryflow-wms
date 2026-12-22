@@ -89,7 +89,16 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await searchPick(page, rule.locator('.ant-select-selector').nth(0), `C3OWN${suffix}`);
   await searchPick(page, rule.locator('.ant-select-selector').nth(1), fixture.sku);
   await searchPick(page, rule.locator('.ant-select-selector').nth(2), fixture.rack.code);
-  await searchPick(page, rule.locator('.ant-select-selector').nth(3), targetCode);
+  // 两列表均含相同库位。只在目标控件实际关联的弹层中选择，避免点到正在收起的来源列表。
+  const destination = rule.getByLabel('目标库位');
+  await destination.fill(targetCode);
+  const listId = await destination.getAttribute('aria-controls');
+  expect(listId).toBeTruthy();
+  const popup = page.locator('.ant-select-dropdown:visible').filter({
+    has: page.locator(`[id="${listId}"]`),
+  });
+  await popup.locator(`.ant-select-item-option[title="${targetCode}"]:visible`).click();
+  await expect(rule.locator('.ant-select-selector').nth(3)).toContainText(targetCode);
   await rule.getByLabel('最小量').fill('1');
   await rule.getByLabel('目标量').fill('5');
   await submitOperation(page, /新建补货策略：已完成/);
