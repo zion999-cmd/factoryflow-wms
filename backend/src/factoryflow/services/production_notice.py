@@ -99,8 +99,8 @@ def guard_receipt(session, order, line, allocations, excess):
         actual = session.get(InventoryIdentity, part.identity_id)
         if (original.lot_id, original.serial_id, original.uom) != (actual.lot_id, actual.serial_id, actual.uom):
             raise ConflictError("退回批次、序列件或单位与交接实物不一致。")
-        if notice.kind == "defect" and actual.quality_status not in ("BLOCKED", "QUARANTINE"):
-            raise ConflictError("不良退回必须进入隔离或待检。")
+        if actual.quality_status not in ("BLOCKED", "QUARANTINE"):
+            raise ConflictError("制造接管后的退料必须隔离或待检，经检验方可恢复可用。")
 
 
 def view(session, scope, data):

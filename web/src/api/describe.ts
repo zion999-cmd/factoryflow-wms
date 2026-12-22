@@ -22,6 +22,7 @@ export interface CapabilityDescription {
   input_schema: {
     required?: string[];
     properties?: Record<string, unknown>;
+    oneOf?: { properties?: Record<string, unknown> }[];
   };
   output_schema?: Record<string, unknown>;
 }
@@ -47,8 +48,11 @@ export async function describeCapability(
 
 /** Does this write carry `command_ref` inside its payload? Read from the contract itself. */
 export function commandRefInPayload(description: CapabilityDescription | null): boolean {
-  const properties = description?.input_schema?.properties ?? {};
-  return Object.prototype.hasOwnProperty.call(properties, 'command_ref');
+  const schema = description?.input_schema;
+  if (schema?.properties) return Object.prototype.hasOwnProperty.call(schema.properties, 'command_ref');
+  const branches = schema?.oneOf;
+  return Array.isArray(branches) && branches.length > 0 &&
+    branches.every(branch => branch?.properties && Object.prototype.hasOwnProperty.call(branch.properties, 'command_ref'));
 }
 
 export function requiresApproval(description: CapabilityDescription | null): boolean {

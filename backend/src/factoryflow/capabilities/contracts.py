@@ -3563,6 +3563,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "receipt_id": _RECEIPT_ID,
                     "source_ref": {"type": "string", "maxLength": 64},
                     "reason": {"type": "string", "minLength": 3, "maxLength": 200},
+                    "staged": {"type": "boolean"},
                     "post": {"type": "boolean"},
                     "lines": {
                         "type": "array",
@@ -3660,7 +3661,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             idempotency="by doc_no and per-line posting command ref",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "RETURN_RULE_VIOLATION"),
-            audit_events=("reverse.created", "reverse.approved", "reverse.posted", "incident.post"),
+            audit_events=("reverse.created", "reverse.approved", "reverse.posted", "incident.post", "reverse.scrap"),
             # The subject binds the document, action and digest before creation.
             approval_scope_fields=("doc_no", "action", "digest"),
             documentation_ref="help/capabilities/cap-ret-004-scrap.md",
@@ -4437,6 +4438,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     register_production(registry)
     from factoryflow.capabilities.incidents import register as register_incidents
     register_incidents(registry)
+    from factoryflow.capabilities.reverse import register as register_reverse
+    register_reverse(registry)
     from factoryflow.capabilities.protection import register as register_protection
     register_protection(registry)
     register_fulfilment(registry)
@@ -8726,6 +8729,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 "state": plan.state}
 
 
+    def _return_authority(permission, wh, owner):
+        from factoryflow.services import document_review_service as review
+        review._lock(session, wh)
+        # StaticTokenVerifier has its own sealed grant, not an AppPrincipal role.
+        # Never replace its authority with a database account of the same name.
+        if (context and not context.delegation and context.principal.principal_type.value == "user"
+                and context.principal.issuer != "static-token"):
+            review._author(session, _actor(), permission, wh, owner)
+
     def create_return(payload: dict) -> dict:
         """Create a customer return, authorising every referenced object (W4-2A/A.1).
 
@@ -8748,6 +8760,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if not _in_scope(data_scope, payload["warehouse_id"], payload["owner_id"]):
             raise ScopeViolation("warehouse or owner is outside the authorised scope")
 
+        _return_authority("return.write", payload["warehouse_id"], payload["owner_id"])
         shipment = None
         origin = None
         if payload.get("shipment_id") is not None:
@@ -8800,6 +8813,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         order = return_service.create_return_order(
             session,
+            actor=_actor(),
             order_no=payload["order_no"],
             warehouse_id=payload["warehouse_id"],
             owner_id=payload["owner_id"],
@@ -8822,9 +8836,12 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     def receive_return(payload: dict) -> dict:
         from factoryflow.services import return_service
 
+        from factoryflow.security.authorization import authorize_return_resources
+        origin = authorize_return_resources(session, _require_scope(), order_id=payload["return_order_id"])
+        _return_authority("return.receive", origin.warehouse_id, origin.owner_id)
         result = return_service.receive_return(
             session,
-            return_order_id=payload["return_order_id"],
+            actor=_actor(), return_order_id=payload["return_order_id"],
             receipt_no=payload["receipt_no"],
             location_id=payload["location_id"],
             command_ref=payload.get("command_ref") or f"return:{payload['receipt_no']}",
@@ -8851,7 +8868,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             from factoryflow.security import PermissionDenied
             raise PermissionDenied("抽检结论须由检验人员本人登记。")
         result = return_service.release_quarantine(
-            session,
+            session, explicit_decision="approve" in payload,
             actor=_actor(),
             location_id=payload["location_id"],
             identity_id=payload["identity_id"],
@@ -8873,6 +8890,17 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         # Object authorisation happens inside the service, before anything is written:
         # a refused request leaves no document, no approval and no ledger row.
         from factoryflow.services import incident_service
+        if kind == "supplier_return" and payload.get("staged"):
+            from factoryflow.domain.inbound import Receipt
+            from factoryflow.security import ScopeViolation
+            receipt = session.get(Receipt, payload.get("receipt_id")) if payload.get("receipt_id") else None
+            if not receipt or receipt.warehouse_id != payload["warehouse_id"]:
+                raise ScopeViolation("退供原单不可用。")
+            _return_authority("return.supplier", receipt.warehouse_id, receipt.owner_id)
+        if kind == "scrap" and payload["doc_no"].startswith("RT-SCRAP-"):
+            if not payload.get("post", True) or not context or context.delegation or (
+                    context.principal.principal_type.value != "user"):
+                raise ValidationError("退货报废须本人凭已批准交接内容现场执行。")
         case = incident_service.begin_scrap(session, data_scope, context, kind, payload)
         document = return_service.create_reverse_document(
             session, actor=_actor(),
@@ -8892,13 +8920,16 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 for item in payload["lines"]
             ],
         )
+        staged = kind == "supplier_return" and payload.get("staged", False)
+        if staged and not payload.get("post", True):
+            raise ValidationError("分步发运不能使用仅审批模式。")
         grant = payload.get("_approval_grant")
         return_service.approve_reverse_document(
             session, document.id, grant=grant, actor=_actor(), data_scope=data_scope,
-            mode="post" if payload.get("post", True) else "approve",
+            mode="dispatch" if staged else "post" if payload.get("post", True) else "approve",
         )
         result: dict = {"document_id": document.id, "state": "approved", "lines": []}
-        if payload.get("post", True):
+        if not staged and payload.get("post", True):
             result = return_service.post_reverse_document(
                 session, document.id, actor=_actor(), data_scope=data_scope
             )
@@ -9134,6 +9165,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(production_handlers(session, scope, context))
     from factoryflow.capabilities.incidents import handlers as incident_handlers
     handlers.update(incident_handlers(session, scope, context))
+    from factoryflow.capabilities.reverse import handlers as reverse_handlers
+    handlers.update(reverse_handlers(session, scope, context))
     from factoryflow.capabilities.protection import handlers as protection_handlers
     handlers.update(protection_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))

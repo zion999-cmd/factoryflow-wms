@@ -219,6 +219,9 @@ def inbound_documents(
         order_ids = {row.inbound_order_id for row in receipts}
         sources = {row.id: row for row in session.scalars(
             select(InboundOrder).where(InboundOrder.id.in_(order_ids)))}
+        from factoryflow.domain.production import ProductionNotice
+        returns = set(session.scalars(select(ProductionNotice.inbound_id).where(
+            ProductionNotice.inbound_id.in_(order_ids), ProductionNotice.kind.in_(("unused", "defect")))))
         demands = {line.id: line for line in session.scalars(
             select(InboundLine).where(InboundLine.order_id.in_(order_ids)))}
         outcomes = {(line, kind, state): str(qty) for line, kind, state, qty in session.execute(
@@ -347,7 +350,8 @@ def inbound_documents(
                 "putaway": _progress(line, progress),
                 **arrival_quantities(line),
                 "serial_controlled": products[line.product_id].serial_controlled,
-                "inspection_required": products[line.product_id].inspection_required,
+                "inspection_required": (receipt.inbound_order_id in returns
+                                        or products[line.product_id].inspection_required),
                 "batch_tracked": products[line.product_id].batch_tracked,
                 "cumulative_qty": str(demands[line.inbound_line_id].received_qty),
                 "remaining_qty": str(max(Decimal(0), demands[line.inbound_line_id].expected_qty
@@ -1236,6 +1240,7 @@ def return_documents(
     limit: Any = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     """Customer returns and reverse documents (supplier return / scrap), paged after scoping."""
+    from factoryflow.domain.outbound import Shipment
     _scope_warehouse(scope, warehouse_id)
     start, size = _page(offset, limit)
 
@@ -1294,6 +1299,11 @@ def return_documents(
                 "order_no": order.order_no,
                 "warehouse_id": order.warehouse_id,
                 "owner_id": order.owner_id,
+                "shipment_no": (session.scalar(select(Shipment.shipment_no).join(
+                    OutboundOrder, Shipment.outbound_order_id == OutboundOrder.id).where(
+                        Shipment.id == order.shipment_id, Shipment.warehouse_id == order.warehouse_id,
+                        OutboundOrder.warehouse_id == order.warehouse_id, OutboundOrder.owner_id == order.owner_id))
+                        if order.shipment_id else None),
                 "shipment_id": order.shipment_id,
                 "customer_ref": order.customer_ref,
                 "state": order.state,

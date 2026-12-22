@@ -75,7 +75,12 @@ def test_mes_closed_only_after_real_receipt_and_putaway(db, scene):
     assert not saved["allowed"]
     receipt = start(run, scene, kind="unused", reference=uniq("rt"), qty="2", **batch)
     assert not run.invoke(CHECK)["allowed"]
-    accept(run.client, run.auth, receipt, 2)
+    ok(run.client, run.auth, "CAP-IN-008", {"receipt_id": receipt, "line_no": 1, "qty": "2",
+        "command_ref": uniq("rcv"), "quality_status": "QUARANTINE"})
+    pending_row, = queue(db, receipt)
+    ok(run.client, run.auth, "CAP-RET-005", {"identity_id": pending_row.identity_id,
+        "location_id": pending_row.location_id, "approve": True, "qty": "2",
+        "command_ref": uniq("qa"), "reason": "仓库复核余料合格"})
     ok(run.client, run.auth, "CAP-WEB-011", {"receipt_id": receipt})
     pending = run.invoke(CHECK)
     assert not pending["allowed"] and any("上架" in b for b in pending["blockers"])

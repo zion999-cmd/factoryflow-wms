@@ -176,6 +176,9 @@ def convert(
             f"only {None if balance is None else balance.on_hand} of identity {identity.id} "
             f"is at location {location.code}; cannot convert {quantity}"
         )
+    if identity.quality_status in ("QUARANTINE", "BLOCKED"):
+        from factoryflow.services.reverse_execution import protect
+        protect(session, balance, quantity)
     if D(balance.reserved) > 0 or D(balance.held) > 0:
         raise ConflictError(
             "reserved or frozen stock cannot change quality status; release it first"

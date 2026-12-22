@@ -45,6 +45,11 @@ PERMS = ("stock.read", "stock.reconcile", "masterdata.write", "inbound.receive",
 @pytest.fixture()
 def two_warehouses(db):
     """Two warehouses, one owner, one product, and a legal location in each."""
+    from factoryflow.domain.masterdata import Uom
+    from factoryflow.services.masterdata_service import create_uom
+    if db.scalar(select(Uom.id).where(Uom.code == "EA")) is None:
+        create_uom(db, code="EA", name="件")
+        db.commit()
     tag = uniq("CW").replace("-", "")[:8]
     site = Site(code=f"S{tag}", name="Site")
     db.add(site)

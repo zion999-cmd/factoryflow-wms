@@ -31,7 +31,7 @@ export function ReturnNotice({ order, task, qty, done }: {
     buttonProps={{ size: 'small' }} base={{ ...scopeKey(order), task_id: task }} onDone={done}
     description="按本次交接的剩余实物登记，通知量将不再允许登记消耗。请从入库单核实实际退回数量，不良品必须隔离。"
     fields={[reference, { name: 'kind', label: '退回类型', rules: required,
-      render: () => <Select options={[{ value: 'unused', label: '未用余料' }, { value: 'defect', label: '不良退回' }]} /> },
+      render: () => <Select options={[{ value: 'unused', label: '未用余料（待检）' }, { value: 'defect', label: '不良退回' }]} /> },
     { name: 'qty', label: '退回数量', initialValue: qty, rules: required }]} />;
 }
 

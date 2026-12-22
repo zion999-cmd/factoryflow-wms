@@ -124,7 +124,10 @@ class SimpleRow:
         self.on_hand = balance.on_hand
 
 
-def _return_order(db, world, *, owner, warehouse=None):
+def _return_order(db, world, *, owner, warehouse=None, linked=True):
+    if linked:
+        return _return_for_shipment(db, world, owner=owner,
+            facts=_shipped_facts(db, world, owner=owner, qty=D(5)), qty=D(5))
     from factoryflow.services import return_service
 
     wh = warehouse or world["wh_a"]
@@ -157,14 +160,14 @@ def test_f04_legal_receipt_enters_quarantine(db, world):
 
 
 def test_f04_return_order_without_shipment_still_legal(db, world):
-    order = _return_order(db, world, owner=world["ox"])
+    from factoryflow.services.return_service import ReturnError
+    order = _return_order(db, world, owner=world["ox"], linked=False)
     assert order.shipment_id is None
-    _client(db, world).invoke("CAP-RET-003", {
-        "return_order_id": order.id,
-        "receipt_no": f"RR-{uuid4().hex[:6]}",
-        "location_id": world["box"][world["wh_a"].id]["dock"].id,
-        "lines": [{"line_no": 1, "qty": "3"}],
-    })
+    # 0067 preserves unlinked registration, but it is no longer receipt authority.
+    with pytest.raises(ReturnError, match="发运行"):
+        _client(db, world).invoke("CAP-RET-003", _receipt_args(world, order, "RR-"+uuid4().hex))
+    db.rollback()
+    assert not db.scalar(select(ReturnReceipt.id).where(ReturnReceipt.return_order_id == order.id))
     db.commit()
 
 

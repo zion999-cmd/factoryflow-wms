@@ -203,3 +203,28 @@ class ReverseLine(Base):
     state: Mapped[str] = mapped_column(String(16), default="draft")
 
     document: Mapped[ReverseDocument] = relationship(back_populates="lines")
+
+
+class ReverseStep(Base):
+    """不可变现场凭证。账面数量、质量和占用仍以原领域事实为准。"""
+    __tablename__ = "reverse_step"
+    __table_args__ = (
+        CheckConstraint("(order_id is null) <> (document_id is null)", name="ck_reverse_step_parent"),
+        CheckConstraint("qty is null or qty>0", name="ck_reverse_step_qty"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("return_order.id"), index=True)
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("reverse_document.id"), index=True)
+    receipt_id: Mapped[int | None] = mapped_column(ForeignKey("return_receipt.id"))
+    line_no: Mapped[int | None] = mapped_column(Integer)
+    ledger_id: Mapped[int | None] = mapped_column(ForeignKey("stock_ledger.id"), index=True)
+    allocation_id: Mapped[int | None] = mapped_column(ForeignKey("reservation_allocation.id"))
+    quality_ref: Mapped[str | None] = mapped_column(String(64))
+    block_id: Mapped[int | None] = mapped_column(ForeignKey("reverse_step.id"), unique=True)
+    action: Mapped[str] = mapped_column(String(24))
+    qty: Mapped[Decimal | None] = mapped_column(Numeric(20, 4))
+    actor: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[str] = mapped_column(String(200))
+    command_ref: Mapped[str] = mapped_column(String(64), unique=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -62,10 +62,14 @@ def test_customer_return_and_quality_release(db, scene):
     assert receipt_view.status_code == 200, receipt_view.text
     assert receipt_view.json()["result"]
 
+    from test_p0007_reverse import shipped
+    _to_bin(db, client, headers, scene)
+    sid, line = shipped(db, client, headers, scene)
     order = call(client, headers, "CAP-RET-001", {
+        "shipment_id": sid,
         "order_no": uniq("RET"), "warehouse_id": scene["wh"].id,
         "owner_id": scene["ox"].id,
-        "lines": [{"product_id": scene["product"].id, "qty": "5"}]})
+        "lines": [{"product_id": scene["product"].id, "qty": "5", "shipment_line_id": line}]})
     assert order.status_code == 200, order.text
     return_order_id = order.json()["result"]["return_order_id"]
 

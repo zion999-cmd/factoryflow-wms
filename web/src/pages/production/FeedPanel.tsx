@@ -46,6 +46,7 @@ export function FeedPanel({ order, done }: { order: Production; done: () => void
       description={<Space direction="vertical">
         <Typography.Text>{order.order_no} · {item.sku} · {amount} {item.uom} · {identity(item)}</Typography.Text>
         {move && <Typography.Text>应到位置 {destination}，请以现场实物为准。</Typography.Text>}
+        {action === 'return' && <Typography.Text>仅退回经现场核实完好的原单占用，部分退回按散件交接。异常请先隔离处理。</Typography.Text>}
         <Typography.Text>{order.custody === 'mes'
           ? '交接即转出仓储库存，消耗仅记录制造系统反馈。' : '交接后保留在手和预占，实际消耗才扣账。'}</Typography.Text>
       </Space>}

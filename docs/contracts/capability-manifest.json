@@ -12614,6 +12614,9 @@
           "minLength": 3,
           "maxLength": 200
         },
+        "staged": {
+          "type": "boolean"
+        },
         "post": {
           "type": "boolean"
         },
@@ -12914,7 +12917,8 @@
       "reverse.created",
       "reverse.approved",
       "reverse.posted",
-      "incident.post"
+      "incident.post",
+      "reverse.scrap"
     ],
     "documentation_ref": "help/capabilities/cap-ret-004-scrap.md",
     "contract_version": "1.0.0",
@@ -13109,6 +13113,559 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-ret-006-query.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-007",
+    "name": "查询可退来源、占用额度与逆向凭证",
+    "description": "查询可退来源、占用额度与逆向凭证。校验整单仓库货主与原始业务证据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "order_id"
+          ],
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "warehouse_id",
+            "owner_id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "shipment",
+                "receipt"
+              ]
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "array"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "原单及全部实物范围经过授权，退供交接须绑定分步发运批准"
+    ],
+    "permissions": [
+      "return.read"
+    ],
+    "effects": [
+      "read:return"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/reverse-execution.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-008",
+    "name": "客户退货拒收、取消余量和关闭",
+    "description": "客户退货拒收、取消余量和关闭。校验整单仓库货主与原始业务证据。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "order_id",
+        "action",
+        "version",
+        "command_ref",
+        "evidence"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "enum": [
+            "close",
+            "cancel",
+            "reject"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state",
+        "step_id",
+        "replayed"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "array"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "原单及全部实物范围经过授权，退供交接须绑定分步发运批准"
+    ],
+    "permissions": [
+      "return.write"
+    ],
+    "effects": [
+      "write:return"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "信封及业务凭证号、操作者和版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "reverse.close",
+      "reverse.cancel",
+      "reverse.reject"
+    ],
+    "documentation_ref": "help/capabilities/reverse-execution.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-009",
+    "name": "按原批准数量执行退供拣发与反馈",
+    "description": "按原批准数量执行退供拣发与反馈。校验整单仓库货主与原始业务证据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "document_id",
+            "action",
+            "version",
+            "command_ref",
+            "evidence"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "enum": [
+                "close",
+                "cancel"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "command_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "document_id",
+            "line_no",
+            "qty",
+            "action",
+            "version",
+            "command_ref",
+            "evidence"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "line_no": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "action": {
+              "enum": [
+                "reserve",
+                "pick",
+                "unpick",
+                "ship"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "command_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state",
+        "step_id",
+        "replayed"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "array"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "原单及全部实物范围经过授权，退供交接须绑定分步发运批准"
+    ],
+    "permissions": [
+      "return.supplier"
+    ],
+    "effects": [
+      "write:return",
+      "write:reservation",
+      "write:stock"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "信封及业务凭证号、操作者和版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "reverse.reserve",
+      "reverse.pick",
+      "reverse.unpick",
+      "reverse.ship",
+      "reverse.cancel",
+      "reverse.close"
+    ],
+    "documentation_ref": "help/capabilities/reverse-execution.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RET-010",
+    "name": "客户实收检验、恢复或转不合格",
+    "description": "客户实收检验、恢复或转不合格。校验整单仓库货主与原始业务证据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "order_id",
+            "intake_id",
+            "action",
+            "version",
+            "command_ref",
+            "evidence"
+          ],
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "intake_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "enum": [
+                "pass",
+                "fail",
+                "release",
+                "block"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "command_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "order_id",
+            "block_id",
+            "action",
+            "version",
+            "command_ref",
+            "evidence"
+          ],
+          "properties": {
+            "order_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "block_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "rework"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "command_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "state",
+        "step_id",
+        "replayed"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "events": {
+          "type": "array"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "replayed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "preconditions": [
+      "原单及全部实物范围经过授权，退供交接须绑定分步发运批准"
+    ],
+    "permissions": [
+      "return.quality"
+    ],
+    "effects": [
+      "write:return",
+      "write:stock"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "信封及业务凭证号、操作者和版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "RETURN_RULE_VIOLATION"
+    ],
+    "audit_events": [
+      "reverse.pass",
+      "reverse.fail",
+      "reverse.release",
+      "reverse.block",
+      "reverse.rework"
+    ],
+    "documentation_ref": "help/capabilities/reverse-execution.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

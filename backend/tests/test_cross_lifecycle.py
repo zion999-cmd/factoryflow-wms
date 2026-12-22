@@ -497,12 +497,24 @@ def test_a2_forward_then_reverse_loop(db, wh):
     ) == D("15")
     assert total_on_hand(db, wh) == D("160"), "a quality release conserves"
 
-    # The remaining 5 are scrapped with a verified grant.
+    # The remaining 5 need an actual negative decision and a separate scrap grant.
+    from factoryflow.security.authorization import DataScope
+    from factoryflow.services import reverse_execution as execution
+    scope = DataScope(frozenset({wh.warehouse.id}), frozenset({wh.owner.id}))
+    failed = return_service.release_quarantine(
+        db, location_id=wh.quarantine.id, identity_id=quarantine_identity.id,
+        qty=D(5), approve=False, command_ref=uniq("q"), reason="damaged in transit",
+    )
+    db.commit()
+    assert failed["quality_status"] == "BLOCKED"
+    assert total_on_hand(db, wh) == D("160")
+    block = execution.steps(db, return_order)[-1]
+    assert block.action == "block" and block.qty == 5
+    actual = execution.scrap_payload(db, return_order, block)
+    assert actual["lines"][0]["identity_id"] == failed["to_identity_id"]
     scrap = return_service.create_reverse_document(
-        db, doc_no=uniq("SCR"), kind="scrap", warehouse_id=wh.warehouse.id,
-        lines=[{"identity_id": quarantine_identity.id,
-                "location_id": wh.quarantine.id, "qty": D(5)}],
-        reason="damaged in transit",
+        db, doc_no=actual["doc_no"], kind="scrap", warehouse_id=wh.warehouse.id,
+        lines=actual["lines"], reason=actual["reason"], data_scope=scope,
     )
     db.commit()
     grant = ApprovalGrant(
@@ -514,7 +526,7 @@ def test_a2_forward_then_reverse_loop(db, wh):
     )
     return_service.approve_reverse_document(db, scrap.id, grant=grant)
     db.commit()
-    return_service.post_reverse_document(db, scrap.id)
+    return_service.post_reverse_document(db, scrap.id, data_scope=scope)
     db.commit()
 
     assert total_on_hand(db, wh) == D("155"), "scrap is a real reduction"

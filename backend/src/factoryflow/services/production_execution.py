@@ -17,7 +17,7 @@ from factoryflow.security.authorization import authorize_task
 from factoryflow.services import document_review_service as review, hu_service, inventory_service
 from factoryflow.services import production_progress as progress, production_reservation as reserved
 from factoryflow.services import production_service, reservation_service, task_service as tasks
-from factoryflow.services.outbound_service import _assert_pick_reachable
+from factoryflow.services.outbound_service import _assert_pick_reachable, _staged_identity
 from factoryflow.services.staging_pack_service import _balance, transfer_claim
 
 PERMISSIONS = ("production.write", "stock.read", "task.execute", "task.write", "task.post")
@@ -89,15 +89,28 @@ def _move(session, item, identity, source, target, piece, qty, actor, ref, retur
     if source.id == target.id:
         return
     tasks._lock_target_locations(session, [source.id, target.id])
+    destination = identity
+    if returning and identity.hu_id:
+        hu = session.get(HandlingUnit, identity.hu_id)
+        if hu.location_id != source.id or hu.parent_hu_id or hu_service.descendants(session, hu):
+            raise ConflictError("请先核实原托位置和嵌套关系。")
+        if hu_service.content_total(session, hu, include_nested=True) > qty:
+            from factoryflow.services.packing_unit_service import live_unit_state
+
+            hu_service.assert_content_changeable(session, hu)
+            if live_unit_state(session, hu):
+                raise ConflictError("发运包装不能作为生产退料来源。")
+            destination = _staged_identity(session, identity)
     if not target.active or inventory_service.scope_gate(
-            session, location_id=target.id, identity_id=identity.id).blocked:
+            session, location_id=target.id, identity_id=destination.id).blocked:
         raise ConflictError("供料或退回位置暂不可用。")
     ok, reason = tasks._capacity_allows(session, location=target, qty=qty)
-    if not ok or not tasks._mixing_allows(session, location=target, identities=identity):
+    if not ok or not tasks._mixing_allows(session, location=target, identities=destination):
         raise ConflictError("请核对目标容量及混放规则。")
-    tasks._validate_physical(session, location=target, hu_id=identity.hu_id, identity=identity, qty=qty, uom=item.uom)
+    tasks._validate_physical(session, location=target, hu_id=destination.hu_id,
+                             identity=destination, qty=qty, uom=item.uom)
     movement = "production_return" if returning else "production_supply"
-    if identity.hu_id:
+    if destination.hu_id:
         hu = session.get(HandlingUnit, identity.hu_id)
         if (hu.location_id != source.id or hu.parent_hu_id or hu_service.descendants(session, hu)
                 or hu_service.content_total(session, hu, include_nested=True) != qty):
@@ -108,13 +121,13 @@ def _move(session, item, identity, source, target, piece, qty, actor, ref, retur
     from factoryflow.services.resource_service import stack_of
     if any(stack_of(session, location_id=loc.id) for loc in (source, target)):
         raise ConflictError("堆叠位须通过整托搬运，不能按散件移动。")
-    common = dict(product_id=item.product_id, uom=item.uom, identity_id=identity.id, movement_type=movement,
+    common = dict(product_id=item.product_id, uom=item.uom, movement_type=movement,
                   actor=actor, task_ref=item.task.task_no)
-    posting = [PostingLine(location_id=source.id, qty_change=-qty, **common),
-               PostingLine(location_id=target.id, qty_change=qty, **common)]
+    posting = [PostingLine(location_id=source.id, identity_id=identity.id, hu_id=identity.hu_id, qty_change=-qty, **common),
+               PostingLine(location_id=target.id, identity_id=destination.id, qty_change=qty, **common)]
     post(session, command_ref=ref, payload_hash=compute_payload_hash(posting), lines=posting, conserving=True)
     transfer_claim(session, source=_balance(session, source.id, identity.id),
-                   target=_balance(session, target.id, identity.id), qty=qty, piece=piece)
+                   target=_balance(session, target.id, destination.id), qty=qty, piece=piece)
 
 
 def _confirm(session, task, item, actor, destination, qty, note):

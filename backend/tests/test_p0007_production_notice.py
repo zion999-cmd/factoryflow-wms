@@ -87,7 +87,14 @@ def test_mes_defect_and_unused_share_budget(db, scene):
     assert call(run.client, run.auth, CREATE, run.key | remaining).status_code == 409
     second = start(run, scene, **(remaining | {"qty": "3"}))
     run.reject("consume", 1, **task)
-    accept(run.client, run.auth, second, 3)
+    inbound = {"receipt_id": second, "line_no": 1, "qty": "3", "command_ref": uniq("receive")}
+    before = stock(db, scene)
+    assert call(run.client, run.auth, "CAP-IN-008", inbound).status_code == 409
+    assert stock(db, scene) == before
+    ok(run.client, run.auth, "CAP-IN-008", inbound | {"quality_status": "QUARANTINE"})
+    assert db.scalar(select(func.sum(StockBalance.on_hand)).join(InventoryIdentity).where(
+        InventoryIdentity.product_id == scene["product"].id,
+        InventoryIdentity.quality_status == "QUARANTINE")) == 5
     assert stock(db, scene)[:2] == (7, 2)
     assert run.invoke(VIEW)["feeds"][0]["state"] == "committed"
 
@@ -132,6 +139,7 @@ def test_original_serial_only_on_return(db, scene):
     run.step("handover", 1, **batch, serial=serial)
     returned = start(run, scene, **batch, reference=uniq("RT"), kind="unused", qty="1")
     body = {"receipt_id": returned, "line_no": 1, "qty": "1", "serials": [uniq("WRONG")],
+            "quality_status": "QUARANTINE",
             "command_ref": uniq("return")}
     before = stock(db, scene)
     assert call(client, auth, "CAP-IN-008", body).status_code == 409

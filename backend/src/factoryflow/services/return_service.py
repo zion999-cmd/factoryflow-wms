@@ -150,6 +150,8 @@ def create_return_order(
         if qty <= 0:
             raise ValidationError("return quantity must be positive")
         shipment_line_id = item.get("shipment_line_id")
+        if shipment_id and not shipment_line_id:
+            raise ReturnError("每一条退货申请都须选择对应的发运行。")
         if shipment_line_id is not None:
             if shipment_id is None:
                 raise ReturnError(
@@ -160,6 +162,11 @@ def create_return_order(
                 session, shipment_line_id=shipment_line_id, shipment_id=shipment_id,
                 product_id=item["product_id"], qty=qty, line_no=line_no,
             )
+            from factoryflow.services.reverse_execution import decimal_qty
+            decimal_qty(session, product.id, qty)
+            origin_line = session.get(ShipmentLine, shipment_line_id)
+            if origin_line.state != "shipped" or (item.get("uom") or product.uom) != origin_line.uom:
+                raise ReturnError("发运行状态或退货单位不符。")
         session.add(
             ReturnLine(
                 order_id=order.id,
@@ -222,21 +229,9 @@ def _assert_returnable(
             f"shipment line {shipment_line_id} shipped product {out_line.product_id}, "
             f"not {product_id}"
         )
-    # Every live return demand counts against the same budget; cancelled return
-    # orders release theirs explicitly (their lines are marked cancelled), so the
-    # rule is "sum of lines that are still a demand".
-    already = _dec(
-        session.scalar(
-            select(func.coalesce(func.sum(ReturnLine.expected_qty), 0))
-            .join(ReturnOrder, ReturnOrder.id == ReturnLine.order_id)
-            .where(
-                ReturnLine.shipment_line_id == shipment_line_id,
-                ReturnLine.state != "cancelled",
-                ReturnOrder.state != "cancelled",
-            )
-        )
-        or 0
-    )
+    from factoryflow.services.reverse_execution import budget
+    session.flush()
+    already = budget(session, line.id)
     if already + qty > _dec(line.qty):
         raise ReturnError(
             f"return line {line_no} asks for {qty} but only "
@@ -374,6 +369,8 @@ def receive_return(
             session, scope, order_id=return_order_id, lines=items, location_id=location_id
         )
 
+    if not items or len({x["line_no"] for x in items}) != len(items):
+        raise ValidationError("请逐行收货，同一收货单不得重复行号。")
     existing = session.scalar(
         select(ReturnReceipt).where(ReturnReceipt.receipt_no == receipt_no)
     )
@@ -421,8 +418,11 @@ def receive_return(
             raise ReturnError(
                 f"return line {line.line_no} expects {remaining} more; {qty} exceeds it"
             )
+        from factoryflow.services import reverse_execution
+        reverse_execution.confirm_source(session, order, line, qty, item["lot_code"])
         serial_no = _assert_return_serial(
             session, order=order, line=line, serial_no=item["serial_no"], qty=qty)
+        reverse_execution.check_dock(session, order, line, location, qty, item["lot_code"], serial_no)
         posting = [
             PostingLine(
                 location_id=location_id,
@@ -439,12 +439,18 @@ def receive_return(
                 note=f"customer return {order.order_no}",
             )
         ]
+        ref = f"return:{receipt_no}:{line.line_no}"
+        if len(ref) > 64:
+            ref = sha256(ref.encode()).hexdigest()
         post(
             session,
-            command_ref=f"return:{receipt_no}:{line.line_no}",
+            command_ref=ref,
             payload_hash=compute_payload_hash(posting),
             lines=posting,
         )
+        if line.shipment_line_id:
+            reverse_execution.intake(session, order, receipt, line, qty,
+                                     ref, actor)
         line.received_qty = _dec(line.received_qty) + qty
         line.state = "received" if _dec(line.received_qty) >= _dec(line.expected_qty) else "partially_received"
         posted.append({"line_no": line.line_no, "qty": str(qty), "identity": "QUARANTINE"})
@@ -542,6 +548,8 @@ def release_quarantine(
     scope=None,
     inspection: dict | None = None,
     actor_type: str = "service",
+    return_ledger: int | None = None,
+    explicit_decision: bool = True,
 ) -> dict[str, Any]:
     """Move stock out of quarantine as a conserving identity transition.
 
@@ -622,6 +630,10 @@ def release_quarantine(
             "stock at this location is held or reserved; a quality change would "
             "break the claim"
         )
+    from factoryflow.services.reverse_execution import protect, compatible_inspection
+    if return_ledger is None and explicit_decision:
+        return_ledger = compatible_inspection(session, balance, amount, actor, approve, command_ref, reason)
+    protect(session, balance, amount, exclude=return_ledger)
     from factoryflow.services.putaway_service import apply_quality, quality_plan
     plan = quality_plan(session, balance, amount)
     if approve:
@@ -1062,7 +1074,15 @@ def _already_returned(session, *, receipt_id: int, identity_id: int,
     )
     if exclude_document_id is not None:
         stmt = stmt.where(ReverseDocument.id != exclude_document_id)
-    return _dec(session.scalar(stmt))
+    # A terminated partially delivered return only consumes the shipped slices.
+    from factoryflow.domain.returns import ReverseStep
+    cancelled = select(func.coalesce(func.sum(ReverseStep.qty), 0)).join(
+        ReverseDocument, ReverseDocument.id == ReverseStep.document_id).join(
+        ReverseLine, (ReverseLine.document_id == ReverseDocument.id) &
+        (ReverseLine.line_no == ReverseStep.line_no)).where(
+        ReverseDocument.receipt_id == receipt_id, ReverseDocument.state == "cancelled",
+        ReverseLine.identity_id == identity_id, ReverseStep.action == "ship")
+    return _dec(session.scalar(stmt)) + _dec(session.scalar(cancelled))
 
 
 def _assert_receipt_provenance(
@@ -1430,7 +1450,7 @@ def approve_reverse_document(
     # The voucher names how the caller intends to execute: creating-and-approving only,
     # or creating, approving and posting in one call. An approve-only grant can never
     # authorise the second (W4-5 batch 2 §4).
-    if mode not in ("approve", "post"):
+    if mode not in ("approve", "post") and not (mode == "dispatch" and document.kind == "supplier_return"):
         raise ValidationError(f"unknown execution mode {mode!r}")
     if grant.scope.get("mode") != mode:
         raise ReturnError(
@@ -1502,6 +1522,9 @@ def post_reverse_document(
             f"document {document.doc_no} is {document.state}; approval is required first"
         )
     if document.kind == "supplier_return":
+        from factoryflow.services.reverse_execution import mode
+        if mode(session, document) == "dispatch":
+            raise ReturnError("分步发运须通过退供拣货和实际交接。")
         _assert_receipt_provenance(
             session,
             receipt_id=document.receipt_id,
@@ -1515,6 +1538,8 @@ def post_reverse_document(
         )
     _assert_approved_facts_unchanged(session, document)
     _assert_lines_postable(session, document)
+    from factoryflow.services.reverse_execution import check_disposal
+    check_disposal(session, document, actor, data_scope)
     movement = "scrap" if document.kind == "scrap" else "supplier_return"
     posted: list[dict[str, Any]] = []
     for line in document.lines:

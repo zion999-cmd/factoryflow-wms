@@ -85,7 +85,8 @@ def resolve_approval_scope(
                 doc_no=payload["doc_no"], action=kind, facts=facts
             )
         )
-        scope["mode"] = "post" if payload.get("post", True) else "approve"
+        scope["mode"] = ("dispatch" if capability_id == "CAP-RET-002" and payload.get("staged")
+                         else "post" if payload.get("post", True) else "approve")
 
     if capability_id == "CAP-IE-003":
         # Bind the *facts* of the conversion: which stock, where, how much, from and to.

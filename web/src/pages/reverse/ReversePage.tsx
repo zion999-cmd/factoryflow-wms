@@ -6,6 +6,7 @@
  * decision is a conserving status conversion. Quarantined stock is shown as quarantined.
  */
 import { Alert, Button, Card, Form, Input, InputNumber, Modal, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Execution, NewReturn } from './Execution';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -20,7 +21,7 @@ import { useSubmission } from '../../api/submission';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import {
-  loadReturns, type DocumentLine, type ReturnOrderRow, type ReverseDocumentRow,
+  loadReturns, type ReturnOrderRow, type ReverseDocumentRow,
 } from '../../api/console';
 
 export function ReversePage() {
@@ -77,12 +78,12 @@ function CustomerReturns() {
       onPageSize={query.setPageSize}
       rowKey={(row) => row.id}
       empty="没有退货单"
-      extra={can('return.write') ? <CreateReturn onDone={() => void query.reload()} /> : null}
+      extra={can('return.write') ? <NewReturn onDone={() => void query.reload()} /> : null}
       columns={[
         { title: '退货单号', dataIndex: 'order_no', width: 180 },
         { title: '状态', dataIndex: 'state', width: 120,
           render: (value: string) => <StatusTag state={value} /> },
-        { title: '原发运', dataIndex: 'shipment_id', width: 100,
+        { title: '原发运', dataIndex: 'shipment_no', width: 100,
           render: (value: number | null) => value ?? '—' },
         { title: '客户参考', dataIndex: 'customer_ref', width: 140,
           render: (value: string | null) => value ?? '—' },
@@ -94,146 +95,46 @@ function CustomerReturns() {
             .map((item) => `${item.qty} ${item.uom}`).join(' · ') || '—' },
       ]}
       detailTitle={(row) => `退货单 ${row.order_no}`}
-      detail={(row) => <ReturnDetail row={row} onChanged={() => void query.reload()} />}
+      detail={(row) => <Execution key={row.id} id={row.id} changed={() => void query.reload()} />}
     />
-  );
-}
-
-function CreateReturn({ onDone }: { onDone: () => void }) {
-  const { scope } = useSession();
-  return (
-    <OperationForm
-      capabilityId="CAP-RET-001"
-      title="新建客户退货单"
-      buttonLabel="新建退货单"
-      buttonProps={{ type: 'primary', size: 'small' }}
-      description="退货必须关联真实发运：没有发货记录就没有可退的货。"
-      fields={[
-        { name: 'order_no', label: '退货单号', rules: [{ required: true, message: '需要单号' }] },
-        { name: 'owner_id', label: '货主', rules: [{ required: true, message: '选择货主' }],
-          render: () => <ObjectPicker kind="owner" /> },
-        { name: 'shipment_id', label: '原发运单', rules: [{ required: true, message: '需要发运单' }],
-          help: '填写发运单编号；发货记录可在出库单详情中查看。' },
-        { name: 'customer_ref', label: '客户参考（可选）' },
-        { name: 'lines', label: '退货行', initialValue: [{ product_id: undefined, expected_qty: 1,
-          uom: 'EA' }], help: '每行填写物料、预期数量与单位。' },
-      ]}
-      payload={(values) => ({
-        order_no: values.order_no,
-        owner_id: values.owner_id,
-        warehouse_id: scope.warehouseId ?? undefined,
-        shipment_id: Number(values.shipment_id),
-        customer_ref: values.customer_ref || undefined,
-        lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
-          product_id: line.product_id,
-          expected_qty: String(line.expected_qty),
-          uom: line.uom || 'EA',
-        })),
-      })}
-      onDone={onDone}
-    />
-  );
-}
-
-function ReturnDetail({ row, onChanged }: { row: ReturnOrderRow; onChanged: () => void }) {
-  return (
-    <>
-      <StateFacts items={[
-        { label: '退货状态', value: <StatusTag state={row.state} /> },
-        { label: '原发运', value: row.shipment_id ?? '—' },
-        { label: '顾客参考', value: row.customer_ref ?? '—' },
-        { label: '预期', value: row.expected_by_uom.map((item) => `${item.qty} ${item.uom}`).join(' · ') },
-        { label: '已收', value: row.received_by_uom.map((item) => `${item.qty} ${item.uom}`).join(' · ') },
-        { label: '备注', value: row.note ?? '—' },
-      ]} />
-      <Table
-        size="small"
-        rowKey="line_no"
-        pagination={false}
-        dataSource={row.lines}
-        columns={[
-          { title: '#', dataIndex: 'line_no', width: 50 },
-          { title: '物料', width: 180,
-            render: (_: unknown, line: DocumentLine) => line.sku ?? line.product_id },
-          { title: '预期', width: 110,
-            render: (_: unknown, line) => <Quantity value={line.expected_qty} uom={line.uom} /> },
-          { title: '已收', width: 110,
-            render: (_: unknown, line) => <Quantity value={line.received_qty} uom={line.uom} /> },
-          { title: '状态', dataIndex: 'state', width: 110,
-            render: (value: string) => <StatusTag state={value} /> },
-        ]}
-      />
-      <Space style={{ marginTop: 12 }} wrap>
-        {row.state !== 'closed' && (
-          <OperationForm
-            capabilityId="CAP-RET-003"
-            title={`退货收货 ${row.order_no}`}
-            buttonLabel="退货收货"
-            buttonProps={{ size: 'small', type: 'primary' }}
-            base={{ return_order_id: row.id }}
-            description="收货进入待检质量状态；放行是后续的质量决定。"
-            fields={[
-              { name: 'receipt_no', label: '收货单号',
-                rules: [{ required: true, message: '需要收货单号' }] },
-              { name: 'location_id', label: '收货库位',
-                rules: [{ required: true, message: '选择库位' }],
-                render: () => <ObjectPicker kind="location" /> },
-              { name: 'lot_code', label: '批次（可选）' },
-              { name: 'lines', label: '收货行', initialValue: [{ product_id: undefined, qty: 1,
-                uom: 'EA' }] },
-            ]}
-            payload={(values) => ({
-              receipt_no: values.receipt_no,
-              location_id: values.location_id,
-              lot_code: values.lot_code || undefined,
-              lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
-                product_id: line.product_id,
-                qty: String(line.qty),
-                uom: line.uom || 'EA',
-              })),
-            })}
-            onDone={onChanged}
-          />
-        )}
-      </Space>
-    </>
   );
 }
 
 function ReverseDocuments() {
   const { can } = useSession();
   const [kind, setKind] = useState<'supplier_return' | 'scrap'>('scrap');
-  const query = useConsoleQuery((token, filters) => loadReturns(token, filters), { pageSize: 25 });
+  const query = useConsoleQuery((token, filters) => loadReturns(token, filters), { pageSize: 25, initial: { kind: 'scrap' } });
   const data = query.rows as { reverse_documents?: { rows: ReverseDocumentRow[]; total: number } };
-  const rows = (data.reverse_documents?.rows ?? []).filter((row) => row.kind === kind);
+  const rows = data.reverse_documents?.rows ?? [];
 
   return (
     <DocumentWorkbench<ReverseDocumentRow>
       title="供应商退货 / 报废"
-      description="审批通过不等于已执行：负向过账必须显式提交并携带审批令牌。"
+      description="退供获批后须预占、拣货并确认交接，实际发运时扣账。报废须独立审批。"
       filters={(
         <Space>
           <Space.Compact>
             <Button size="small" type={kind === 'scrap' ? 'primary' : 'default'}
-              onClick={() => setKind('scrap')}>报废</Button>
+              onClick={() => { setKind('scrap'); query.apply({ kind: 'scrap' }); }}>报废</Button>
             <Button size="small" type={kind === 'supplier_return' ? 'primary' : 'default'}
-              onClick={() => setKind('supplier_return')}>供应商退货</Button>
+              onClick={() => { setKind('supplier_return'); query.apply({ kind: 'supplier_return' }); }}>供应商退货</Button>
           </Space.Compact>
           <Button size="small" onClick={() => void query.reload()}>刷新</Button>
         </Space>
       )}
       rows={rows}
-      total={rows.length}
+      total={data.reverse_documents?.total ?? 0}
       loading={query.loading}
       error={query.error}
-      page={0}
-      pageSize={rows.length || 25}
-      onPage={() => undefined}
-      onPageSize={() => undefined}
+      page={query.page}
+      pageSize={query.pageSize}
+      onPage={query.setPage}
+      onPageSize={query.setPageSize}
       rowKey={(row) => row.id}
       empty={kind === 'scrap' ? '没有报废单' : '没有供应商退货单'}
       extra={can(kind === 'scrap' ? 'return.scrap' : 'return.supplier') ? (
-        <ScrapOrderForm kind={kind} onDone={() => void query.reload()} />
+        kind === 'supplier_return' ? <NewReturn supplier onDone={() => void query.reload()} /> :
+        <ScrapOrderForm onDone={() => void query.reload()} />
       ) : null}
       columns={[
         { title: '单据号', dataIndex: 'doc_no', width: 180 },
@@ -250,7 +151,8 @@ function ReverseDocuments() {
           render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
       ]}
       detailTitle={(row) => `${row.kind === 'scrap' ? '报废' : '供应商退货'} ${row.doc_no}`}
-      detail={(row) => (
+      detail={(row) => row.kind === 'supplier_return' ?
+        <Execution key={row.id} id={row.id} supplier changed={() => void query.reload()} /> : (
         <Space direction="vertical" style={{ width: '100%' }}>
           <StateFacts items={[
             { label: '单据状态', value: <StatusTag state={row.state} /> },
@@ -328,15 +230,12 @@ function ReverseLines({ form }: { form: import('antd').FormInstance }) {
  * to create even a draft without an approval, so the screen collects the content, asks for an
  * independent approval and only then executes. The document exists after execution.
  */
-function ScrapOrderForm({ kind, onDone }: {
-  kind: 'scrap' | 'supplier_return'; onDone: () => void;
-}) {
+function ScrapOrderForm({ onDone }: { onDone: () => void }) {
   const { scope } = useSession();
   const { write } = useSubmission();
   const [form] = Form.useForm();
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState<Record<string, unknown> | null>(null);
-  const isScrap = kind === 'scrap';
   const build = async () => {
     const values = await form.validateFields();
     setPayload({
@@ -354,10 +253,10 @@ function ScrapOrderForm({ kind, onDone }: {
   return (
     <>
       <Button size="small" type="primary" onClick={() => setOpen(true)}>
-        {isScrap ? '新建报废' : '新建退货'}
+        新建报废
       </Button>
       <Modal open={open} width={760} footer={null} destroyOnClose
-        title={isScrap ? '报废（需独立审批）' : '供应商退货（需独立审批）'}
+        title="报废（需独立审批）"
         onCancel={() => setOpen(false)}>
         <Form form={form} layout="vertical" size="small"
           initialValues={{ lines: [{ qty: 1 }] }}>
@@ -375,13 +274,13 @@ function ScrapOrderForm({ kind, onDone }: {
         <Space direction="vertical" style={{ width: '100%' }} size={8}>
           <Button size="small" onClick={() => void build()}>生成申请内容</Button>
           <ApprovalAction
-            capabilityId={isScrap ? 'CAP-RET-004' : 'CAP-RET-002'}
+            capabilityId={'CAP-RET-004'}
             payload={payload}
-            label={isScrap ? '申请报废审批' : '申请退货审批'}
-            executeLabel={isScrap ? '批准后报废过账' : '批准后退货过账'}
+            label="申请报废审批"
+            executeLabel="批准后报废过账"
             description="审批绑定单号、动作与内容摘要；批准后在本页直接执行，不需要复制审批号。"
             onExecute={async (approvalToken, approved) => {
-              const outcome = await write(isScrap ? 'CAP-RET-004' : 'CAP-RET-002', approved,
+              const outcome = await write('CAP-RET-004', approved,
                 { approvalToken });
               if (outcome.kind === 'done') {
                 setOpen(false);
@@ -432,7 +331,7 @@ function QualityPanel() {
           onDone={() => void query.reload()}
         />
       ) : (
-        <Tag>当前账号没有质检权限（return.quality）</Tag>
+        <Tag>当前账号没有质检权限</Tag>
       )}
     </Card>
   );

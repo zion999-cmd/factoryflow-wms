@@ -226,6 +226,10 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-RET-004": ("write:stock", "write:reverse_document"),
     "CAP-RET-005": ("write:stock",),
     "CAP-RET-006": ("read:return",),
+    "CAP-RET-007": ("read:return",),
+    "CAP-RET-008": ("write:return",),
+    "CAP-RET-009": ("write:return", "write:reservation", "write:stock"),
+    "CAP-RET-010": ("write:return", "write:stock"),
 }
 
 

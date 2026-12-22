@@ -51,7 +51,7 @@ def wh(db):
                            bin_a=bin_a, stage=stage, quarantine=qloc, product=product)
 
 
-def stock_into_bin(db, scene, qty=100):
+def stock_into_bin(db, scene, qty=100, lot=None):
     order = inbound_service.create_inbound_order(
         db, order_no=uniq("IN"), owner_id=scene.owner.id,
         warehouse_id=scene.warehouse.id,
@@ -61,7 +61,7 @@ def stock_into_bin(db, scene, qty=100):
         db, receipt_no=uniq("RCV"), inbound_order_id=order.id, dock_location_id=scene.dock.id)
     inbound_service.register_arrival(db, receipt.id)
     inbound_service.confirm_receipt_line(
-        db, receipt_id=receipt.id, line_no=1, qty=D(qty), command_ref=uniq("cmd"))
+        db, receipt_id=receipt.id, line_no=1, qty=D(qty), command_ref=uniq("cmd"), lot_code=lot)
     db.commit()
     task = task_service.create_putaway_tasks(db, warehouse_id=scene.warehouse.id)[0]
     task_service.assign_task(db, task.id, assignee="clerk")
@@ -74,8 +74,8 @@ def stock_into_bin(db, scene, qty=100):
         InventoryIdentity.owner_id == scene.owner.id))
 
 
-def ship_out(db, scene, qty=40):
-    identity = stock_into_bin(db, scene, 100)
+def ship_out(db, scene, qty=40, lot=None):
+    identity = stock_into_bin(db, scene, 100, lot)
     order = outbound_service.create_outbound_order(
         db, order_no=uniq("OUT"), warehouse_id=scene.warehouse.id,
         owner_id=scene.owner.id,
@@ -658,7 +658,7 @@ def test_f04_reverse_document_location_must_be_in_its_warehouse(db, wh):
 
 def test_f02_final_changed_effective_lot_conflicts(db, wh):
     """Lot-A then Lot-B under one receipt number: refused, nothing moves."""
-    shipment, _ = ship_out(db, wh, 40)
+    shipment, _ = ship_out(db, wh, 40, lot="LOT-A")
     order = return_service.create_return_order(
         db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
         shipment_id=shipment.id,
@@ -696,7 +696,7 @@ def test_f02_final_changed_effective_lot_conflicts(db, wh):
 
 def test_f02_final_request_level_lot_is_the_effective_lot(db, wh):
     """A request-level lot and a per-line lot describe the same request."""
-    shipment, _ = ship_out(db, wh, 40)
+    shipment, _ = ship_out(db, wh, 40, lot="LOT-A")
     order = return_service.create_return_order(
         db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
         shipment_id=shipment.id,
@@ -727,7 +727,7 @@ def test_f02_final_request_level_lot_is_the_effective_lot(db, wh):
 
 def test_f02_final_one_shot_iterator_is_consumed_once(db, wh):
     """A generator must produce exactly one receipt, not an empty one."""
-    shipment, _ = ship_out(db, wh, 40)
+    shipment, _ = ship_out(db, wh, 40, lot="LOT-G")
     order = return_service.create_return_order(
         db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
         shipment_id=shipment.id,
@@ -756,3 +756,33 @@ def test_f02_final_one_shot_iterator_is_consumed_once(db, wh):
         StockLedger.identity_id == identity.id)).all()
     assert len(rows) == 1 and rows[0].qty_change == D("8")
     assert return_service.reverse_invariant_violations(db) == []
+
+
+def test_fractional_batch_returns_never_cross_lots(db, wh):
+    from factoryflow.domain.masterdata import Lot
+
+    wh.product.decimals_allowed = True
+    wh.product.uom = "KG"
+    db.commit()
+    for lot, amount, other in (("B1", "2.125", "B2"), ("B2", "1.0625", "B1")):
+        shipment, _ = ship_out(db, wh, 100, lot=lot)
+        order = return_service.create_return_order(
+            db, order_no=uniq("RET"), warehouse_id=wh.warehouse.id, owner_id=wh.owner.id,
+            shipment_id=shipment.id, lines=[dict(product_id=wh.product.id, qty=D(amount),
+                                                shipment_line_id=shipment.lines[0].id, uom="KG")])
+        db.commit()
+        def receive(batch):
+            return return_service.receive_return(db, return_order_id=order.id, receipt_no=uniq("RR"),
+                location_id=wh.quarantine.id, command_ref=uniq("rcv"),
+                lines=[dict(line_no=1, qty=D(amount), lot_code=batch)])
+        with pytest.raises(ReturnError, match="批次"):
+            receive(other)
+        db.rollback()
+        assert order.lines[0].received_qty == 0
+        receive(lot)
+        db.commit()
+    rows = db.execute(select(Lot.code, InventoryIdentity.uom, StockBalance.on_hand)
+        .select_from(StockBalance).join(InventoryIdentity).join(Lot, Lot.id == InventoryIdentity.lot_id)
+        .where(StockBalance.location_id == wh.quarantine.id,
+               InventoryIdentity.quality_status == "QUARANTINE")).all()
+    assert set(rows) == {("B1", "KG", D("2.125")), ("B2", "KG", D("1.0625"))}
