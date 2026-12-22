@@ -55,6 +55,9 @@ def _stocked(db, client, headers, scene, qty=10):
 
 def test_counting_cycle_with_approval_and_posting(db, scene):
     client, headers = http(db), operator(db, scene)
+    # Separation of duties: the reviewer and the counter are different principals,
+    # and the reviewer's identity comes from the verified login (no payload name).
+    reviewer = operator(db, scene)
     identity = _stocked(db, client, headers, scene, 10)
 
     plan = call(client, headers, "CAP-CNT-001", {
@@ -79,8 +82,8 @@ def test_counting_cycle_with_approval_and_posting(db, scene):
     assert D(variances[0]["delta"]) == D(-2)
     variance_id = variances[0]["id"]
 
-    reviewed = call(client, headers, "CAP-CNT-003", {
-        "variance_id": variance_id, "reviewed_by": "supervisor", "accept": True})
+    reviewed = call(client, reviewer, "CAP-CNT-003", {
+        "variance_id": variance_id, "accept": True, "reason_code": "miscount"})
     assert reviewed.status_code == 200, reviewed.text
     db.expire_all()
     assert db.get(CountVariance, variance_id).state in ("reviewed", "approved", "accepted")

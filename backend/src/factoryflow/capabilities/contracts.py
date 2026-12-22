@@ -2869,21 +2869,33 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-CNT-001",
             name="Open count plan (freezes the area)",
             description=(
-                "Open a counting plan for a set of locations and freeze what it "
-                "covers with stock holds. One active plan per location is enforced "
-                "by a database index; a second claim is refused."
+                "Open a counting plan for a range - the whole warehouse, a zone, named "
+                "locations or one product - resolved by the server. The counting policy "
+                "(full / cycle: occupied locations only / spot: bounded sample) may narrow "
+                "which locations of the range are due, but every counted location is "
+                "frozen whole-location with stock holds. The server stores the resolved "
+                "scope and the expected items (including one explicit empty-location "
+                "check per empty location). The whole range is authorised; a partially "
+                "authorised range refuses the whole plan (no silent trimming). One active "
+                "plan per location is enforced by a database index."
             ),
             input_schema={
                 "type": "object",
-                "required": ["plan_no", "warehouse_id", "locations"],
+                "required": ["plan_no", "warehouse_id"],
                 "additionalProperties": False,
                 "properties": {
                     "plan_no": {"type": "string", "minLength": 1, "maxLength": 64},
                     "warehouse_id": _LOCATION_ID,
+                    "scope_kind": {"type": "string",
+                                   "enum": ["warehouse", "zone", "locations", "product"]},
                     "locations": {"type": "array", "items": _LOCATION_ID, "minItems": 1},
+                    "zone_id": _LOCATION_ID,
+                    "product_id": _IDENTITY_ID,
+                    "policy": {"type": "string", "enum": ["full", "cycle", "spot"]},
+                    "sample_size": {"type": "integer", "minimum": 1, "maximum": 1000},
                     "method": {
                         "type": "string",
-                        "enum": ["full", "zone", "location", "identity"],
+                        "enum": ["full", "zone", "location", "identity", "product"],
                     },
                     "review_threshold": _QTY_STR,
                     "note": {"type": "string", "maxLength": 500},
@@ -2897,11 +2909,16 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "plan_no": {"type": "string"},
                     "state": {"type": "string"},
                     "scopes": {"type": "integer"},
+                    "scope_kind": {"type": "string"},
+                    "policy": {"type": "string"},
+                    "items": {"type": "integer"},
                 },
             },
+            contract_version="2.0.0",
             preconditions=(
-                "the locations belong to the warehouse",
+                "the locations / zone / product belong to the warehouse",
                 "no location already has an active count plan",
+                "the caller is authorised for the whole resolved range",
             ),
             permissions=("count.write",),
             effects=("write:count_plan", "write:stock_held"),
@@ -2909,7 +2926,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             idempotency="by plan_no (duplicate → CONFLICT); scope claim is atomic",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "COUNT_RULE_VIOLATION",
-                         "STOCK_INSUFFICIENT"),
+                         "STOCK_INSUFFICIENT", "SCOPE_VIOLATION"),
             audit_events=("count.plan_created", "count.scope_frozen"),
             documentation_ref="help/capabilities/cap-cnt-001-open-plan.md",
         )
@@ -2920,41 +2937,46 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-CNT-002",
             name="Record a count result",
             description=(
-                "Record what the counter saw, with the book snapshot. Creates the "
-                "variance; changes no balance. A recount is a new round and "
-                "supersedes the earlier observation without deleting it."
+                "Record what the counter saw. The operator is the authenticated caller, "
+                "never a name in the payload, and the response stays blind: it returns "
+                "the observed quantity and round, never the book quantity or the "
+                "difference. Creates the variance server-side; changes no balance. "
+                "A recount is a new round for this item only: earlier rounds are kept, "
+                "their variance and any approved-but-unposted adjustment are superseded. "
+                "An empty-location check item records 0 with no identity; stock found "
+                "where the plan did not expect it must name a real stock identity."
             ),
             input_schema={
                 "type": "object",
-                "required": ["plan_id", "location_id", "identity_id", "counted_qty",
-                             "command_ref"],
+                "required": ["plan_id", "location_id", "counted_qty", "command_ref"],
                 "additionalProperties": False,
                 "properties": {
                     "plan_id": _PLAN_ID,
                     "location_id": _LOCATION_ID,
-                    "identity_id": _IDENTITY_ID,
+                    "identity_id": {"type": ["integer", "null"], "minimum": 1},
                     "counted_qty": _QTY_STR,
                     "command_ref": {"type": "string", "minLength": 8, "maxLength": 64},
                     "uom": {"type": "string", "maxLength": 16},
-                    "counted_by": {"type": "string", "maxLength": 64},
                     "evidence_ref": {"type": "string", "maxLength": 200},
                     "recount": {"type": "boolean"},
                 },
             },
             output_schema={
                 "type": "object",
-                "required": ["result_id", "book_qty", "counted_qty", "round"],
+                "required": ["result_id", "counted_qty", "round"],
                 "properties": {
                     "result_id": {"type": "integer"},
-                    "book_qty": {"type": "string"},
                     "counted_qty": {"type": "string"},
-                    "delta": {"type": "string"},
+                    "uom": {"type": ["string", "null"]},
                     "round": {"type": "integer"},
+                    "state": {"type": "string"},
                 },
             },
+            contract_version="2.0.0",
             preconditions=(
                 "the location is in scope for the plan",
                 "the plan is not posted/closed/cancelled",
+                "the caller is the assigned counter when the task has been assigned",
             ),
             permissions=("count.execute",),
             effects=("write:count_result",),
@@ -2962,7 +2984,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             idempotency="by command_ref (a repeated scan is a replay)",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "COUNT_RULE_VIOLATION",
-                         "TASK_STATE_INVALID"),
+                         "TASK_STATE_INVALID", "SCOPE_VIOLATION"),
             audit_events=("count.recorded",),
             documentation_ref="help/capabilities/cap-cnt-002-record-count.md",
         )
@@ -2973,18 +2995,19 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-CNT-003",
             name="Review a variance",
             description=(
-                "Record the reviewer's conclusion, reason and evidence. Accepting "
-                "makes the variance adjustable; rejecting closes it as a refusal. "
-                "No stock moves."
+                "Record the reviewer's conclusion, reason and evidence. The reviewer is "
+                "the authenticated caller and must differ from the counter (separation "
+                "of duties); a non-zero variance needs a recorded reason. Accepting a "
+                "difference makes the variance adjustable; a matching count (delta 0) "
+                "is settled by the review; rejecting requires a recount. No stock moves."
             ),
             input_schema={
                 "type": "object",
-                "required": ["variance_id", "reviewed_by"],
+                "required": ["variance_id"],
                 "additionalProperties": False,
                 "properties": {
                     "variance_id": _PLAN_ID,
-                    "reviewed_by": {"type": "string", "minLength": 1, "maxLength": 64},
-                    "reason_code": {"type": "string", "maxLength": 64},
+                    "reason_code": {"type": "string", "minLength": 1, "maxLength": 64},
                     "evidence_ref": {"type": "string", "maxLength": 200},
                     "accept": {"type": "boolean"},
                 },
@@ -2999,12 +3022,13 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 },
             },
             preconditions=("the variance is open",),
+            contract_version="2.0.0",
             permissions=("count.review",),
             effects=("write:count_variance",),
             side_effect_level=SideEffect.WRITE,
             idempotency="state-guarded (a reviewed variance cannot be re-reviewed)",
             completion_semantics=Completion.SYNC,
-            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION", "SCOPE_VIOLATION"),
             audit_events=("count.variance_reviewed",),
             documentation_ref="help/capabilities/cap-cnt-003-review.md",
         )
@@ -3017,7 +3041,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             description=(
                 "Create the approved adjustment instruction for a reviewed "
                 "variance. High risk: requires a verified approval grant covering "
-                "this variance and delta. Approving does not post."
+                "this variance and delta, from an approver independent of both the "
+                "counter and the reviewer. Approving does not post."
             ),
             input_schema={
                 "type": "object",
@@ -3045,6 +3070,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "a verified approval grant covers it",
             ),
             permissions=("count.approve",),
+            contract_version="1.1.0",
             effects=("write:count_adjustment",),
             side_effect_level=SideEffect.HIGH_RISK,
             idempotency="per variance (one adjustment per variance)",
@@ -3062,8 +3088,12 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             name="Post a count adjustment",
             description=(
                 "Apply an approved adjustment through the single posting engine: "
-                "one immutable ledger row with movement_type count_adjustment. "
-                "Replaying the same adjustment changes nothing."
+                "one immutable ledger row with movement_type count_adjustment "
+                "(carrying the identity's container when it has one, and re-checking "
+                "its load limits). Replaying the same adjustment changes nothing. "
+                "Refuses while another hold (incident/quality) or a reservation "
+                "protects the stock, and when the container is not at the counted "
+                "location: counting never bypasses another protection."
             ),
             input_schema={
                 "type": "object",
@@ -3085,9 +3115,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             permissions=("count.post",),
             effects=("write:stock", "write:count_adjustment"),
             side_effect_level=SideEffect.WRITE,
+            contract_version="1.1.0",
             idempotency="by adjustment state and posting command ref",
             completion_semantics=Completion.SYNC,
-            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION", "CONFLICT"),
             audit_events=("count.adjustment_posted",),
             documentation_ref="help/capabilities/cap-cnt-010-post.md",
         )
@@ -3098,9 +3129,12 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-CNT-011",
             name="Close or cancel a count plan",
             description=(
-                "Finish the plan and release every freeze it took. Refuses while an "
-                "approved adjustment is still unposted, and never leaves an "
-                "untraceable hold behind on cancellation."
+                "Finish the plan and release only the freezes it took. A normal close "
+                "refuses while any expected item (including an empty-location check) "
+                "is still pending or any active variance is unsettled (open, reviewed, "
+                "rejected, or approved-but-unposted). Cancelling needs a reason, keeps "
+                "every result, variance, adjustment and posted ledger fact, and never "
+                "leaves an untraceable hold behind; incident/quality holds survive."
             ),
             input_schema={
                 "type": "object",
@@ -3125,9 +3159,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             permissions=("count.write",),
             effects=("write:count_plan", "write:stock_held"),
             side_effect_level=SideEffect.WRITE,
+            contract_version="1.1.0",
             idempotency="closing a closed plan returns it unchanged",
             completion_semantics=Completion.SYNC,
-            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION"),
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION", "CONFLICT"),
             audit_events=("count.plan_closed", "count.plan_cancelled"),
             documentation_ref="help/capabilities/cap-cnt-011-close.md",
         )
@@ -3153,6 +3188,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "properties": {"plan": {"type": "object"}},
             },
             preconditions=("the plan exists",),
+            contract_version="1.1.0",
             permissions=("count.read",),
             effects=("read:count",),
             side_effect_level=SideEffect.READ,
@@ -3161,6 +3197,166 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             error_codes=("VALIDATION_ERROR",),
             audit_events=(),
             documentation_ref="help/capabilities/cap-cnt-008-query.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-012",
+            name="Count worklist (blind execution view)",
+            description=(
+                "The counter's execution view: the expected items of a plan with their "
+                "location and identity facts and the counter's own recorded observations. "
+                "Blind by construction - the response never contains a book quantity, a "
+                "difference or any variance fact."
+            ),
+            input_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "plan_id": _PLAN_ID,
+                    "location_id": _LOCATION_ID,
+                    "only_pending": {"type": "boolean"},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "plans": {"type": "array"},
+                    "plan": {"type": "object"},
+                    "progress": {"type": "object"},
+                    "items": {"type": "array"},
+                    "found": {"type": "array"},
+                },
+            },
+            preconditions=("the plan exists and is authorised for the caller",),
+            permissions=("count.execute",),
+            effects=("read:count",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "SCOPE_VIOLATION"),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-cnt-012-worklist.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-013",
+            name="Count progress and accuracy",
+            description=(
+                "Progress of one plan: expected / counted / pending items, the waiting "
+                "queues (recount, review, approval, posting) and accuracy computed from "
+                "final effective results only - one row per item however many recounts "
+                "it had - reported per unit of measure (units are never mixed)."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id"],
+                "additionalProperties": False,
+                "properties": {"plan_id": _PLAN_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan_id", "progress", "waiting", "accuracy"],
+                "properties": {
+                    "plan_id": {"type": "integer"},
+                    "state": {"type": "string"},
+                    "progress": {"type": "object"},
+                    "waiting": {"type": "object"},
+                    "accuracy": {"type": "array"},
+                    "accuracy_percent": {"type": ["string", "null"]},
+                },
+            },
+            preconditions=("the plan exists and is authorised for the caller",),
+            permissions=("count.read",),
+            effects=("read:count",),
+            side_effect_level=SideEffect.READ,
+            idempotency="natural (read-only)",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "SCOPE_VIOLATION"),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-cnt-013-progress.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-014",
+            name="Assign a count task",
+            description=(
+                "Hand a counting plan to a real active user principal who is authorised "
+                "for the plan's warehouse and owners. The assignee is validated against "
+                "the identity master, not taken as free text; the actor and time are "
+                "recorded."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id", "assignee"],
+                "additionalProperties": False,
+                "properties": {
+                    "plan_id": _PLAN_ID,
+                    "assignee": {"type": "string", "minLength": 1, "maxLength": 64},
+                },
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan_id", "assigned_to", "state"],
+                "properties": {
+                    "plan_id": {"type": "integer"},
+                    "assigned_to": {"type": "string"},
+                    "assigned_by": {"type": ["string", "null"]},
+                    "state": {"type": "string"},
+                },
+            },
+            preconditions=("the plan is counting", "the assignee is an active authorised user"),
+            permissions=("count.write",),
+            effects=("write:count_plan",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="re-assignment replaces the assignee and clears the claim",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "COUNT_RULE_VIOLATION", "SCOPE_VIOLATION"),
+            audit_events=("count.task_assigned",),
+            documentation_ref="help/capabilities/cap-cnt-014-assign.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
+            capability_id="CAP-CNT-015",
+            name="Claim a count task",
+            description=(
+                "The authenticated counter claims an unassigned counting task (or the "
+                "task already assigned to them) - the claimer is always the caller's own "
+                "verified identity. A task assigned to someone else cannot be claimed."
+            ),
+            input_schema={
+                "type": "object",
+                "required": ["plan_id"],
+                "additionalProperties": False,
+                "properties": {"plan_id": _PLAN_ID},
+            },
+            output_schema={
+                "type": "object",
+                "required": ["plan_id", "assigned_to"],
+                "properties": {
+                    "plan_id": {"type": "integer"},
+                    "assigned_to": {"type": "string"},
+                    "claimed_at": {"type": ["string", "null"]},
+                    "state": {"type": "string"},
+                },
+            },
+            preconditions=("the plan is counting", "the task is unassigned or assigned to the caller"),
+            permissions=("count.execute",),
+            effects=("write:count_plan",),
+            side_effect_level=SideEffect.WRITE,
+            idempotency="claiming twice by the same principal keeps the first claim time",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR", "CONFLICT", "COUNT_RULE_VIOLATION",
+                         "SCOPE_VIOLATION"),
+            audit_events=("count.task_claimed",),
+            documentation_ref="help/capabilities/cap-cnt-015-claim.md",
         )
     )
 
@@ -8351,62 +8547,72 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     def open_count_plan(payload: dict) -> dict:
         from factoryflow.services import count_service
 
+        locations = payload.get("locations")
         plan = count_service.create_count_plan(
             session,
             plan_no=payload["plan_no"],
             warehouse_id=payload["warehouse_id"],
-            locations=[int(x) for x in payload["locations"]],
-            method=payload.get("method", "location"),
+            locations=[int(x) for x in locations] if locations is not None else None,
+            method=payload.get("method"),
+            zone_id=payload.get("zone_id"),
+            product_id=payload.get("product_id"),
+            scope_kind=payload.get("scope_kind"),
+            policy=payload.get("policy", "full"),
+            sample_size=payload.get("sample_size"),
             review_threshold=Decimal(payload.get("review_threshold") or "0"),
             note=payload.get("note"),
+            actor=_actor(),
             # Whole-range authorisation happens inside the service's lock, before the
             # plan, its scopes and the stock holds exist (RP-01 W4-4).
             scope=_require_scope(),
         )
         session.flush()
+        items = len(plan.items) if plan.items is not None else 0
+        if not items:
+            from sqlalchemy import func as _func, select as _select
+            from factoryflow.domain.counting import CountItem as _Item
+
+            items = int(session.scalar(_select(_func.count()).select_from(_Item).where(
+                _Item.plan_id == plan.id)) or 0)
         return {
             "plan_id": plan.id,
             "plan_no": plan.plan_no,
             "state": plan.state,
             "scopes": len(plan.scopes),
+            "scope_kind": plan.scope_kind,
+            "policy": plan.policy,
+            "items": items,
         }
 
     def record_count_result(payload: dict) -> dict:
         from factoryflow.services import count_service
 
-        from factoryflow.security.authorization import authorize_count_recording
-
         data_scope = _require_scope()
 
+        # The operator is the verified principal, never a name sent in the payload.
         result = count_service.record_count(
             session,
             plan_id=payload["plan_id"],
             location_id=payload["location_id"],
-            identity_id=payload["identity_id"],
+            identity_id=payload.get("identity_id"),
             counted_qty=Decimal(payload["counted_qty"]),
             command_ref=payload["command_ref"],
             uom=payload.get("uom"),
-            counted_by=payload.get("counted_by", "operator"),
+            counted_by=_actor(),
             evidence_ref=payload.get("evidence_ref"),
             recount=bool(payload.get("recount")),
             # The service re-reads and authorises under its own lock (W4-4.1).
             data_scope=data_scope,
         )
         session.flush()
-        variance = session.scalar(
-            __import__("sqlalchemy").select(
-                __import__("factoryflow.domain.counting", fromlist=["CountVariance"]).CountVariance
-            ).where(
-                __import__("factoryflow.domain.counting", fromlist=["CountVariance"]).CountVariance.count_result_id
-                == result.id
-            )
-        )
+        # Blind response: the counter learns what they recorded, never the book figure
+        # or the difference (those live in CAP-CNT-008 / CAP-CNT-013 for reviewers).
         return {
             "result_id": result.id,
-            "book_qty": str(result.book_qty),
             "counted_qty": str(result.counted_qty),
-            "delta": str(variance.delta) if variance else "0",
+            "uom": result.uom,
             "round": result.round,
+            "state": result.state,
         }
 
     def review_count_variance(payload: dict) -> dict:
@@ -8417,7 +8623,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         variance = count_service.review_variance(
             session,
             payload["variance_id"],
-            reviewed_by=payload["reviewed_by"],
+            # The reviewer is the authenticated principal, never a payload name.
+            reviewed_by=_actor(),
             data_scope=data_scope,
             reason_code=payload.get("reason_code"),
             evidence_ref=payload.get("evidence_ref"),
@@ -8482,6 +8689,40 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         _authorize_plan(payload["plan_id"])
         return {"plan": count_service.plan_view(session, payload["plan_id"])}
+
+    def count_worklist(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        return count_service.count_worklist(
+            session, plan_id=payload.get("plan_id"), scope=_require_scope(),
+            location_id=payload.get("location_id"),
+            only_pending=bool(payload.get("only_pending", False)), actor=_actor())
+
+    def count_progress(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        return count_service.count_progress(
+            session, plan_id=payload["plan_id"], scope=_require_scope())
+
+    def assign_count_task(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        plan = count_service.assign_count_task(
+            session, payload["plan_id"], assignee=payload["assignee"], actor=_actor(),
+            scope=_require_scope())
+        session.flush()
+        return {"plan_id": plan.id, "assigned_to": plan.assigned_to or "",
+                "assigned_by": plan.assigned_by, "state": plan.state}
+
+    def claim_count_task(payload: dict) -> dict:
+        from factoryflow.services import count_service
+
+        plan = count_service.claim_count_task(
+            session, payload["plan_id"], actor=_actor(), scope=_require_scope())
+        session.flush()
+        return {"plan_id": plan.id, "assigned_to": plan.assigned_to or "",
+                "claimed_at": str(plan.claimed_at) if plan.claimed_at else None,
+                "state": plan.state}
 
 
     def create_return(payload: dict) -> dict:
@@ -8862,6 +9103,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-RET-005": quality_decision,
         "CAP-RET-006": query_returns,
         "CAP-CNT-008": query_count_plan,
+        "CAP-CNT-012": count_worklist,
+        "CAP-CNT-013": count_progress,
+        "CAP-CNT-014": assign_count_task,
+        "CAP-CNT-015": claim_count_task,
     }
     # Warehouse Designer product surface (P0006.2): its own module, its own contracts, counted
     # separately from the 75 standard business capabilities.

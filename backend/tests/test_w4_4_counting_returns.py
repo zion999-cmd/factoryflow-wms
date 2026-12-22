@@ -326,8 +326,38 @@ def test_f01_partial_authority_cannot_read_a_mixed_plan(db, world):
         )
 
 
+def _count_and_settle_matching(db, plan_id):
+    """Real count evidence for every expected item (matching the book), so a normal
+    close has all items counted and all variances settled."""
+    from factoryflow.domain.counting import CountItem, CountVariance
+    from factoryflow.services import count_service
+
+    for item in db.execute(select(CountItem).where(CountItem.plan_id == plan_id)).scalars().all():
+        if item.identity_id is None:
+            count_service.record_count(db, plan_id=plan_id, location_id=item.location_id,
+                                       identity_id=None, counted_qty=D(0),
+                                       command_ref=f"zero-{uuid4().hex[:10]}")
+        else:
+            balance = db.scalar(select(StockBalance).where(
+                StockBalance.location_id == item.location_id,
+                StockBalance.identity_id == item.identity_id))
+            qty = D(balance.on_hand) if balance is not None else D(0)
+            count_service.record_count(db, plan_id=plan_id, location_id=item.location_id,
+                                       identity_id=item.identity_id, counted_qty=qty,
+                                       uom=item.uom, command_ref=f"zero-{uuid4().hex[:10]}")
+        db.flush()
+    for variance in db.execute(select(CountVariance).where(
+            CountVariance.plan_id == plan_id)).scalars().all():
+        if variance.state == "open":
+            count_service.review_variance(db, variance.id, reviewed_by="supervisor",
+                                          reason_code="matching", accept=True)
+            db.flush()
+    db.commit()
+
+
 def test_f01_full_authority_closes_the_mixed_plan(db, world):
     plan_id = _mixed_plan(db, world, owners={world["ox"].id, world["oy"].id})
+    _count_and_settle_matching(db, plan_id)
     client = _client(db, world, owners={world["ox"].id, world["oy"].id})
     result = _close(client, plan_id)
     db.commit()
@@ -371,6 +401,7 @@ def test_f03_unrelated_quality_hold_survives_close(db, world):
     )
     db.add(quality)
     db.commit()
+    _count_and_settle_matching(db, plan_id)
     client = _client(db, world, owners={world["ox"].id, world["oy"].id})
     _close(client, plan_id)
     db.commit()

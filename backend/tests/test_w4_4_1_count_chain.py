@@ -70,10 +70,11 @@ def world(db):
     return dict(wh=wh, owner=owner, product=product, locs=locs)
 
 
-def _client(db, world):
+def _client(db, world, *, principal="test-principal"):
     return CapabilityClient(
         db,
         context=verified_test_context(
+            principal_id=principal,
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids={world["owner"].id},
         ),
@@ -140,8 +141,9 @@ def _reviewed(db, world, *, location="a"):
 
 
 def _review(db, world, *, variance):
-    return _client(db, world).invoke("CAP-CNT-003", {
-        "variance_id": variance.id, "reviewed_by": "qa",
+    # The reviewer is a different principal from the recorder (separation of duties).
+    return _client(db, world, principal="qa-reviewer").invoke("CAP-CNT-003", {
+        "variance_id": variance.id, "reason_code": "miscount",
     })
 
 

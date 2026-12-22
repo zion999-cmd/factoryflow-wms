@@ -217,7 +217,7 @@ def test_s08_approval_rejection_blocks_posting(db, wh):
     )
     db.commit()
     variance = db.scalar(select(CountVariance).where(CountVariance.count_result_id == result.id))
-    count_service.review_variance(db, variance.id, reviewed_by="sup", accept=False)
+    count_service.review_variance(db, variance.id, reviewed_by="sup", accept=False, reason_code="recount-required")
     db.commit()
 
     with pytest.raises(CountError, match="reviewed first"):
@@ -236,7 +236,7 @@ def test_s08_approval_rejection_blocks_posting(db, wh):
     variance = db.scalar(
         select(CountVariance).where(CountVariance.count_result_id == recount.id)
     )
-    count_service.review_variance(db, variance.id, reviewed_by="sup", accept=True)
+    count_service.review_variance(db, variance.id, reviewed_by="sup", accept=True, reason_code="miscount")
     db.commit()
     db.refresh(variance)
     with pytest.raises(CountError, match="approval grant"):
@@ -547,7 +547,7 @@ def test_e3_invariant_scopes_to_the_adjustments_own_posting(db, wh):
         )
         db.commit()
         variance = db.scalar(select(CountVariance).where(CountVariance.count_result_id == res.id))
-        count_service.review_variance(db, variance.id, reviewed_by="sup")
+        count_service.review_variance(db, variance.id, reviewed_by="sup", reason_code="miscount")
         db.commit()
         db.refresh(variance)
         adjustment = count_service.approve_adjustment(
@@ -633,7 +633,7 @@ def _count_and_approve(db, plan, identity, counted, *, location_id: int) -> int:
     variance = db.scalar(
         select(CountVariance).where(CountVariance.count_result_id == result.id)
     )
-    count_service.review_variance(db, variance.id, reviewed_by="sup")
+    count_service.review_variance(db, variance.id, reviewed_by="sup", reason_code="miscount")
     db.commit()
     db.refresh(variance)
     adjustment = count_service.approve_adjustment(

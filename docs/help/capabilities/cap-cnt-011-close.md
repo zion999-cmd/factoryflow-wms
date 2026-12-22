@@ -1,33 +1,32 @@
 # 关闭或取消盘点计划（CAP-CNT-011）
 
 - **Capability ID**：CAP-CNT-011
-- **契约版本**：1.0.0
+- **契约版本**：1.1.0
 - **风险级别**：write
 
 ## 用途
 
-结束计划并释放其全部冻结。仍有已批准未过账的调整时拒绝；取消时同样释放冻结，绝不留无法追溯的冻结。
+结束盘点计划，只释放**本计划建立**的盘点冻结（异常冻结、质量冻结及其他保护不受影响）。
+
+正常关闭必须核清：所有应盘项目（含空库位核实）都已实盘；所有有效差异已处理完毕（开放/已复核/被拒要求复盘/已批准未过账都会拒绝关闭）。
+取消必须给出原因；保留全部实盘记录、差异、调整与已发生的合法过账（不删除历史），未过账的已批准调整转为 `cancelled`（之后不可再过账）。
 
 ## 使用条件
 
-- 无已批准未过账的调整
-- 调用方持有 `count.write`
-
-## 操作步骤
-
-见契约 `input_schema`；调用后按返回值核对。
+- 调用方持有 `count.write` 且对整张计划授权
+- 正常关闭：无待盘项目、无未结差异、无已批准未过账调整
+- 取消：需要 `reason`
 
 ## 操作结果
 
-- 作用域 `released`、冻结释放清单
+- 计划 `closed` / `cancelled`；本计划作用域释放、对应 `stock_hold` 释放，返回已释放列表
 - 审计 `count.plan_closed` / `count.plan_cancelled`
 
 ## 常见错误及原因
 
-- `VALIDATION_ERROR`：参数缺失或对象不存在
-- `CONFLICT`：单号重复，或库位已有有效盘点计划（S-19）
-- `COUNT_RULE_VIOLATION`：作用域外盘点、未复核即审批、缺授权、仍有未过账调整
-- `TASK_STATE_INVALID`：计划已结束
+- `VALIDATION_ERROR`：取消缺少原因
+- `COUNT_RULE_VIOLATION`：仍有待盘项目、未结差异或未过账调整；计划已关闭
+- `SCOPE_VIOLATION`：整张计划或冻结归属不通过
 
 ## 权限要求
 
@@ -39,4 +38,4 @@ medium
 
 ## 相关契约
 
-`backend/src/factoryflow/capabilities/contracts.py` 与 `services/count_service.py`。
+`CAP-CNT-013`（关闭前进度）、`CAP-CNT-008`（证据）。

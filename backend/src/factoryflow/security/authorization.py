@@ -527,8 +527,11 @@ def _count_plan_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     location holding another owner's stock is therefore *not* visible - a filtered view of a count
     would misreport what was counted.
     """
-    from factoryflow.domain.counting import CountPlan, CountScope
-    from factoryflow.domain.models import InventoryIdentity, Location
+    from factoryflow.domain.counting import (
+        CountAdjustment, CountItem, CountPlan, CountResult, CountScope, CountVariance,
+    )
+    from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
+    from factoryflow.domain.reservation import StockHold
 
     if scope.is_global:
         return []
@@ -536,15 +539,44 @@ def _count_plan_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
         raise ScopeViolation("count plan queries need a warehouse scope")
     if not scope.owner_ids:
         raise ScopeViolation("count plan queries need an owner scope")
-    foreign_identity = select(CountScope.id).where(
+    # Whole-location scopes carry no identity (identity_id IS NULL): visibility is decided by
+    # everything the plan really touches - its scopes/items/results/variances/adjustments/holds
+    # and the *current* stock in its active scope locations. A plan that touches another
+    # owner's stock is hidden as a whole rather than shown trimmed.
+    in_scope_identity = select(InventoryIdentity.id).where(
+        InventoryIdentity.owner_id.in_(_in(scope.owner_ids)))
+    foreign_scope_identity = select(CountScope.id).where(
         CountScope.plan_id == CountPlan.id,
-        or_(
-            CountScope.identity_id.is_(None),
-            CountScope.identity_id.notin_(
-                select(InventoryIdentity.id).where(
-                    InventoryIdentity.owner_id.in_(_in(scope.owner_ids)))),
-        ),
+        CountScope.identity_id.is_not(None),
+        CountScope.identity_id.notin_(in_scope_identity),
     )
+    foreign_item = select(CountItem.id).where(
+        CountItem.plan_id == CountPlan.id,
+        CountItem.identity_id.is_not(None),
+        CountItem.identity_id.notin_(in_scope_identity),
+    )
+    foreign_persisted = [
+        select(model.id).where(
+            model.plan_id == CountPlan.id,
+            model.identity_id.is_not(None),
+            model.identity_id.notin_(in_scope_identity),
+        )
+        for model in (CountResult, CountVariance, CountAdjustment)
+    ]
+    active_scope_locations = select(CountScope.location_id).where(
+        CountScope.plan_id == CountPlan.id, CountScope.state == "active"
+    ).correlate(CountPlan)
+    foreign_stock = select(StockBalance.identity_id).where(
+        StockBalance.location_id.in_(active_scope_locations),
+        StockBalance.identity_id.notin_(in_scope_identity),
+    ).correlate(CountPlan)
+    scope_ids_of_plan = select(CountScope.id).where(
+        CountScope.plan_id == CountPlan.id).correlate(CountPlan)
+    foreign_hold = select(StockHold.id).where(
+        StockHold.count_scope_id.in_(scope_ids_of_plan),
+        StockHold.identity_id.is_not(None),
+        StockHold.identity_id.notin_(in_scope_identity),
+    ).correlate(CountPlan)
     foreign_location = select(CountScope.id).where(
         CountScope.plan_id == CountPlan.id,
         CountScope.location_id.notin_(
@@ -553,8 +585,12 @@ def _count_plan_predicates(scope: DataScope) -> list[ColumnElement[bool]]:
     )
     return [
         CountPlan.warehouse_id.in_(_in(scope.warehouse_ids)),
-        ~foreign_identity.exists(),
         ~foreign_location.exists(),
+        ~foreign_scope_identity.exists(),
+        ~foreign_item.exists(),
+        *[~sub.exists() for sub in foreign_persisted],
+        ~foreign_stock.exists(),
+        ~foreign_hold.exists(),
     ]
 
 
@@ -1416,14 +1452,16 @@ def authorize_reservation_rebuild(
 # counting relation chain (RP-01 W4-4.1 F02)
 # ---------------------------------------------------------------------------
 def authorize_count_recording(session: Session, scope: DataScope, *, plan_id: int,
-                              location_id: int, identity_id: int) -> None:
+                              location_id: int, identity_id: int | None) -> None:
     """CNT-002: the location must be an active scope of this plan (W4-4.1 F02).
 
     Stock that the book does not know about is legitimate (`stock not found`), so a
     missing StockBalance is not a refusal - the identity and owner still must be
-    authorised.
+    authorised. `identity_id is None` is the explicit empty-location verification item:
+    it must really be an expected item of this plan (no owner to check, the range is the
+    plan's own authorised scope).
     """
-    from factoryflow.domain.counting import CountScope
+    from factoryflow.domain.counting import CountItem, CountScope
     from factoryflow.domain.models import Location
 
     plan = authorize_count_plan(session, scope, plan_id)
@@ -1439,6 +1477,12 @@ def authorize_count_recording(session: Session, scope: DataScope, *, plan_id: in
     ]
     if location_id not in scope_ids:
         raise ScopeViolation("count location is not an active scope of this plan")
+    if identity_id is None:
+        if session.scalar(select(CountItem.id).where(
+                CountItem.plan_id == plan.id, CountItem.location_id == location_id,
+                CountItem.identity_id.is_(None))) is None:
+            raise ScopeViolation("location has no expected empty-location check item")
+        return
     _assert_identity_owner(session, scope, identity_id)
 
 

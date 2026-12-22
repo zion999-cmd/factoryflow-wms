@@ -10,7 +10,8 @@
  * - the **assertions** read the database through the real read endpoints and through SQL where a
  *   business invariant (not a screen) is what matters.
  */
-import { sql } from './support/console';
+import { sql, switchUser } from './support/console';
+import { role, staff } from './support/staff';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
@@ -888,20 +889,35 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   const record = page.locator('.ant-modal-content');
   await searchPick(page, record.locator('.ant-select-selector').first(), fixture.sku);
   await record.locator('input[placeholder="实盘数量"]').fill('3');
-  await record.getByLabel('盘点人').fill('e2e-counter');
   await submitOperation(page, /录入实盘.*：已完成/);
 
-  await drawer.getByRole('tab', { name: /差异与调整/ }).click();
-  await expect(drawer.getByText('差异与调整（1）')).toBeVisible({ timeout: 20_000 });
-  await drawer.getByRole('button', { name: /复\s*核/ }).first().click();
+  // 复核人必须是独立账号（职责分离）：盘点记录人与复核人不能是同一人
+  const reviewer = `hrev${suffix}`;
+  await role(page, auth, `hrr${suffix}`, '盘点复核' + suffix, ['count.review', 'count.read']);
+  await staff(page, auth, reviewer, `hrr${suffix}`,
+    { warehouses: [fixture.warehouseId], owners: [fixture.ownerId] });
+  await switchUser(page, reviewer);
+  await page.goto('/app/counting');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await openRow(page, `C3HC${suffix}`);
+  const reviewDrawer = page.locator('.ant-drawer-content');
+  await reviewDrawer.getByRole('tab', { name: /差异与调整/ }).click();
+  await expect(reviewDrawer.getByText('差异与调整（1）')).toBeVisible({ timeout: 20_000 });
+  await reviewDrawer.getByRole('button', { name: /复\s*核/ }).first().click();
   const review = page.locator('.ant-modal-content');
-  await review.getByLabel('原因代码').fill('miscount');
-  await review.getByLabel('复核人').fill('e2e-reviewer');
+  await review.getByLabel('差异原因').fill('miscount');
   await submitOperation(page, /复核差异：已完成/);
+  await switchUser(page, ADMIN);
+  auth = await token(page);
+  await page.goto('/app/counting');
+  await selectWarehouse(page, `C3WH${suffix}`);
+  await openRow(page, `C3HC${suffix}`);
+  const drawer2 = page.locator('.ant-drawer-content');
+  await drawer2.getByRole('tab', { name: /差异与调整/ }).click();
 
   // independent approval of the adjustment, granted from another session
-  await drawer.getByRole('button', { name: '申请调整审批' }).first().click();
-  await expect(drawer.getByText('待独立审批').first()).toBeVisible({ timeout: 20_000 });
+  await drawer2.getByRole('button', { name: '申请调整审批' }).first().click();
+  await expect(drawer2.getByText('待独立审批').first()).toBeVisible({ timeout: 20_000 });
 
   const approver = await browser.newContext();
   const approverPage = await approver.newPage();
@@ -912,12 +928,12 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   await expect(approverPage.locator('.ant-drawer').getByText('可执行')).toBeVisible();
   await approver.close();
 
-  await expect(drawer.getByText('已批准，可执行').first()).toBeVisible({ timeout: 30_000 });
-  await drawer.getByRole('button', { name: '批准后生成调整' }).click();
+  await expect(drawer2.getByText('已批准，可执行').first()).toBeVisible({ timeout: 30_000 });
+  await drawer2.getByRole('button', { name: '批准后生成调整' }).click();
   // The adjustment now exists and can be posted - that is the evidence, not a toast.
-  await expect(drawer.getByRole('button', { name: '过账调整' }).first())
+  await expect(drawer2.getByRole('button', { name: '过账调整' }).first())
     .toBeVisible({ timeout: 30_000 });
-  await drawer.getByRole('button', { name: '过账调整' }).first().click();
+  await drawer2.getByRole('button', { name: '过账调整' }).first().click();
   await submitOperation(page, /过账盘点调整：已完成/);
 
   const after = await api(page).call(auth, 'CAP-WEB-003', { warehouse_id: fixture.warehouseId,
@@ -928,7 +944,7 @@ test('H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关�
   expect(sql(`select state from count_adjustment order by id desc limit 1`)).toBe('posted');
 
   // closing the plan releases the freeze
-  await drawer.getByRole('button', { name: '关闭并释放冻结' }).click();
+  await drawer2.getByRole('button', { name: '关闭并释放冻结' }).click();
   await submitOperation(page, /关闭盘点 .*：已完成/);
   expect(sql(`select state from count_plan where plan_no='C3HC${suffix}'`)).toBe('closed');
   // Only *this* plan's freeze matters here: another plan's hold is a different business fact.

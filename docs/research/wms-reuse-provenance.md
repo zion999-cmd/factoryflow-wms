@@ -208,3 +208,15 @@ Celery/Dramatiq（无需异步工作队列）、通用 BPMN 引擎（任务书 �
 | 嵌套容器来源守卫 | DIRECT_REUSE | 复用 `hu_service.descendants`/`parent_hu_id` 既有嵌套事实；未新增嵌套规则。 |
 
 未引入新第三方依赖，未复制任何外部源码。
+
+## P0007 盘点与库存调整闭环（2026-12-21，P0007 §5.12）
+
+| 能力 | 复用方式 | 依据 |
+|---|---|---|
+| 盘点实体与差异/调整链 | DIRECT_REUSE | 沿用既有 `CountPlan/CountScope/CountResult/CountVariance/CountAdjustment` 五表与 `CAP-CNT-001/002/003/008/009/010/011`；只在迁移 0065 增加范围/策略/分派字段与应盘项目 `count_item`。 |
+| 冻结与释放 | DIRECT_REUSE | 复用 `StockHold`（`count_scope_id`）与 `reservation_service.create_hold/release_hold`；关闭/取消只释放本计划作用域冻结。 |
+| 审批与过账 | DIRECT_REUSE | 复用 `ApprovalGrant`（high_risk，`variance_id` 绑定）与统一 `post()`；未新建审批或账本。 |
+| 范围可见性与控件 | DIRECT_REUSE | 复用 `DataScope` 谓词、`authorize_count_*` 系列、`CAP-WEB-005` 查询与控制台 `ObjectPicker`（新增 `zone` 候选项）。 |
+| 盘点任务分派/认领 | BUILD（不套用 WarehouseTask 行） | `TaskLine` 要求非空 `identity_id` 与 `qty>0`，无法表达空库位核实项，且任务行数量会经任务中心向盘点员暴露账面数量；分派/认领保存在盘点计划与审计事件（`count.task_assigned/claimed`）。 |
+
+未引入新第三方依赖，未复制任何外部源码。

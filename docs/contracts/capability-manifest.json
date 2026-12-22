@@ -981,13 +981,12 @@
   {
     "capability_id": "CAP-CNT-001",
     "name": "Open count plan (freezes the area)",
-    "description": "Open a counting plan for a set of locations and freeze what it covers with stock holds. One active plan per location is enforced by a database index; a second claim is refused.",
+    "description": "Open a counting plan for a range - the whole warehouse, a zone, named locations or one product - resolved by the server. The counting policy (full / cycle: occupied locations only / spot: bounded sample) may narrow which locations of the range are due, but every counted location is frozen whole-location with stock holds. The server stores the resolved scope and the expected items (including one explicit empty-location check per empty location). The whole range is authorised; a partially authorised range refuses the whole plan (no silent trimming). One active plan per location is enforced by a database index.",
     "input_schema": {
       "type": "object",
       "required": [
         "plan_no",
-        "warehouse_id",
-        "locations"
+        "warehouse_id"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1000,6 +999,15 @@
           "type": "integer",
           "minimum": 1
         },
+        "scope_kind": {
+          "type": "string",
+          "enum": [
+            "warehouse",
+            "zone",
+            "locations",
+            "product"
+          ]
+        },
         "locations": {
           "type": "array",
           "items": {
@@ -1008,13 +1016,35 @@
           },
           "minItems": 1
         },
+        "zone_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "policy": {
+          "type": "string",
+          "enum": [
+            "full",
+            "cycle",
+            "spot"
+          ]
+        },
+        "sample_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
         "method": {
           "type": "string",
           "enum": [
             "full",
             "zone",
             "location",
-            "identity"
+            "identity",
+            "product"
           ]
         },
         "review_threshold": {
@@ -1045,12 +1075,22 @@
         },
         "scopes": {
           "type": "integer"
+        },
+        "scope_kind": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "items": {
+          "type": "integer"
         }
       }
     },
     "preconditions": [
-      "the locations belong to the warehouse",
-      "no location already has an active count plan"
+      "the locations / zone / product belong to the warehouse",
+      "no location already has an active count plan",
+      "the caller is authorised for the whole resolved range"
     ],
     "permissions": [
       "count.write"
@@ -1066,27 +1106,27 @@
       "VALIDATION_ERROR",
       "CONFLICT",
       "COUNT_RULE_VIOLATION",
-      "STOCK_INSUFFICIENT"
+      "STOCK_INSUFFICIENT",
+      "SCOPE_VIOLATION"
     ],
     "audit_events": [
       "count.plan_created",
       "count.scope_frozen"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-001-open-plan.md",
-    "contract_version": "1.0.0",
+    "contract_version": "2.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-CNT-002",
     "name": "Record a count result",
-    "description": "Record what the counter saw, with the book snapshot. Creates the variance; changes no balance. A recount is a new round and supersedes the earlier observation without deleting it.",
+    "description": "Record what the counter saw. The operator is the authenticated caller, never a name in the payload, and the response stays blind: it returns the observed quantity and round, never the book quantity or the difference. Creates the variance server-side; changes no balance. A recount is a new round for this item only: earlier rounds are kept, their variance and any approved-but-unposted adjustment are superseded. An empty-location check item records 0 with no identity; stock found where the plan did not expect it must name a real stock identity.",
     "input_schema": {
       "type": "object",
       "required": [
         "plan_id",
         "location_id",
-        "identity_id",
         "counted_qty",
         "command_ref"
       ],
@@ -1101,7 +1141,10 @@
           "minimum": 1
         },
         "identity_id": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1
         },
         "counted_qty": {
@@ -1117,10 +1160,6 @@
           "type": "string",
           "maxLength": 16
         },
-        "counted_by": {
-          "type": "string",
-          "maxLength": 64
-        },
         "evidence_ref": {
           "type": "string",
           "maxLength": 200
@@ -1134,7 +1173,6 @@
       "type": "object",
       "required": [
         "result_id",
-        "book_qty",
         "counted_qty",
         "round"
       ],
@@ -1142,23 +1180,27 @@
         "result_id": {
           "type": "integer"
         },
-        "book_qty": {
-          "type": "string"
-        },
         "counted_qty": {
           "type": "string"
         },
-        "delta": {
-          "type": "string"
+        "uom": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "round": {
           "type": "integer"
+        },
+        "state": {
+          "type": "string"
         }
       }
     },
     "preconditions": [
       "the location is in scope for the plan",
-      "the plan is not posted/closed/cancelled"
+      "the plan is not posted/closed/cancelled",
+      "the caller is the assigned counter when the task has been assigned"
     ],
     "permissions": [
       "count.execute"
@@ -1173,25 +1215,25 @@
       "VALIDATION_ERROR",
       "CONFLICT",
       "COUNT_RULE_VIOLATION",
-      "TASK_STATE_INVALID"
+      "TASK_STATE_INVALID",
+      "SCOPE_VIOLATION"
     ],
     "audit_events": [
       "count.recorded"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-002-record-count.md",
-    "contract_version": "1.0.0",
+    "contract_version": "2.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-CNT-003",
     "name": "Review a variance",
-    "description": "Record the reviewer's conclusion, reason and evidence. Accepting makes the variance adjustable; rejecting closes it as a refusal. No stock moves.",
+    "description": "Record the reviewer's conclusion, reason and evidence. The reviewer is the authenticated caller and must differ from the counter (separation of duties); a non-zero variance needs a recorded reason. Accepting a difference makes the variance adjustable; a matching count (delta 0) is settled by the review; rejecting requires a recount. No stock moves.",
     "input_schema": {
       "type": "object",
       "required": [
-        "variance_id",
-        "reviewed_by"
+        "variance_id"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1199,13 +1241,9 @@
           "type": "integer",
           "minimum": 1
         },
-        "reviewed_by": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
         "reason_code": {
           "type": "string",
+          "minLength": 1,
           "maxLength": 64
         },
         "evidence_ref": {
@@ -1249,13 +1287,14 @@
     "completion_semantics": "sync",
     "error_codes": [
       "VALIDATION_ERROR",
-      "COUNT_RULE_VIOLATION"
+      "COUNT_RULE_VIOLATION",
+      "SCOPE_VIOLATION"
     ],
     "audit_events": [
       "count.variance_reviewed"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-003-review.md",
-    "contract_version": "1.0.0",
+    "contract_version": "2.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
@@ -1304,14 +1343,14 @@
     ],
     "audit_events": [],
     "documentation_ref": "help/capabilities/cap-cnt-008-query.md",
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-CNT-009",
     "name": "Approve an adjustment (authorised)",
-    "description": "Create the approved adjustment instruction for a reviewed variance. High risk: requires a verified approval grant covering this variance and delta. Approving does not post.",
+    "description": "Create the approved adjustment instruction for a reviewed variance. High risk: requires a verified approval grant covering this variance and delta, from an approver independent of both the counter and the reviewer. Approving does not post.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1382,7 +1421,7 @@
       "count.adjustment_approved"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-009-approve.md",
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "owner_scope": "standard",
     "approval_scope_fields": [
       "variance_id"
@@ -1391,7 +1430,7 @@
   {
     "capability_id": "CAP-CNT-010",
     "name": "Post a count adjustment",
-    "description": "Apply an approved adjustment through the single posting engine: one immutable ledger row with movement_type count_adjustment. Replaying the same adjustment changes nothing.",
+    "description": "Apply an approved adjustment through the single posting engine: one immutable ledger row with movement_type count_adjustment (carrying the identity's container when it has one, and re-checking its load limits). Replaying the same adjustment changes nothing. Refuses while another hold (incident/quality) or a reservation protects the stock, and when the container is not at the counted location: counting never bypasses another protection.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1441,20 +1480,21 @@
     "completion_semantics": "sync",
     "error_codes": [
       "VALIDATION_ERROR",
-      "COUNT_RULE_VIOLATION"
+      "COUNT_RULE_VIOLATION",
+      "CONFLICT"
     ],
     "audit_events": [
       "count.adjustment_posted"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-010-post.md",
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
   {
     "capability_id": "CAP-CNT-011",
     "name": "Close or cancel a count plan",
-    "description": "Finish the plan and release every freeze it took. Refuses while an approved adjustment is still unposted, and never leaves an untraceable hold behind on cancellation.",
+    "description": "Finish the plan and release only the freezes it took. A normal close refuses while any expected item (including an empty-location check) is still pending or any active variance is unsettled (open, reviewed, rejected, or approved-but-unposted). Cancelling needs a reason, keeps every result, variance, adjustment and posted ledger fact, and never leaves an untraceable hold behind; incident/quality holds survive.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1508,13 +1548,290 @@
     "completion_semantics": "sync",
     "error_codes": [
       "VALIDATION_ERROR",
-      "COUNT_RULE_VIOLATION"
+      "COUNT_RULE_VIOLATION",
+      "CONFLICT"
     ],
     "audit_events": [
       "count.plan_closed",
       "count.plan_cancelled"
     ],
     "documentation_ref": "help/capabilities/cap-cnt-011-close.md",
+    "contract_version": "1.1.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CNT-012",
+    "name": "Count worklist (blind execution view)",
+    "description": "The counter's execution view: the expected items of a plan with their location and identity facts and the counter's own recorded observations. Blind by construction - the response never contains a book quantity, a difference or any variance fact.",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "location_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "only_pending": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "plans": {
+          "type": "array"
+        },
+        "plan": {
+          "type": "object"
+        },
+        "progress": {
+          "type": "object"
+        },
+        "items": {
+          "type": "array"
+        },
+        "found": {
+          "type": "array"
+        }
+      }
+    },
+    "preconditions": [
+      "the plan exists and is authorised for the caller"
+    ],
+    "permissions": [
+      "count.execute"
+    ],
+    "effects": [
+      "read:count"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cnt-012-worklist.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CNT-013",
+    "name": "Count progress and accuracy",
+    "description": "Progress of one plan: expected / counted / pending items, the waiting queues (recount, review, approval, posting) and accuracy computed from final effective results only - one row per item however many recounts it had - reported per unit of measure (units are never mixed).",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "plan_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "plan_id",
+        "progress",
+        "waiting",
+        "accuracy"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "object"
+        },
+        "waiting": {
+          "type": "object"
+        },
+        "accuracy": {
+          "type": "array"
+        },
+        "accuracy_percent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "the plan exists and is authorised for the caller"
+    ],
+    "permissions": [
+      "count.read"
+    ],
+    "effects": [
+      "read:count"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "natural (read-only)",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-cnt-013-progress.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CNT-014",
+    "name": "Assign a count task",
+    "description": "Hand a counting plan to a real active user principal who is authorised for the plan's warehouse and owners. The assignee is validated against the identity master, not taken as free text; the actor and time are recorded.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "plan_id",
+        "assignee"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "assignee": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "plan_id",
+        "assigned_to",
+        "state"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "integer"
+        },
+        "assigned_to": {
+          "type": "string"
+        },
+        "assigned_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the plan is counting",
+      "the assignee is an active authorised user"
+    ],
+    "permissions": [
+      "count.write"
+    ],
+    "effects": [
+      "write:count_plan"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "re-assignment replaces the assignee and clears the claim",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "COUNT_RULE_VIOLATION",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "count.task_assigned"
+    ],
+    "documentation_ref": "help/capabilities/cap-cnt-014-assign.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-CNT-015",
+    "name": "Claim a count task",
+    "description": "The authenticated counter claims an unassigned counting task (or the task already assigned to them) - the claimer is always the caller's own verified identity. A task assigned to someone else cannot be claimed.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "plan_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "plan_id",
+        "assigned_to"
+      ],
+      "properties": {
+        "plan_id": {
+          "type": "integer"
+        },
+        "assigned_to": {
+          "type": "string"
+        },
+        "claimed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "the plan is counting",
+      "the task is unassigned or assigned to the caller"
+    ],
+    "permissions": [
+      "count.execute"
+    ],
+    "effects": [
+      "write:count_plan"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "claiming twice by the same principal keeps the first claim time",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "COUNT_RULE_VIOLATION",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [
+      "count.task_claimed"
+    ],
+    "documentation_ref": "help/capabilities/cap-cnt-015-claim.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
@@ -14074,7 +14391,8 @@
             "location",
             "hu",
             "document",
-            "outbound"
+            "outbound",
+            "zone"
           ]
         },
         "search": {

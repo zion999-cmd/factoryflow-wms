@@ -406,7 +406,7 @@ def test_c2_8_count_adjustment_matches_its_posting(db, scene):
     variance = db.scalar(
         select(CountVariance).where(CountVariance.count_result_id == result.id)
     )
-    count_service.review_variance(db, variance.id, reviewed_by="sup")
+    count_service.review_variance(db, variance.id, reviewed_by="sup", reason_code="miscount")
     db.commit()
     db.refresh(variance)
     grant = ApprovalGrant(

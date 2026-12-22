@@ -71,10 +71,11 @@ def world(db):
     return dict(wh=wh, owner=owner, product=product, bin=bin_)
 
 
-def _client(db, world, *, owners=None):
+def _client(db, world, *, owners=None, principal="test-principal"):
     return CapabilityClient(
         db,
         context=verified_test_context(
+            principal_id=principal,
             permissions=set(PERMS), warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["owner"].id}),
         ),
@@ -220,8 +221,8 @@ def test_review_variance_is_authorised(db, world):
     variance = db.execute(
         select(CountVariance).where(CountVariance.plan_id == plan.id)
     ).scalars().first()
-    reviewed = client.invoke("CAP-CNT-003", {
-        "variance_id": variance.id, "reviewed_by": "qa",
+    reviewed = _client(db, world, principal="qa-reviewer").invoke("CAP-CNT-003", {
+        "variance_id": variance.id, "reason_code": "miscount",
     })
     db.commit()
     assert reviewed["state"] == "reviewed"
@@ -259,7 +260,8 @@ def test_review_refused_when_result_changes_while_waiting(db, world, monkeypatch
 
     monkeypatch.setattr(cs, "acquire_scope_lock", hook)
     with pytest.raises(ScopeViolation):
-        client.invoke("CAP-CNT-003", {"variance_id": variance.id, "reviewed_by": "qa"})
+        _client(db, world, principal="qa-reviewer").invoke(
+            "CAP-CNT-003", {"variance_id": variance.id, "reason_code": "miscount"})
     db.rollback()
     assert state["reached"] >= 1
     db.refresh(variance)
@@ -280,7 +282,8 @@ def _reviewed_variance(db, world):
     variance = db.execute(
         select(CountVariance).where(CountVariance.plan_id == plan.id)
     ).scalars().first()
-    client.invoke("CAP-CNT-003", {"variance_id": variance.id, "reviewed_by": "qa"})
+    _client(db, world, principal="qa-reviewer").invoke(
+        "CAP-CNT-003", {"variance_id": variance.id, "reason_code": "miscount"})
     db.commit()
     db.refresh(variance)
     return plan, variance

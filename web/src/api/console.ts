@@ -383,12 +383,30 @@ export interface CountVarianceRow {
   }[];
 }
 
+export interface CountPlanItemRow {
+  id: number;
+  location_id: number;
+  location_code: string | null;
+  identity_id: number | null;
+  product_id: number | null;
+  uom: string | null;
+  state: string;
+  empty_location_check: boolean;
+}
+
 export interface CountPlanRow {
   id: number;
   plan_no: string;
   warehouse_id: number;
   zone_id: number | null;
   method: string;
+  scope_kind?: string | null;
+  policy?: string | null;
+  product_id?: number | null;
+  sample_size?: number | null;
+  assigned_to?: string | null;
+  assigned_at?: string | null;
+  claimed_at?: string | null;
   state: string;
   review_threshold: string;
   note: string | null;
@@ -397,6 +415,10 @@ export interface CountPlanRow {
   scope_count: number;
   open_scope_count: number;
   result_count: number;
+  item_count?: number;
+  counted_item_count?: number;
+  pending_item_count?: number;
+  items?: CountPlanItemRow[];
   scopes: { id: number; location_id: number; location_code: string | null; identity_id: number;
     state: string; frozen: boolean; released_at: string | null }[];
   results: { id: number; scope_id: number; location_id: number; location_code: string | null;
@@ -407,6 +429,62 @@ export interface CountPlanRow {
 
 export async function loadCounts(token: string | null, filters: Filters): Promise<ConsolePage<CountPlanRow>> {
   const envelope = await invokeRead<ConsolePage<CountPlanRow>>(token, 'CAP-WEB-005', clean(filters));
+  return envelope.result;
+}
+
+/** 盘点执行工作台（盲盘）：不含账面数量与差异。 */
+export interface CountWorklistItem {
+  item_id: number | null;
+  location_id: number;
+  location_code: string | null;
+  identity_id: number | null;
+  product_id: number | null;
+  sku: string | null;
+  product_name: string | null;
+  lot_code: string | null;
+  serial_no: string | null;
+  quality_status: string | null;
+  hu_code: string | null;
+  uom: string | null;
+  state: string;
+  result: { result_id: number; counted_qty: string; uom: string | null; round: number;
+    evidence_ref: string | null; counted_by: string; created_at: string | null } | null;
+}
+
+export interface CountWorklist {
+  plan?: { id: number; plan_no: string; state: string; warehouse_id: number;
+    scope_kind: string; policy: string; assigned_to: string | null; claimed_at: string | null };
+  plans?: { id: number; plan_no: string; state: string; assigned_to: string | null;
+    claimed_at: string | null; expected_items: number; counted_items: number;
+    pending_items: number; mine: boolean }[];
+  progress?: { expected_items: number; counted_items: number; pending_items: number };
+  items?: CountWorklistItem[];
+  found?: CountWorklistItem[];
+}
+
+export async function loadCountWorklist(
+  token: string | null, payload: Record<string, unknown>,
+): Promise<CountWorklist> {
+  const envelope = await invokeRead<CountWorklist>(token, 'CAP-CNT-012', clean(payload));
+  return envelope.result;
+}
+
+export interface CountProgress {
+  plan_id: number;
+  plan_no: string;
+  state: string;
+  progress: { expected_items: number; counted_items: number; pending_items: number;
+    found_items: number; revised_items: number };
+  waiting: { recount: number; review: number; approval: number; posting: number };
+  accuracy: { uom: string; counted_items: number; accurate_items: number;
+    accuracy_percent: string | null }[];
+  accuracy_percent: string | null;
+}
+
+export async function loadCountProgress(
+  token: string | null, planId: number,
+): Promise<CountProgress> {
+  const envelope = await invokeRead<CountProgress>(token, 'CAP-CNT-013', { plan_id: planId });
   return envelope.result;
 }
 
@@ -488,7 +566,7 @@ export async function loadMovements(token: string | null, filters: Filters): Pro
 // ------------------------------------------------------------------ pickers
 export type PickerKind =
   | 'product' | 'owner' | 'uom' | 'lot' | 'serial' | 'location' | 'hu' | 'document'
-  | 'outbound' | 'receiving_dock';
+  | 'outbound' | 'receiving_dock' | 'zone';
 
 export interface PickerRow {
   id: number;

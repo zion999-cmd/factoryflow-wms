@@ -64,10 +64,12 @@ def world(db):
                 identity=identity)
 
 
-def _client(db, world, *, owners=None, permissions=PERMS, verifier=None):
+def _client(db, world, *, owners=None, permissions=PERMS, verifier=None,
+            principal="test-principal"):
     return CapabilityClient(
         db,
         context=verified_test_context(
+            principal_id=principal,
             permissions=set(permissions), warehouse_ids={world["wh"].id},
             owner_ids=set(owners or {world["owner"].id}),
         ),
@@ -135,8 +137,8 @@ def test_seven_capabilities_complete_one_counting_loop(db, world):
     variance = db.execute(
         select(CountVariance).where(CountVariance.plan_id == plan_id)
     ).scalars().first()
-    reviewed = client.invoke("CAP-CNT-003", {
-        "variance_id": variance.id, "reviewed_by": "qa",
+    reviewed = _client(db, world, principal="qa-reviewer").invoke("CAP-CNT-003", {
+        "variance_id": variance.id, "reason_code": "miscount",
     })
     db.commit()
     assert reviewed["state"] == "reviewed"
@@ -208,6 +210,12 @@ def test_unrelated_hold_survives_the_whole_loop(db, world):
         "locations": [world["other"].id],
     })
     db.commit()
+    # The empty location still needs its explicit physical check before a normal close.
+    client.invoke("CAP-CNT-002", {
+        "plan_id": plan["plan_id"], "location_id": world["other"].id,
+        "counted_qty": "0", "command_ref": f"c-{uuid4().hex[:8]}",
+    })
+    db.commit()
     client.invoke("CAP-CNT-011", {"plan_id": plan["plan_id"], "close": True})
     db.commit()
     db.refresh(quality)
@@ -252,7 +260,8 @@ def test_approve_with_valid_grant_but_outsider_is_refused(db, world):
     variance = db.execute(
         select(CountVariance).where(CountVariance.plan_id == plan["plan_id"])
     ).scalars().first()
-    client.invoke("CAP-CNT-003", {"variance_id": variance.id, "reviewed_by": "qa"})
+    _client(db, world, principal="qa-reviewer").invoke(
+        "CAP-CNT-003", {"variance_id": variance.id, "reason_code": "miscount"})
     db.commit()
     db.refresh(variance)
     registry = _registry()

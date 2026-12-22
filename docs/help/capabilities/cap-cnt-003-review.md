@@ -1,33 +1,28 @@
 # 差异复核（CAP-CNT-003）
 
 - **Capability ID**：CAP-CNT-003
-- **契约版本**：1.0.0
+- **契约版本**：2.0.0
 - **风险级别**：write
 
 ## 用途
 
-记录复核人的结论、原因与证据。接受后可调整；拒绝则关闭差异。**不移动库存**。
+记录复核人的结论、差异原因与证据。**复核人是登录账号本人**，且必须不同于实盘记录人（职责分离）。非零差异必须写明原因。接受后差异可进入审批；**零差异由复核直接结清**；拒绝表示要求复盘。**不移动库存**。
 
 ## 使用条件
 
-- 差异状态为 open
-- 调用方持有 `count.review`
-
-## 操作步骤
-
-见契约 `input_schema`；调用后按返回值核对。
+- 差异状态为 `open` 且其实盘记录仍是有效轮次（未被复盘替代）
+- 调用方持有 `count.review`，且不是该实盘记录人
 
 ## 操作结果
 
-- 差异状态 `reviewed` / `rejected`，含复核人、时间、证据
-- 审计 `count.variance_reviewed`
+- 差异状态：接受且非零 → `reviewed`；接受且零差异 → `closed`；拒绝 → `rejected`
+- 记录复核人、时间、差异原因、证据；审计 `count.variance_reviewed`
 
 ## 常见错误及原因
 
-- `VALIDATION_ERROR`：参数缺失或对象不存在
-- `CONFLICT`：单号重复，或库位已有有效盘点计划（S-19）
-- `COUNT_RULE_VIOLATION`：作用域外盘点、未复核即审批、缺授权、仍有未过账调整
-- `TASK_STATE_INVALID`：计划已结束
+- `VALIDATION_ERROR`：非零差异缺少原因
+- `COUNT_RULE_VIOLATION`：复核人与实盘记录人相同；差异已复核/已被复盘替代
+- `SCOPE_VIOLATION`：差异不属于调用方数据范围
 
 ## 权限要求
 
@@ -39,4 +34,4 @@ medium
 
 ## 相关契约
 
-`backend/src/factoryflow/capabilities/contracts.py` 与 `services/count_service.py`。
+`CAP-CNT-009`（独立审批）、`CAP-CNT-011`（关闭条件）。

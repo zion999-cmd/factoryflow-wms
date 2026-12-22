@@ -5,6 +5,7 @@ const COLOURS: Record<string, string> = {
   confirmed: 'blue', staged: 'blue', allocated: 'blue', in_progress: 'blue', picking: 'blue',
   reserved: 'geekblue', partially_posted: 'gold', partially_allocated: 'gold',
   pending: 'gold', requested: 'gold', paused: 'orange', exception: 'orange',
+  counting: 'blue', superseded: 'default',
   variance_pending: 'orange', partially_received: 'orange', partially_confirmed: 'orange',
   cancelled: 'default', abandoned: 'red', rejected: 'red', resolved: 'green',
   verified: 'gold', consumed: 'purple', revoked: 'red', expired: 'red', LOST: 'red',
@@ -33,6 +34,7 @@ const LABELS: Record<string, string> = {
   expired: '已过期', pending: '待处理',
   // counting / stock
   counted: '已实盘', reviewed: '已复核', variance_pending: '差异待处理',
+  counting: '盘点中', superseded: '已替代',
   adjusted: '已调整', verified: '已核实', resolved: '已处理',
   // quality and stock states
   AVAILABLE: '可用', QUARANTINE: '待检', BLOCKED: '冻结', SCRAP: '报废',

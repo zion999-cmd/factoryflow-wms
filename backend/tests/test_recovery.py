@@ -555,7 +555,7 @@ def test_b1_approved_count_adjustment_without_posting_leaves_no_ledger(db, wh):
     variance = db.scalar(
         select(CountVariance).where(CountVariance.count_result_id == result.id)
     )
-    count_service.review_variance(db, variance.id, reviewed_by="sup")
+    count_service.review_variance(db, variance.id, reviewed_by="sup", reason_code="miscount")
     db.commit()
     db.refresh(variance)
     grant = ApprovalGrant(

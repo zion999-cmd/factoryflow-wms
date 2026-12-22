@@ -169,3 +169,11 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 
 - [SAP EWM 2025 FPS02，Dock Appointment Scheduling](https://help.sap.com/docs/SAP_S4HANA_ON-PREMISE/9832125c23154a179bfa1784cdc9577a/b01229f30240482f9a1acd4ac553bb8a.html) 按装卸点安排收发车时段并识别负荷。此处采用独立月台按时间窗校验冲突的业务语义。
 - [Dynamics 365 Supply Chain Management，2025-12-30 修订](https://learn.microsoft.com/en-us/dynamics365/supply-chain/transportation/tasks/register-driver-check-check-out-appointment) 区分预先安排和实际签到，能够比较约定与实到。适配原下达、到达及差异服务，补独立预计数量、预约版本和原单关联。仅设计复用，无外部代码和依赖。原 InboundOrder 只有需求，CAP-IN-007 直接生成已到收货单，不能回答预计哪车何时到达。
+
+## 盘点调整实施状态更新（2026-12-21）
+
+§7 表中「盘点调整 §5.12」一行的闭环部分已按 [盘点专项设计](../product/P0007-counting.md) 实施并验收：
+全仓/库区/指定库位/指定物料范围与循环/抽盘策略、应盘项目（含空库位核实）、分派与认领、服务端盲盘、
+项目级复盘与旧审批失效、独立审批与过账守卫、关闭/取消条件与进度准确率，证据见
+[盘点实测](../evidence/p0007/counting/README.md)。设计复用依据仍为 Dynamics 365 循环盘点与 Oracle WMS
+差异复核模式（未对品牌系统实测）。

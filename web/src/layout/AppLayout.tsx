@@ -23,7 +23,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       children: NAV_ITEMS.filter(
         (item) =>
           item.group === group.key &&
-          (!item.permission || permissions.includes(item.permission)),
+          (!item.permission || permissions.includes(item.permission)
+            || (item.anyPermission ?? []).some((needed) => permissions.includes(needed))),
       ).map((item) => ({ key: item.path, label: item.label })),
     })).filter((group) => group.children.length > 0);
   }, [session]);

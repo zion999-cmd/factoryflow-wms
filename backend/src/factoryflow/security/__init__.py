@@ -513,6 +513,11 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-CNT-009",
         "CAP-CNT-010",
         "CAP-CNT-011",
+        # P0007 counting closure (§5.12): blind worklist, progress/accuracy, assign, claim.
+        "CAP-CNT-012",
+        "CAP-CNT-013",
+        "CAP-CNT-014",
+        "CAP-CNT-015",
         "CAP-RET-003",
         "CAP-RET-005",
         # W4-5 first batch, admitted after independent review (W4-5-ADMIT-1)

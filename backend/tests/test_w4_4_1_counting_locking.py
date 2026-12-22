@@ -109,7 +109,7 @@ def _approved_adjustment(db, world):
         select(CountVariance).where(CountVariance.plan_id == plan.id)
     ).scalars().first()
     assert variance is not None
-    count_service.review_variance(db, variance.id, reviewed_by="qa")
+    count_service.review_variance(db, variance.id, reviewed_by="qa", reason_code="miscount")
     db.commit()
     from factoryflow.capabilities.approval import InMemoryApprovalRegistry
 
@@ -293,6 +293,14 @@ def test_close_refused_when_a_variance_appears_while_waiting(db, world, monkeypa
                     book_qty=D(10), counted_qty=D(9), delta=D(-1), uom="EA",
                     state="open", reason_code="shortage",
                 ))
+                # A real count also marks the expected item counted; only the variance
+                # is left unfinished, which is what this close must refuse.
+                from factoryflow.domain.counting import CountItem as _Item
+
+                other.execute(
+                    _Item.__table__.update().where(
+                        _Item.plan_id == plan.id, _Item.identity_id == identity_id)
+                    .values(state="counted"))
                 other.commit()
             finally:
                 other.close()

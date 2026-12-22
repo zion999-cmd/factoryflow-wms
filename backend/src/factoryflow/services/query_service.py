@@ -1080,7 +1080,13 @@ def count_documents(
     results: dict[int, list[CountResult]] = {}
     variances: dict[int, list[CountVariance]] = {}
     adjustments: dict[int, list[CountAdjustment]] = {}
+    items: dict[int, list[object]] = {}
     if ids:
+        from factoryflow.domain.counting import CountItem as _CountItem
+
+        for row in session.scalars(select(_CountItem).where(
+                _CountItem.plan_id.in_(ids))).all():
+            items.setdefault(row.plan_id, []).append(row)
         for row in session.scalars(select(CountScope).where(
                 CountScope.plan_id.in_(ids))).all():
             scopes.setdefault(row.plan_id, []).append(row)
@@ -1110,6 +1116,9 @@ def count_documents(
     def _visible(identity_id: int | None) -> bool:
         if visible_owners is None:
             return True
+        if identity_id is None:
+            # an empty-location check carries no owner fact
+            return True
         identity = identities.get(identity_id)
         return identity is not None and identity.owner_id in visible_owners
 
@@ -1128,11 +1137,34 @@ def count_documents(
             "note": plan.note,
             "created_at": _time(plan.created_at),
             "closed_at": _time(plan.closed_at),
+            "scope_kind": plan.scope_kind,
+            "policy": plan.policy,
+            "product_id": plan.product_id,
+            "sample_size": plan.sample_size,
+            "assigned_to": plan.assigned_to,
+            "assigned_at": _time(plan.assigned_at),
+            "claimed_at": _time(plan.claimed_at),
             "scope_count": len(scopes.get(plan.id, [])),
             "open_scope_count": sum(1 for row in scopes.get(plan.id, [])
                                     if row.state != "released"),
             "result_count": sum(1 for row in results.get(plan.id, [])
                                 if _visible(row.identity_id)),
+            "item_count": len(items.get(plan.id, [])),
+            "counted_item_count": sum(1 for row in items.get(plan.id, [])
+                                      if row.state == "counted"),
+            "pending_item_count": sum(1 for row in items.get(plan.id, [])
+                                      if row.state == "pending"),
+            "items": [{
+                "id": row.id,
+                "location_id": row.location_id,
+                "location_code": (locations[row.location_id].code
+                                  if row.location_id in locations else None),
+                "identity_id": row.identity_id,
+                "product_id": row.product_id,
+                "uom": row.uom,
+                "state": row.state,
+                "empty_location_check": row.identity_id is None,
+            } for row in items.get(plan.id, [])][:500],
             "scopes": [{
                 "id": row.id,
                 "location_id": row.location_id,
@@ -1442,7 +1474,7 @@ def movement_documents(
 
 # --------------------------------------------------------------------------- pickers
 PICKER_KINDS = ("receiving_dock", "product", "owner", "uom", "lot", "serial", "location", "hu", "document",
-                "outbound")
+                "outbound", "zone")
 # Owners, locations, HUs and documents are all scoped before paging: a picker must never become a
 # way to enumerate objects outside the caller's authorisation.
 
@@ -1494,6 +1526,19 @@ def picker_options(
                                   Owner.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.code, "label": row.name}
                 for row in session.scalars(stmt.order_by(Owner.code).limit(size)).all()]
+        return {"kind": kind, "rows": rows}
+
+    if kind == "zone":
+        stmt = select(Zone).where(Zone.active.is_(True))
+        if warehouse_id is not None:
+            stmt = stmt.where(Zone.warehouse_id == int(warehouse_id))
+        elif not scope.is_global:
+            stmt = stmt.where(Zone.warehouse_id.in_(list(scope.warehouse_ids)))
+        if pattern:
+            stmt = stmt.where(or_(Zone.code.ilike(pattern, escape="\\"),
+                                  Zone.name.ilike(pattern, escape="\\")))
+        rows = [{"id": row.id, "code": row.code, "label": row.name, "warehouse_id": row.warehouse_id}
+                for row in session.scalars(stmt.order_by(Zone.code).limit(size)).all()]
         return {"kind": kind, "rows": rows}
 
     if kind == "uom":

@@ -12,6 +12,8 @@ export interface NavItem {
   path: string;
   label: string;
   permission?: string;
+  /** extra permissions that also make the entry visible (any of them) */
+  anyPermission?: string[];
   group: 'overview' | 'configuration' | 'operations' | 'platform' | 'intelligence';
 }
 
@@ -44,7 +46,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: 'operations', path: '/operations', label: t('nav.operations'),
     permission: 'task.read', group: 'operations' },
   { key: 'counting', path: '/counting', label: t('nav.counting'),
-    permission: 'count.read', group: 'operations' },
+    permission: 'count.read', anyPermission: ['count.execute'], group: 'operations' },
   { key: 'reverse', path: '/reverse', label: t('nav.reverse'),
     permission: 'return.read', group: 'operations' },
   { key: 'strategy', path: '/strategy', label: t('nav.strategy'),
