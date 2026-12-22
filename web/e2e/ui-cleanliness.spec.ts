@@ -23,6 +23,7 @@ const FORBIDDEN = [
 
 const SCREENS: { path: string; heading: string; shot: string }[] = [
   { path: '/app', heading: '运营工作台', shot: 'dashboard' },
+  { path: '/app/alerts', heading: '预警中心', shot: 'alerts' },
   { path: '/app/masterdata', heading: '主数据', shot: 'masterdata' },
   { path: '/app/designer', heading: '仓库设计器', shot: 'designer' },
   { path: '/app/inbound', heading: '入库管理', shot: 'inbound' },

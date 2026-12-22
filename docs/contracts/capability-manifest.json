@@ -1,5 +1,933 @@
 [
   {
+    "capability_id": "CAP-ALR-001",
+    "name": "查询岗位风险与预警",
+    "description": "查询岗位风险与预警。按来源读权限限定单仓单货主，不能变更库存或业务单据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "live"
+            },
+            "threshold": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "threshold"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "queue"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "mine": {
+              "type": "boolean"
+            },
+            "topics": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 14,
+              "items": {
+                "enum": [
+                  "expiry",
+                  "quarantine",
+                  "idle",
+                  "short",
+                  "surplus",
+                  "capacity",
+                  "late",
+                  "held",
+                  "unallocated",
+                  "delay",
+                  "production",
+                  "tasks",
+                  "accuracy",
+                  "loss"
+                ]
+              }
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "inbox"
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "alert_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "mine": {
+              "type": "boolean"
+            },
+            "resolved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "history"
+            },
+            "alert_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "alert_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "people"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "preview"
+            },
+            "threshold": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "recipient": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "severity": {
+              "enum": [
+                "normal",
+                "high"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "threshold",
+            "recipient",
+            "version",
+            "severity",
+            "enabled"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "rows",
+            "total"
+          ],
+          "properties": {
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "required": [
+            "digest",
+            "active",
+            "proposed",
+            "matches"
+          ]
+        }
+      ]
+    },
+    "preconditions": [
+      "人员本人，同时具备对应业务读权限，预览另需配置权。"
+    ],
+    "permissions": [
+      "alert.read"
+    ],
+    "effects": [
+      "read:alert"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/alerts.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-ALR-002",
+    "name": "发布预警规则与重新分派",
+    "description": "发布预警规则与重新分派。按来源读权限限定单仓单货主，不能变更库存或业务单据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "publish"
+            },
+            "threshold": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "recipient": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "severity": {
+              "enum": [
+                "normal",
+                "high"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "threshold",
+            "recipient",
+            "version",
+            "severity",
+            "enabled",
+            "note",
+            "digest"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "assign"
+            },
+            "alert_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "recipient": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "alert_id",
+            "version",
+            "note",
+            "recipient"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "const": "open"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "人员本人，同时具备对应业务读权限，预览另需配置权。"
+    ],
+    "permissions": [
+      "alert.read",
+      "alert.configure"
+    ],
+    "effects": [
+      "write:alert"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及来源范围重验，持续风险按规则和来源合并",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "alert.recorded"
+    ],
+    "documentation_ref": "help/capabilities/alerts.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-ALR-003",
+    "name": "检查已发布规则并通知责任人",
+    "description": "检查已发布规则并通知责任人。按来源读权限限定单仓单货主，不能变更库存或业务单据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "scan"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "matches": {
+          "type": "integer"
+        },
+        "created": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "matches",
+        "created",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "人员本人，同时具备对应业务读权限，预览另需配置权。"
+    ],
+    "permissions": [
+      "alert.read",
+      "alert.scan"
+    ],
+    "effects": [
+      "write:alert"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及来源范围重验，持续风险按规则和来源合并",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "alert.recorded"
+    ],
+    "documentation_ref": "help/capabilities/alerts.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-ALR-004",
+    "name": "登记处置和复查解除",
+    "description": "登记处置和复查解除。按来源读权限限定单仓单货主，不能变更库存或业务单据。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "handle"
+            },
+            "alert_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "alert_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "expiry",
+                "quarantine",
+                "idle",
+                "short",
+                "surplus",
+                "capacity",
+                "late",
+                "held",
+                "unallocated",
+                "delay",
+                "production",
+                "tasks",
+                "accuracy",
+                "loss"
+              ]
+            },
+            "action": {
+              "const": "verify"
+            },
+            "alert_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "alert_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "enum": [
+            "handled",
+            "resolved"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "人员本人，同时具备对应业务读权限，预览另需配置权。"
+    ],
+    "permissions": [
+      "alert.read",
+      "alert.handle"
+    ],
+    "effects": [
+      "write:alert"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及来源范围重验，持续风险按规则和来源合并",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "alert.recorded"
+    ],
+    "documentation_ref": "help/capabilities/alerts.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-ANA-001",
     "name": "ABC classification and turnover analysis",
     "description": "Compute ABC classes from real shipment or pick history over a stated period, query them, and override them manually. Manual and computed classes are kept separate; no sales value, cost or historical stock is invented.",

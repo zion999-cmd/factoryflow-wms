@@ -4,6 +4,7 @@ import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { useSession } from './session-context';
 import { LoginPage } from '../auth/LoginPage';
 import { AppLayout } from '../layout/AppLayout';
+import { AlertsPage } from '../pages/dashboard/AlertsPage';
 import { DashboardPage } from '../pages/dashboard/DashboardPage';
 import { MasterDataPage } from '../pages/masterdata/MasterDataPage';
 import { AdminPage } from '../pages/admin/AdminPage';
@@ -47,6 +48,7 @@ export function App() {
           <AppLayout>
             <Routes>
               <Route path="/" element={<DashboardPage />} />
+              <Route path="/alerts" element={<AlertsPage />} />
               <Route path="/masterdata" element={<MasterDataPage />} />
               <Route path="/approvals" element={<ApprovalListPage />} />
               <Route path="/approvals/execute" element={<ApprovalExecutePage />} />

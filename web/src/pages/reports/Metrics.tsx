@@ -21,11 +21,17 @@ type Criteria = { topic: string; group: string; interval: string; sort: string; 
 const initial = (topic: string): Criteria => ({ topic, group: 'all', interval: 'month', sort: '', ascending: false,
   since: dayjs().subtract(30, 'day').startOf('day').toISOString(), search: '' });
 
-export function Metrics() {
+type Preset = { topic: string; owner: number | null; group: string; today?: boolean };
+export function Metrics({ preset }: { preset?: Preset }) {
   const { session, scope, canAll, can, owners } = useSession();
   const available = books.filter(b => canAll(b.permissions));
-  const [owner, select] = useState(scope.ownerId);
-  const [filter, set] = useState(() => initial(available[0]?.value ?? ''));
+  const [owner, select] = useState(scope.ownerId ?? preset?.owner ?? null);
+  const [filter, set] = useState(() => {
+    if (!preset || !available.some(b => b.value === preset.topic)) return initial(available[0]?.value ?? '');
+    const view = initial(preset.topic);
+    return { ...view, group: preset.group, interval: 'range',
+      since: preset.today ? dayjs().startOf('day').toISOString() : view.since };
+  });
   const [revision, reload] = useState(0);
   const [notice, notify] = useState('');
   const storage = JSON.stringify(['ffwms-metrics-v1', session?.principal_id, scope.warehouseId, owner]);
@@ -58,7 +64,7 @@ export function Metrics() {
   return <Card size="small">
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
       <Space wrap>
-        {can('stock.read') ? <ObjectPicker kind="owner" value={owner} disabled={!!scope.ownerId} placeholder="选择统计货主"
+        {preset?.owner ? <Typography.Text>当前关注货主</Typography.Text> : can('stock.read') ? <ObjectPicker kind="owner" value={owner} disabled={!!scope.ownerId} placeholder="选择统计货主"
           onChange={id => { select(id); patch({ product_id: undefined }); }} /> :
           <Select showSearch optionFilterProp="label" value={owner} placeholder="选择统计货主" disabled={!!scope.ownerId}
             style={{ width: 220 }} onChange={id => { select(id); patch({ product_id: undefined }); }}

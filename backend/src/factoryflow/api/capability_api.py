@@ -371,6 +371,9 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
+            if capability_id.startswith("CAP-ALR-"):
+                from factoryflow.services.alert_service import required
+                record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
             if capability_id == "CAP-RET-004":
                 from factoryflow.services.incident_service import PREFIX, WRITE
                 if body.payload["doc_no"].startswith(PREFIX):

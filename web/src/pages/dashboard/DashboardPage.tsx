@@ -1,5 +1,6 @@
 import { Alert, Card, Col, Drawer, Row, Space, Spin, Table, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { RiskDesk } from './RiskDesk';
 import { Link } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 // The dashboard is a read: it must not create a pending business command.
@@ -73,7 +74,7 @@ export function DashboardPage() {
   const canRead = can('stock.read') && can('task.read');
 
   const load = useCallback(async () => {
-    if (!token || scope.warehouseId === null) {
+    if (!canRead || !token || scope.warehouseId === null) {
       setData(null);
       setLoading(false);
       return;
@@ -94,7 +95,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, scope.warehouseId, scope.ownerId, scopeGeneration]);
+  }, [canRead, token, scope.warehouseId, scope.ownerId, scopeGeneration]);
 
   useEffect(() => {
     void load();
@@ -202,8 +203,8 @@ export function DashboardPage() {
   if (!canRead) {
     return (
       <Page title="运营工作台">
-        <Alert type="warning" showIcon
-          message="当前账号缺少 stock.read / task.read 权限，无法读取运营数据。" />
+        <RiskDesk key={scopeGeneration} />
+        <Alert type="info" showIcon message="库存和作业综合概况需同时具备两类业务读权。" />
       </Page>
     );
   }
@@ -211,6 +212,7 @@ export function DashboardPage() {
   return (
     <Page title="运营工作台" breadcrumb={['运营工作台']}
       description="显示当前业务作用域内的库存、任务与审批概况；每次刷新读取最新数据。">
+      <RiskDesk key={scopeGeneration} />
       {scope.warehouseId === null && (
         <Alert type="info" showIcon message="尚未选择仓库：请在顶部作用域中选择仓库。" />
       )}
