@@ -191,8 +191,13 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         kind = payload.get("kind")
         if not isinstance(kind, str):
             raise ValidationError("kind is required")
+        from factoryflow.security import PermissionDenied
+
+        required = {"tasks": {"task.read"}, "documents": {"inbound.read", "outbound.read"}}
+        if not required.get(kind, set()) <= granted:
+            raise PermissionDenied("请核对该报表涉及的业务读权限。")
         return query_service.report(
-            session, scope=scope, kind=kind, warehouse_id=_int(payload, "warehouse_id"),
+            session, scope=scope, kind=kind, viewer=(actor(), granted), warehouse_id=_int(payload, "warehouse_id"),
             owner_id=_int(payload, "owner_id"), product_id=_int(payload, "product_id"),
             location_id=_int(payload, "location_id"),
             movement_type=_text(payload, "movement_type"),

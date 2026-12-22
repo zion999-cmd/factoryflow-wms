@@ -9,7 +9,7 @@ const labels: Record<string, string> = {
   at: '过账时间（UTC）', qty: '变动', movement_type: '业务类型', task_ref: '任务凭据', command_ref: '过账凭据',
   period: '期间起日（UTC）', consumed: '实际消耗', wms: '仓管线边消耗', mes: '制造回传消耗', events: '消耗笔数',
 };
-const movement: Record<string, string> = {
+export const movement: Record<string, string> = {
   receipt: '收货', putaway: '上架', transfer: '移库或调拨到货', transfer_out: '调出', transfer_in: '调回',
   transfer_compensate: '调拨补偿', receipt_over_accepted: '接收超量', pick: '拣货', pick_reverse: '退拣',
   quality: '质量转换', quality_release: '质量放行', loss_recovery: '损失恢复', loss_write_off: '损失核销',

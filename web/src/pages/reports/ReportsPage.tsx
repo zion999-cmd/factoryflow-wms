@@ -8,9 +8,11 @@
  * Export writes the *currently filtered* rows the operator can already read - nothing is exported
  * from a wider set than the one on screen.
  */
-import { Alert, Button, Card, DatePicker, Input, Space, Table, Tabs, Typography } from 'antd';
-import { useState } from 'react';
+import { Alert, Button, Card, DatePicker, Input, Select, Space, Table, Tabs, Typography } from 'antd';
+import { useEffect, useRef, useState } from 'react';
 import { Supply } from './Supply';
+import { csvCell, movement } from './historyFacts';
+import { reportKey, reportRange } from './reportRange';
 import { History } from './History';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -46,10 +48,11 @@ export function ReportsPage() {
         items={[{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> },
           ...(canAll(['stock.read', 'inbound.read', 'production.read', 'outbound.read', 'task.read'])
             ? [{ key: 'supply', label: '分时供需测算', children: <Supply key={scopeGeneration} /> }] : []),
-          ...TABS.map((tab) => ({
+          ...TABS.filter(tab => tab.key === 'documents' ? canAll(['inbound.read', 'outbound.read'])
+            : tab.key !== 'tasks' || canAll(['task.read'])).map((tab) => ({
           key: tab.key,
           label: tab.label,
-          children: <ReportView kind={tab.key} description={tab.description} />,
+          children: <ReportView key={scopeGeneration} kind={tab.key} description={tab.description} />,
         }))]}
       />
     </Page>
@@ -59,14 +62,14 @@ export function ReportsPage() {
 function ReportView({ kind, description }: { kind: ReportKind; description: string }) {
   const { scope, token } = useSession();
   const [exporting, setExporting] = useState(false);
-  const [productId, setProductId] = useState<number | null>(null);
-  const [locationId, setLocationId] = useState<number | null>(null);
-  const [movementType, setMovementType] = useState('');
+  const [warning, warn] = useState('');
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
   const [search, setSearch] = useState('');
 
   const query = useConsoleQuery(
     (token, filters) => loadReport(token, kind, filters),
-    { pageSize: 50 },
+    { pageSize: 50, initial: { owner_id: scope.ownerId ?? undefined } },
   );
   const data = query.rows as {
     rows?: Record<string, unknown>[];
@@ -75,41 +78,31 @@ function ReportView({ kind, description }: { kind: ReportKind; description: stri
   };
   const rows = data.rows ?? [];
 
+  const filter = (next: Record<string, unknown>) => {
+    generation.current += 1;
+    warn('');
+    query.apply({ ...query.applied, ...next });
+  };
   const filters = (
     <Space wrap>
-      <ObjectPicker kind="product" placeholder="物料" ownerId={scope.ownerId}
-        onChange={(value) => {
-          setProductId(value);
-          query.apply({ product_id: value ?? undefined, location_id: locationId ?? undefined,
-            movement_type: movementType || undefined });
-        }} />
-      <ObjectPicker kind="location" placeholder="库位" warehouseId={scope.warehouseId}
-        onChange={(value) => {
-          setLocationId(value);
-          query.apply({ location_id: value ?? undefined, product_id: productId ?? undefined,
-            movement_type: movementType || undefined });
-        }} />
-      {kind === 'ledger' && (
-        <>
-          <Input size="small" placeholder="变动类型（如 receipt）" style={{ width: 180 }}
-            value={movementType} onChange={(event) => setMovementType(event.target.value)}
-            onBlur={() => query.apply({ movement_type: movementType || undefined,
-              product_id: productId ?? undefined, location_id: locationId ?? undefined })} />
-          <DatePicker.RangePicker size="small" showTime
-            onChange={(range) => query.apply({
-              date_from: range?.[0]?.toISOString(),
-              date_to: range?.[1]?.toISOString(),
-              product_id: productId ?? undefined,
-            })} />
-        </>
-      )}
+      {['balance', 'ledger', 'quality'].includes(kind) && <>
+        <ObjectPicker kind="product" placeholder="物料" ownerId={scope.ownerId}
+          onChange={value => filter({ product_id: value ?? undefined })} />
+        <ObjectPicker kind="location" placeholder="库位" warehouseId={scope.warehouseId}
+          onChange={value => filter({ location_id: value ?? undefined })} />
+      </>}
+      {kind === 'ledger' && <Select allowClear placeholder="变动类型" style={{ width: 180 }}
+        options={Object.entries(movement).map(([value, label]) => ({ value, label }))}
+        onChange={value => filter({ movement_type: value })} />}
+      {['ledger', 'quality'].includes(kind) && <DatePicker.RangePicker size="small" showTime
+        onChange={range => filter({ date_from: range?.[0]?.toISOString(), date_to: range?.[1]?.toISOString() })} />}
       {(kind === 'documents' || kind === 'tasks') && (
         <Input.Search size="small" allowClear placeholder="单号/任务号" style={{ width: 200 }}
           value={search} onChange={(event) => setSearch(event.target.value)}
-          onSearch={(value) => query.apply({ search: value || undefined })} />
+          onSearch={(value) => filter({ search: value || undefined })} />
       )}
       <Button size="small" onClick={() => void query.reload()}>刷新</Button>
-      <Button size="small" loading={exporting}
+      <Button size="small" loading={exporting} disabled={query.loading || !!query.error || !query.total}
         onClick={() => void exportAll()}>导出全部筛选结果</Button>
     </Space>
   );
@@ -120,20 +113,16 @@ function ReportView({ kind, description }: { kind: ReportKind; description: stri
    */
   const exportAll = async () => {
     setExporting(true);
-    const batch = 200;
-    const collected: Record<string, unknown>[] = [];
+    const started = generation.current;
+    warn('');
     try {
-      for (let offset = 0; offset < 20_000; offset += batch) {
-        const chunk = await loadReport(token, kind, {
-          ...query.applied,
-          ...(scope.warehouseId ? { warehouse_id: scope.warehouseId } : {}),
-          offset, limit: batch,
-        });
-        const rowsChunk = (chunk.rows ?? []) as Record<string, unknown>[];
-        collected.push(...rowsChunk);
-        if (rowsChunk.length < batch) break;
-      }
-      exportRows(kind, collected);
+      const collected = await reportRange(kind, query.total, (offset, limit) => {
+        if (started !== generation.current) throw new Error('筛选已变化');
+        return loadReport(token, kind, { ...query.applied, warehouse_id: scope.warehouseId ?? undefined, offset, limit });
+      });
+      if (started === generation.current) exportRows(kind, collected);
+    } catch {
+      if (started === generation.current) warn('读取失败或范围变化，未导出文件。请刷新后重试。');
     } finally {
       setExporting(false);
     }
@@ -142,10 +131,11 @@ function ReportView({ kind, description }: { kind: ReportKind; description: stri
   return (
     <Card size="small" title={`${description}（${query.total} 行）`}>
       {filters}
+      {warning && <Alert type="error" message={warning} />}
       {query.error && <Alert type="error" showIcon message={query.error} style={{ marginTop: 8 }} />}
       <Table
         size="small"
-        rowKey={(row, index) => String(row.id ?? row.identity_id ?? index)}
+        rowKey={row => reportKey(kind, row)}
         loading={query.loading}
         dataSource={rows}
         style={{ marginTop: 8 }}
@@ -190,10 +180,11 @@ function columnsFor(kind: ReportKind) {
           render: (value: string) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
         { title: '变动', dataIndex: 'qty_change', width: 100 },
         { title: '单位', dataIndex: 'uom', width: 70 },
-        { title: '类型', dataIndex: 'movement_type', width: 140 },
-        { title: '库位', dataIndex: 'location_id', width: 90 },
-        { title: '身份', dataIndex: 'identity_id', width: 90 },
-        { title: '货主', dataIndex: 'owner_id', width: 80 },
+        { title: '类型', dataIndex: 'movement_type', width: 140, render: (v: string) =>
+          v === 'receipt' || v === 'putaway' ? movement[v] + ' (' + v + ')' : movement[v] ?? '其他过账' },
+        { title: '物料', dataIndex: 'sku', width: 130 },
+        { title: '库位', dataIndex: 'location_code', width: 110 },
+        { title: '货主', dataIndex: 'owner_code', width: 110 },
         { title: '任务', dataIndex: 'task_ref', width: 140,
           render: (value: string | null) => value ?? '—' },
         { title: '过账编号', dataIndex: 'command_id', width: 90,
@@ -202,6 +193,8 @@ function columnsFor(kind: ReportKind) {
       ];
     case 'documents':
       return [
+        { title: '类别', dataIndex: 'kind', width: 100, render: (v: string) =>
+          v === 'inbound_order' ? '入库单' : v === 'receipt' ? '收货单' : '出库单' },
         { title: '单号', dataIndex: 'order_no', width: 180 },
         { title: '状态', dataIndex: 'state', width: 120,
           render: (value: string) => <StatusTag state={value} /> },
@@ -249,8 +242,8 @@ function columnsFor(kind: ReportKind) {
       return [
         { title: '时间', dataIndex: 'created_at', width: 170,
           render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
-        { title: '物料', dataIndex: 'product_id', width: 90 },
-        { title: '库位', dataIndex: 'location_id', width: 90 },
+        { title: '物料', dataIndex: 'sku', width: 120 },
+        { title: '库位', dataIndex: 'location_code', width: 120 },
         { title: '从', dataIndex: 'from_status', width: 120 },
         { title: '到', dataIndex: 'to_status', width: 120 },
         { title: '数量', dataIndex: 'qty', width: 100 },
@@ -265,13 +258,10 @@ function columnsFor(kind: ReportKind) {
 /** Export exactly the rows on screen: no wider set than the caller could already read. */
 function exportRows(kind: ReportKind, rows: Record<string, unknown>[]): void {
   if (rows.length === 0) return;
-  const header = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
-  const csv = [header.join(','), ...rows.map((row) => header
-    .map((key) => {
-      const value = row[key];
-      const text = value === null || value === undefined ? '' : String(value);
-      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-    }).join(','))].join('\n');
+  const header = Array.from(new Set(rows.flatMap(row => Object.keys(row))))
+    .filter(key => !rows.some(row => row[key] !== null && typeof row[key] === 'object'));
+  const csv = [header.join(','), ...rows.map(row => header
+    .map(key => csvCell(String(row[key] ?? ''))).join(','))].join('\r\n');
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

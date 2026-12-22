@@ -19,6 +19,9 @@ test('库存岗从仓级收发存下钻到上架两侧及原收货流水并导�
   await page.goto('/app/reports');
   await selectWarehouse(page, f.warehouseCode);
   await page.getByRole('tab', { name: '收发存与消耗' }).click();
+  await expect(page.getByRole('tab', { name: '业务单据' })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '任务与异常' })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '分时供需测算' })).toHaveCount(0);
   const tab = page.getByRole('tabpanel', { name: '收发存与消耗' });
   await searchPick(page, tab.locator('.ant-select-selector').first(), 'C3OWN' + suffix);
   const rows = tab.getByRole('row').filter({ hasText: f.sku });

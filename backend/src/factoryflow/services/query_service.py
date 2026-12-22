@@ -25,7 +25,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from factoryflow.domain.counting import (
@@ -136,33 +136,8 @@ def _owner_identities(scope, owner_id: int | None):
 
 
 # --------------------------------------------------------------------------- inbound
-def inbound_documents(
-    session: Session,
-    *,
-    scope,
-    warehouse_id: int | None = None,
-    owner_id: int | None = None,
-    order_status: Sequence[str] | None = None,
-    receipt_status: Sequence[str] | None = None,
-    receipt_id: int | None = None,
-    inbound_order_id: int | None = None,
-    queue_search: str | None = None,
-    queue_offset: int = 0,
-    queue_limit: int = 200,
-    demand_id: int | None = None,
-    search: str | None = None,
-    offset: Any = 0,
-    limit: Any = DEFAULT_LIMIT,
-) -> dict[str, Any]:
-    """Inbound orders and receipts with their real progress, paged after filtering.
-
-    Order and receipt states are **different state machines** (`draft → open → received` versus
-    `expected → arrived → receiving`), so they are filtered separately: one shared `status` list
-    would silently match nothing on one of the two tables.
-    """
-    _scope_warehouse(scope, warehouse_id)
-    start, size = _page(offset, limit)
-
+def _inbound_filters(scope, warehouse_id, owner_id, search, inbound_order_id=None, receipt_id=None,
+                     order_status=None, receipt_status=None):
     order_stmt = select(InboundOrder)
     receipt_stmt = select(Receipt).join(InboundOrder, and_(
         Receipt.inbound_order_id == InboundOrder.id, Receipt.warehouse_id == InboundOrder.warehouse_id,
@@ -196,7 +171,58 @@ def inbound_documents(
             InboundOrder.order_no.ilike(pattern, escape="\\"),
             Receipt.receipt_no.ilike(pattern, escape="\\"),
             Receipt.supplier_ref.ilike(pattern, escape="\\")))
+    return order_stmt, receipt_stmt
 
+
+def _outbound_filters(scope, warehouse_id, owner_id, search, order_id=None, status=None):
+    stmt = select(OutboundOrder)
+    if not scope.is_global:
+        stmt = stmt.where(*scope.predicates(OutboundOrder))
+    if order_id is not None:
+        stmt = stmt.where(OutboundOrder.id == order_id)
+    if warehouse_id is not None:
+        stmt = stmt.where(OutboundOrder.warehouse_id == int(warehouse_id))
+    if owner_id is not None:
+        scope.assert_owner(int(owner_id))
+        stmt = stmt.where(OutboundOrder.owner_id == int(owner_id))
+    if status:
+        stmt = stmt.where(OutboundOrder.state.in_(list(status)))
+    if search:
+        pattern = _like(search)
+        stmt = stmt.where(or_(OutboundOrder.order_no.ilike(pattern, escape="\\"),
+                              OutboundOrder.customer_ref.ilike(pattern, escape="\\")))
+    return stmt
+
+
+def inbound_documents(
+    session: Session,
+    *,
+    scope,
+    warehouse_id: int | None = None,
+    owner_id: int | None = None,
+    order_status: Sequence[str] | None = None,
+    receipt_status: Sequence[str] | None = None,
+    receipt_id: int | None = None,
+    inbound_order_id: int | None = None,
+    queue_search: str | None = None,
+    queue_offset: int = 0,
+    queue_limit: int = 200,
+    demand_id: int | None = None,
+    search: str | None = None,
+    offset: Any = 0,
+    limit: Any = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Inbound orders and receipts with their real progress, paged after filtering.
+
+    Order and receipt states are **different state machines** (`draft → open → received` versus
+    `expected → arrived → receiving`), so they are filtered separately: one shared `status` list
+    would silently match nothing on one of the two tables.
+    """
+    _scope_warehouse(scope, warehouse_id)
+    start, size = _page(offset, limit)
+
+    order_stmt, receipt_stmt = _inbound_filters(scope, warehouse_id, owner_id, search, inbound_order_id,
+                                                receipt_id, order_status, receipt_status)
     order_total = session.scalar(
         select(func.count()).select_from(order_stmt.subquery())) or 0
     orders = session.scalars(
@@ -496,23 +522,7 @@ def outbound_documents(
     _scope_warehouse(scope, warehouse_id)
     start, size = _page(offset, limit)
 
-    stmt = select(OutboundOrder)
-    if not scope.is_global:
-        stmt = stmt.where(*scope.predicates(OutboundOrder))
-    if order_id is not None:
-        stmt = stmt.where(OutboundOrder.id == order_id)
-    if warehouse_id is not None:
-        stmt = stmt.where(OutboundOrder.warehouse_id == int(warehouse_id))
-    if owner_id is not None:
-        scope.assert_owner(int(owner_id))
-        stmt = stmt.where(OutboundOrder.owner_id == int(owner_id))
-    if status:
-        stmt = stmt.where(OutboundOrder.state.in_(list(status)))
-    if search:
-        pattern = _like(search)
-        stmt = stmt.where(or_(OutboundOrder.order_no.ilike(pattern, escape="\\"),
-                              OutboundOrder.customer_ref.ilike(pattern, escape="\\")))
-
+    stmt = _outbound_filters(scope, warehouse_id, owner_id, search, order_id, status)
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     orders = session.scalars(
         stmt.order_by(OutboundOrder.created_at.desc(), OutboundOrder.id.desc())
@@ -1690,6 +1700,7 @@ def report(
     *,
     scope,
     kind: str,
+    viewer: tuple[str, set[str]] | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     product_id: int | None = None,
@@ -1706,6 +1717,8 @@ def report(
         raise ValidationError(f"unknown report kind {kind!r}")
     _scope_warehouse(scope, warehouse_id)
     start, size = _page(offset, limit)
+    if owner_id is not None:
+        scope.assert_owner(int(owner_id))
     if date_from or date_to:
         try:
             if date_from:
@@ -1742,8 +1755,16 @@ def report(
         if date_to:
             stmt = stmt.where(StockLedger.at <= datetime.fromisoformat(date_to))
         total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        page = (stmt.order_by(StockLedger.at.desc(), StockLedger.id.desc())
+                .offset(start).limit(size).subquery())
+        x = page.c
+        named = (select(page, Product.sku, Location.code.label("location_code"), Owner.code.label("owner_code"))
+                 .select_from(page).outerjoin(Product, Product.id == x.product_id)
+                 .outerjoin(Location, and_(Location.id == x.location_id, Location.warehouse_id == x.warehouse_id))
+                 .outerjoin(Owner, Owner.id == x.owner_id).order_by(x.at.desc(), x.id.desc()))
         rows = [{
             "id": row.id,
+            "sku": row.sku, "owner_code": row.owner_code, "location_code": row.location_code,
             "at": _time(row.at),
             "warehouse_id": row.warehouse_id,
             "location_id": row.location_id,
@@ -1758,14 +1779,12 @@ def report(
             "actor": row.actor,
             "note": row.note,
             "command_id": row.command_id,
-        } for row in session.scalars(
-            stmt.order_by(StockLedger.at.desc(), StockLedger.id.desc())
-            .offset(start).limit(size)).all()]
+        } for row in session.execute(named)]
         return {"kind": kind, "total": int(total), "offset": start, "limit": size, "rows": rows}
 
     if kind == "tasks":
         data = task_centre(session, scope=scope, warehouse_id=warehouse_id,
-                           status=None, search=search, offset=start, limit=size)
+                           owner_id=owner_id, status=None, search=search, offset=start, limit=size)
         return {"kind": kind, **data}
 
     if kind == "documents":
@@ -1775,26 +1794,22 @@ def report(
         outbound = outbound_documents(session, scope=scope, warehouse_id=warehouse_id,
                                       owner_id=owner_id, search=search,
                                       offset=start, limit=size)
-        # One table for the screen: the three document families as rows, with the family named so
-        # a row can be traced back to its own console. The per-family blocks stay available.
-        rows: list[dict[str, Any]] = []
-        for row in inbound["orders"]["rows"]:
-            rows.append({"kind": "inbound_order", "order_no": row["order_no"],
-                         "state": row["state"], "warehouse_id": row["warehouse_id"],
-                         "owner_id": row["owner_id"], "created_at": row["created_at"],
-                         "document_id": row["id"]})
-        for row in inbound["receipts"]["rows"]:
-            rows.append({"kind": "receipt", "order_no": row["receipt_no"],
-                         "state": row["state"], "warehouse_id": row["warehouse_id"],
-                         "owner_id": row["owner_id"], "created_at": row["created_at"],
-                         "document_id": row["id"]})
-        for row in outbound["rows"]:
-            rows.append({"kind": "outbound_order", "order_no": row["order_no"],
-                         "state": row["state"], "warehouse_id": row["warehouse_id"],
-                         "owner_id": row["owner_id"], "created_at": row["created_at"],
-                         "document_id": row["id"]})
-        total = (inbound["orders"]["total"] + inbound["receipts"]["total"]
-                 + outbound["total"])
+        orders, receipts = _inbound_filters(scope, warehouse_id, owner_id, search)
+        shipments = _outbound_filters(scope, warehouse_id, owner_id, search)
+
+        def headers(stmt, model, category, number):
+            return stmt.with_only_columns(literal(category).label("kind"), number.label("order_no"),
+                model.id.label("document_id"), model.state, model.warehouse_id, model.owner_id,
+                model.created_at, maintain_column_froms=True)
+
+        combined = union_all(headers(orders, InboundOrder, "inbound_order", InboundOrder.order_no),
+                             headers(receipts, Receipt, "receipt", Receipt.receipt_no),
+                             headers(shipments, OutboundOrder, "outbound_order", OutboundOrder.order_no)).cte()
+        c = combined.c
+        total = session.scalar(select(func.count()).select_from(combined))
+        page = (select(combined, Owner.code.label("owner_code")).join(Owner, Owner.id == c.owner_id)
+                .order_by(c.created_at.desc(), c.kind, c.document_id.desc()).offset(start).limit(size))
+        rows = [dict(row, created_at=_time(row.created_at)) for row in session.execute(page).mappings()]
         return {"kind": kind, **inbound, "outbound": outbound,
                 "total": total, "offset": start, "limit": size, "rows": rows}
 
@@ -1812,6 +1827,8 @@ def report(
         visible = [] if scope.is_global else scope.predicates(StockLedger)
         if warehouse_id is not None:
             visible.append(StockLedger.warehouse_id == int(warehouse_id))
+        if owner_id is not None:
+            visible.append(StockLedger.owner_id == int(owner_id))
         all_rows = (select(func.count(StockLedger.id))
                     .where(StockLedger.command_id == PostingCommand.id)
                     .correlate(PostingCommand).scalar_subquery())
@@ -1834,27 +1851,52 @@ def report(
         from factoryflow.approvals import ApprovalRequest
 
         stmt = select(ApprovalRequest)
-        if not scope.is_global:
-            # Mirrors `capability_api._may_view_approval`: an approval is visible when its own
-            # scope fields are readable, and an approval with no scope fields is not.
-            warehouses = list(scope.warehouse_ids)
-            owners = list(scope.owner_ids)
-            if not warehouses or not owners:
-                from factoryflow.security import ScopeViolation
+        from sqlalchemy.dialects.postgresql import JSONB
 
-                raise ScopeViolation("approval queries need a warehouse and an owner scope")
-            stmt = stmt.where(
-                ApprovalRequest.warehouse_id.is_not(None),
-                ApprovalRequest.owner_id.is_not(None),
-                ApprovalRequest.warehouse_id.in_(warehouses),
-                ApprovalRequest.owner_id.in_(owners),
-            )
+        if viewer is not None:
+            principal, grants = viewer
+            participant = or_(ApprovalRequest.requested_by == principal, ApprovalRequest.decided_by == principal,
+                              ApprovalRequest.approved_for == principal, ApprovalRequest.requester_delegator == principal)
+            if "admin.identity" not in grants:
+                if {"approval.read", "approval.decide"} <= grants:
+                    participant = or_(participant, and_(
+                        ApprovalRequest.status.in_(("requested", "approved")),
+                        ApprovalRequest.requested_by != principal,
+                        ApprovalRequest.requester_delegator.is_distinct_from(principal)))
+                stmt = stmt.where(participant)
+        for proof, single, allowed, requested in (
+            (ApprovalRequest.warehouse_ids, ApprovalRequest.warehouse_id, scope.warehouse_ids, warehouse_id),
+            (ApprovalRequest.owner_ids, ApprovalRequest.owner_id, scope.owner_ids, owner_id),
+        ):
+            if not scope.is_global or requested is not None:
+                ids = [int(requested)] if requested is not None else sorted(allowed)
+                proven = proof.cast(JSONB)
+                verified = and_(func.jsonb_typeof(proven) == "array", proven != [], proven.contained_by(ids))
+                # 旧内部范围查询的单值证明。能力网关始终传入调用人，要求完整的资源数组。
+                if viewer is None:
+                    verified = or_(verified, and_(or_(proof.is_(None), func.jsonb_typeof(proven) == "null"),
+                                                   single.in_(ids)))
+                stmt = stmt.where(verified)
+        # 历史跨仓损失审批的证明可能只含发起仓，报表还要核实实际任务的两端。
+        if not scope.is_global or warehouse_id is not None:
+            from sqlalchemy import String
+
+            tasks = select(WarehouseTask.id.cast(String)).where(*scope.predicates(WarehouseTask))
+            if warehouse_id is not None:
+                outside = select(Location.id).where(Location.warehouse_id != warehouse_id)
+                tasks = tasks.where(WarehouseTask.warehouse_id == warehouse_id,
+                    ~select(TaskLine.id).where(TaskLine.task_id == WarehouseTask.id, or_(
+                        TaskLine.from_location_id.in_(outside), TaskLine.suggested_location_id.in_(outside),
+                        TaskLine.actual_to_location_id.in_(outside))).exists())
+            stmt = stmt.where(or_(ApprovalRequest.capability_id.not_in(("CAP-TASK-005", "CAP-MV-002")),
+                                  ApprovalRequest.subject_facts["task_id"].as_string().in_(tasks)))
+        now = session.scalar(select(func.clock_timestamp()))
         total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = [{
             "id": row.id,
             "approval_id": row.approval_id,
             "capability_id": row.capability_id,
-            "status": row.status,
+            "status": "expired" if row.status == "approved" and row.expires_at and row.expires_at <= now else row.status,
             "requested_by": row.requested_by,
             "requested_at": _time(row.requested_at),
             "decided_by": row.decided_by,

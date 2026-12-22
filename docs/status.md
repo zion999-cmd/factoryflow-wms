@@ -11,7 +11,7 @@
 [逆向实测与旧版升级](evidence/p0007/reverse/README.md)已记录。待独立技术验收，继续完善库内作业和生产。
 逆向已推送 2e2c287。跨仓部分到达后实返余量已完成[专项验证](evidence/p0007/operations/README.md)，岗位打印已接入，见同页。跨仓预占与返源保护及实名任务交接已验证。
 逆向快照 make ci 已通过（2133 后端、83 合同）。库内与生产组合见[实测](evidence/p0007/operations/README.md)。
-[收发存、模拟库龄、生产实耗和分时供需](evidence/p0007/intelligence/README.md)已专项验证，接续标准报表。P0007 仍 DOING。
+[收发存、模拟库龄、生产实耗和分时供需](evidence/p0007/intelligence/README.md)已专项验证，运营报表已核实三类单据统一分页、完整导出、任务及审批可见性。接续标准指标与明细。P0007 仍 DOING。
 后续经营情报、岗位预警、标准集成与产品级验收仍未完成。
 
 ### 盘点关闭记录

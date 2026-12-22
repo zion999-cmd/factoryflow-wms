@@ -31,3 +31,21 @@
   SQL 前后核对余额、占用、流水数和原工单版本；原工单登记、下达、齐套及执行流程回归通过。
 
 测算仅依据已授权范围、已知需求与预约，未把调拨、未定供应或平均周期自动填入预计可用。未验证外部多渠道去重或产能。
+
+## 运营报表范围、审批可见性及完整导出
+
+基于 d74b33c，0067，161 契约，同节实现。单据原先三个来源各按一页取数，改为 SQL 过滤后统一排序。
+按一页一条核对入库、收货、出库的同一范围及末页，按入库单号搜索包含对应收货。任务、单据读取另验业务权限。
+
+首轮 22 通过、1 失败。跨仓在途实作后为损失登记申请审批，原证明数组仅有发起仓。
+只依据该数组时单仓审批人能看到本应整单核验的记录。报表增加对任务身份和源、建议及实际目标位置的
+SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人、双仓与单仓审批人和选仓过滤。
+本次仅修正运营报表，原审批中心及强制审批的损失主体证明范围需独立复核，未据此推定越权执行。
+
+- 首次修正回归 40 passed。补充流水业务字段后，backend 下
+  `.venv/bin/pytest -vv --tb=short tests/test_p0007_reports.py tests/test_p00063_query.py tests/test_p00063_authz.py tests/test_p0007_inspection.py tests/test_p0007_putaway.py tests/test_p00051_http_contract.py`
+  46 passed，1 条 OpenAPI 警告，退出 0。
+- `make web-check web-build docs-check` 退出 0，60 项单测。前端分页单测模拟 20003 行，实际每页返回 199，
+  断言最后的单据键。重复、截断、总数变化、错页、读取失败拒绝局部导出。未以两万笔实单压测。
+- web 下 `node_modules/.bin/playwright test e2e/p0007-history.spec.ts e2e/console-reports.spec.ts e2e/p0007-supply.spec.ts --reporter=list`
+  Chromium 3 passed，退出 0。实仓业务单据、流水导出、受限库存岗没有任务和单据入口及分时供需回归通过。
