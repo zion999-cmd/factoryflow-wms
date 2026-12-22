@@ -32,6 +32,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -91,6 +95,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -112,7 +120,7 @@
             "topics": {
               "type": "array",
               "uniqueItems": true,
-              "maxItems": 14,
+              "maxItems": 18,
               "items": {
                 "enum": [
                   "expiry",
@@ -128,6 +136,10 @@
                   "production",
                   "tasks",
                   "accuracy",
+                  "exchange_production",
+                  "exchange_supply",
+                  "exchange_snapshot",
+                  "exchange_device",
                   "loss"
                 ]
               }
@@ -167,6 +179,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -231,6 +247,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -290,6 +310,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -344,6 +368,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -478,6 +506,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -560,6 +592,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -677,6 +713,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -783,6 +823,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -844,6 +888,10 @@
                 "production",
                 "tasks",
                 "accuracy",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
                 "loss"
               ]
             },
@@ -5486,6 +5534,1255 @@
       "transfer.returned"
     ],
     "documentation_ref": "help/capabilities/cap-ie-005-cross-warehouse.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-IGW-001",
+    "name": "接收外部意图、投递结果和登记回执",
+    "description": "接收外部意图、投递结果和登记回执。接收与业务执行、实绩、回执相互独立。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "accept"
+            },
+            "message": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "poll"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "ack"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "event"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "compare"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "observed": {
+              "type": "object"
+            },
+            "check_version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "event",
+            "observed",
+            "check_version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "state": {
+              "enum": [
+                "received",
+                "waiting",
+                "failed",
+                "executed",
+                "rejected",
+                "disputed",
+                "resolved"
+              ]
+            },
+            "duplicate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "message_id",
+            "state",
+            "duplicate"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "events"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "comparison": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "kind",
+            "comparison",
+            "event"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "confirmed": {
+              "const": true
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "kind",
+            "confirmed",
+            "event"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "preconditions": [
+      "仅绑定服务账号，明确仓库及货主。"
+    ],
+    "permissions": [
+      "integration.exchange"
+    ],
+    "effects": [
+      "write:integration"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及完整授权，另按路由、消息号、幂等键及外部单据版本防重。",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "integration.event"
+    ],
+    "documentation_ref": "help/capabilities/integration.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-IGW-002",
+    "name": "查询集成运行、查看消息和测试映射",
+    "description": "查询集成运行、查看消息和测试映射。接收与业务执行、实绩、回执相互独立。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "services"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "templates"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "routes"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "releases"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "messages"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "state": {
+              "enum": [
+                "received",
+                "waiting",
+                "failed",
+                "executed",
+                "rejected",
+                "disputed",
+                "resolved"
+              ]
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "detail"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "preview"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "sample": {
+              "type": "object"
+            },
+            "negative": {
+              "type": "object"
+            },
+            "mapping": {
+              "type": "object"
+            },
+            "restore": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "version",
+            "enabled",
+            "sample",
+            "negative"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "mapping"
+              ]
+            },
+            {
+              "required": [
+                "restore"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "rows",
+            "total"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "required": [
+            "envelope",
+            "result",
+            "events"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "sample": {
+              "type": "object"
+            },
+            "impact": {
+              "type": "object"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "digest",
+            "sample",
+            "impact",
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "preconditions": [
+      "人员本人，按类型核实来源读写权限及本版审批，查看映射另需配置权。"
+    ],
+    "permissions": [
+      "integration.read"
+    ],
+    "effects": [
+      "read:integration"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/integration.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-IGW-003",
+    "name": "发布或回退路由版本",
+    "description": "发布或回退路由版本。接收与业务执行、实绩、回执相互独立。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "publish"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "sample": {
+              "type": "object"
+            },
+            "negative": {
+              "type": "object"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "mapping": {
+              "type": "object"
+            },
+            "restore": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "version",
+            "enabled",
+            "sample",
+            "negative",
+            "digest",
+            "note"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "mapping"
+              ]
+            },
+            {
+              "required": [
+                "restore"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "人员本人，按类型核实来源读写权限及本版审批，查看映射另需配置权。"
+    ],
+    "permissions": [
+      "integration.read",
+      "integration.configure"
+    ],
+    "effects": [
+      "write:integration"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及完整授权，另按路由、消息号、幂等键及外部单据版本防重。",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "integration.event"
+    ],
+    "documentation_ref": "help/capabilities/integration.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-IGW-004",
+    "name": "执行业务消息、重试、拒绝或复核结果",
+    "description": "执行业务消息、重试、拒绝或复核结果。接收与业务执行、实绩、回执相互独立。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "process"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "reject"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "refresh"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "resolve"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id",
+            "version",
+            "note"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "production",
+                "supply",
+                "device",
+                "snapshot"
+              ]
+            },
+            "action": {
+              "const": "verify"
+            },
+            "peer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "peer",
+            "message_id",
+            "version",
+            "event",
+            "note"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "enum": [
+            "received",
+            "waiting",
+            "failed",
+            "executed",
+            "rejected",
+            "disputed",
+            "resolved"
+          ]
+        }
+      },
+      "required": [
+        "message_id",
+        "version",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "人员本人，按类型核实来源读写权限及本版审批，查看映射另需配置权。"
+    ],
+    "permissions": [
+      "integration.read",
+      "integration.process"
+    ],
+    "effects": [
+      "write:integration",
+      "write:production",
+      "write:arrival_notice"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号及完整授权，另按路由、消息号、幂等键及外部单据版本防重。",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "integration.event"
+    ],
+    "documentation_ref": "help/capabilities/integration.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

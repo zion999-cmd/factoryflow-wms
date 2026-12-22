@@ -27,6 +27,9 @@ CATALOG = {
     "production": (("production.read", "stock.read", "inbound.read", "outbound.read"), 0, "固定"),
     "tasks": (("task.read",), 24, "小时"),
     "accuracy": (("count.read",), 0, "固定"),
+    **{"exchange_" + kind: (("integration.read", read), 1, "小时")
+       for kind, read in (("production", "production.read"), ("supply", "inbound.read"),
+                          ("snapshot", "stock.read"), ("device", "task.read"))},
     "loss": (("stock.read", "incident.read"), 24, "小时"),
 }
 
@@ -134,6 +137,24 @@ def evaluate(db, wh, owner, kind, threshold, product, now):
                     yield _hit(line.id, f"{order.order_no} 第 {line.line_no} 行",
                                f'缺口 {r["gap"]} {line.uom}，合格占用 {r["covered"]}', sku=r["sku"],
                                since=order.required_at, person=order.responsible)
+    elif kind.startswith("exchange_"):
+        from factoryflow.domain.integration import Inbox, Outbox, Route
+        from factoryflow.identity import AppPrincipal
+        cutoff = now - timedelta(hours=int(threshold))
+        attention = select(Outbox.id).where(Outbox.request_id == Inbox.id,
+            (Outbox.comparison.in_(("different", "review"))) |
+            (Outbox.confirmed_at.is_(None) & (Outbox.created_at <= cutoff))).exists()
+        pending = Inbox.state.in_(("waiting", "failed", "disputed")) | (
+            (Inbox.state == "received") & (Inbox.received_at <= cutoff))
+        stmt = (select(Inbox, AppPrincipal.code, attention).join(Route, Route.id == Inbox.route_id)
+                .join(AppPrincipal, AppPrincipal.id == Route.peer_id)
+                .where(Route.owner_id == owner, Route.warehouse_id == wh, Route.kind == kind[9:],
+                       pending | attention))
+        for item, peer, event in db.execute(stmt):
+            reasons = {"failed": "执行失败", "waiting": "前序版本未到", "disputed": "快照有差异",
+                       "received": "待处理超时"}
+            yield _hit(item.id, f"{peer} / {item.external_ref} / {item.message_id}",
+                       reasons.get(item.state, "回执超时或对账待复核"), since=item.received_at) | dict(peer=peer, message_id=item.message_id)
     elif kind == "delay":
         n, o = ArrivalNotice, InboundOrder
         for row in db.scalars(select(n).join(o, o.id == n.order_id).where(
@@ -163,7 +184,11 @@ def confirm_visibility(db, rule, case):
 
     wh, owner, kind = rule.warehouse_id, rule.owner_id, rule.kind
     scope = DataScope(frozenset({wh}), frozenset({owner}))
-    if kind == "tasks":
+    if kind.startswith("exchange_"):
+        from factoryflow.domain.integration import Inbox, Route
+        visible = db.scalar(select(Inbox.id).join(Route, Route.id == Inbox.route_id).where(
+            Inbox.id == int(case.source), Route.warehouse_id == wh, Route.owner_id == owner, Route.kind == kind[9:]))
+    elif kind == "tasks":
         visible = db.scalar(select(WarehouseTask.id).where(*scope.predicates(WarehouseTask),
                             WarehouseTask.id == int(case.source)))
     elif kind == "accuracy":

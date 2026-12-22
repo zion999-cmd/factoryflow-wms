@@ -270,7 +270,7 @@ def invoke_capability(
                     status_code=409,
                     detail="command_ref already used for a different request",
                 )
-            _authorize_stored_command(existing, context, capability_id, contract)
+            _authorize_stored_command(db, existing, context, capability_id, contract)
             replay = existing
     if replay is not None:
         audit_refusal(action="capability.idempotent_replay", entity="api_command",
@@ -311,7 +311,7 @@ def invoke_capability(
             if already:
                 # Someone else won the reference (or this is a retry): authorise the
                 # *stored* command and answer it - never call the handler again.
-                _authorize_stored_command(claimed, context, capability_id, contract)
+                _authorize_stored_command(db, claimed, context, capability_id, contract)
                 audit_refusal(action="capability.idempotent_replay",
                               entity="api_command", entity_id=claimed.command_ref,
                               actor=context.principal.principal_id,
@@ -335,7 +335,7 @@ def invoke_capability(
             if (existing.payload_hash != payload_digest(body.payload)
                     or existing.capability_id != capability_id):
                 raise HTTPException(status_code=409, detail="conflict") from None
-            _authorize_stored_command(existing, context, capability_id, contract)
+            _authorize_stored_command(db, existing, context, capability_id, contract)
             audit_refusal(action="capability.idempotent_replay", entity="api_command",
                           entity_id=existing.command_ref,
                           actor=context.principal.principal_id,
@@ -371,6 +371,9 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
+            if capability_id.startswith("CAP-IGW-"):
+                from factoryflow.services.integration_gateway import required
+                record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
             if capability_id.startswith("CAP-ALR-"):
                 from factoryflow.services.alert_service import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
@@ -1310,7 +1313,7 @@ def _resolve_command_scope(db: Session, payload: dict[str, Any]) -> tuple[int | 
 
 
 def _authorize_stored_command(
-    record: ApiCommand, context: AuthorizationContext, capability_id: str, contract
+    db: Session, record: ApiCommand, context: AuthorizationContext, capability_id: str, contract
 ) -> None:
     """Re-authorise a stored command *without* re-running the business write.
 
@@ -1334,6 +1337,9 @@ def _authorize_stored_command(
         raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
+    if capability_id == "CAP-IGW-001":
+        from factoryflow.services.integration_gateway import authorize_replay
+        authorize_replay(db, context, record)
     if record.global_scope is True:
         if not context.global_scope:
             raise ScopeViolation("command was executed with a global scope")
@@ -1357,7 +1363,7 @@ def get_command(
     if record is None or record.principal_id != context.principal.principal_id:
         raise HTTPException(status_code=404, detail="not found")
     contract = _contract(record.capability_id, context)
-    _authorize_stored_command(record, context, record.capability_id, contract)
+    _authorize_stored_command(db, record, context, record.capability_id, contract)
     return {
         "command_ref": record.command_ref,
         "capability_id": record.capability_id,

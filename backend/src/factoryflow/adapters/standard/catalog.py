@@ -10,6 +10,8 @@ def catalog():
     schemas = {"envelope": ENVELOPE, "mapping": CONFIG}
     schemas.update({kind+"."+action: schema for kind, actions in SCHEMAS.items()
                     for action, schema in actions.items()})
+    from .results import schema as result_schema
+    schemas.update({kind+".result": result_schema(kind) for kind in SCHEMAS})
     return {key+".schema.json": {"$schema": "https://json-schema.org/draft/2020-12/schema",
                                 "$id": f"urn:factoryflow:{VERSION}:{key}", **value}
             for key, value in schemas.items()} | {"templates.json": TEMPLATES}
