@@ -66,3 +66,15 @@ SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人�
 - web 下 `node_modules/.bin/playwright test e2e/p0007-metrics.spec.ts e2e/p0007-supply.spec.ts e2e/p0007-history.spec.ts e2e/console-reports.spec.ts --reporter=list`
   Chromium 4 passed，退出 0。[入库读岗](metrics.png)实际接收 13，汇总 100%，常用筛选恢复后下钻原入库需求，
   CSV、工作簿和打印窗口同一范围。未验证物理打印机。
+
+### 库存健康、ABC 与空间利用（2026-12-23，e654ce3 后同提交，0067）
+
+- 初测生产准入拒绝 404，契约检查缺效果声明。补齐客户端效果和正式准入，未更改默认拒绝。
+  `make capabilities docs-check` 通过。backend 内 `.venv/bin/pytest -vv --tb=short tests/test_p0007_stock_history.py tests/test_p0007_metrics.py tests/test_p0007_shelf_life.py`
+  专用 PostgreSQL 16.16 空库迁移，29 passed，退出 0。同仓流出 8 和 2，分别 A、B，单查 2 仍 B。
+  当天到期的 10 个计入临期，隔日效期场景用同事务可回滚批次档案变动检查摘要冲突。撤掉读权或换货主均拒绝。
+- `make web-check web-build` 退出 0，63 单测通过，保留构建体积提示。web 内
+  `node_modules/.bin/playwright test e2e/p0007-history.spec.ts e2e/p0007-supply.spec.ts e2e/p0007-metrics.spec.ts e2e/console-reports.spec.ts --reporter=list`
+  5 passed，退出 0。累计库中[库存岗](health.png)筛选货位、导出 13 件，无效期显示未知。
+  同仓全局账号看到物理占用率，[受限库容岗](capacity.png)能查到 7 件，无法据此推定全仓空位。
+  当前绑定仅按双向记录吻合展示，不补写历史。载具使用记录、综合运营和集成报表继续核实。

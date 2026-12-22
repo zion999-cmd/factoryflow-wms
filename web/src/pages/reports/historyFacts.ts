@@ -1,9 +1,12 @@
-export type View = 'sku' | 'position' | 'flow' | 'consume';
+export type View = 'sku' | 'position' | 'flow' | 'consume' | 'health';
 export type Fact = { product_id: number; sku: string; known?: boolean } & Record<string, unknown>;
 export type Result = { view: View; total: number; rows: Fact[]; since: string; until: string; snapshot: string };
 
 const labels: Record<string, string> = {
+  zone: '库区', on_hand: '在手', held: '冻结', reserved: '预占', expires: '到期日', remaining: '剩余天数',
+  lot_blocked: '批次锁定', quality: '质量', transit: '在途', carrier: '载具', carrier_status: '载具状态', parent_hu: '上层容器',
   sku: '物料', name: '名称', uom: '单位', opening: '期初', incoming: '流入', outgoing: '流出', closing: '期末',
+  category: '物料分类', activity_class: '流出量 ABC', activity_state: '活动情况',
   turns: '期间周转次数', age_new: '不足 30 天', age_middle: '30 至不足 90 天', age_old: '90 天及以上',
   location: '库位', lot: '批次', serial: '序列号', hu: '装载单元', known: '存量核对',
   at: '过账时间（UTC）', qty: '变动', movement_type: '业务类型', task_ref: '任务凭据', command_ref: '过账凭据',
@@ -20,7 +23,9 @@ export const movement: Record<string, string> = {
 const quantity = ['opening', 'incoming', 'outgoing', 'closing'];
 const identity = ['location', 'lot', 'serial', 'hu'];
 const views: Record<View, string[]> = {
-  sku: [...quantity, 'turns', 'age_new', 'age_middle', 'age_old', 'known'],
+  sku: [...quantity, 'turns', 'age_new', 'age_middle', 'age_old', 'known', 'category', 'activity_class', 'activity_state'],
+  health: ['category', 'zone', ...identity, 'parent_hu', 'carrier', 'carrier_status', 'on_hand', 'held',
+    'reserved', 'quality', 'transit', 'lot_blocked', 'expires', 'remaining'],
   position: [...identity, ...quantity, 'known'],
   flow: ['at', 'movement_type', 'qty', ...identity, 'task_ref', 'command_ref'],
   consume: ['period', 'consumed', 'wms', 'mes', 'events'],
@@ -32,6 +37,16 @@ export function headings(view: View) {
 
 export function renderFact(row: Fact, key: string) {
   const raw = row[key];
+  if (key === 'carrier_status' || key === 'quality') {
+    const states: Record<string, string> = { available: '空闲', occupied: '占用', departed: '已离仓', retired: '已退役',
+      AVAILABLE: '可用', QUARANTINE: '待检', BLOCKED: '冻结', SCRAPPED: '报废' };
+    return states[String(raw)] ?? '—';
+  }
+  if (key === 'remaining' && raw == null) return '未知';
+  if (key === 'hu' && raw == null && 'loose' in row) return row.loose ? '散件' : '待核实';
+  if (key === 'lot_blocked' || key === 'transit') return raw == null ? '—' : raw ? '是' : '否';
+  if (key === 'activity_class') return raw == null ? '无可比依据' : String(raw);
+  if (key === 'activity_state') return raw === 'inactive' ? '核查呆滞' : raw === 'moving' ? '有流出' : '—';
   if (key === 'known') return raw ? '已对平' : '依据不足';
   if (key === 'movement_type') return movement[String(raw)] ?? '其他过账';
   if (raw == null) return [...quantity, 'turns', 'age_new', 'age_middle', 'age_old'].includes(key) ? '未知' : '—';

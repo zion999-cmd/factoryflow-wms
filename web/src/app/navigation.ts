@@ -53,7 +53,7 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'stock.read', group: 'intelligence' },
   { key: 'reports', path: '/reports', label: t('nav.reports'),
     permission: 'stock.read', anyPermission: ['inbound.read', 'outbound.read', 'task.read', 'production.read',
-      'count.read', 'approval.read', 'return.read'], group: 'intelligence' },
+      'count.read', 'approval.read', 'return.read', 'designer.read'], group: 'intelligence' },
   { key: 'approvals', path: '/approvals', label: t('nav.approvals'),
     group: 'platform' },
   { key: 'admin', path: '/admin', label: t('nav.admin'),

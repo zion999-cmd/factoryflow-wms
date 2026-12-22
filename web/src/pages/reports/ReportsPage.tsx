@@ -10,6 +10,7 @@
  */
 import { Alert, Button, Card, DatePicker, Input, Select, Space, Table, Tabs, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
+import { Capacity } from './Capacity';
 import { books } from './metricBooks';
 import { Metrics } from './Metrics';
 import { Supply } from './Supply';
@@ -36,7 +37,7 @@ const TABS: { key: ReportKind; label: string; description: string }[] = [
 
 export function ReportsPage() {
   const { scopeGeneration, canAll, can } = useSession();
-  const [kind, setKind] = useState<ReportKind | 'history' | 'supply' | 'metrics'>(can('stock.read') ? 'balance' : 'metrics');
+  const [kind, setKind] = useState<ReportKind | 'history' | 'supply' | 'metrics' | 'capacity'>(can('stock.read') ? 'balance' : books.some(b => canAll(b.permissions)) ? 'metrics' : 'capacity');
   usePageBusinessContext({ module: 'reports' });
   return (
     <Page
@@ -46,12 +47,13 @@ export function ReportsPage() {
     >
       <Tabs
         activeKey={kind}
-        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics')}
+        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics' | 'capacity')}
         items={[...(books.some(b => canAll(b.permissions))
           ? [{ key: 'metrics', label: '标准经营指标', children: <Metrics key={scopeGeneration} /> }] : []),
           ...(can('stock.read') ? [{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }] : []),
           ...(canAll(['stock.read', 'inbound.read', 'production.read', 'outbound.read', 'task.read'])
             ? [{ key: 'supply', label: '分时供需测算', children: <Supply key={scopeGeneration} /> }] : []),
+          ...(can('designer.read') ? [{ key: 'capacity', label: '库容与空间', children: <Capacity key={scopeGeneration} /> }] : []),
           ...TABS.filter(() => can('stock.read')).filter(tab => tab.key === 'documents' ? canAll(['inbound.read', 'outbound.read'])
             : tab.key !== 'tasks' || canAll(['task.read'])).map((tab) => ({
           key: tab.key,

@@ -103,3 +103,58 @@ def test_unreconciled_is_unknown(db, scene):
         assert not result["known"] and result["opening"] is None and result["closing"] is None
         assert result["age_new"] is None and result["turns"] is None
         tx.rollback()
+
+
+def test_activity_cohort_and_inactive_range(db, scene):
+    from test_p0007_reverse import shipped
+    from test_p00051_capability_http_matrix import uniq
+    from factoryflow.domain.models import Product
+    c, auth = http(db), operator(db, scene)
+    key = period(scene) | {"view": "sku"}
+    _stocked(db, c, auth, scene, 10)
+    reference = db.scalar(select(func.clock_timestamp())).isoformat()
+    inactive, = read(c, auth, key | {"since": reference})["rows"]
+    assert inactive["activity_state"] == "inactive" and inactive["activity_class"] is None
+    shipped(db, c, auth, scene, 8)
+    second = Product(sku=uniq("small"), name="低频成品", owner_id=scene["ox"].id, uom="EA")
+    db.add(second)
+    db.commit()
+    other = dict(scene, product=second)
+    _stocked(db, c, auth, other, 2)
+    shipped(db, c, auth, other, 2)
+    assert read(c, auth, key)["rows"][0]["activity_class"] == "A"
+    selected, = read(c, auth, key | {"product_id": second.id})["rows"]
+    assert selected["activity_class"] == "B" and D(selected["outgoing"]) == 2
+    del key["product_id"]
+    assert {r["activity_class"] for r in read(c, auth, key)["rows"]} == {"A", "B"}
+
+
+def test_health_uses_warehouse_day_and_current_scope(db, scene):
+    from datetime import timedelta
+
+    from factoryflow.services.shelf_life import business_day
+    from test_p0007_shelf_life import stocked
+
+    cap = "CAP-RPT-015"
+    c, auth, lot, _ = stocked(db, scene)
+    data = dict(warehouse_id=scene["wh"].id, owner_id=scene["ox"].id, lot=lot.code)
+    result = read(c, auth, dict(data, state="near", days=0), cap)
+    row, = result["rows"]
+    assert row["expires"] == result["business_date"] and row["remaining"] == "0"
+    assert D(row["on_hand"]) == 10 and row["loose"] and row["quality"] == "AVAILABLE"
+    for state in ("packed", "transit", "held", "expired", "undated", "blocked"):
+        assert read(c, auth, dict(data, state=state), cap)["total"] == 0
+    assert read(c, auth, dict(data, location=row["location"], offset=1), cap)["rows"] == []
+    assert call(c, auth, cap, dict(data, owner_id=scene["ox"].id + 999)).status_code == 404
+    assert call(c, operator(db, scene, permissions={"task.read"}), cap, data).status_code == 404
+    # 用可回滚的档案变动核对跨页冲突。持锁期间仅同会话调用。
+    from factoryflow.errors import ConflictError
+    from factoryflow.services import stock_health
+    scope = DataScope(frozenset({scene["wh"].id}), frozenset({scene["ox"].id}))
+    initial = stock_health.query(db, scope, data)
+    lot.expiry_date = business_day(db, data["warehouse_id"]) - timedelta(days=1)
+    db.flush()
+    with pytest.raises(ConflictError):
+        stock_health.query(db, scope, dict(data, snapshot=initial["snapshot"]))
+    assert stock_health.query(db, scope, dict(data, state="expired"))["total"] == 1
+    db.rollback()

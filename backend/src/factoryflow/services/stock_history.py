@@ -156,14 +156,36 @@ def query(db, scope, data):
     dimensions = kind in ("position", "flow")
     fields = ",loc.code AS location, lot.code AS lot, serial.serial_no AS serial, h.code AS hu" if dimensions else ""
     joins = _DIMENSIONS if dimensions else ""
+    # ABC ranks use the entire authorised unit cohort, even when drilling into one SKU.
+    comparison = ""
+    population = "authorised"
+    if kind == "sku":
+        comparison = """
+        , activity AS (
+          SELECT *,sum(outgoing) OVER (PARTITION BY uom) AS total_out,
+            bool_and(known) OVER (PARTITION BY uom) AS reconciled,
+            coalesce(sum(outgoing) OVER (PARTITION BY uom ORDER BY outgoing DESC
+                      GROUPS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS higher
+          FROM authorised
+        ), ranked AS (
+          SELECT *, CASE WHEN reconciled AND outgoing>0 THEN
+            CASE WHEN higher < total_out*0.80 THEN 'A'
+                 WHEN higher < total_out*0.95 THEN 'B' ELSE 'C' END END AS activity_class,
+            CASE WHEN known AND opening>0 AND closing>0 AND outgoing=0 THEN 'inactive'
+                 WHEN known AND outgoing>0 THEN 'moving' END AS activity_state
+          FROM activity
+        )"""
+        population = "ranked"
     # Rows are ordered by a complete stable key. Snapshot signature checks the
     # entire filtered result before allowing another page into an export.
     stmt = text(base + f"""
-        , visible AS (
-          SELECT r.*,p.sku,p.name {fields}
+        , authorised AS (
+          SELECT r.*,p.sku,p.name,p.category {fields}
           FROM report r JOIN product p ON p.id=r.product_id
           {joins}
           WHERE (p.owner_id=:owner_id OR p.owner_id IS NULL)
+        ) {comparison}, visible AS (
+          SELECT * FROM {population} WHERE CAST(:selected AS integer) IS NULL OR product_id=:selected
         ), stats AS (
           SELECT count(*) AS n, coalesce(sum(hashtextextended(CAST(to_jsonb(v) AS text),0)),0) AS signature
           FROM visible v
@@ -172,7 +194,8 @@ def query(db, scope, data):
           (SELECT * FROM visible ORDER BY {order} LIMIT :limit OFFSET :offset) slice ON true
         ORDER BY {order}
     """)
-    params = {"since": start, "until": stop, "product_id": data.get("product_id"),
+    params = {"since": start, "until": stop, "selected": data.get("product_id"),
+              "product_id": None if kind == "sku" else data.get("product_id"),
               "interval": data.get("interval", "day"), "owner_id": data["owner_id"],
               "warehouse_id": data["warehouse_id"], "offset": data.get("offset", 0),
               "limit": data.get("limit", 50)}
@@ -186,7 +209,7 @@ def query(db, scope, data):
         if rec["product_id"] is None:
             continue
         row = {k: str(v) if v is not None else None for k, v in rec.items()
-               if k not in ("n", "signature", "id", "location_id", "identity_id")}
+               if k not in ("n", "signature", "id", "location_id", "identity_id", "total_out", "higher", "reconciled")}
         row["product_id"] = rec["product_id"]
         if rec.get("at"):
             row["at"] = rec["at"].astimezone(timezone.utc).isoformat()

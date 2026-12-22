@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **171** 项，含 P0007 经营情报 13 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **172** 项，含 P0007 经营情报 13 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 171 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 172 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
 
 ## 二、三处安全事实（B-F01）
 
@@ -73,6 +73,7 @@
 | `CAP-TASK-002` | CAP-TASK-002 | Task and document lifecycle | read | task.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读生命周期与一致性视图 | `tests/test_p00055_cross_warehouse.py` |
 | `CAP-TASK-005` | CAP-TASK-005 | Execution evidence, takeovers and loss handling | high_risk | task.execute | **是**（mark_lost / write_off_loss） | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 库存核销必须人工审批；AI 不得判定丢失或核销 | `tests/test_p00055_cross_warehouse.py` |
 | `CAP-RPT-001` | CAP-RPT-001 | Operations overview | read | stock.read, task.read, inbound.read, outbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读概览，符合 AI 只读准入；运行时未接入 | `tests/test_p0006_1_web.py` |
+| `CAP-RPT-015` | CAP-RPT-015 | 库存健康与载具绑定 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_stock_history.py` |
 | `CAP-RPT-005` | CAP-RPT-005 | 入库与收货达成 | read | inbound.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_metrics.py` |
 | `CAP-RPT-006` | CAP-RPT-006 | 出库履约 | read | outbound.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_metrics.py` |
 | `CAP-RPT-007` | CAP-RPT-007 | 任务与人员效率 | read | task.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_metrics.py` |
@@ -189,7 +190,7 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 74 |
+| `READ_ONLY_ELIGIBLE` | 75 |
 | `APPROVAL_REQUIRED` | 27 |
 | `HUMAN_ONLY` | 70 |
 | `PROPOSAL_ONLY` | 0 |
@@ -211,13 +212,13 @@
 | `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
-| **合计** | **171** |
+| **合计** | **172** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 171 |
+| NOT_READY | 172 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -229,7 +230,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 171 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
+当前 172 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

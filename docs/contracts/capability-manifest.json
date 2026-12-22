@@ -16478,6 +16478,170 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-015",
+    "name": "库存健康与载具绑定",
+    "description": "查询仓库业务日的正余额、临期、质量、占用与当前直接装载关系，按效期升序。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id"
+      ],
+      "properties": {
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "quality": {
+          "enum": [
+            "AVAILABLE",
+            "QUARANTINE",
+            "BLOCKED",
+            "SCRAPPED"
+          ]
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "location": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "lot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "serial": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "hu": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "carrier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "state": {
+          "enum": [
+            "expired",
+            "near",
+            "undated",
+            "held",
+            "reserved",
+            "transit",
+            "packed",
+            "loose",
+            "blocked",
+            "quarantine"
+          ]
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sku",
+              "uom",
+              "location",
+              "quality",
+              "on_hand",
+              "held",
+              "reserved",
+              "expires",
+              "hu",
+              "carrier"
+            ]
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "business_date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        }
+      },
+      "required": [
+        "rows",
+        "total",
+        "snapshot",
+        "business_date"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "授权内单仓单货主"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock_health"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，跨页复用全范围摘要",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",

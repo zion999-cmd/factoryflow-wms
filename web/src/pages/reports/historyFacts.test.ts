@@ -19,3 +19,12 @@ test('数量的未知和零、导出文本和负数不混淆', () => {
   expect(csvCell(' =test')).toBe('"\' =test"');
   expect(csvCell('-13.0000')).toBe('"-13.0000"');
 });
+
+test('效期未知、实物散件与容器信息不完整分别显示', () => {
+  expect(renderFact(row, 'remaining')).toBe('未知');
+  expect(renderFact({ ...row, remaining: 0 }, 'remaining')).toBe('0');
+  expect(renderFact({ ...row, loose: true }, 'hu')).toBe('散件');
+  expect(renderFact({ ...row, loose: false }, 'hu')).toBe('待核实');
+  expect(renderFact({ ...row, carrier_status: 'occupied' }, 'carrier_status')).toBe('占用');
+  expect(renderFact({ ...row, activity_state: 'inactive' }, 'activity_state')).toBe('核查呆滞');
+});
