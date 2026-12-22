@@ -267,3 +267,58 @@ def test_device_reports_only_observe_the_bound_unit(db, scene, link):
     assert handle(link, wrong)["state"] == "failed"
     db.expire_all()
     assert task.state == "created" and hu.status != "retired"
+
+def test_disconnected_peer_recovers_after_gateway_starts(db, link, tmp_path):
+    import json
+    import os
+    import socket
+    import subprocess
+    import sys
+    from pathlib import Path
+    from factoryflow.config import settings
+    from factoryflow.identity import rotate_service_credential
+    from test_p00051_process_restart import _wait_ready
+
+    c, user, _, key, msg, _ = link
+    publish(c, user, key, msg)
+    credential = rotate_service_credential(db, code=msg["source"])
+    db.commit()
+    backend = Path(__file__).resolve().parents[1]
+    tool = backend.parent / "tools" / "integration-peer" / "peer.py"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+        def peer(operation):
+            args = dict(operation=operation, message=msg, secret=credential, source=msg["source"],
+                        route=key, port=port)
+            return subprocess.run([sys.executable, str(tool), str(tmp_path/"local.db")],
+                input=json.dumps(args), capture_output=True, text=True, timeout=25)
+        queued = peer("queue")
+        assert queued.returncode == 0
+        offline = peer("flush")
+        assert offline.returncode != 0 and "连接中断" in offline.stderr
+        sock.listen()
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "factoryflow.main:app",
+            "--fd", str(sock.fileno()), "--log-level", "warning"], pass_fds=(sock.fileno(),),
+            cwd=backend, env={**os.environ, "FFWMS_DATABASE_URL": settings.database_url,
+                              "FFWMS_AUTH": "database", "FFWMS_ENVIRONMENT": "development"})
+        try:
+            _wait_ready(f"http://127.0.0.1:{port}")
+            result = peer("flush")
+            assert result.returncode == 0, result.stderr
+            sent, = json.loads(result.stdout)
+            assert sent["command_ref"] == json.loads(queued.stdout)["ref"]
+            assert sent["result"]["state"] == "received"
+            assert json.loads(peer("flush").stdout) == []
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+                raise
+    assert handle(link, msg)["state"] == "executed"
+    assert db.scalar(select(func.count()).select_from(ProductionOrder).filter_by(
+        warehouse_id=key["warehouse_id"])) == 1

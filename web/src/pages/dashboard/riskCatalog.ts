@@ -16,6 +16,10 @@ export const topics: Topic[] = [
   ['production', '生产缺料', '/production', '固定', '0', 'production.read', 'stock.read', 'inbound.read', 'outbound.read'],
   ['tasks', '任务超时', '/tasks', '小时', '24', 'task.read'],
   ['accuracy', '盘点差异', '/counting', '固定', '0', 'count.read'],
+  ['exchange_production', '生产消息异常', '/integration?kind=production', '小时', '1', 'integration.read', 'production.read'],
+  ['exchange_supply', '供应消息异常', '/integration?kind=supply', '小时', '1', 'integration.read', 'inbound.read'],
+  ['exchange_snapshot', '库存对账异常', '/integration?kind=snapshot', '小时', '1', 'integration.read', 'stock.read'],
+  ['exchange_device', '设备消息异常', '/integration?kind=device', '小时', '1', 'integration.read', 'task.read'],
   ['loss', '异常待处置', '/incidents', '小时', '24', 'stock.read', 'incident.read'],
 ].map(([value, label, path, unit, threshold, ...permissions]) =>
   ({ value: value!, label: label!, path: path!, unit: unit!, threshold: threshold!, permissions }));
@@ -27,7 +31,7 @@ export const desks = [
   ['班组长', 'tasks', 'delay', 'late'],
   ['质量人员', 'quarantine', 'expiry', 'loss'],
   ['企业管理者', 'production', 'unallocated', 'late', 'capacity', 'idle', 'tasks', 'loss'],
-  ['实施及系统管理员'],
+  ['实施及系统管理员', 'exchange_production', 'exchange_supply', 'exchange_snapshot', 'exchange_device'],
 ].map(([label, ...kinds]) => ({ label: label!, kinds }));
 
 export function allowedDesks(canAll: (permissions: string[]) => boolean) {
@@ -38,7 +42,7 @@ export function allowedDesks(canAll: (permissions: string[]) => boolean) {
 
 export type Area = { warehouse_id: number; owner_id: number };
 export type Key = Area & { kind: string; product_id?: number };
-export type Hit = { source: string; reference: string; basis: string; sku?: string; person?: string; since?: string };
+export type Hit = { peer?: string; message_id?: string; source: string; reference: string; basis: string; sku?: string; person?: string; since?: string };
 export type Case = Hit & { id: number; state: 'open' | 'handled' | 'resolved'; assignee: string; mine: boolean;
   version: number; detected_at: string; checked_at: string; resolved_at?: string; kind?: string; severity?: string;
   product_id?: number };

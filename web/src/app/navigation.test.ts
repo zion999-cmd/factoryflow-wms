@@ -16,7 +16,7 @@ describe('navigation model', () => {
       'dashboard', 'alerts', 'masterdata', 'designer', 'definitions', 'partners', 'onboarding',
       'inbound', 'putaway', 'inspection', 'incidents', 'inventory',
       'outbound', 'production', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
-      'approvals', 'admin',
+      'approvals', 'integration', 'admin',
     ]);
   });
 

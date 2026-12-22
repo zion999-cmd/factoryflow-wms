@@ -117,7 +117,9 @@ function Monitor({ topic, filter, target, updated }: {
             { title: '触发依据', dataIndex: 'basis' },
             { title: '发现时间', render: (_, r) => new Date(r.detected_at).toLocaleString() },
             { title: '责任人', dataIndex: 'assignee' }, { title: '状态', render: (_, r) => status[r.state] },
-            { title: '核实', render: (_, r) => <Button onClick={() => select(r)}>处理记录</Button> },
+            { title: '核实', render: (_, r) => <Space><Button onClick={() => select(r)}>处理记录</Button>
+              {r.peer && r.message_id && <Link to={topic.path + '&' + new URLSearchParams({
+                peer: r.peer, message: r.message_id, owner: String(filter.owner_id) })}>核对消息</Link>}</Space> },
           ]} />
         {selected && <Handling key={selected.id} entry={selected} filter={filter} busy={busy} submit={submit} />}
       </Space>

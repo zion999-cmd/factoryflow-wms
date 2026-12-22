@@ -57,6 +57,7 @@ export const NAV_ITEMS: NavItem[] = [
       'count.read', 'approval.read', 'return.read', 'designer.read'], group: 'intelligence' },
   { key: 'approvals', path: '/approvals', label: t('nav.approvals'),
     group: 'platform' },
+  { key: 'integration', path: '/integration', label: '集成中心', permission: 'integration.read', group: 'platform' },
   { key: 'admin', path: '/admin', label: t('nav.admin'),
     permission: 'admin.identity', group: 'platform' },
 ];

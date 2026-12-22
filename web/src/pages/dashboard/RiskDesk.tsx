@@ -53,10 +53,12 @@ export function RiskDesk() {
             onClick={() => inspect(v)}>{v.label}</Button>)}
         {can('alert.read') && <Link to="/alerts">进入预警中心</Link>}
       </Space>
-      {!active.entries.length ? <Space>
+      {active.label === '实施及系统管理员' && <Space>
         {can('masterdata.read') && <Link to="/config/onboarding">初始化与配置核对</Link>}
-        <Link to="/admin">岗位与授权核查</Link>
-      </Space> : <>
+        {can('admin.identity') && <Link to="/admin">岗位与授权核查</Link>}
+        {can('integration.read') && <Link to="/integration">集成中心</Link>}
+      </Space>}
+      {active.entries.length > 0 && <>
         <Space wrap>{active.entries.map(t => <Link key={t.value} to={can('alert.read') ?
           '/alerts?kind=' + t.value + (owner ? '&owner=' + owner : '') : t.path}>{t.label}</Link>)}</Space>
         {!can('alert.read') ? <Typography.Text type="secondary">仅可前往授权业务页，未开通预警待办。</Typography.Text>

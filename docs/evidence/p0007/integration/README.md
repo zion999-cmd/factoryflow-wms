@@ -29,3 +29,21 @@
   PROD-003 核实齐套，PROD-004 预占及同命令重放。版本 2→3，物料 23 在手 10 保持，
   占用 0→7→7，流水均为 3，重放标志首次 false、重复 true。全程不接触试用库。
   以上 HTTP 专项使用 TestClient，另行验证真实网络及浏览器。
+
+## 集成中心和通用对端（接续 2007476）
+
+- Node 22.22，`make web-check web-build` 退出 0，TypeScript、ESLint、27 个文件 66 个 Vitest 通过。
+  首次 ESLint 提示 structuredClone 不在项目全局列表，改为复制被修改的路径。Vite 仍有主包偏大警告。
+  加入对端场景后另跑 web-check，退出 0。
+- 复用已升级 0069 的独立连续库，端口 18167，web 目录
+  `node_modules/.bin/playwright test e2e/p0007-integration.spec.ts e2e/p0007-alerts.spec.ts --reporter=list`，
+  Chromium 4 passed，退出 0。首次断言同时命中差异摘要和历史，拆成精确的投递 2 次、差异字段和复查结果。
+  见[实施岗预览](integration-preview.png)和[生产岗复查](integration-verified.png)。
+- 真实服务凭证、不同人员登录、独立 [HTTP 对端](../../../../tools/integration-peer/README.md)进程。
+  伙伴格式工单 00078、行 0001、7 件。故意不消费提交响应，重启取原命令，重放不重建。
+  两次投递只收一份事件，丢失签收响应后重试。对端错记出账 1 件，改回 0，人工复查通过，仍只有一张草稿、零库存流水。
+  规范格式供应通知第二版先到，待首版生效后修订至 6 件，预约后带托实收 4，快照一致，设备到位反馈不改变任务及 1 条流水。
+  停用服务账号后新登录 HTTP 401。仅为通用对端业务模拟。
+- backend 执行 `.venv/bin/pytest -vv --tb=short tests/test_p0007_integration.py::test_disconnected_peer_recovers_after_gateway_starts`
+  1 passed，退出 0。独占回环端口尚未监听时连接失败并保留本地命令，同一端口启动真实 Uvicorn，
+  健康检查通过后送达，核对队列清空、原命令号和唯一工单，结束所属进程。
