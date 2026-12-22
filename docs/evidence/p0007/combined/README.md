@@ -91,3 +91,82 @@ Playwright trace 最后在目标选项重复报告不可见。两个下拉均包
 * make docs-check lint capabilities、make web-check（27 文件 67 项）、make web-build 均退出 0，保留 Vite 大块提示。
   两个累积库各用 verify_invariants.py 和 reconcile.py --check all 只读复核，均退出 0。
   原 Designer 累积库 164 流水、103 余额，4c7dbff 回归库 198 流水、103 余额。
+
+## 在办工厂第二班接续（4b830a0，0070）
+
+验证程序 [continue_plant.py](../../../../tools/wms-ops/continue_plant.py) 只用于本机专用测试容器。
+先按上文以单独的 test_plant_continuity 形成第一班。保留 plant3，确认无活动连接，以 PostgreSQL
+createdb -T 从该库生成独立 factoryflow_test_ret67_plantnext2 副本。第二班使用 4b830a0 产品，
+入口拒绝非本机、非 55467、非此组测试库、数据库名不符、非 0070 或期初不符。
+在 backend 下设置 FFWMS_DATABASE_URL 和 FFWMS_TEST_DATABASE_URL 均为新副本，
+FFWMS_AUTH=database，执行以下命令。只在专用副本中使用脚本创建的测试身份。
+
+```bash
+PYTHONPATH="$PWD/src:$PWD/tests:$PWD" .venv/bin/python ../tools/wms-ops/continue_plant.py factoryflow_test_ret67_plantnext2
+.venv/bin/python ../tools/wms-ops/verify_invariants.py
+.venv/bin/python ../tools/wms-ops/reconcile.py --check all
+```
+
+- 第一次复本 plantnext1 至调拨。原料及成品同张采购单，6 件待检抽 3，独立质检放行，
+  3 件成品实收，两行上架。原料发 6，单仓人员确认跨仓收货返回 404。双仓人员确认 4 未过账仍有在途 6，
+  过账后在途 2、目标 4。实返 2，原仓 17、分仓 4、在途 0。共 38 条流水。脚本及两个检查均退出 0。
+- 加入生产缓存后从相同期初重新执行到期末。工单占 10，首送 6 到线边，已交接仍有 6 被占，空闲 0。
+  按原规则低位 2、目标 12、来源安全量 3、批量 2。来源 11 中工单仍占 4，只建议 4。未完成补货已承诺 4，
+  再评建议为 0。实际补入后来源 7、线边 10，合计 17、占用仍为 10。消耗 6、追加备料 2、再交接消耗 2，
+  停供结单时只释放未用的 2。期末来源 5、线边 4、分仓 4。原料 15 + 6 − 8 = 13，跨仓无净增。
+- 成品 3 + 3 = 6，原客户订单仍占 2，插单 8 缺 4，实测未改库存和占用。损耗仍为 1。
+  第一班 24 条流水逐列未变，合计 46 条流水、12 行余额。脚本及两项只读检查均退出 0。
+  第一班保留的实际时间、业务号与库存都保留。账号、测试分仓用项目测试夹具和主数据服务，
+  仓储动作走既有服务、TestClient 与网关。两班未清空数据，没有用浏览器演示替代库存核对。
+
+## 独立空厂环境（4b830a0）
+
+独立持久卷、PostgreSQL 16、仅回环 55471，factoryflow_eval_0070，独立 FastAPI 端口 18179。
+先验证容器、端口、current_database() 和空 public 模式。make migrate 至 0070，make seed 两次。
+首次增加库位类型 7、单位 6、角色模板 13、物料分类 6、原因 12，第二次各 0。
+bootstrap_admin 后立即通过身份服务分开两个初始账号口令，再开放服务。核对脚本首轮错误地把 make 回显
+并入 JSON，退出 1。按实际输出从首行后解析并展开 definitions 核对，两次种子文件未改写。
+make invariants、reconcile.py --check all、pg_dump -Fc 均退出 0。运行环境首次后台进程未保留，
+改用独立启动脚本确认 /health 200。Chromium 两个独立会话分别登录管理员与审批人，都进入运营工作台。
+此环境保留给产品验收，从[实施与操作路径](../../../help/P0007-acceptance.md)开始。未导入自动化测试账号或业务数据。
+
+## 早期全量核对
+
+3475b7b 独立归档 make ci，合同 83 通过，后端 2299 通过、1 失败、21 警告，3376.88 秒，退出 2。
+唯一失败 test_domain_foundation.py 的 test_s11_manifest_matches_help_docs，帮助文件四个能力全名不完整。
+4c7dbff 已按契约补齐。9b931fe 及 4b830a0 两次新库完整运行均已越过并通过该断言。各自总结果单独记录。
+
+## §12 产品场景与复现入口
+
+下表是场景到用例的索引。后端短名 x 对应 backend/tests/test_p0007_x.py，完整文件名均从 backend/tests 取。
+Web 短名 y 对应 web/e2e/p0007-y.spec.ts，其他文件列全名。每组在隔离库执行，命令示例
+`cd backend && .venv/bin/pytest -vv --tb=short tests/test_p0007_combined.py`、
+`cd web && node_modules/.bin/playwright test e2e/p0007-reverse.spec.ts --reporter=list`。
+pytest 必须另设全新 FFWMS_TEST_DATABASE_URL。浏览器用独立安装加首次平台账号，按 Playwright 配置指定
+FFWMS_E2E_DATABASE_URL、FFWMS_E2E_PORT、FFWMS_EVIDENCE 和私有测试口令。禁止向验收站点运行清库脚本。
+表内是核对项及已取证专项，整批运行结果以本文件对应 SHA 记录为准。
+
+| 场景 | 后端 | Web 或接续入口 | 核对依据 |
+|---|---|---|---|
+| 新工厂实施 | foundation、config_fields | web-console.spec.ts、foundation、acceptance | 空库和多岗位，[模板、岗位、字典与仓库](../foundation/README.md) |
+| 角色与权限 | review_guards、reports、integration | acceptance、console.spec.ts | 限域搜索、导出、服务身份、越权拒绝 |
+| 基础定义 | foundation、config_fields | foundation、designer.spec.ts | 上述两次 seed，空厂向导、实测资源、已占用反馈 |
+| 日常入库 | arrival、receipt、inspection、putaway | 同名套件、第二班 | [部分及短收](../receipt/README.md)、质检、上架及关闭 |
+| 日常出库 | pick_evidence、packing、dispatch、remaining、putback | picking、depallet、putback、console-outbound.spec.ts | [部分拣货、装卸发运](../dispatch/README.md)、未发回退 |
+| 库内作业 | replenishment、transfer_remainder、test_transfer_transit.py | replenishment、console-movements.spec.ts、第二班 | [在途与实返](../operations/README.md)、安全量、补料及损失 |
+| 盘点 | counting_closure、test_count_integrity.py | counting、console.spec.ts | [任务、复盘、独立审批、解冻](../counting/README.md) |
+| 库存异常 | incidents、incident_repack、combined | incidents、protection | [先保护、恢复或核销后处置](../incidents/README.md)，损耗与流水 |
+| 逆向物流 | reverse、production_notice、production_settlement | reverse、production | [原发运、隔离判定、实交退供和退料](../reverse/README.md) |
+| 突发生产需求 | supply、production_reservation | supply、production | 逐物料齐套、承诺、供应周期、无历史的未知量 |
+| 突发客户订单 | supply、sales_readiness、combined | supply、profile、第二班 | 成品与上游展开用料，保留已有预占，前后核对事实 |
+| 长期未发货 | fulfilment、alerts | disposition、alerts | [原订单跟进与处置](../fulfilment/README.md)、真实时长及未知原因 |
+| 生产线物料交接 | production_execution、production_settlement、combined | production、第二班 | [两种责任](../production/README.md)，备料、送达、接管、实际消耗、退回分开 |
+| 管理决策 | alerts、metrics、sales_readiness | alerts、metrics | [岗位、检查去重、转交、事实未变拒绝解除](../alerts/README.md) |
+| 历史分析 | stock_history、metrics、profile、carriers | history、metrics、profile、carriers | [流水、实耗、时点、历史边界及导出](../intelligence/README.md) |
+| 标准化集成 | standard_mapping、profiles、integration | integration | [两类来源与规范化](../integration/README.md)，在线与仅校验分开 |
+| 接口异常 | integration、combined | integration、通用对端 | 同一业务键、版本间隙、重投重试、变更、取消、部分实绩 |
+| 对账 | exchange_transit、integration、combined | integration、上述核验工具 | 源库存、在途、业务结果、证据更正与岗位复查 |
+| 安全及恢复 | review_concurrency、task_roster、test_recovery.py | review、console-tasks.spec.ts、printing | 锁内撤权、重放、回滚、接班和重印凭据 |
+
+独立审查时建议同时复核原始范围、业务授权和跨系统责任。第一班和第二班有前后继承，浏览器场景共库但分别准备各自业务对象，
+故不将所有操作描述为同一订单。质量外部鉴定、返工制造、设备实际动作、纸张输出及品牌接口均无现场验收结论。

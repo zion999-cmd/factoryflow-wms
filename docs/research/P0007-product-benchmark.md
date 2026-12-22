@@ -82,16 +82,16 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |目标与 Proposal|参照|现有对象、接口与岗位入口|已有证据和差距|复用方案、依赖与风险|必须证明的结果|当前状态|
 |---|---|---|---|---|---|---|
 |新厂实施与最小授权 §5.1–5.5|§2 和 Foundation 规则|AppRole、CFG-001…009、初始化向导、Designer|[终验](../handoffs/P0007-foundation.md) §12，未做多实例压测及停用弹窗自动断言|直接复用，禁止重置已用配置|空库两岗位收货上架、2400 库位回读及受限导出|已实现且已验证（历史终验）|
-|业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销。其余领域待接入|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库首批已实现且已验证，其他领域需要产品化|
-|拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D、[E 部分执行和补分配](../evidence/p0007/remaining/README.md)|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[同位散件装箱已验证](../evidence/p0007/packing/README.md)，其他装载模式待核实|
+|业务单据与审批 §5.6–5.7|Dynamics 审批|InboundOrder、OutboundOrder、ApprovalRequest、审批中心|[入出库签核、岗位待办及并发](../evidence/p0007/review/README.md)，I/H2 核销、[工单](../evidence/p0007/production/README.md)和[退供](../evidence/p0007/reverse/README.md)|复用角色、审计及单据，下达前版本校验，防旁路|直发、条件多级、拒绝自批、驳回重提、撤回、催办、冲突失效、独立核销|入出库与工单路径已验证，盘点、退供、处置沿用独立审批|
+|拣后包装发运 §5.10、5.18|EWM、Dynamics、Oracle 装箱|StagingBinding、ReservationAllocation、PackingUnit、OUT-012/005、出库抽屉|D、[E 部分执行和补分配](../evidence/p0007/remaining/README.md)|适配 HU 过账及本单切片，防身份错配、重复扣减|同源两单、分箱、实装、封箱、整箱绑定、发运、取消回退、退货追溯|[装箱](../evidence/p0007/packing/README.md)、[脱托及退拣](../evidence/p0007/hu-split/README.md)、装车已验|
 |批次召回辅助 §5.9、5.13|[Dynamics 365 正反向追踪](../product/P0007-lot-trace.md)|INV-001、库存追溯、原单、实物流水、发运和预占切片|[部分与清零发运](../evidence/p0007/lot-trace/README.md)，原需预知批次键|按历史授权实物定位，适配收货确认和出库分配|同名区分、历史清零仍可追、无权单据拒绝|在库、收发、出库占用及生产任务去向已验，外部处置依赖客户|
 |仓储抽检 §5.8、5.13|[Dynamics 365 取样与隔离](../product/P0007-inspection.md)|RET-005、IE-003、WEB-003/009、质量转换及待检队列|[抽检验证](../evidence/p0007/inspection/README.md)，旧记录无抽样量且收货判定未检查站点收窄规则|复用成对过账及上架份额，记录取样、结论及凭据|不良不可放行、分量实作、锁内撤权、历史不可臆测|已通过专项验证，外部质量结果同步另验|
-|补货与退料 §5.11、5.17–19|[Dynamics 365 水位与需求补货](../product/P0007-replenishment.md)|ReplenishmentRule、StrategyRun、WarehouseTask、IE-001 及库内作业页|[实测](../evidence/p0007/replenishment/README.md)，原异主可读、过期可搬、Web 无法下达|复用库存可用量及 HU 移库，补充任务承诺和锁内重校验|跨主拒绝、并发不超量、单批、批量、安全库存、实作及取消守恒|水位补货与按工单分批备料已验证，生产缓存策略联验待补|
-|批次、效期与分配 §5.8–10、5.13、5.19|[SAP EWM 收货、Dynamics 限期与库位 FIFO](../product/P0007-shelf-life.md)|Lot、StockLedger、MD-011/013、IN-006/008、OUT-001、WEB-003、签核和收发明细|[批次实测](../evidence/p0007/shelf-life/README.md)，原先仅排序未排除失效|适配批次主表、需求行与分配门禁，受站点日期和原流水约束|签核绑定、指定预占、过期不发、库存及跨仓合计、先到期优先|收发门禁及排序已通过专项验证，补货、临期预警、召回另验|
+|补货与退料 §5.11、5.17–19|[Dynamics 365 水位与需求补货](../product/P0007-replenishment.md)|ReplenishmentRule、StrategyRun、WarehouseTask、IE-001 及库内作业页|[实测](../evidence/p0007/replenishment/README.md)，原异主可读、过期可搬、Web 无法下达|复用库存可用量及 HU 移库，补充任务承诺和锁内重校验|跨主拒绝、并发不超量、单批、批量、安全库存、实作及取消守恒|水位、安全量和工单追加补料已在[同厂复核](../evidence/p0007/combined/README.md)|
+|批次、效期与分配 §5.8–10、5.13、5.19|[SAP EWM 收货、Dynamics 限期与库位 FIFO](../product/P0007-shelf-life.md)|Lot、StockLedger、MD-011/013、IN-006/008、OUT-001、WEB-003、签核和收发明细|[批次实测](../evidence/p0007/shelf-life/README.md)，原先仅排序未排除失效|适配批次主表、需求行与分配门禁，受站点日期和原流水约束|签核绑定、指定预占、过期不发、库存及跨仓合计、先到期优先|收发、补货门禁、效期及召回追溯已专项验证，外部召回需现场|
 |预计到货、月台预约与实到 §5.8、5.20|下文 SAP EWM 与 Dynamics 365 预约|原 IN-007 直接实到，新增 ArrivalNotice、IN-014/015、到货预约和收货单联查|[原单车次追踪和 PG](../evidence/p0007/arrival/README.md)，原先无计划窗口|适配原单和收货，按仓库锁及版本核对|同位冲突、跨货主、失效版本、原单预算、签到无库存与实际入账|已实现且已验证|
 |分车到货、余量与短收 §5.7、5.8、5.13|下文入库部分收货与差异|Receipt、Variance、CAP-WEB-011、IN-012/013、入库和审批中心|[双账号及 PG](../evidence/p0007/receipt/README.md)，原先无合法短收许可|适配原强制审批及累计实收，核对序列和载重|跨车建议量、差异拒收、独立核销、过期拒绝及实收对账|已实现且已验证|
 |实收入位、部分放行与未作余量 §5.8、5.13|下文收货后上架与现场确认|PutawayDemand、TaskLine、QualityTransition、PA-004/005、TASK-010、WEB-001/004/009、上架与待检页|[实测](../evidence/p0007/putaway/README.md)，旧版部分结清与命令重复|适配任务锁、整托约束、受控质量转换和过账引用|多行分次入位、两种质量、锁竞争、失败原子性、按授权分页|已实现且已验证|
-|收货检验与上架 §5.8、5.13|下文收货与上架对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
+|收货检验与上架 §5.8、5.13|下文收货与上架对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B、分车核收、原单短收与质检后上架|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|[分车余量](../evidence/p0007/receipt/README.md)、[抽检](../evidence/p0007/inspection/README.md)与同厂上架已验|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页、报表 RPT-002/003/004/015/022|[时点、期间、健康及档案](../evidence/p0007/intelligence/README.md)|授权 SQL、真实供需与任务，缺失历史显示未知，已离仓不可再分配|时点、区间、占用和在途下钻，多页导出与账实一致|已专项验证，待独立验收|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|[部分交接、余量实返和损失](../evidence/p0007/operations/README.md)|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|跨仓实返、随货预占和补货组合验证完成|
 |标签、打印与扫码 §5.20|[Dynamics 365 标签](../product/P0007-operations.md)|原库位打印、HU、包装及单据，新增 OPS-001/002 及库内作业打印入口|[查询、盲盘、实收首印和补打](../evidence/p0007/operations/README.md)|复用对象权限、审计和二维码，防过期重复请求|扫码不越仓、补打留因、无库存影响|岗位验证完成，实体设备待现场核对|
@@ -99,29 +99,29 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|[0065–0066 岗位与存量升级](../evidence/p0007/counting/README.md)|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|技术验收通过，CLOSED（6ba7188）|
 |在库异常 §5.14|[Dynamics 不合格、SAP 仓内报废](../product/P0007-incidents.md)|StockIncident、StockHold、ReverseDocument、INC-001–003、RET-004、库存与异常页|[三账户、实物及审批反例](../evidence/p0007/incidents/README.md)|原案隔离、退回、独立判定、恢复或强制审批后核销，不绕过盘点|损毁登记不扣账，恢复仅解本案，核销后实物另确认|已实现且已验证（可完整冻结实物的两条路径）|
 |库存保护 §5.9、§5.14|[Dynamics 365 库存冻结](../product/P0007-incidents.md)|StockHold、分配切片、INV-017、IE-002、库存保护页|[分页与解冻](../evidence/p0007/incidents/README.md)|授权先于分页，剩余以切片为准，业务冻结按原案处理|部分及全部释放、陈旧拒绝、异常关联、整范围越权拒绝|已实现且已验证|
-|异常扩展及损耗 §5.14、§6|[专项](../product/P0007-incidents.md)|原案、在途丢失、盘点、逆向、HU|现有分散保护，异常其他来源待衔接|核实既有保护，避免重复扣减，按真实来源衔接|换装、维修、异常退货、找回冲销、损耗分析与积压|已有基础，需要产品化|
+|异常扩展及损耗 §5.14、§6|[专项](../product/P0007-incidents.md)|原案、在途丢失、盘点、逆向、HU|现有分散保护，异常其他来源待衔接|核实既有保护，避免重复扣减，按真实来源衔接|换装、维修、异常退货、找回冲销、损耗分析与积压|损耗、换装和独立退供已验证，原案直转维修、退供及找回仍需按来源区分|
 |退货退料 §5.15|[Dynamics 销售及采购退货](../product/P0007-reverse.md)|ShipmentLine、ReturnOrder、ReverseStep、RET-001…010、生产通知、逆向与工单页|[0067 证据](../evidence/p0007/reverse/README.md)|发运行限额、独立审批与实收凭证、原工单占用和制造退回共享余额。禁止从存量余额推断质检|分批、拒绝超退、隔离、实发扣账、部分拆托、升级接续|专项工程验证完成，待独立技术验收|
-|工单意图及测算 §5.7、§5.16、§6.2|[SAP EWM、Dynamics 生产释放](../product/P0007-production.md)|PROD-001–003、DOC-009/010、ProductionOrder、工单及审核工作台|[工单实测](../evidence/p0007/production/README.md)，原无已展开需求|复用签核、统一可分配量、出库占用和分车到货|版本失效、整单限域、供给分层、突发需求只读|工单、审批、实作及当前物料测算已验，跨期综合预测待验|
+|工单意图及测算 §5.7、§5.16、§6.2|[SAP EWM、Dynamics 生产释放](../product/P0007-production.md)|PROD-001–003、DOC-009/010、ProductionOrder、工单及审核工作台|[工单实测](../evidence/p0007/production/README.md)，原无已展开需求|复用签核、统一可分配量、出库占用和分车到货|版本失效、整单限域、供给分层、突发需求只读|工单、审批及[分时供需](../evidence/p0007/intelligence/README.md)已验，交期不代上游承诺|
 |生产预占 §5.16、§6.2|[EWM PMR、Dynamics](../product/P0007-production.md)|PROD-004、INV-001、ReservationGroup、工单详情与批次追溯|[分次保障与释放实测](../evidence/p0007/production/README.md)，原无工单行来源|复用真实预占切片，约束在途、跨仓、供料日期和失效|不得复扣争用、盗用其他订单或提前出账|已实现且已验证|
-|工单实作 §5.16、§6.2、§7|[SAP EWM 备料与消耗](../product/P0007-production.md)|PROD-005/006、任务、ProductionEvent、工单现场作业和批次实作|[两种交接责任](../evidence/p0007/production/README.md)，原未绑定工单任务|按批次使用原预占，以 D0021 确定实际出账点|部分送料、回退、交接和消费有凭据，批次可回查，不重复扣减|已实现且已验证，制造接管后实收另验|
+|工单实作 §5.16、§6.2、§7|[SAP EWM 备料与消耗](../product/P0007-production.md)|PROD-005/006、任务、ProductionEvent、工单现场作业和批次实作|[两种交接责任](../evidence/p0007/production/README.md)，原未绑定工单任务|按批次使用原预占，以 D0021 确定实际出账点|部分送料、回退、交接和消费有凭据，批次可回查，不重复扣减|两种交接及制造退回实收已验，外部生产现场未联调|
 |完工与制造退回 §5.8、5.16、7|[SAP EWM 生产入库与 Dynamics 分批完工](../product/P0007-production.md)|PROD-007/008、ProductionNotice、InboundOrder、工单的关联入库单|[实测](../evidence/p0007/production/README.md)，此前通知无原工单任务依据|复用收货与上架，制造退料和消耗共用剩余量|通知不入账、审批、分次实收、序列件退回、不良隔离、并发互斥|已实现且已验证，真实制造系统另验|
 |工单余量 §5.6、5.16|[SAP EWM PMR 停止备料与结束](../product/P0007-production.md)|PROD-009/010、ProductionDisposition、工单详情|[停供和核清实测](../evidence/p0007/production/README.md)|按版本和实际任务、实收及预占预览，保留历史|停供不解占，未清实作不能关闭，不冲销历史|已实现且已验证|
-|生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|111 项清单未列工单供料闭环|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|工单、备料、交接、生产入库及结单已验，外部同步与连续综合验证待补|
+|生产物料保障 §5.16、§6.2、§7|EWM PMR|既有移动、预占及收货服务|PROD-001–010、供料实绩及结单|复用库存事务，明确线边权威，防重复消耗|需求、齐套、备料、补料、交接、消耗、退料及成品收货可追溯|[同厂两班](../evidence/p0007/combined/README.md)和[通用对端](../evidence/p0007/integration/README.md)已验|
 |发运现场复核与装卸 §5.10、5.18|Oracle 25D、SAP EWM 装卸|发运要求、ShipmentCheck、OUT-019/005、单据与审批页|[箱内实物、换车与并发](../evidence/p0007/dispatch/README.md)|沿用发运整批校验，现场版本绑定交接与过账|逐行匹配、重复装车被拒、卸车失效、仅最终发运扣减|已实现且已验证|
 |未发实物退拣 §5.10、5.18|SAP EWM 取消拣货|OUT-020/021、原单暂存绑定、处置历史和出库详情|[退拣及释放](../evidence/p0007/putback/README.md)|复用整托移动、原预占组与双边过账，防止带走他单库存|实发不回退，退回后仍由原单占用，重放和跨单冲突不会再次搬运|已实现且已验证|
 |拣货实绩 §5.10、5.18|SAP 部分拣货、Dynamics 短拣|OUT-004、TaskExecution、任务中心和出库页|[真实经办人、多行与序列回归](../evidence/p0007/picking/README.md)|复用行确认和过账，防通用任务旁路|未拣预占不丢，逐行可追溯，部分过账可续拣|已实现且已验证|
-|余量处置 §5.10、§6.3|SAP 数量缩减、Oracle 欠交|OUT-017/018、OutboundDisposition、原单处置|[部分终止、误完结恢复、抢占及回滚](../evidence/p0007/disposition/README.md)|按意图和实际占用摘要确认，禁止回滚实发|未发量可终止或继续处理，释放不扣减|无在办实物的场景已实现且已验证，实物退回待补|
-|出货占用 §6.3|本节 SAP、Dynamics 交期与履约|出库履约页、OUT-015/016、出库单、活动切片、跟进历史|[实装、部分发运、交期、处理及撤权](../evidence/p0007/fulfilment/README.md)|同一 SQL 快照，重叠上限不改变占用，后续接岗位预警|无重复扣减、历史未知、跨域隔离、回读原单|订单行分析已实现且已验证，跨业务影响需供需事实|
+|余量处置 §5.10、§6.3|SAP 数量缩减、Oracle 欠交|OUT-017/018、OutboundDisposition、原单处置|[部分终止、误完结恢复、抢占及回滚](../evidence/p0007/disposition/README.md)|按意图和实际占用摘要确认，禁止回滚实发|未发量可终止或继续处理，释放不扣减|终止、重开与[退拣](../evidence/p0007/putback/README.md)已验|
+|出货占用 §6.3|本节 SAP、Dynamics 交期与履约|出库履约页、OUT-015/016、出库单、活动切片、跟进历史|[实装、部分发运、交期、处理及撤权](../evidence/p0007/fulfilment/README.md)|同一 SQL 快照，重叠上限不改变占用，后续接岗位预警|无重复扣减、历史未知、跨域隔离、回读原单|实际占用、积压时长、物料保障及[争用](../evidence/p0007/alerts/README.md)已验|
 |任务接管及作业组合 §5.11、5.16–20|本节调拨、补货、PMR|TaskExecution、OPS-003、TASK-004/008、任务中心和生产工单|[按仓库、货主及岗位筛选与接班](../evidence/p0007/operations/README.md)|D0004 设备引用与人员权限分离，任务不能代替过账|受限接班人登录执行，原班次证据保留|工程组合验证，待独立验收|
 |历史与消耗 §5.9、§6|§2、D365 库龄|stock_history、RPT-002/003、报表页|[实测](../evidence/p0007/intelligence/README.md)，不推定历史冻结|按过账净额和位置两侧分层，独立统计实耗|期初期末可对账，未知显式，双责任不重复|已实现且已验证，待独立验收|
-|突发客户与生产测算 §6.2|D365 净需求|material_coverage、RPT-004 与分时供需页|[实测](../evidence/p0007/intelligence/README.md)，跨渠道去重待集成|分开现货、已占用、承诺和预告|核对插单影响、预约齐套、在途与无写入|已验证仓内情景，待独立验收|
-|运营报表 §6.4|§2 监控|WEB-009、报表页|[分页与授权实测](../evidence/p0007/intelligence/README.md)|统一单据页，按实取数导出，跨仓任务审批按整单|受限岗位与完整导出|原七类已回归，标准目录待补|
-|经营指标 §6.4|D365 仓库绩效|metric_facts、metric_report、RPT-005 至 014、标准经营指标|[实测](../evidence/p0007/intelligence/README.md)，实收、履约、作业、盘点、异常、质量、退货、生产、审批|按原业务权限及版本口径分组|授权内汇总、趋势、明细、导出可对平|十二主题已接入，待综合验证|
-|库存健康与库容 §6.4|Oracle 26B 用量分类、原 Designer|RPT-002、015、DSN-007、报表页|[实测](../evidence/p0007/intelligence/README.md)，历史载具绑定不得按当前补推|同单位同级、临期按仓库日、当前绑定与可见占用|单物料保持排名、不可见不等于空闲|已专项验证，载具历史待补|
-|履约与经营情报 §6.1–4|§2 监控、PMR|query_service.report、RPT、报表页|L 的列表不能证明供应曲线和原因|统一指标目录，按单位分组，不重扣预占|突发订单与生产测算只读，缺口、积压、历史和损耗可解释|已有基础，需要产品化|
+|突发客户与生产测算 §6.2|D365 净需求|material_coverage、RPT-004 与分时供需页|[实测](../evidence/p0007/intelligence/README.md)，集成按来源识别同一请求，跨源主键需实施映射|分开现货、已占用、承诺和预告|核对插单影响、预约齐套、在途与无写入|已验证仓内情景，待独立验收|
+|运营报表 §6.4|§2 监控|WEB-009、报表页|[分页与授权实测](../evidence/p0007/intelligence/README.md)|统一单据页，按实取数导出，跨仓任务审批按整单|受限岗位与完整导出|七类运营报表及标准指标目录已回归|
+|经营指标 §6.4|D365 仓库绩效|metric_facts、metric_report、RPT-005 至 014、016 至 021、标准经营指标|[实测](../evidence/p0007/intelligence/README.md)，实收、履约、作业、盘点、异常、质量、退货、生产、审批|按原业务权限及版本口径分组|授权内汇总、趋势、明细、导出可对平|18 个主题已接入，待独立验收|
+|库存健康与库容 §6.4|Oracle 26B 用量分类、原 Designer|RPT-002、015、020、021、DSN-007、报表页|[实测](../evidence/p0007/intelligence/README.md)，历史载具绑定不得按当前补推|同单位同级、临期按仓库日、当前绑定与可见占用|单物料保持排名、不可见不等于空闲|库存健康、空间与 0070 起载具观测已验证，缺失历史不补造|
+|履约与经营情报 §6.1–4|§2 监控、PMR|物料档案 RPT-022、分时供需与履约跟进|[同单实际占用与风险](../evidence/p0007/combined/README.md)|统一指标目录，按单位分组，不重扣预占|突发订单与生产测算只读，缺口、积压、历史和损耗可解释|[专项验证](../evidence/p0007/intelligence/README.md)及持续经营已复核|
 |岗位工作台与预警 §6.5–6|D365 条件通知|ALR-001–004、risk_facts、RiskDesk、预警中心|[实测](../evidence/p0007/alerts/README.md)，已接集成差异|复用指标、原业务与账号，按来源去重|发现、分派、处理、复查、解除，风险不自动改账|仓内、订单齐套争用及集成风险已专项验证，待独立验收|
-|通用集成 §7–8|Dynamics 跨系统数据交换|CapabilityClient、API、RCS 合同工具、[双格式规范化](../product/P0007-integration.md)|[映射、生产与供应、设备观察、快照及业务回执已验](../evidence/p0007/integration/README.md)，通用对端和实施、生产岗位已验|适配规范信封、映射、事务消息、对账，防重复记账|多格式、乱序、丢响应、离线、变更、取消及差异处置|首批已验证，待扩展契约和综合验收|
-|共享授权与恢复 §9–10|D0010、D0013、D0016|API 命令、DataScope、submission|M 与 RP-01，新增路径须复验|复用网关与真实账号|收窄权限后重放拒绝，跨域越权整体失败，未知结果可查询|待核实（新增路径）|
+|通用集成 §7–8|Dynamics 跨系统数据交换|CapabilityClient、API、RCS 合同工具、[双格式规范化](../product/P0007-integration.md)|[映射、生产与供应、设备观察、快照及业务回执已验](../evidence/p0007/integration/README.md)，通用对端和实施、生产岗位已验|适配规范信封、映射、事务消息、对账，防重复记账|多格式、乱序、丢响应、离线、变更、取消及差异处置|4 类在线、22 类离线样本验证，未接真实厂商|
+|共享授权与恢复 §9–10|D0010、D0013、D0016|API 命令、DataScope、submission|M 与 RP-01、新增领域反例见[综合矩阵](../evidence/p0007/combined/README.md)|复用网关与真实账号|收窄权限后重放拒绝，跨域越权整体失败，未知结果可查询|专项覆盖撤权、并发、重试与跨域反例，待独立验收|
 |司能及品牌对端 §14|需版本和客户接口|Adapter 边界|无现场授权|取得正式样本、测试环境及过账分工后再验证|真实联调需另行授权|外部依赖|
 |PDA 与 Copilot Runtime §9、15|共享契约|能力目录与对象上下文|P0006.4/5 未启动|保留发现及可解释性|无独立运行时变更|已冻结|
 |越库、组包、VAS、行业和大型平台 §5.21、15|按原范围归类|保留扩展边界|未另获批准|越库候选，组包及增值按需求，监管行业插件另决|不扩展为 ERP/MES、通用工作流或设备控制|暂缓或范围外|
