@@ -10,6 +10,7 @@
  */
 import { Alert, Button, Card, DatePicker, Input, Space, Table, Tabs, Typography } from 'antd';
 import { useState } from 'react';
+import { History } from './History';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag } from '../../components/StatusTag';
@@ -29,7 +30,8 @@ const TABS: { key: ReportKind; label: string; description: string }[] = [
 ];
 
 export function ReportsPage() {
-  const [kind, setKind] = useState<ReportKind>('balance');
+  const { scopeGeneration } = useSession();
+  const [kind, setKind] = useState<ReportKind | 'history'>('balance');
   usePageBusinessContext({ module: 'reports' });
   return (
     <Page
@@ -39,12 +41,12 @@ export function ReportsPage() {
     >
       <Tabs
         activeKey={kind}
-        onChange={(key) => setKind(key as ReportKind)}
-        items={TABS.map((tab) => ({
+        onChange={(key) => setKind(key as ReportKind | 'history')}
+        items={[{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }, ...TABS.map((tab) => ({
           key: tab.key,
           label: tab.label,
           children: <ReportView kind={tab.key} description={tab.description} />,
-        }))}
+        }))]}
       />
     </Page>
   );

@@ -14051,6 +14051,247 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-002",
+    "name": "历史时点、收发存和模拟库龄",
+    "description": "历史时点、收发存和模拟库龄。按物料和单位核对，使用含时区的起止时间，包含起点不包含截止点。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "since",
+        "view"
+      ],
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "sku",
+            "position",
+            "flow"
+          ]
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "授权内单仓、单货主，不跨物料计量"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock_history"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，跨页复用同一截止点与结果摘要",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-003",
+    "name": "按期间统计生产实耗",
+    "description": "按期间统计生产实耗。按物料和单位核对，使用含时区的起止时间，包含起点不包含截止点。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "since",
+        "interval"
+      ],
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "interval": {
+          "type": "string",
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year"
+          ]
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": [
+      "授权内单仓、单货主，不跨物料计量"
+    ],
+    "permissions": [
+      "stock.read",
+      "production.read"
+    ],
+    "effects": [
+      "read:production_consumption"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，跨页复用同一截止点与结果摘要",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",

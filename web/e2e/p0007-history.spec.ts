@@ -1,0 +1,46 @@
+import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { buildWarehouse, login, searchPick, selectWarehouse, stockOnShelf, switchUser, token } from './support/console';
+import { role, staff } from './support/staff';
+
+const evidence = '../docs/evidence/' + (process.env.FFWMS_EVIDENCE ?? 'p0007/intelligence');
+
+test('库存岗从仓级收发存下钻到上架两侧及原收货流水并导出', async ({ page }) => {
+  page.setDefaultTimeout(20000);
+  await login(page);
+  const auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-6).toUpperCase();
+  const f = await buildWarehouse(page, auth, suffix);
+  const actor = 'review' + suffix;
+  await role(page, auth, actor, '库存分析' + suffix, ['masterdata.read', 'stock.read']);
+  await staff(page, auth, actor, actor, { warehouses: [f.warehouseId], owners: [f.ownerId] });
+  await stockOnShelf(page, auth, f, '13', 'H');
+  await switchUser(page, actor);
+  await page.goto('/app/reports');
+  await selectWarehouse(page, f.warehouseCode);
+  await page.getByRole('tab', { name: '收发存与消耗' }).click();
+  const tab = page.getByRole('tabpanel', { name: '收发存与消耗' });
+  await searchPick(page, tab.locator('.ant-select-selector').first(), 'C3OWN' + suffix);
+  const rows = tab.getByRole('row').filter({ hasText: f.sku });
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('已对平');
+  await expect(rows.locator('td').nth(4)).toHaveText('13.0000');
+  await expect(rows.locator('td').nth(6)).toHaveText('13.0000');
+  await expect(tab.getByText('实耗趋势')).toHaveCount(0);
+  await page.screenshot({ path: evidence + '/rollforward.png', fullPage: true });
+  await rows.getByRole('button', { name: '查看库位' }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: f.rack.code })).toHaveCount(1);
+  await rows.first().getByRole('button', { name: '物料流水' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: '上架' })).toHaveCount(2);
+  await expect(rows.filter({ hasText: '收货' })).toHaveCount(1);
+  const download = page.waitForEvent('download');
+  await tab.getByRole('button', { name: '导出全部明细' }).click();
+  const file = await download;
+  const csv = readFileSync(await file.path(), 'utf8');
+  expect(csv.split('\r\n')).toHaveLength(4);
+  expect(csv.split(f.sku)).toHaveLength(4);
+  expect(csv).toContain('-13.0000');
+  await page.screenshot({ path: evidence + '/history-flow.png', fullPage: true });
+});

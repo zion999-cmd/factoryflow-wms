@@ -4447,6 +4447,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities import printing, task_roster
     printing.register(registry)
     task_roster.register(registry)
+    from factoryflow.capabilities import intelligence
+    intelligence.register(registry)
     from factoryflow.capabilities.protection import register as register_protection
     register_protection(registry)
     register_fulfilment(registry)
@@ -9188,6 +9190,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(reverse_handlers(session, scope, context))
     from factoryflow.capabilities import printing
     handlers.update(printing.handlers(session, context))
+    from factoryflow.capabilities import intelligence
+    handlers.update(intelligence.handlers(session, scope))
     from factoryflow.services import task_roster
     handlers["CAP-OPS-003"] = lambda data: task_roster.page(session, scope, context, data)
     from factoryflow.capabilities.protection import handlers as protection_handlers
