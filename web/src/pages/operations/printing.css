@@ -1,0 +1,16 @@
+.ff-print-sheet {
+  background: white;
+  color: #111;
+  padding: 16px;
+  border: 1px solid #bbb;
+  overflow-wrap: anywhere;
+}
+.ff-print-sheet header { display: flex; justify-content: space-between; align-items: center; gap: 18px; }
+.ff-print-sheet header > :last-child { flex: none; }
+.ff-print-sheet h2 { font-size: 22px; margin: 8px 0; }
+.ff-print-sheet table { border-collapse: collapse; width: 100%; }
+.ff-print-sheet td { padding: 8px 4px; border-bottom: 1px solid #bbb; }
+@media print {
+  .ff-print-job { font: 11pt sans-serif; }
+  .ff-print-job tr, .ff-print-job header { break-inside: avoid; }
+}

@@ -4441,6 +4441,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     register_incidents(registry)
     from factoryflow.capabilities.reverse import register as register_reverse
     register_reverse(registry)
+    from factoryflow.capabilities import printing
+    printing.register(registry)
     from factoryflow.capabilities.protection import register as register_protection
     register_protection(registry)
     register_fulfilment(registry)
@@ -9159,6 +9161,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     handlers.update(incident_handlers(session, scope, context))
     from factoryflow.capabilities.reverse import handlers as reverse_handlers
     handlers.update(reverse_handlers(session, scope, context))
+    from factoryflow.capabilities import printing
+    handlers.update(printing.handlers(session, context))
     from factoryflow.capabilities.protection import handlers as protection_handlers
     handlers.update(protection_handlers(session, scope, context))
     handlers.update(fulfilment_handlers(session, scope, context))

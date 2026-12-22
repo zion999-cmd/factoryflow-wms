@@ -18,3 +18,19 @@
 - 返源须实物可核对。原有整托整单退回沿用取消前置规则，已核销损失沿用批准恢复流程。部分拆托出库不作为在途调拨改写依据。
 
 - make capabilities docs-check web-check 退出 0，类型、Lint、54 项前端单测通过。
+
+## 标签与打印
+
+基于 5d8f62c，本节及打印实现首次提交，0067。新增 CAP-OPS-001/002，合计 157。
+无新增依赖，沿用 Web 已安装的 Ant Design QRCode，原浏览器系统打印。
+
+- 独立库 factoryflow_test_ret67_print2 在 backend 执行 `.venv/bin/pytest -vv --tb=short tests/test_p0007_printing.py tests/test_p00051_http_contract.py tests/test_p00063_authz.py`，
+  20 passed，exit 0。首测将网关隐藏未授权能力误期望为 403，依据 _contract 修正为严格 404，并核查登记为零。
+  覆盖九类查询、盲盘、货主和仓库边界、撤权重放、过期预览、双连接同摘要在锁前会合后仅一条审计。
+- 使用 0067 独立浏览器库 factoryflow_e2e_ret67，18167 端口，保留已有业务。
+  make web-build 后，web 下 `node_modules/.bin/playwright test e2e/p0007-printing.spec.ts --reporter=list`，
+  Chromium 1 passed，exit 0。实际收货岗位以仓库和货主授权，扫码查库位、预览收货 6 EA、
+  [打印与补打](receipt-reprint.png)。初版共用页面连续打印被 Chromium 忽略第二次调用。
+  改为每次渲染独立单据文档，实际观察两次 beforeprint、每份只有含二维码和明细的单据、两次审计及库存流水数不变。
+  无扫码硬件、打印机或客户现场验证。浏览器事件不证明纸张实际输出。
+- make web-check docs-check，类型、Lint、54 项前端单测及文档一致性通过，exit 0。

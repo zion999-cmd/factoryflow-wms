@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **155** 项，含 P0007 盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **157** 项，含 P0007 盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 155 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 157 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
 
 ## 二、三处安全事实（B-F01）
 
@@ -112,6 +112,8 @@
 | `CAP-RET-008` | CAP-RET-008 | 退货拒收与关闭 | write | return.write | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 运行时冻结，退供分步发运另需原单独立批准 | `backend/tests/test_p0007_reverse.py` |
 | `CAP-RET-009` | CAP-RET-009 | 退供拣发及反馈 | write | return.supplier | 否 | 仓库及货主 | APPROVAL_REQUIRED | **NOT_READY** | 运行时冻结，退供分步发运另需原单独立批准 | `backend/tests/test_p0007_reverse.py` |
 | `CAP-RET-010` | CAP-RET-010 | 原实收检验与处置 | write | return.quality | 否 | 仓库及货主 | APPROVAL_REQUIRED | **NOT_READY** | 运行时冻结，退供分步发运另需原单独立批准 | `backend/tests/test_p0007_reverse.py` |
+| `CAP-OPS-001` | CAP-OPS-001 | 扫描与预览 | read | task.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅人员本人，另需来源读权限 | `backend/tests/test_p0007_printing.py` |
+| `CAP-OPS-002` | CAP-OPS-002 | 标签与业务单据打印登记 | write | task.read, task.print | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 仅人员本人，另需来源读权限 | `backend/tests/test_p0007_printing.py` |
 | `CAP-RET-001` | CAP-RET-001 | Create customer return (against a shipment) | write | return.write | 否 | 无（CallContext 无 warehouse/owner） | HUMAN_ONLY | **NOT_READY** | B2 无『不落库』提案路径（handler 直接写业务表）；B1 身份与范围 | `make capabilities`；manifest |
 | `CAP-RET-002` | CAP-RET-002 | Create and post a supplier return | high_risk | return.supplier | 是（document_id） | 无（CallContext 无 warehouse/owner） | APPROVAL_REQUIRED | **NOT_READY** | B1 身份与范围；B2 生产审批平台；B3 受控入口；B5 结果核验（已声明审批绑定字段） | `make capabilities`；manifest |
 | `CAP-RET-003` | CAP-RET-003 | Receive a customer return into quarantine | write | return.receive | 否 | 无（CallContext 无 warehouse/owner） | APPROVAL_REQUIRED | **NOT_READY** | B1 身份与范围；B2 生产审批平台；B3 受控入口；B5 结果核验；B4 契约无 approval_scope_fields | `make capabilities`；manifest |
@@ -173,9 +175,9 @@
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 59 |
+| `READ_ONLY_ELIGIBLE` | 60 |
 | `APPROVAL_REQUIRED` | 27 |
-| `HUMAN_ONLY` | 69 |
+| `HUMAN_ONLY` | 70 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
 | `CAP-WEB-001` | CAP-WEB-001 | Inbound document console | read | inbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
@@ -195,13 +197,13 @@
 | `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
-| **合计** | **155** |
+| **合计** | **157** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 155 |
+| NOT_READY | 157 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -213,7 +215,7 @@
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 155 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
+当前 157 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 

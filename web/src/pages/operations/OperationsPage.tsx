@@ -19,6 +19,7 @@ import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { loadMovements, loadTasks, type TransferRow } from '../../api/console';
+import { PrintWorkbench } from './PrintWorkbench';
 import { ReplenishmentWorkbench } from './ReplenishmentWorkbench';
 import { TaskLines, TaskOperations } from '../inbound/PutawayPage';
 
@@ -36,6 +37,7 @@ export function OperationsPage() {
         items={[
           { key: 'move', label: '移库与调拨', children: <MovementWorkbench /> },
           { key: 'replenish', label: '补货与退料', children: <ReplenishmentWorkbench /> },
+          { key: 'printing', label: '标签与单据', children: <PrintWorkbench /> },
           { key: 'stacking', label: '堆叠与可达性', children: <StackingWorkbench /> },
         ]}
       />

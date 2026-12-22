@@ -94,6 +94,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 |收货检验与上架 §5.8、5.13|下文收货与上架对标|Receipt、PutawayDemand、IN/PA/IE、入库与质量页|A/B，超短收和余量仍需串联|复用差异审批、批序及质量转换，避免混算|多行部分收货、拒收、超收、短收、检验、上架、关闭逐项核对|已有基础，需要产品化|
 |库存及 SKU §5.9、6.1|§2 监控|InventoryIdentity、StockLedger、WEB-003、库存页|L 未证明完整维度和历史|复用授权 SQL，缺失历史显示未知|时点、区间、占用和在途下钻，多页导出与账实一致|已有基础，需要产品化|
 |移库、补货、调拨 §5.11|Dynamics 补货|WarehouseTask、TaskTransit、MV、库内作业|[部分交接、余量实返和损失](../evidence/p0007/operations/README.md)|复用物理校验和在途事实，防双计|需求与水位补货、到达、返回及损失总量相符|跨仓实返工程验证完成，补货组合继续|
+|标签、打印与扫码 §5.20|[Dynamics 365 标签](../product/P0007-operations.md)|原库位打印、HU、包装及单据，新增 OPS-001/002 及库内作业打印入口|[查询、盲盘、实收首印和补打](../evidence/p0007/operations/README.md)|复用对象权限、审计和二维码，防过期重复请求|扫码不越仓、补打留因、无库存影响|岗位验证完成，实体设备待现场核对|
 |任务、策略、交接及打印 §5.17–20|Dynamics 作业模板、EWM HU|TASK、RES、DSN、任务和策略页|C/J/K，交接与打印范围待核|复用 Designer、设备与任务约束|岗位接管、重排、承重拒绝、月台复核、标签补打可追溯|待核实|
 |盘点调整 §5.12|Dynamics 循环盘点|CountPlan、CNT、盘点页|[0065–0066 岗位与存量升级](../evidence/p0007/counting/README.md)|复用冻结、审批、过账，防先泄露账面数|盲盘、复盘、差异原因、独立调整、关闭或取消解冻|技术验收通过，CLOSED（6ba7188）|
 |在库异常 §5.14|[Dynamics 不合格、SAP 仓内报废](../product/P0007-incidents.md)|StockIncident、StockHold、ReverseDocument、INC-001–003、RET-004、库存与异常页|[三账户、实物及审批反例](../evidence/p0007/incidents/README.md)|原案隔离、退回、独立判定、恢复或强制审批后核销，不绕过盘点|损毁登记不扣账，恢复仅解本案，核销后实物另确认|已实现且已验证（可完整冻结实物的两条路径）|
