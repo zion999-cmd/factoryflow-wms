@@ -226,3 +226,27 @@ FROM stock_ledger GROUP BY 1, 2 ORDER BY 1, 2;
 | 原仓原料 | 9 | 0 | 0 | 9 |
 | 原仓成品 | 6 | 2 | 0 | 6 |
 | 分仓原料 | 4 | 0 | 0 | 4 |
+
+## 3439a0b67a913dce0417cabc7df3609a893df8ff 综合复验
+
+在 4b830a0 的回归之后修正了跨仓在途损失审批。[双岗、历史批准及范围证明](../operations/README.md)。
+本节产品固定为 3439a0b，后续浏览器步骤和文档单独标明。隔离实例、工具链和库名规则同上。
+
+- 全新 factoryflow_test_ret67_plantend 在 backend 下运行
+  `.venv/bin/pytest -vv --tb=short tests/test_p0007_combined.py`，1 passed，23.44 秒，退出 0。
+  以该库 0070、24 条流水为前置，在无活动连接时 createdb -T 复制为 factoryflow_test_ret67_plantnext4，
+  运行 `tools/wms-ops/continue_plant.py` 接续，退出 0。期末实查 355 条审计、46 条流水、12 行余额。
+  按上表 SQL 复核原仓原料 9、成品 6（预占 2）、分仓原料 4，无冻结，三组净流水分别 9、6、4。
+  只读 verify_invariants.py、reconcile.py --check all 均退出 0。
+- 使用本页 0043 和 0045 原版在办业务备份，pg_restore --exit-on-error 分别恢复至全新隔离库
+  factoryflow_test_ret67_cont_end0043 与 factoryflow_test_ret67_cont_end0045。按复现步骤先验旧版事实、
+  升至 0070、再验原列、接续原上架，两个库都各自形成三条流水、净额 10。两项检查逐库通过，脚本退出 0。
+- 独立验收空厂保留原 0070 和私有凭据。将后端归档和前端构建更新至本次产品，重新核对数据库身份。
+  Chromium 独立上下文登录管理员和独立审批人，分别进入运营工作台，退出 0。未读取受保护试用库。
+- 前端 make web-build、make web-check 均退出 0。TypeScript、ESLint、Vitest 28 文件 68 项通过。
+  Chromium 首次共库运行中，H 单独通过，在 F/G 之后失败。重进应用选中首仓，搜索另一发起仓的任务得到 0。
+  仅修改 H 操作步骤，进入任务中心后显式选择调拨发起仓，保留全部数量、审批及流水断言。
+  重新执行 make web-check 退出 0，28 文件 68 项通过。
+- 重跑使用全新 endbiz 库，按原顺序在 F、G 真实建仓和作业后执行 H，三项均通过。
+  基础控制台组 endbase 11 项和 Designer 组 enddesign 10 项已分别通过。
+  独立只读不变量及对账均退出 0，前者 10 条流水和 4 行余额，后者 3 条流水和 2 行余额。

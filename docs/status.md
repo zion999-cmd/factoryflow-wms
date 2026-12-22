@@ -4,7 +4,7 @@
 
 ## 当前阶段（P0007 DOING，§11.5、§12 综合验证）
 
-4b830a0 后补齐[跨仓审批与找回](evidence/p0007/operations/README.md)，待最终回归。独立空厂已验证初始角色登录、种子幂等和备份。[验收操作](help/P0007-acceptance.md)。
+3439a0b 补齐[跨仓审批与找回](evidence/p0007/operations/README.md)，两班接续及旧库恢复通过，完整回归中。独立空厂已验证初始角色登录、种子幂等和备份。[验收操作](help/P0007-acceptance.md)。
 同厂第二班从原有期末接续，多物料、质检、跨仓实返、工单与水位补料、实耗与损耗核对通过。
 [19 项场景索引及接续步骤](evidence/p0007/combined/README.md)。[浏览器 71 项](evidence/p0007/combined/browser.md)全部通过，三库对账通过。9b931fe、4b830a0 各自全量通过。
 

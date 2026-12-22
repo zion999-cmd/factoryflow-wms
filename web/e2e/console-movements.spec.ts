@@ -245,6 +245,8 @@ test('H. 跨仓丢失、独立核销、分批找回与申请接续', async ({ pa
   const modal = page.locator('.ant-modal-content:visible');
   const open = async (title: string) => {
     await page.goto('/app/tasks?search=' + taskNo);
+    // A fresh app session uses the default warehouse. The movement stays with its source.
+    await selectWarehouse(page, source.warehouseCode);
     await expandRow(page, new RegExp(taskNo));
     await page.getByRole('button', { name: title + '（需审批）' }).click();
   };
