@@ -49,3 +49,20 @@ SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人�
   断言最后的单据键。重复、截断、总数变化、错页、读取失败拒绝局部导出。未以两万笔实单压测。
 - web 下 `node_modules/.bin/playwright test e2e/p0007-history.spec.ts e2e/console-reports.spec.ts e2e/p0007-supply.spec.ts --reporter=list`
   Chromium 3 passed，退出 0。实仓业务单据、流水导出、受限库存岗没有任务和单据入口及分时供需回归通过。
+
+## 标准指标与趋势
+
+6153212 后本节同提交，0067，171 项契约，环境同上。
+
+- `make capabilities docs-check` 退出 0。按十种权限组合注册十二个主题。
+- backend 下 `.venv/bin/pytest -vv --tb=short tests/test_p0007_metrics.py tests/test_p0007_reports.py tests/test_p0007_stock_history.py tests/test_p0007_supply.py tests/test_p00051_http_contract.py`
+  26 passed，1 条 OpenAPI 警告，退出 0。首轮测试辅助方法重复传入 group 已纠正。
+  核实全部主题的空样本与越权。客户发运 5、退回 2 比例 40%，再收 1 后旧下钻和导出均冲突。
+  供应商预占和拣货不计发运，交付 3 才计 3。制造接管 6、实耗 2、完工通知 5、实收 2 分开核对。
+  复盘后只保留一个准确率样本。损毁 4、未核销时损失 0。审批人和同域无关人结果分别为 1 和 0。
+  真实收货 10 和 4 按一条分页后完整 Excel 读回两行。另测公式样式单号及高精度小数按文本保真。
+- `make web-check web-build docs-check` 退出 0，62 项单测。行键及测试样本类型初检错误已修复。
+  原策略导航仍需库存读权。未授予库存权限的入库岗位只能看到对应指标，用服务器返回的授权货主选择统计范围。
+- web 下 `node_modules/.bin/playwright test e2e/p0007-metrics.spec.ts e2e/p0007-supply.spec.ts e2e/p0007-history.spec.ts e2e/console-reports.spec.ts --reporter=list`
+  Chromium 4 passed，退出 0。[入库读岗](metrics.png)实际接收 13，汇总 100%，常用筛选恢复后下钻原入库需求，
+  CSV、工作簿和打印窗口同一范围。未验证物理打印机。

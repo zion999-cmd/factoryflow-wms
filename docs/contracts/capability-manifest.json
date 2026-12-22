@@ -14542,6 +14542,1942 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-005",
+    "name": "入库达成、收货实绩",
+    "description": "分期汇总与明细。inbound 入库需求行，含未结单，不含草稿和已取消单。超收按实绩，关闭耗时按行。 receipt 收货单行，接收比例按实到量计算，未接收部分可能仍在处理中，耗时至实收完成。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "inbound",
+            "receipt"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "inbound",
+            "receipt"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "inbound.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-006",
+    "name": "出库履约",
+    "description": "分期汇总与明细。outbound 出库需求行，原始需求含豁免量，不含草稿和已取消单。只计实际发运，关闭耗时按行。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "outbound"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "outbound"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "outbound.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-007",
+    "name": "任务与人员效率",
+    "description": "分期汇总与明细。tasks 仓储任务，按当前分派人统计，非工时。含取消与放弃，耗时至过账或关闭。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "tasks"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "tasks"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "task.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-008",
+    "name": "盘点准确率",
+    "description": "分期汇总与明细。accuracy 有效实盘与差异，仅含有身份的有效轮次，按单位分组。排除已取消计划、空位核实和被替代轮次。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "accuracy"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "accuracy"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "count.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-009",
+    "name": "异常与损耗",
+    "description": "分期汇总与明细。loss 异常登记与核销单，按环节或类别核查。核销不等于现场处置完成，耗时至结案。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "loss"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "loss"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "incident.read",
+      "stock.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-010",
+    "name": "质量转换",
+    "description": "分期汇总与明细。quality 质量转换记录，同一实物多次转换分别计入，不代表首次检验合格率。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "quality"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "quality"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-011",
+    "name": "客户退回、供应商退回",
+    "description": "分期汇总与明细。customer 客户退货行，含取消单，保留已收实绩。收货不等于放行。 supplier 退供单行与发运记录，分批按发运实绩，原整单执行仅按已过账统计。含取消。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "customer",
+            "supplier"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "customer",
+            "supplier"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "return.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-012",
+    "name": "工单供料",
+    "description": "分期汇总与明细。production 工单行与原始供料实绩，仅已下达与已结工单。制造接管按交接出账，仓管线边按消耗。不是实耗趋势。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "production"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "production"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "production.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-013",
+    "name": "制造退料与完工",
+    "description": "分期汇总与明细。returns 制造通知和关联入库行，仅统计完工和制造接管后的退料。仓管线边余料不重复入库。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "returns"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "returns"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "production.read",
+      "inbound.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-014",
+    "name": "单据审批时效",
+    "description": "分期汇总与明细。review 本人申请、待办及已处理审批版本，含撤回、驳回和失效版本。耗时至最终批准或驳回。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "review"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "review"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "approval.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",
