@@ -14,7 +14,7 @@
 逆向已推送 2e2c287。跨仓部分到达后实返余量已完成[专项验证](evidence/p0007/operations/README.md)，岗位打印已接入，见同页。跨仓预占与返源保护及实名任务交接已验证。
 逆向快照 make ci 已通过（2133 后端、83 合同）。库内与生产组合见[实测](evidence/p0007/operations/README.md)。
 [收发存、模拟库龄、生产实耗和分时供需](evidence/p0007/intelligence/README.md)已专项验证，运营报表已核实三类单据统一分页、完整导出、任务及审批可见性。标准经营指标已接入十二个主题及组合分组、下钻、Excel 和打印，待独立技术验收。P0007 仍 DOING。
-库存健康、ABC、呆滞核查和库区利用已专项验证。[岗位工作台与预警](evidence/p0007/alerts/README.md)已专项验证，待独立技术验收。站内通知由显式检查产生。集成告警已接入。[载具流转](evidence/p0007/intelligence/README.md)已专项验证，待独立技术验收。[同仓连续业务及旧版安装升级恢复](evidence/p0007/combined/README.md)已专项验证，累计浏览器及完整 CI 仍在核验，尚未整体交付。
+库存健康、ABC、呆滞核查和库区利用已专项验证。[岗位工作台与预警](evidence/p0007/alerts/README.md)已专项验证，待独立技术验收。站内通知由显式检查产生。订单齐套缺口与争用已分开核验。集成告警已接入。[载具流转](evidence/p0007/intelligence/README.md)已专项验证，待独立技术验收。[同仓连续业务及旧版安装升级恢复](evidence/p0007/combined/README.md)已专项验证，累计浏览器及完整 CI 仍在核验，尚未整体交付。
 
 e654ce3 全量 CI 的单项失败已定位补货夹具与回滚断言键冲突，定向复测通过。f005dd2 全量重验仅余两项 head 断言未跟进，a47bb79 及 0069 已定向复测，待新基线完整重验。
 

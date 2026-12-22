@@ -113,7 +113,8 @@ function Monitor({ topic, filter, target, updated }: {
         <Table<Case> size="small" scroll={{ x: 'max-content' }} rowKey="id" dataSource={data.rows}
           pagination={{ current: offset / size + 1, pageSize: size, total: data.total, showSizeChanger: false,
             onChange: n => { page((n - 1) * size); select(undefined); } }} columns={[
-            { title: '对象', dataIndex: 'reference' }, { title: '物料', dataIndex: 'sku' },
+            { title: '对象', render: (_, r) => r.order_no ?
+              <Link to={'/outbound?search=' + encodeURIComponent(r.order_no)}>{r.reference}</Link> : r.reference }, { title: '物料', dataIndex: 'sku' },
             { title: '触发依据', dataIndex: 'basis' },
             { title: '发现时间', render: (_, r) => new Date(r.detected_at).toLocaleString() },
             { title: '责任人', dataIndex: 'assignee' }, { title: '状态', render: (_, r) => status[r.state] },
@@ -137,7 +138,8 @@ function Live({ filter, threshold }: { filter: Key; threshold: string }) {
     <Table<Hit> size="small" loading={loading} rowKey="source" dataSource={data?.rows ?? []}
       pagination={{ total: data?.total, current: offset / 10 + 1, pageSize: 10, showSizeChanger: false,
         onChange: n => page((n - 1) * 10) }} columns={[
-        { title: '对象', dataIndex: 'reference' }, { title: '物料', dataIndex: 'sku' }, { title: '依据', dataIndex: 'basis' },
+        { title: '对象', render: (_, r) => r.order_no ?
+              <Link to={'/outbound?search=' + encodeURIComponent(r.order_no)}>{r.reference}</Link> : r.reference }, { title: '物料', dataIndex: 'sku' }, { title: '依据', dataIndex: 'basis' },
         { title: '业务时间', render: (_, r) => r.since ? new Date(r.since).toLocaleString() : '—' },
         { title: '原业务负责人', dataIndex: 'person' },
       ]} />

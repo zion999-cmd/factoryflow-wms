@@ -22,6 +22,7 @@ CATALOG = {
     "short": (STOCK, 1, "基本单位"), "surplus": (STOCK, 100, "基本单位"),
     "capacity": (("designer.read",), 90, "%"),
     "late": (("outbound.read",), 0, "小时"), "held": (("outbound.read",), 72, "小时"),
+    "readiness": (("outbound.read", "production.read", "stock.read"), 0, "固定"),
     "unallocated": (("outbound.read",), 0, "固定"),
     "delay": (("inbound.read",), 0, "小时"),
     "production": (("production.read", "stock.read", "inbound.read", "outbound.read"), 0, "固定"),
@@ -124,6 +125,10 @@ def evaluate(db, wh, owner, kind, threshold, product, now):
                 break
             if not page["rows"]:
                 raise ConflictError("库位范围变化，请重新检查。")
+    elif kind == "readiness":
+        from factoryflow.services.sales_readiness import risks
+        for key, number, index, sku, reason in risks(db, scope, wh, owner, now):
+            yield _hit(key, f"{number} 第 {index} 行", reason, sku=sku) | dict(order_no=number)
     elif kind in ("late", "held", "unallocated"):
         yield from _sales(db, scope, wh, owner, kind, threshold)
     elif kind == "production":
@@ -188,6 +193,15 @@ def confirm_visibility(db, rule, case):
         from factoryflow.domain.integration import Inbox, Route
         visible = db.scalar(select(Inbox.id).join(Route, Route.id == Inbox.route_id).where(
             Inbox.id == int(case.source), Route.warehouse_id == wh, Route.owner_id == owner, Route.kind == kind[9:]))
+    elif kind == "readiness":
+        from factoryflow.domain.outbound import OutboundLine, OutboundOrder
+        from factoryflow.domain.models import Product
+        visible = db.scalar(select(OutboundLine.id).select_from(OutboundLine)
+            .join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
+            .join(Product, Product.id == OutboundLine.product_id)
+            .where(*scope.predicates(OutboundOrder), OutboundLine.id == int(case.source),
+                   (Product.owner_id == owner) | Product.owner_id.is_(None), Product.sku == case.evidence["sku"],
+                   OutboundOrder.order_no == case.evidence["order_no"]))
     elif kind == "tasks":
         visible = db.scalar(select(WarehouseTask.id).where(*scope.predicates(WarehouseTask),
                             WarehouseTask.id == int(case.source)))

@@ -13,7 +13,7 @@ test('物料保障岗同仓核对拣货任务、已占订单、工单缺口和�
   const f = await buildWarehouse(page, auth, suffix);
   const actor = 'materials' + suffix;
   await role(page, auth, actor, '物料核对' + suffix, ['masterdata.read', 'stock.read', 'production.read',
-    'outbound.read', 'inbound.read', 'task.read']);
+    'outbound.read', 'inbound.read', 'task.read', 'alert.read']);
   await staff(page, auth, actor, actor, { warehouses: [f.warehouseId], owners: [f.ownerId] });
   await stockOnShelf(page, auth, f, '10', 'PF');
   const base = { warehouse_id: f.warehouseId, owner_id: f.ownerId };
@@ -64,5 +64,19 @@ test('物料保障岗同仓核对拣货任务、已占订单、工单缺口和�
   await d.getByRole('link', { name: work, exact: true }).click();
   await expect(page.getByPlaceholder('搜索工单号')).toHaveValue(work);
   await expect(page.getByRole('row').filter({ hasText: work })).toHaveCount(1);
+  expect(check()).toBe(before);
+  const pending = 'BACK' + suffix;
+  await switchUser(page, process.env.FFWMS_E2E_ADMIN ?? 'admin');
+  await business(page, await token(page), 'CAP-OUT-001', { ...base, order_no: pending, staging_location_id: f.staging.id,
+    lines: [{ product_id: f.productId, qty: '7' }] });
+  await switchUser(page, actor);
+  await page.goto('/app/alerts?kind=readiness&owner=' + f.ownerId);
+  await selectWarehouse(page, f.warehouseCode);
+  const main = page.locator('.ffwms-page');
+  await main.getByRole('button', { name: '实时核查' }).click();
+  await expect(main.getByText(/本次命中 1 项/)).toBeVisible();
+  await expect(main.getByText(/尚缺 1.0000 EA/)).toBeVisible();
+  await main.getByRole('link', { name: new RegExp(pending) }).click();
+  await expect(page.getByRole('row').filter({ hasText: pending })).toHaveCount(1);
   expect(check()).toBe(before);
 });

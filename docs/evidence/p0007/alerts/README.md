@@ -69,3 +69,18 @@ PYTHONPATH 指向归档 src，执行 `make ci`。文档和 176 契约通过，�
 后端 2236 passed / 2 failed / 20 warnings（2228.15 秒），make 退出 2。失败只在上述两项，
 实际均为 0068，期望 0067。恢复证据与补货夹具复测成功。a47bb79 已单独校验 0068，
 后续 0069 原断言更新为新版及五表检查。整体验收须以最新提交重新完整执行。
+
+## 订单齐套缺口与争用（b8749ba 后本提交，0070）
+
+沿用 ALR 四项契约与岗位规则，新增 readiness，契约总数 187 不变。
+在独立 PostgreSQL 16.16 库运行 `cd backend` 后 `.venv/bin/pytest -vv --tb=short tests/test_p0007_sales_readiness.py`
+2 passed。另一空库加 `tests/test_p0007_alerts.py tests/test_p0007_fulfilment.py tests/test_p0007_combined.py`
+共 18 passed，1 warning。两次均退出 0。实物 10，销售 6 单独无风险，新增 5 后两行均提示争用。
+计划分配不解决争用，预占首单 6 后第二单缺 1。补 2 后恢复，要求不同批次仍单独提示。
+同一单 6+5 的第二行短 1，重复扫描不重建，未实收上架不能复查解除。缺少库存读权及越货主被拒。
+同仓连续业务通过，未改动审批和结案判定。
+
+make capabilities docs-check lint、make web-check 及隔离构建均退出 0，67 项 Vitest。
+新建空库以 0070 安装并首次引导，Chromium `e2e/p0007-alerts.spec.ts e2e/p0007-profile.spec.ts`
+3 passed，54.7 秒，退出 0。物料保障岗在原预占及工单基础上查新增需求、按行发现缺口并链接到
+出库单，库存余额、预占及流水不变。基础台账与导出另见[综合证据](../combined/README.md)。
