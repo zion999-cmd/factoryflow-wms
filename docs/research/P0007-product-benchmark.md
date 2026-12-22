@@ -187,3 +187,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 
 §6.4 对账报告补充。按 §7 外部权威划分，IGW 四通道接入 RPT-016 至 019，
 区分签收、匹配、数量争议与复查，见[实测](../evidence/p0007/integration/README.md)。待综合验收。
+
+§6.4 容器与载具。继承 D0008 和既有 HU 生命周期，直接复用实际绑定与库存健康，补旧解绑审计缺失的
+位置及离仓观测。RPT-020/021 [升级与实测](../evidence/p0007/intelligence/README.md)已验证，
+仅从 0070 起有连续观测，异货主历史不可猜测。待独立技术验收。

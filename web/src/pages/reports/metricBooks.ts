@@ -19,6 +19,8 @@ export const books = [
   ['exchange_supply', '供应交换', '017', 'integration.read', 'inbound.read'],
   ['exchange_snapshot', '库存对账', '018', 'integration.read', 'stock.read'],
   ['exchange_device', '设备反馈', '019', 'integration.read', 'task.read'],
+  ['carrier', '载具流转', '020', 'stock.read'],
+  ['carrier_pool', '货主空载具记录', '021', 'carrier.write'],
   ['review', '单据审批时效', '014', 'approval.read'],
 ].map(([value, label, code, ...permissions]) => ({ value: value!, label: label!, cid: 'CAP-RPT-' + code, permissions }));
 
@@ -37,10 +39,18 @@ const terms: Record<string, string> = {
   investigated: '已调查', repacked: '已换装', recovered: '已恢复', disposed: '已处置', executed: '已执行',
   invalidated: '已失效', withdrawn: '已撤回', spoilage: '变质', receiving: '收货', shipping: '发运',
 };
+const carrierTerms: Record<string, string> = {
+  opening: '期初观测', register: '登记', bind: '绑定', unbind: '解绑', move: '位置变化',
+  depart: '随货离仓', retire: '报废', recover: '回收', change: '状态变化',
+  departed: '已离仓', retired: '已报废', available: '空闲', occupied: '已绑定',
+};
 export function display(field: string, value: string | null | undefined, topic?: string) {
   if (value == null) return '—';
   if (field === 'at') return new Date(value).toLocaleString();
   if (field === 'period') return value.slice(0, 10);
+  if (topic === 'carrier' || topic === 'carrier_pool') {
+    return field === 'category' || field === 'state' ? carrierTerms[value] ?? '待核实' : value;
+  }
   if (topic?.startsWith('exchange_')) {
     if (field === 'state') return phases[value] ?? '待核实';
     return value;

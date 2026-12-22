@@ -78,3 +78,22 @@ SQL 授权判定，保留原断言。覆盖双仓申请人、双仓非参与人�
   5 passed，退出 0。累计库中[库存岗](health.png)筛选货位、导出 13 件，无效期显示未知。
   同仓全局账号看到物理占用率，[受限库容岗](capacity.png)能查到 7 件，无法据此推定全仓空位。
   当前绑定仅按双向记录吻合展示，不补写历史。载具使用记录、综合运营和集成报表继续核实。
+
+### 载具（2026-12-23，2f1ec05 后同提交，0070）
+
+- PostgreSQL 16.16 隔离连续验收库。831eb22 在 0069 用 IN-008 将到货 4 EA 放入 BOXZ7U3JC，
+  PA-004 创建上架任务 48，HU-009 登记 PALLET-Z7U3JC 并绑定。同库其他岗位继续业务。
+  停写，前后用 psql -XAt -v ON_ERROR_STOP=1 执行 [reconcile.sql](reconcile.sql)，中间仅
+  `backend/.venv/bin/alembic upgrade 0070`（在 backend 目录执行 .venv/bin/alembic），cmp 退出 0。
+  125 张原表行数与摘要全部一致，余额 84 行在库 325、预占 20，流水 135 行，任务 50 行。
+  升级后新增一条期初，仓 43 货主 44 月台 261，未推断更早的登记和绑定时间。
+- TestClient 数据库身份调用 TASK-010 首次因重量和尺寸未知被拒 422。独立续跑首次漏设登录环境变量，
+  补齐后通过 RES-010 登记测试件自重 1、净重 4 kg、50×40×30 cm，HU-009 登记载具自重 10 kg。
+  TASK-010（任务 48 行 1，4 件到 257）与 PA-005 各同键重放，结果相同。核对脚本原假设先负后正且
+  错取身份的库位，修正为本次实际顺序与余额库位后复跑退出 0。任务 posted，流水按 ID 为
+  261 +4、257 +4、261 −4，正余额只在 257，4 件预占 0。仅期初及一次移动。
+- backend 内 `.venv/bin/pytest -vv --tb=short tests/test_p0007_carriers.py tests/test_p0007_metrics.py tests/test_p00051_migration_upgrade.py`
+  13 passed，退出 0。实测回滚、只追加、跨货主、按仓读取、解绑报废、发运与回收。空库及 0017 升级。
+- `make capabilities docs-check web-check web-build`、补显示单测后 `make web-check lint docs-check` 退出 0，
+  最后 67 Vitest 通过，构建保留体积提示。web 内 `node_modules/.bin/playwright test e2e/p0007-carriers.spec.ts --reporter=list`
+  Chromium 1 passed 退出 0，API 准备实际收货、绑定、上架和解绑，库存读岗通过页面按容器下钻三笔。

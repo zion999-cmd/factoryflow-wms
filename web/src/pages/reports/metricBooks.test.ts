@@ -14,3 +14,9 @@ it('汇总摘要变化时终止整表打印或导出', async () => {
   await expect(complete(sample, async offset => ({ ...sample, snapshot: offset ? '2' : '1' }))).rejects.toThrow();
   expect(await complete(sample, async () => sample)).toHaveLength(2);
 });
+
+it('载具动作与容器原码分开显示', () => {
+  expect(display('category', 'move', 'carrier')).toBe('位置变化');
+  expect(display('stage', 'move', 'carrier')).toBe('move');
+  expect(display('state', 'available', 'carrier_pool')).toBe('空闲');
+});

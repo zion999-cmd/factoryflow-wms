@@ -38,7 +38,8 @@ export function Metrics({ preset }: { preset?: Preset }) {
   const { topic, group, interval, since, until, sort, ascending, search } = filter;
   const book = available.find(b => b.value === topic);
   const exchange = topic.startsWith('exchange_');
-  const materials = !exchange && topic !== 'tasks' && topic !== 'review';
+  const carrier = topic === 'carrier' || topic === 'carrier_pool';
+  const materials = !carrier && !exchange && topic !== 'tasks' && topic !== 'review';
   const patch = (changes: Partial<Criteria>) => { set(prev => ({ ...prev, ...changes })); notify(''); };
   const save = () => {
     try {
@@ -74,7 +75,7 @@ export function Metrics({ preset }: { preset?: Preset }) {
           onChange={v => patch({ topic: v, group: 'all', product_id: undefined, search: '' })} />
         {materials && can('stock.read') && <ObjectPicker kind="product" key={owner ?? 'none'} ownerId={owner} disabled={!owner}
           placeholder="全部物料" value={filter.product_id} onChange={id => patch({ product_id: id ?? undefined })} />}
-        <Input allowClear value={search} maxLength={80} style={{ width: 200 }} placeholder={exchange ? '来源、消息或单号' : '凭据、人员或物料编码'}
+        <Input allowClear value={search} maxLength={80} style={{ width: 200 }} placeholder={carrier ? (topic === 'carrier' ? '载具、容器或库位' : '载具编号') : exchange ? '来源、消息或单号' : '凭据、人员或物料编码'}
           onChange={e => patch({ search: e.target.value })} />
       </Space>
       <Space wrap>
@@ -83,9 +84,9 @@ export function Metrics({ preset }: { preset?: Preset }) {
           onChange={d => patch({ until: d?.toISOString() })} />
         <Select aria-label="统计期间" value={interval} onChange={v => patch({ interval: v })}
           options={options(intervals)} disabled={group === 'detail'} style={{ width: 110 }} />
-        <Select aria-label="分组方式" options={options(groups.filter(([key]) =>
-          (materials || key !== 'sku') && (key !== 'stage' || exchange || ['accuracy', 'loss'].includes(topic)) &&
-          (key !== 'person' || !exchange && !['receipt', 'customer', 'supplier', 'production'].includes(topic))))}
+        <Select aria-label="分组方式" options={options(groups.map(item => item[0] === 'stage' && carrier ? ['stage', '按容器'] : item).filter(([key]) =>
+          (materials || key !== 'sku') && (key !== 'stage' || exchange || ['accuracy', 'loss', 'carrier'].includes(topic)) &&
+          (key !== 'person' || !carrier && !exchange && !['receipt', 'customer', 'supplier', 'production'].includes(topic))))}
           value={group} onChange={v => patch({ group: v })} style={{ width: 145 }} />
         <Select aria-label="排序依据" options={options(sorts)} value={sort} onChange={v => patch({ sort: v })} style={{ width: 115 }} />
         <Button onClick={() => patch({ ascending: !ascending })}>{ascending ? '升序' : '降序'}</Button>

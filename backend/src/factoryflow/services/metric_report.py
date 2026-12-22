@@ -8,7 +8,7 @@ from sqlalchemy import Numeric, String, cast, func, or_, select, true
 
 from factoryflow.domain.models import Product
 from factoryflow.errors import ConflictError, ValidationError
-from factoryflow.services.metric_facts import BOOKS, EXCHANGES, facts
+from factoryflow.services.metric_facts import BOOKS, CARRIERS, EXCHANGES, facts
 from factoryflow.services.stock_history import instant
 
 DIMENSIONS = {"state": "状态", "person": "人员", "category": "类别", "sku": "物料", "stage": "发生环节或差异"}
@@ -30,6 +30,8 @@ def _table(db, scope, actor, data, start, stop):
         query = query.where(cols.product_id == data["product_id"])
     if search := data.get("search", "").strip():
         searchable = [cols.reference, cols.person, Product.sku]
+        if topic == "carrier":
+            searchable.extend([cols.stage, cols.location_code, cols.previous_location])
         if topic in EXCHANGES:
             searchable.extend([cols.category, cols.external_ref, cols.business_number])
         query = query.where(or_(*(f.icontains(search, autoescape=True) for f in searchable)))
@@ -43,7 +45,7 @@ def _rows(facts, data):
     if group == "sku" and not book.materials:
         raise ValidationError("此主题按整单统计，不能按物料分组。")
     exchange = data["topic"] in EXCHANGES
-    if group == "stage" and not exchange and data["topic"] not in ("accuracy", "loss"):
+    if group == "stage" and not exchange and data["topic"] not in ("accuracy", "loss", "carrier"):
         raise ValidationError("该主题没有环节或差异维度。")
     detail = dict(DETAIL)
     if exchange:
@@ -52,7 +54,14 @@ def _rows(facts, data):
         detail.pop("person")
         detail.update(reference="消息号", category="来源", stage="反馈进度", external_ref="外部单号",
                       revision="外部版本", business_number="业务单号", deliveries="反馈条数", attempts="投递次数")
-    if not exchange and data["topic"] not in ("loss", "accuracy"):
+    if data["topic"] in CARRIERS:
+        if group == "person":
+            raise ValidationError("载具观测不按操作员分组。")
+        detail.pop("person")
+        detail.update(reference="载具", category="动作")
+        if data["topic"] == "carrier":
+            detail.update(stage="关联容器", origin="原仓库", previous_location="原库位", location_code="观测库位")
+    if not exchange and data["topic"] not in ("loss", "accuracy", "carrier"):
         detail.pop("stage")
     if not book.materials:
         detail.pop("sku")

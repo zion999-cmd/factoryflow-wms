@@ -38,7 +38,15 @@ EXCHANGES = {
     "exchange_device": ("019", "设备反馈", "task.read"),
 }
 
+CARRIERS = {"carrier", "carrier_pool"}
+
 BOOKS = {
+    "carrier": Book("020", "载具流转", ("stock.read",), "/inventory", "仓内载具观测", "关系或位置变化",
+                    "观测次数", "位置变化次数", "含升级时点的仓内绑定快照。仅计可见两端，按到达仓统计。"
+                    "比例不是时间利用率，升级前历史未知。", False),
+    "carrier_pool": Book("021", "货主空载具记录", ("carrier.write",), "/masterdata", "无仓库的载具观测",
+                         "状态变化", "观测次数", "离仓后回收次数", "所选货主全部无仓记录，与所选仓库无关。"
+                         "含升级快照，不含公共载具及仓内解绑。升级前历史未知。", False),
     **{name: Book(code, title, ("integration.read", permission), "/integration?kind="+name[9:],
            "路由及持久消息、反馈和对账", "入站接收", "入站消息", "已执行且全部签收无待核差异",
            "计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。", False)
@@ -195,6 +203,25 @@ def _exchange(wh, owner, channel):
         .where(Inbox.id.in_(scoped)))
 
 
+def _carrier(wh, owner, warehouses, pool):
+    from sqlalchemy import DateTime, column, table
+
+    events = table("carrier_observation", column("id", Integer), column("at", DateTime(timezone=True)),
+                   column("warehouse_id", Integer), column("previous_warehouse_id", Integer),
+                   column("owner_id", Integer), *(column(k, String) for k in (
+                       "carrier_code", "action", "state", "hu_code", "location_code", "previous_location")))
+    e = events.c
+    target = "recover" if pool else "move"
+    stmt = _facts(e.id, e.carrier_code, e.at, e.action, e.state, literal("次"), literal(1),
+                  case((e.action == target, 1), else_=0), stage=e.hu_code).where(e.owner_id == owner)
+    if pool:
+        return stmt.where(e.warehouse_id.is_(None), e.previous_warehouse_id.is_(None), e.hu_code.is_(None))
+    from factoryflow.domain.models import Warehouse
+    origin = select(Warehouse.code).where(Warehouse.id == e.previous_warehouse_id).scalar_subquery()
+    return stmt.add_columns(origin.label("origin"), e.previous_location, e.location_code).where(
+        e.warehouse_id == wh, e.previous_warehouse_id.is_(None) | e.previous_warehouse_id.in_(warehouses))
+
+
 def facts(db, scope, actor, name, wh, owner):
     scope.assert_warehouse(wh)
     scope.assert_owner(owner)
@@ -204,6 +231,8 @@ def facts(db, scope, actor, name, wh, owner):
         from factoryflow.domain.models import Warehouse
         warehouses = frozenset(db.scalars(select(Warehouse.id)))
     selected = DataScope(warehouses, frozenset({owner}))
+    if name in CARRIERS:
+        return _carrier(wh, owner, warehouses, name == "carrier_pool")
     if name in EXCHANGES:
         return _exchange(wh, owner, name[9:])
     if name in ("inbound", "outbound", "customer", "production"):
