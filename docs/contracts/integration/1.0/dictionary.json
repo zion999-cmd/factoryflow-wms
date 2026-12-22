@@ -1,0 +1,315 @@
+{
+  "version": "1.0",
+  "identity": [
+    "source",
+    "target",
+    "warehouse",
+    "owner",
+    "type",
+    "external_ref",
+    "revision"
+  ],
+  "fields": {
+    "message_id": "来源分区内唯一投递标识，重发不变",
+    "idempotency_key": "同一意图的重试键，不能复用于不同内容",
+    "correlation_id": "请求与结果关联号",
+    "causation_id": "直接原因消息号",
+    "external_ref": "对象在来源系统的业务编码",
+    "revision": "正整数，按同一对象递增",
+    "line_ref": "当前凭据内唯一行号，保留前导零",
+    "source_line": "引用原单行号",
+    "source_ref": "以来源系统与单据类型限定原单编号",
+    "reverses": "冲销所引用的原实绩",
+    "occurred_at": "事件发生时刻，时间戳须有时区",
+    "as_of": "快照截至时刻，含端点",
+    "material": "货主内物料编码",
+    "unit": "行数量单位，换算须由服务端验证",
+    "planned_qty": "计划量",
+    "required_qty": "需求量",
+    "requested_qty": "申请量",
+    "expected_qty": "车次预期量",
+    "arrived_qty": "实到量",
+    "accepted_qty": "实收量",
+    "rejected_qty": "拒收量",
+    "reserved_qty": "快照预占量",
+    "confirmed_qty": "现场确认量",
+    "issued_qty": "WMS 已出账量",
+    "returned_qty": "已退回量",
+    "consumed_qty": "实际消耗量",
+    "shipped_qty": "发运过账量",
+    "converted_qty": "质量转换量",
+    "adjusted_qty": "调整绝对量",
+    "affected_qty": "异常涉及量",
+    "on_hand": "申报时点在库量",
+    "declared_qty": "换算后的申报量",
+    "actual_qty": "WMS 时点量，无法证明时为空"
+  },
+  "quantity": "十进制文本，整数最多 16 位、小数最多 4 位。行上数量同单位，不以浮点或默认值补齐。",
+  "contracts": {
+    "production": {
+      "name": "生产需求",
+      "authority": "ERP 或 MES",
+      "meaning": "按工单托管责任区分供料与实际消耗。",
+      "admission": "gateway",
+      "actions": [
+        "create",
+        "revise",
+        "cancel",
+        "release"
+      ],
+      "feedback": "production.result.schema.json"
+    },
+    "supply": {
+      "name": "计划供应",
+      "authority": "ERP",
+      "meaning": "同一在办入库需求的预计到货，实收由 WMS 确认。",
+      "admission": "gateway",
+      "actions": [
+        "create",
+        "revise",
+        "cancel"
+      ],
+      "feedback": "supply.result.schema.json"
+    },
+    "device": {
+      "name": "设备观察",
+      "authority": "WCS 或 RCS",
+      "meaning": "任务及容器位置观察不等于执行过账。",
+      "admission": "gateway",
+      "actions": [
+        "observe"
+      ],
+      "feedback": "device.result.schema.json"
+    },
+    "snapshot": {
+      "name": "库存快照",
+      "authority": "对端申报，WMS 核对",
+      "meaning": "按物料、质量、批次和在途口径逐项对账。",
+      "admission": "gateway",
+      "actions": [
+        "compare"
+      ],
+      "feedback": "snapshot.result.schema.json"
+    },
+    "organization": {
+      "name": "组织",
+      "authority": "企业主数据或 ERP",
+      "meaning": "工厂或货主。停用保留历史引用。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "organization.schema.json"
+    },
+    "unit": {
+      "name": "计量单位",
+      "authority": "企业主数据或 ERP",
+      "meaning": "仅声明维度，不推定任何换算比率。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "unit.schema.json"
+    },
+    "material": {
+      "name": "物料",
+      "authority": "企业主数据或 ERP",
+      "meaning": "所属货主的 SKU 与基本单位，追溯控制随版发布。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "material.schema.json"
+    },
+    "partner": {
+      "name": "业务伙伴",
+      "authority": "企业主数据或 ERP",
+      "meaning": "按角色区分收发对象。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "partner.schema.json"
+    },
+    "warehouse": {
+      "name": "仓库",
+      "authority": "WMS",
+      "meaning": "归属已知工厂，仓库编码与信封一致。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "warehouse.schema.json"
+    },
+    "zone": {
+      "name": "库区",
+      "authority": "WMS",
+      "meaning": "在信封仓库内识别，功能编码由批准的仓库字典给出。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "zone.schema.json"
+    },
+    "location": {
+      "name": "库位",
+      "authority": "WMS",
+      "meaning": "属于同仓库区。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "location.schema.json"
+    },
+    "lot": {
+      "name": "批次",
+      "authority": "主数据与实收追溯",
+      "meaning": "物料下的批次，未知效期留空。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "lot.schema.json"
+    },
+    "serial": {
+      "name": "序列",
+      "authority": "WMS",
+      "meaning": "物料下的序列与批次关系，非数量。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "serial.schema.json"
+    },
+    "hu": {
+      "name": "物流处理单元",
+      "authority": "WMS",
+      "meaning": "直接容器与载具关系。空载、移动和离仓不产生物料数量。",
+      "admission": "validation",
+      "actions": [
+        "describe"
+      ],
+      "schema": "hu.schema.json"
+    },
+    "purchase": {
+      "name": "采购供应",
+      "authority": "企业主数据或 ERP",
+      "meaning": "采购计划，实际到货另据实收凭据。",
+      "admission": "validation",
+      "actions": [
+        "plan"
+      ],
+      "schema": "purchase.schema.json"
+    },
+    "sale": {
+      "name": "销售需求",
+      "authority": "企业主数据或 ERP",
+      "meaning": "原始销售需求不等于仓库承诺或已发数量。",
+      "admission": "validation",
+      "actions": [
+        "plan"
+      ],
+      "schema": "sale.schema.json"
+    },
+    "transfer": {
+      "name": "调拨申请",
+      "authority": "ERP 或 WMS",
+      "meaning": "发出、在途、接收按两端实绩核对。",
+      "admission": "validation",
+      "actions": [
+        "plan"
+      ],
+      "schema": "transfer.schema.json"
+    },
+    "return": {
+      "name": "退货申请",
+      "authority": "ERP、MES 或 WMS",
+      "meaning": "客户关联原发运，退供关联原收货，退料关联原工单。",
+      "admission": "validation",
+      "actions": [
+        "plan"
+      ],
+      "schema": "return.schema.json"
+    },
+    "allocation": {
+      "name": "预占余额",
+      "authority": "WMS",
+      "meaning": "时点占用，不与库存余额相加。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "allocation.schema.json"
+    },
+    "receipt": {
+      "name": "实收凭证",
+      "authority": "WMS",
+      "meaning": "原单下本次接收与拒收，待处理为差额。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "receipt.schema.json"
+    },
+    "shipment": {
+      "name": "发运凭证",
+      "authority": "WMS",
+      "meaning": "原单下本次实际出库。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "shipment.schema.json"
+    },
+    "consumption": {
+      "name": "实际消耗",
+      "authority": "按工单托管模式指定 WMS 或 MES",
+      "meaning": "工单行本次实际消耗。已交接不得二次扣账。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "consumption.schema.json"
+    },
+    "quality": {
+      "name": "质量转换",
+      "authority": "WMS",
+      "meaning": "既有质量决定的实物转换量，quality 是转换后的质量。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "quality.schema.json"
+    },
+    "adjustment": {
+      "name": "调整过账",
+      "authority": "WMS",
+      "meaning": "审批后的本次库存增减，不以正负号隐含方向。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "adjustment.schema.json"
+    },
+    "task": {
+      "name": "仓库任务",
+      "authority": "WMS",
+      "meaning": "任务实绩不推定完成库存过账。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "task.schema.json"
+    },
+    "incident": {
+      "name": "库存异常",
+      "authority": "WMS",
+      "meaning": "发现与处置分离，发现量不得作为核销数量。",
+      "admission": "validation",
+      "actions": [
+        "report"
+      ],
+      "schema": "incident.schema.json"
+    }
+  }
+}

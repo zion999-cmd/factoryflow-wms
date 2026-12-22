@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factoryflow:1.0:return",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "warehouse": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "message_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "type": {
+      "const": "return"
+    },
+    "action": {
+      "const": "plan"
+    },
+    "external_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "draft",
+            "released",
+            "cancelled",
+            "closed"
+          ]
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "properties": {
+              "line_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+              },
+              "material": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+              },
+              "unit": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+              },
+              "requested_qty": {
+                "type": "string",
+                "pattern": "^[0-9]{1,16}(?:\\.[0-9]{1,4})?(?![\\s\\S])"
+              },
+              "source_line": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+              }
+            },
+            "required": [
+              "line_ref",
+              "material",
+              "unit",
+              "requested_qty",
+              "source_line"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "source_system": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+        },
+        "source_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+        },
+        "source_type": {
+          "enum": [
+            "shipment",
+            "receipt",
+            "production"
+          ]
+        },
+        "direction": {
+          "enum": [
+            "customer",
+            "supplier",
+            "production"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "lines",
+        "source_system",
+        "source_ref",
+        "source_type",
+        "direction"
+      ],
+      "additionalProperties": false
+    },
+    "causation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+    }
+  },
+  "required": [
+    "schema_version",
+    "source",
+    "target",
+    "warehouse",
+    "owner",
+    "message_id",
+    "idempotency_key",
+    "occurred_at",
+    "correlation_id",
+    "type",
+    "action",
+    "external_ref",
+    "revision",
+    "data"
+  ],
+  "additionalProperties": false
+}

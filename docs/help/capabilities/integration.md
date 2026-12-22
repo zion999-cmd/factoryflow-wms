@@ -28,3 +28,15 @@
 
 发布预览将入站按状态汇总，另列未签收及差异待核清的反馈。一条消息可产生多条反馈，
 同一反馈也可能同时未签收、有差异，不可相加。停用前先评估反馈中断影响。签收或复核后需重新预览。
+
+## 离线样本检查
+
+使用项目后端虚拟环境。在仓库根目录执行
+`backend/.venv/bin/python -m factoryflow.adapters.standard.validation purchase < sample.json`。
+输入为一个对象，sample 放完整带头报文，mapping 可选，用与平台相同的 header、fields、items 和 codes。
+例如把采购行的 sequence 传给 line_ref，用 `{"items":{"line_ref":"sequence"}}` 作为 mapping。
+标准输出为规范结果，使用脱敏样本并妥善保护输出。退出码 2 表示拒绝，检查字段路径、时区、数量和原始关联。
+
+从[协议目录](../../contracts/integration/1.0/dictionary.json)选类型，生产等反馈用 production.result 等名。
+在线接收仅限 gateway 项。validation 项仅作离线核验，不发消息、不建业务单、不修改库存。
+执行 `backend/.venv/bin/python -m factoryflow.adapters.standard.catalog` 可重新生成发布目录。

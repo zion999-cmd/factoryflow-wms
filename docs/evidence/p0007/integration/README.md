@@ -74,3 +74,12 @@
   `make web-check web-build` 退出 0，67 Vitest 通过，保留体积提示。
 - web 下 `node_modules/.bin/playwright test e2e/p0007-integration.spec.ts --reporter=list`，
   累计 0070 库 Chromium 2 passed，退出 0。服务主体停用后再次拉取返回预期 401。
+
+### 规范业务字典（2026-12-23，4c7dbff 后同提交）
+
+- 根目录 `backend/.venv/bin/python -m factoryflow.adapters.standard.catalog` 生成。make docs-check lint 通过。
+  backend 中 `.venv/bin/pytest -vv --tb=short tests/test_p0007_profiles.py tests/test_p0007_standard_mapping.py`，
+  首次 59 passed，补反馈日期、行引用及序列反例后 61 passed，退出 0。无数据库写入。
+- 覆盖 22 个独立对象、现行四类通道、发布文件逐项一致性、真实 CLI 子进程正反例。
+  采购行前导零保留，重复键拒绝并不回显输入。分别验证未知字段、错时区、退货来源、实到上限、
+  批次日期、数量精度、同一序列重复、自嵌套与冲销自引用。22 类全部拒绝进入现行四通道。

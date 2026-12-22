@@ -36,14 +36,14 @@ TEMPLATES = {
 }
 
 
-def validate_mapping(spec):
+def validate_mapping(spec, *, vocabulary=None):
     guard_size(spec)
     validate(CONFIG, spec, "映射")
-    for part, vocabulary in KEYS.items():
+    for part, allowed in (vocabulary or KEYS).items():
         mapping = spec.get(part, {})
-        if set(mapping) - vocabulary:
+        if set(mapping) - allowed:
             raise ValidationError("映射中存在不支持的目标字段。")
-        paths = [mapping.get(name, name) for name in vocabulary]
+        paths = [mapping.get(name, name) for name in allowed]
         if len(set(paths)) != len(paths) or any(b.startswith(a + ".") for a in paths for b in paths):
             raise ValidationError("来源路径重复或互相覆盖。")
 

@@ -194,3 +194,7 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 
 §8.9–10 在途对账复用实际移库库区和 RPT-015 判定。发布预览依据扩至待签收与差异反馈，
 [回归证据](../evidence/p0007/integration/README.md)覆盖实发后部分到达及过期预览拒绝。
+
+§8.4 按既有 OAGi 业务对象、独立消息和 JSON Schema 研究设计复用。[实施包](../product/P0007-integration.md)
+四类网关协议与 22 类只作适配校验的契约，[样本验证](../evidence/p0007/integration/README.md)通过。
+客户协议与现场对接为外部依赖。
