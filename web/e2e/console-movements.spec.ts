@@ -6,7 +6,7 @@
  * G: a cross-warehouse transfer leaves the source, exists in transit, arrives partially with a
  *    recorded shortfall, and the remainder is closed by a controlled decision - never counted twice.
  */
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   api, buildWarehouse, business, expandRow, login, pickLocation, relogin, searchPick,
   selectWarehouse, sql, stockOnShelf, submitOperation, token,
@@ -14,6 +14,15 @@ import {
 
 const EVIDENCE = process.env.FFWMS_EVIDENCE
   ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
+
+async function movementTask(page: Page, taskNo: string) {
+  const card = page.locator('.ant-card').filter({ has: page.getByText('移库任务', { exact: true }) }).last();
+  const row = card.getByRole('row').filter({ hasText: taskNo });
+  await expect(row).toHaveCount(1);
+  const button = row.getByRole('button', { name: '展开行' });
+  if (await button.count()) await button.click();
+  await expect(row.getByRole('button', { name: '关闭行' })).toBeVisible();
+}
 
 test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   test.setTimeout(300_000);
@@ -49,16 +58,15 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await submitOperation(page, /创建移库任务 .*：已完成/);
 
   await page.getByRole('button', { name: /刷\s*新/ }).first().click();
-  await expandRow(page, /MV-/);
-  const taskNo = await page.getByRole('row', { name: /MV-/ }).first()
-    .getByRole('cell').nth(1).innerText();
+  const taskNo = `MV-C3FM${suffix}`;
+  await movementTask(page, taskNo);
   await page.getByRole('button', { name: '开始位移' }).first().click();
   await submitOperation(page, /开始位移 .*：已完成/);
   await page.getByRole('button', { name: '确认执行' }).first().click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(),
     targetCode);
   await submitOperation(page, /确认任务行 .*：已完成/);
-  await expandRow(page, new RegExp(taskNo));
+  await movementTask(page, taskNo);
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
   await submitOperation(page, /过账任务 .*：已完成/);
 
@@ -76,7 +84,7 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   await page.getByRole('tab', { name: '补货与退料' }).click();
   await page.getByRole('button', { name: '新建策略' }).click();
   const rule = page.locator('.ant-modal-content');
-  await rule.getByLabel('仓库').fill(String(fixture.warehouseId));
+
   // selects in order: owner, product, from-location, to-location
   await searchPick(page, rule.locator('.ant-select-selector').nth(0), `C3OWN${suffix}`);
   await searchPick(page, rule.locator('.ant-select-selector').nth(1), fixture.sku);
@@ -88,8 +96,10 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
   expect(Number(sql(`select count(*) from replenishment_rule
     where warehouse_id=${fixture.warehouseId}`))).toBeGreaterThan(0);
 
+  await page.getByRole('row').filter({ hasText: fixture.sku }).getByText('补货与任务').click();
   await page.getByRole('button', { name: '计算需求' }).click();
   await submitOperation(page, /计算补货需求：已完成/);
+  expect(sql(`select min_level from replenishment_rule where warehouse_id=${fixture.warehouseId}`)).toBe('1.0000');
   await page.screenshot({ path: `${EVIDENCE}/screenshots/f1-replenishment.png`, fullPage: true });
 });
 
@@ -125,8 +135,8 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   const create = page.locator('.ant-modal-content');
   await create.getByLabel('单号').fill(`C3GM${suffix}`);
   await create.locator('select.ant-input').selectOption('cross_warehouse');
-  await create.getByLabel('目标仓（跨仓时）').fill(String(target.warehouseId));
-  await searchPick(page, create.locator('.ant-select-selector').first(), source.sku);
+  await searchPick(page, create.locator('.ant-select-selector').first(), target.warehouseCode);
+  await searchPick(page, create.locator('.ant-select-selector').nth(1), source.sku);
   await create.locator('input[placeholder="数量"]').fill('4');
   await pickLocation(page, create, target.rack.code);
   await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
@@ -138,9 +148,8 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await page.getByRole('button', { name: '创建移库任务' }).first().click();
   await submitOperation(page, /创建移库任务 .*：已完成/);
   await page.getByRole('button', { name: /刷\s*新/ }).first().click();
-  await expandRow(page, /MV-/);
-  const taskNo = await page.getByRole('row', { name: /MV-/ }).first()
-    .getByRole('cell').nth(1).innerText();
+  const taskNo = `MV-C3GM${suffix}`;
+  await movementTask(page, taskNo);
   await page.getByRole('button', { name: '开始位移' }).first().click();
   await submitOperation(page, /开始位移 .*：已完成/);
 
@@ -158,17 +167,14 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await expandRow(page, new RegExp(`C3GM${suffix}`));
   await page.getByRole('button', { name: '接收/短收' }).first().click();
   const receive = page.locator('.ant-modal-content');
-  const taskId = sql(`select id from warehouse_task where task_no='${taskNo}'`);
-  await receive.getByLabel('任务编号').fill(taskId);
-  await receive.getByLabel('任务行').fill('1');
   await receive.getByLabel('到达数量').fill('3');
-  await receive.getByLabel('差异原因（不足时）').fill('E2E 短少 1 件');
+  await receive.getByLabel('交接凭据').fill('实收三件，余一件返程');
   await submitOperation(page, /跨仓接收 .*：已完成/);
   // Arrival is a field fact; posting is what moves the stock into the destination warehouse.
   // The task belongs to the source warehouse, so it is posted by the crew that dispatched it.
   await page.goto('/app/operations');
   await selectWarehouse(page, source.warehouseCode);
-  await expandRow(page, new RegExp(taskNo));
+  await movementTask(page, taskNo);
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
   await submitOperation(page, /过账任务 .*：已完成/);
   expect(Number(sql(`select coalesce(sum(on_hand),0) from stock_balance
@@ -200,4 +206,18 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
     .toBe(1);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/g2-transfer-conserved.png`,
     fullPage: true });
+  await page.goto('/app/operations');
+  await selectWarehouse(page, source.warehouseCode);
+  await expandRow(page, new RegExp(`C3GM${suffix}`));
+  await page.getByRole('button', { name: '余量实返原仓' }).click();
+  const back = page.locator('.ant-modal-content:visible');
+  await back.getByLabel('实返数量').fill('1');
+  await back.getByLabel('实扫原位').fill(source.rack.code);
+  await back.getByLabel('退回凭据与原因').fill('余一件原仓点收');
+  await submitOperation(page, /余量实返原仓：已完成/);
+  await expect(page.getByText('余量已回仓')).toBeVisible();
+  expect(Number(sql(`select sum(on_hand) from stock_balance where location_id=${source.rack.id}`))).toBe(3);
+  expect(Number(sql(`select sum(on_hand) from stock_balance where warehouse_id=${target.warehouseId}`))).toBe(3);
+  expect(sql(`select state from transfer_order where order_no='C3GM${suffix}'`)).toBe('completed');
+  await page.screenshot({ path: `${EVIDENCE}/screenshots/g3-returned.png`, fullPage: true });
 });

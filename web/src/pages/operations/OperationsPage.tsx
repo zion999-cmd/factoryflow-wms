@@ -5,7 +5,7 @@
  * arrival is a field fact, and only posting moves it. Transfers keep both ends visible - a
  * cross-warehouse transfer is one fact with two warehouses, never two unrelated writes.
  */
-import { Alert, Button, Card, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -139,43 +139,12 @@ function MovementWorkbench() {
                   />
                 )}
                 <Space wrap>
-                  <OperationForm
-                    capabilityId="CAP-MV-003"
-                    title={`创建移库任务 ${row.order_no}`}
-                    buttonLabel="创建移库任务"
-                    buttonProps={{ size: 'small' }}
-                    base={{ order_id: row.id }}
-                    fields={[]}
-                    onDone={() => void tasks.reload()}
-                  />
-                  <OperationForm
-                    capabilityId="CAP-IE-005"
-                    title={`跨仓接收 ${row.order_no}`}
-                    buttonLabel="接收/短收"
-                    buttonProps={{ size: 'small' }}
-                    base={{ order_id: row.id }}
-                    description="只对已发出并产生在途的调拨有效；到达数量少于发出数量时，差额登记为差异，不会被当成已到货。"
-                    fields={[
-                      { name: 'warehouse_id', label: '接收仓库',
-                        initialValue: scope.warehouseId ?? undefined,
-                        rules: [{ required: true, message: '需要仓库' }] },
-                      { name: 'task_id', label: '任务编号',
-                        rules: [{ required: true, message: '需要任务' }] },
-                      { name: 'line_no', label: '任务行', initialValue: 1,
-                        rules: [{ required: true, message: '需要任务行' }] },
-                      { name: 'qty', label: '到达数量', rules: [{ required: true, message: '需要数量' }] },
-                      { name: 'reason', label: '差异原因（不足时）' },
-                    ]}
-                    payload={(values) => ({
-                      action: 'receive',
-                      warehouse_id: Number(values.warehouse_id),
-                      task_id: Number(values.task_id),
-                      line_no: Number(values.line_no),
-                      qty: String(values.qty),
-                      reason: values.reason || undefined,
-                    })}
-                    onDone={() => void query.reload()}
-                  />
+                  {row.warehouse_id === scope.warehouseId && !row.tasks.length && row.state === 'open' &&
+                    <OperationForm capabilityId="CAP-MV-003" title={`创建移库任务 ${row.order_no}`}
+                      buttonLabel="创建移库任务" buttonProps={{ size: 'small' }}
+                      base={{ order_id: row.id }} fields={[]}
+                      onDone={() => { void query.reload(); void tasks.reload(); }} />}
+                  <Delivery row={row} reload={() => { void query.reload(); void tasks.reload(); }} />
                 </Space>
               </Space>
             ),
@@ -214,9 +183,9 @@ function MovementWorkbench() {
                     base={{ task_id: row.id }}
                     description="开始位移后库存进入在途保护：既不在来源可用，也不算到达。"
                     fields={[{ name: 'device', label: '设备（可选）' }]}
-                    onDone={() => void tasks.reload()}
+                    onDone={() => { void tasks.reload(); void query.reload(); }}
                   />
-                  <TaskOperations task={row} onChanged={() => void tasks.reload()} />
+                  <TaskOperations task={row} onChanged={() => { void tasks.reload(); void query.reload(); }} />
                   <OperationForm
                     capabilityId="CAP-TASK-012"
                     title={`停滞诊断 ${row.task_no}`}
@@ -225,7 +194,7 @@ function MovementWorkbench() {
                     base={{ task_id: row.id }}
                     fields={[]}
                     description="诊断只读：超时不会自动判定到达或丢失。"
-                    onDone={() => void tasks.reload()}
+                    onDone={() => { void tasks.reload(); void query.reload(); }}
                   />
                   <OperationForm
                     capabilityId="CAP-MV-002"
@@ -236,7 +205,7 @@ function MovementWorkbench() {
                     description="补偿是新的反向过账，必须携带审批令牌；同一行不能重复补偿。"
                     fields={[{ name: 'reason', label: '原因', rules: [{ required: true, message: '需要原因' }] }]}
                     payload={(values) => ({ ...values, action: 'compensate' })}
-                    onDone={() => void tasks.reload()}
+                    onDone={() => { void tasks.reload(); void query.reload(); }}
                   />
                 </Space>
               </Space>
@@ -249,7 +218,7 @@ function MovementWorkbench() {
 }
 
 function CreateTransfer({ onDone }: { onDone: () => void }) {
-  const { scope } = useSession();
+  const { scope, warehouses } = useSession();
   const [crossWarehouse, setCrossWarehouse] = useState(false);
   return (
     <OperationForm
@@ -268,7 +237,9 @@ function CreateTransfer({ onDone }: { onDone: () => void }) {
               <option value="cross_warehouse">跨仓调拨</option>
             </select>
           ) },
-        { name: 'to_warehouse_id', label: '目标仓（跨仓时）', help: '必须是你有权限的仓库' },
+        ...(crossWarehouse ? [{ name: 'to_warehouse_id', label: '目标仓', rules: [{ required: true }],
+          render: () => <Select showSearch optionFilterProp="label" options={warehouses.filter(w => w.id !== scope.warehouseId)
+            .map(w => ({ value: w.id, label: w.code + ' · ' + w.name }))} /> }] : []),
         { name: 'reason', label: '原因（可选）' },
         { name: 'lines', label: '明细行', initialValue: [{ qty: '', uom: 'EA' }],
           help: '库存身份从真实库存中选择，来源库位取该库存所在库位；目标库位由你选择。',
@@ -312,6 +283,7 @@ function IdentityWithSource({ fieldName }: { fieldName: number }) {
       allocatableOnly placeholder="库存身份"
       onChange={(identityId, row) => {
         form.setFieldValue(['lines', fieldName, 'identity_id'], identityId);
+        form.setFieldValue(['lines', fieldName, 'uom'], row?.uom);
         form.setFieldValue(['lines', fieldName, 'from_location_id'],
           row?.location_id ?? undefined);
       }} />
@@ -327,7 +299,8 @@ function IdentityWithSource({ fieldName }: { fieldName: number }) {
  */
 function MovementLines({ crossWarehouse }: { crossWarehouse: boolean }) {
   const { scope } = useSession();
-  const targetWarehouseId = crossWarehouse ? null : scope.warehouseId;
+  const destination = Form.useWatch('to_warehouse_id');
+  const targetWarehouseId = crossWarehouse ? destination : scope.warehouseId;
   return (
     <Form.List name="lines">
       {(fields, { add, remove }) => (
@@ -343,7 +316,7 @@ function MovementLines({ crossWarehouse }: { crossWarehouse: boolean }) {
                 <InputNumber min={0.0001} placeholder="数量" style={{ width: 110 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'uom']} noStyle initialValue="EA">
-                <Input placeholder="单位" style={{ width: 80 }} />
+                <Input readOnly placeholder="单位" style={{ width: 80 }} />
               </Form.Item>
               <Form.Item name={[field.name, 'from_location_id']} noStyle>
                 <ObjectPicker kind="location" placeholder="来源库位（自动取库存所在库位）"
@@ -378,4 +351,49 @@ function StackingWorkbench() {
       {reach.data && <FactsTable data={reach.data as Record<string, unknown>} />}
     </Card>
   );
+}
+
+function Delivery({ row, reload }: { row: TransferRow; reload: () => void }) {
+  const { scope, can } = useSession();
+  const source = row.warehouse_id === scope.warehouseId;
+  const execute = can('task.execute') && can('task.post') && row.state === 'in_progress';
+  if (row.kind !== 'cross_warehouse') return null;
+  const required = [{ required: true }];
+  return <Space direction="vertical">
+    {row.tasks.flatMap(task => task.routes.map(r => {
+      const route = { order_id: row.id, task_id: task.id, line_no: r.line_no, warehouse_id: scope.warehouseId };
+      const remaining = Number(r.remaining) > 0;
+      const settled = Number(r.confirmed) === Number(r.posted);
+      return <Space key={task.id + '-' + r.line_no} wrap>
+        <Typography.Text strong>{task.task_no} · 第 {r.line_no} 行 · {r.sku}</Typography.Text>
+        <Typography.Text>发出 {r.dispatched} · 到达 {r.confirmed} · 已入账 {r.posted} ·
+          实返 {r.returned} · {r.state === 'SHORT' ? '短少待核实' : '未交'} {r.remaining} {r.uom}</Typography.Text>
+        {r.evidence && <Typography.Text>{r.evidence}</Typography.Text>}
+        {!settled && <Tag color="gold">到达待过账</Tag>}
+        {execute && settled && !source && remaining && r.state === 'PENDING' && <>
+          <OperationForm capabilityId="CAP-IE-005" title={`跨仓接收 ${row.order_no}`} buttonLabel="接收/短收"
+            buttonProps={{ size: 'small' }} base={{ ...route, action: 'receive' }}
+            description="仅确认实际到达量，剩余继续在途。核实短少后另行登记。"
+            fields={[{ name: 'qty', label: '到达数量', rules: required },
+              { name: 'note', label: '交接凭据', rules: required }]} onDone={reload} />
+          <OperationForm capabilityId="CAP-IE-005" title="登记短少" buttonLabel="登记短少"
+            buttonProps={{ size: 'small' }} base={{ ...route, action: 'declare_short', qty: r.remaining }}
+            description={`记录本行剩余 ${r.remaining} ${r.uom} 未到原因，库存继续保留。`}
+            fields={[{ name: 'reason', label: '差异原因', rules: required }]} onDone={reload} />
+        </>}
+        {execute && source && settled && remaining && task.state === 'partially_posted' &&
+          <OperationForm capabilityId="CAP-IE-005" title="余量实返原仓" buttonLabel="余量实返原仓"
+            base={{ ...route, action: 'return_remaining' }}
+            description={`请核实 ${r.sku} 余量 ${r.remaining} ${r.uom} 全部回到 ${r.source_code}，已到货部分保留。`}
+            fields={[{ name: 'qty', label: '实返数量', rules: required },
+              { name: 'source_code', label: '实扫原位', rules: required },
+              { name: 'reason', label: '退回凭据与原因', rules: required }]} onDone={reload} />}
+        {r.state === 'RETURNED' && <Tag color="green">余量已回仓</Tag>}
+      </Space>;
+    }))}
+    {execute && !source && row.tasks.some(t => t.routes.some(r => r.state === 'LOST_WRITTEN_OFF')) &&
+      <OperationForm capabilityId="CAP-IE-005" title="核清调拨单" buttonLabel="核清调拨单"
+        base={{ order_id: row.id, warehouse_id: row.to_warehouse_id, action: 'close' }}
+        description="仅在到货与损失实绩均已过账后结清。" fields={[]} onDone={reload} />}
+  </Space>;
 }

@@ -4471,8 +4471,14 @@
             "receive",
             "declare_short",
             "close",
-            "variances"
+            "variances",
+            "return_remaining"
           ]
+        },
+        "source_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         },
         "warehouse_id": {
           "type": "integer"
@@ -4548,7 +4554,8 @@
     ],
     "audit_events": [
       "transfer.short_arrival",
-      "transfer.completed"
+      "transfer.completed",
+      "transfer.returned"
     ],
     "documentation_ref": "help/capabilities/cap-ie-005-cross-warehouse.md",
     "contract_version": "1.0.0",

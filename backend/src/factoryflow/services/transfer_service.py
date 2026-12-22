@@ -772,7 +772,7 @@ def record_short_arrival(
     if pending <= 0:
         raise TransitError(f"line {line_no} has nothing on the road to declare short")
     amount = pending if qty is None else _dec(qty)
-    if amount <= 0 or amount > pending:
+    if amount <= 0 or amount != pending:
         raise TransitError(
             f"line {line_no} protects {pending}; {amount} cannot be declared short")
     acquire_scope_lock(session, task.warehouse_id)
@@ -802,6 +802,9 @@ def confirm_transfer_line(
     shortage instead of leaving the line open forever.
     """
     task = _task(session, task_id)
+    session.flush()
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
     if task.state not in ("in_progress", "paused", "exception", "partially_posted"):
         raise TaskStateError(
             f"task {task.task_no} is {task.state}; confirm needs in_progress/paused/"
@@ -826,8 +829,10 @@ def confirm_transfer_line(
     protecting = sum((_dec(t.qty) for t in pending_rows), Decimal(0))
 
     confirmed = _dec(qty) if qty is not None else _dec(line.qty)
-    if confirmed <= 0:
-        raise TransitError("a confirmed arrival must be positive; cancel instead")
+    if not confirmed.is_finite() or confirmed <= 0 or confirmed != round(confirmed, 4):
+        raise TransitError("请核对实收数量及精度。")
+    if confirmed % 1 and not session.get(Product, line.product_id).decimals_allowed:
+        raise TransitError("该物料不允许小数到货。")
     if confirmed > protecting:
         raise TransitError(
             f"line {line_no} is protecting {protecting}; {confirmed} cannot arrive"
@@ -907,6 +912,9 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
     task = _task(session, task_id)
     if task.kind != "transfer":
         raise TaskStateError(f"task {task.task_no} is not a transfer")
+    session.flush()
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
     if task.state in ("closed", "cancelled", "abandoned"):
         raise TaskStateError(f"task {task.task_no} is {task.state}; nothing to post")
     actionable = [ln for ln in task.lines
@@ -914,8 +922,6 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
                   and _dec(ln.confirmed_qty) > _dec(ln.posted_qty)]
     if not actionable:
         raise TaskStateError(f"task {task.task_no} has no confirmed arrival to post")
-
-    acquire_scope_lock(session, task.warehouse_id)
 
     # Business origin (`TaskTransit.from_location_id`, kept for I-C2) is not the
     # same thing as the location the stock is *now* posted from: for an IN_TRANSIT
@@ -1116,6 +1122,18 @@ def _validate_transfer_target(session: Session, *, task, line, identity, target,
             raise TransitError(
                 f"location {target.code} is not allocatable; delivered stock could never "
                 "be picked")
+        from factoryflow.domain.counting import CountScope
+        from factoryflow.services import task_service
+        if (inventory_service.scope_gate(session, location_id=target.id, identity_id=identity.id).blocked
+                or session.scalar(select(CountScope.id).where(
+                    CountScope.location_id == target.id, CountScope.state == "active"))
+                or not task_service._capacity_allows(session, location=target, qty=qty)[0]
+                or not task_service._mixing_allows(session, location=target, identities=identity)):
+            raise ConflictError("目标库位冻结、容量不足或不允许混放。")
+        if line.hu_id and qty != line.qty:
+            raise ConflictError("请按实际整托办理到货，不能把同一容器拆到两个仓库。")
+        task_service._validate_physical(session, location=target, hu_id=line.hu_id,
+                                        identity=identity, qty=qty, uom=line.uom)
         return
     _validate_location_rules(session, line=line, identity=identity, target=target, qty=qty)
 
@@ -2088,6 +2106,9 @@ def compensate_transfer_task(
             f"task {task.task_no} was already compensated; a second compensation would "
             "reverse the same movement twice"
         )
+    if session.scalar(select(TaskTransit.id).join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
+                      .where(TaskLine.task_id == task.id, TaskTransit.state == "RETURNED")):
+        raise TransitError("已有实返余量，不得按整单反向冲销。")
     if task.state not in ("posted", "partially_posted"):
         raise TaskStateError(
             f"task {task.task_no} is {task.state}; only posted work can be compensated"

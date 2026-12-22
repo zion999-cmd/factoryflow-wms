@@ -3803,7 +3803,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "additionalProperties": False,
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["receive", "declare_short", "close", "variances"]},
+                               "enum": ["receive", "declare_short", "close", "variances", "return_remaining"]},
+                    "source_code": {"type": "string", "minLength": 1, "maxLength": 64},
                     "warehouse_id": {"type": "integer"},
                     "order_id": {"type": "integer"},
                     "task_id": {"type": "integer"},
@@ -3828,7 +3829,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             idempotency="by task line and quantity (a repeated arrival is refused)",
             completion_semantics=Completion.SYNC,
             error_codes=["VALIDATION_ERROR", "TASK_STATE_INVALID", "TRANSIT_RULE_VIOLATION"],
-            audit_events=["transfer.short_arrival", "transfer.completed"],
+            audit_events=["transfer.short_arrival", "transfer.completed", "transfer.returned"],
             documentation_ref="help/capabilities/cap-ie-005-cross-warehouse.md",
         )
     )
@@ -5570,22 +5571,19 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
     def transfer_arrival(payload: dict) -> dict:
         """CAP-IE-005: cross-warehouse arrival, short declaration and closure."""
-        from factoryflow.domain.task import WarehouseTask
-        from factoryflow.domain.transfer import TransferOrder, TransferVariance
-        from factoryflow.security.authorization import authorize_task
+        from factoryflow.services import transfer_remainder
+        from factoryflow.domain.transfer import TransferVariance
         from factoryflow.services import transfer_service
 
         scope = _require_scope()
         scope.assert_warehouse(payload["warehouse_id"])
         action = payload["action"]
 
+        current = transfer_remainder.locked(session, scope, payload, _actor(), person=bool(
+            context and not context.delegation and context.principal.principal_type.value == "user"
+            and context.principal.issuer != "static-token"))
         if action == "variances":
-            order = session.get(TransferOrder, payload["order_id"])
-            if order is None:
-                raise ValidationError(f"unknown transfer order {payload['order_id']}")
-            if order.warehouse_id != payload["warehouse_id"] and (
-                    order.to_warehouse_id != payload["warehouse_id"]):
-                raise ScopeViolation("transfer order is outside this warehouse")
+            order = current
             rows = session.scalars(select(TransferVariance).where(
                 TransferVariance.order_id == order.id).order_by(
                     TransferVariance.id.desc())).all()
@@ -5602,21 +5600,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 "result": {"count": len(rows)}}
 
         if action == "close":
-            order = session.get(TransferOrder, payload["order_id"])
-            if order is None:
-                raise ValidationError(f"unknown transfer order {payload['order_id']}")
-            if order.to_warehouse_id != payload["warehouse_id"]:
-                raise ScopeViolation(
-                    "only the destination warehouse can close a cross-warehouse delivery")
-            _authorize_owner_or_warehouse(session, scope, order)
+            order = current
             result = transfer_service.close_transfer_order(
                 session, order_id=order.id, actor=_actor())
             return {"action": action, "result": result, "rows": []}
 
-        task = session.get(WarehouseTask, payload["task_id"])
-        if task is None:
-            raise ValidationError(f"unknown task {payload['task_id']}")
-        authorize_task(session, scope, task)
+        task = current
+        if action == "return_remaining":
+            return {"action": action, "rows": [], "result": transfer_remainder.receive_back(
+                session, task, payload, _actor())}
         if action == "receive":
             result = transfer_service.confirm_transfer_line(
                 session, task_id=task.id, line_no=payload["line_no"],
@@ -8235,7 +8227,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
-        result = transfer_service.post_transfer_task(session, payload["task_id"])
+        result = transfer_service.post_transfer_task(session, payload["task_id"], actor=_actor())
         session.flush()
         return result
 

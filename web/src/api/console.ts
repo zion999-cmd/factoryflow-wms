@@ -556,7 +556,10 @@ export interface TransferRow {
     short_qty: string; uom: string; reason: string | null;
     recorded_at: string | null; resolved_at: string | null;
   }[];
-  tasks: { id: number; task_no: string; kind: string; state: string; assigned_to: string | null }[];
+  tasks: { id: number; task_no: string; kind: string; state: string; assigned_to: string | null;
+    routes: { line_no: number; sku: string; uom: string; source_code: string; dispatched: string;
+      posted: string; confirmed: string; returned: string; remaining: string; state: string; evidence?: string }[];
+  }[];
 }
 
 export async function loadMovements(token: string | null, filters: Filters): Promise<ConsolePage<TransferRow>> {

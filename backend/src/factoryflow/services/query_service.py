@@ -1418,10 +1418,30 @@ def movement_documents(
     task_rows = {}
     if ids:
         for task in session.scalars(select(WarehouseTask).where(
-                WarehouseTask.source_type == "transfer",
+                WarehouseTask.source_type == "transfer_order",
                 # `source_id` is a varchar column: comparing it to integers would fail in SQL.
                 WarehouseTask.source_id.in_([str(item) for item in ids]))).all():
+            from factoryflow.security.authorization import authorize_task
+            authorize_task(session, scope, task)
             task_rows.setdefault(int(task.source_id), []).append(task)
+    journeys = {}
+    if task_rows:
+        for transit in session.scalars(select(TaskTransit).join(TaskLine).where(
+                TaskTransit.quantity_source == "IN_TRANSIT",
+                TaskLine.task_id.in_([t.id for group in task_rows.values() for t in group]))):
+            journeys[transit.task_line_id] = transit
+
+    def route(line):
+        transit = journeys.get(line.id)
+        if not transit:
+            return None
+        origin = locations.get(line.from_location_id)
+        return dict(line_no=line.line_no, sku=products[line.product_id].sku,
+            source_code=origin.code if origin else None, uom=line.uom,
+            state=transit.state, dispatched=str(line.qty), confirmed=str(line.confirmed_qty),
+            posted=str(line.posted_qty), returned=str(transit.qty if transit.state == "RETURNED" else 0),
+            remaining=str(transit.qty if transit.state in ("PENDING", "SHORT") else 0),
+            evidence=transit.close_reason)
 
     return {
         "total": int(total), "offset": start, "limit": size,
@@ -1477,6 +1497,7 @@ def movement_documents(
                 "kind": task.kind,
                 "state": task.state,
                 "assigned_to": task.assigned_to,
+                "routes": [row for ln in task.lines if (row := route(ln))],
             } for task in task_rows.get(order.id, [])],
         } for order in orders],
     }
