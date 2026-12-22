@@ -518,6 +518,8 @@ def start_transfer_task(
             )
         line.state = "in_progress"
         if bucket is not None:
+            from factoryflow.services.transfer_remainder import bucket_claims
+            pinned = bucket_claims(session, bucket, line, line.qty, starting=True)
             # Custody changes: the stock leaves the source and becomes visible in
             # the bucket. From here `reserved`/`protected` must not also apply.
             identity = session.get(InventoryIdentity, line.identity_id)
@@ -543,13 +545,6 @@ def start_transfer_task(
             )
             # A claim on the goods travels with them: leaving the reservation on the now
             # empty source would reserve nothing while the bucket showed free stock.
-            pinned = session.scalars(
-                select(ReservationAllocation)
-                .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
-                .where(ReservationAllocation.location_id == line.from_location_id,
-                       ReservationAllocation.identity_id == identity.id,
-                       ReservationGroup.state.in_(("open", "partially_fulfilled")))
-                .with_for_update()).all()
             if pinned:
                 hu_service.relocate_reserved_with_stock(
                     session, allocations=list(pinned), to_location_id=bucket.id)
@@ -762,6 +757,9 @@ def record_short_arrival(
 ) -> dict[str, Any]:
     """Accept that part of a delivery will not arrive (without touching stock)."""
     task = _task(session, task_id)
+    session.flush()
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
     line = session.scalar(select(TaskLine).where(
         TaskLine.task_id == task_id, TaskLine.line_no == line_no))
     if line is None:
@@ -775,7 +773,6 @@ def record_short_arrival(
     if amount <= 0 or amount != pending:
         raise TransitError(
             f"line {line_no} protects {pending}; {amount} cannot be declared short")
-    acquire_scope_lock(session, task.warehouse_id)
     variance = _declare_short_arrival(
         session, task=task, line=line, qty=amount, reason=reason, actor=actor)
     session.flush()
@@ -839,6 +836,9 @@ def confirm_transfer_line(
         )
 
     identity = session.get(InventoryIdentity, line.identity_id)
+    if pending_rows[0].quantity_source == "IN_TRANSIT":
+        from factoryflow.services.transfer_remainder import bucket_claims
+        bucket_claims(session, _in_transit_location(session, task.warehouse_id), line, confirmed)
     destination_id = pending_rows[0].to_location_id
     target = session.get(Location, destination_id)
     if target is None:
@@ -983,6 +983,9 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
         # The goods may already be in the in-transit bucket, so the claim is wherever the
         # stock actually is now - not necessarily the line's original source.
         current = _posting_source(session, task, transit)
+        if transit.quantity_source == "IN_TRANSIT":
+            from factoryflow.services.transfer_remainder import bucket_claims
+            bucket_claims(session, session.get(Location, current), line, qty)
         _guard_production(session, current, identity.id, qty, target.warehouse_id != task.warehouse_id)
         pinned = session.scalars(
             select(ReservationAllocation)
@@ -990,6 +993,7 @@ def post_transfer_task(session: Session, task_id: int, *, actor: str = "system")
             .where(
                 ReservationAllocation.location_id == current,
                 ReservationAllocation.identity_id == identity.id,
+                ReservationAllocation.qty > ReservationAllocation.fulfilled_qty,
                 ReservationGroup.state.in_(("open", "partially_fulfilled")),
             )
             .with_for_update()
@@ -1526,6 +1530,9 @@ def cancel_transfer_task(
     real movement, not a bookkeeping undo.
     """
     task = _task(session, task_id)
+    session.flush()
+    acquire_scope_lock(session, task.warehouse_id)
+    session.expire_all()
     if task.state in ("posted", "closed"):
         raise TaskStateError(
             f"task {task.task_no} is {task.state}; reversing a posted movement is a "
@@ -1549,8 +1556,12 @@ def cancel_transfer_task(
     if not reason:
         raise ValidationError("a cancellation reason is required")
 
-    acquire_scope_lock(session, task.warehouse_id)
     for line in task.lines:
+        if session.scalar(select(TaskTransit.id).where(TaskTransit.task_line_id == line.id,
+                TaskTransit.quantity_source == "IN_TRANSIT", TaskTransit.state != "PENDING")) or (
+                _dec(line.confirmed_qty) and session.scalar(select(TaskTransit.id).where(
+                    TaskTransit.task_line_id == line.id, TaskTransit.quantity_source == "IN_TRANSIT"))):
+            raise ConflictError("已确认到货或在途差异未清，不能普通撤回。请核对交接和过账。")
         cancel_rows = session.scalars(
             select(TaskTransit).where(
                 TaskTransit.task_line_id == line.id, TaskTransit.state == "PENDING"
@@ -1560,6 +1571,8 @@ def cancel_transfer_task(
             if transit.quantity_source == "IN_TRANSIT":
                 identity = session.get(InventoryIdentity, line.identity_id)
                 bucket = _in_transit_location(session, task.warehouse_id)
+                from factoryflow.services.transfer_remainder import before_cancel
+                claims = before_cancel(session, task, line, transit, identity, bucket)
                 common = dict(
                     product_id=identity.product_id,
                     uom=line.uom,
@@ -1584,6 +1597,13 @@ def cancel_transfer_task(
                     lines=posting,
                     conserving=True,
                 )
+                if claims:
+                    hu_service.relocate_reserved_with_stock(
+                        session, allocations=claims, to_location_id=line.from_location_id)
+                    record_audit(session, action="reservation.relocate", entity_type="task_line",
+                                 entity_id=line.id, actor_id=actor, metadata={
+                                     "allocations": [a.id for a in claims], "from": bucket.id,
+                                     "to": line.from_location_id, "reason": reason})
                 if line.hu_id is not None:
                     hu = session.get(HandlingUnit, line.hu_id)
                     if hu is not None:
@@ -2430,6 +2450,14 @@ def write_off_loss(
         qty = sum((_dec(row.qty) for row in lost_rows), Decimal(0))
         location_id = _posting_source(session, task, transit)
         identity = session.get(InventoryIdentity, line.identity_id)
+        if transit.quantity_source == "IN_TRANSIT":
+            balance = session.scalar(select(StockBalance).where(
+                StockBalance.location_id == location_id,
+                StockBalance.identity_id == identity.id).with_for_update())
+            if (line.confirmed_qty != line.posted_qty or not balance
+                    or balance.on_hand - qty < balance.reserved or balance.reserved != _reserved_at(
+                        session, location_id=location_id, identity_id=identity.id)):
+                raise ConflictError("先核清已确认未过账到货及原始订单占用，再按实物差异核销。")
         posting = [PostingLine(
             location_id=location_id, product_id=identity.product_id, qty_change=-qty,
             uom=line.uom, movement_type="loss_write_off", actor=actor,

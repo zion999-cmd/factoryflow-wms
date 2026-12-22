@@ -109,3 +109,65 @@ def test_arrival_waits_for_return_and_rechecks(db, engine, two_warehouses):
     assert outcome["result"] == "TaskStateError", outcome
     db.expire_all()
     assert [on_hand(db, item, loc.id) for loc in (dock, bucket, target)] == [6, 0, 4]
+
+
+@pytest.mark.parametrize("cancel", [True, False, "lost"])
+def test_reserved_custody_cancel_or_partial_delivery(db, two_warehouses, cancel):
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.domain.reservation import ReservationAllocation
+
+    w = two_warehouses
+    c, auth, scene = client_and_headers(db, w)
+    src, dst = w["source"], w["target"]
+    item = stock_in_warehouse(db, w, scene, 6)
+    dock, bucket = w["loc"][src.id]["dock"], w["loc"][src.id]["bucket"]
+    dest = w["loc"][dst.id]["bin"]
+    placed = call(c, auth, "CAP-OUT-001", dict(order_no=uniq("sale"), owner_id=w["owner"].id,
+        warehouse_id=src.id, staging_location_id=w["loc"][src.id]["stage"].id,
+        lines=[dict(product_id=w["product"].id, qty="3")]))
+    assert placed.status_code == 200
+    sale = placed.json()["result"]["order_id"]
+    for cap in ("CAP-OUT-002", "CAP-OUT-003"):
+        assert call(c, auth, cap, dict(order_id=sale, command_ref=uniq("act"))).status_code == 200
+    order, tid = start_cross_warehouse(db, c, auth, w, item, 6)
+    line = line_no_of(db, tid)
+
+    def check(expected, at):
+        db.expire_all()
+        balances = db.scalars(select(StockBalance).where(StockBalance.identity_id == item)).all()
+        assert {b.location_id: (b.on_hand, b.reserved) for b in balances if b.on_hand or b.reserved} == expected
+        claim, = db.scalars(select(ReservationAllocation).where(ReservationAllocation.identity_id == item))
+        assert claim.remaining == 3 and claim.location_id == at.id
+    check({bucket.id: (6, 3)}, bucket)
+    undo = dict(task_id=tid, reason="原仓已接回")
+    if cancel == "lost":
+        from test_p00055_cross_warehouse import approve_cross
+        assert call(c, auth, IE, dict(task_id=tid, line_no=line, action="declare_short",
+            warehouse_id=dst.id, reason="整车未到")).status_code == 200
+        loss = dict(task_id=tid, action="write_off_loss", reason="核实全损")
+        approval, _ = approve_cross(db, c, w, auth, "CAP-TASK-005", loss)
+        assert call(c, auth, "CAP-TASK-005", loss, approval=approval).status_code == 409
+        check({bucket.id: (6, 3)}, bucket)
+        return
+    if cancel:
+        dock.capacity, dock.capacity_uom = 2, "EA"
+        db.commit()
+        assert call(c, auth, "CAP-TASK-009", undo).status_code == 409
+        check({bucket.id: (6, 3)}, bucket)
+        dock.capacity = 6
+        db.commit()
+        assert call(c, auth, "CAP-TASK-009", undo).status_code == 200
+        check({dock.id: (6, 3)}, dock)
+        return
+    receive = dict(task_id=tid, warehouse_id=dst.id, action="receive", line_no=line)
+    assert call(c, auth, IE, dict(receive, qty="2")).status_code == 409
+    check({bucket.id: (6, 3)}, bucket)
+    assert call(c, auth, IE, dict(receive, qty="3")).status_code == 200
+    assert call(c, auth, "CAP-TASK-009", undo).status_code == 409
+    check({bucket.id: (6, 3)}, bucket)
+    assert call(c, auth, "CAP-MV-001", dict(task_id=tid)).status_code == 200
+    check({bucket.id: (3, 0), dest.id: (3, 3)}, dest)
+    back = dict(order_id=order, task_id=tid, warehouse_id=src.id, action="return_remaining",
+                line_no=line, qty="3", source_code=dock.code, reason=uniq("POD"))
+    assert call(c, auth, IE, back).status_code == 200
+    check({dock.id: (3, 0), dest.id: (3, 3)}, dest)

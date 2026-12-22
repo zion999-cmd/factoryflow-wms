@@ -160,3 +160,93 @@ def verify_journey(session, task, line, transit, item, bucket):
         delivered += receipt
     if delivered != line.posted_qty:
         raise ConflictError("到货实绩与原过账数量不符。")
+
+
+def lock_execution(session, task, scope, actor, permission, context):
+    """所有调拨写入口在业务锁内按原任务及原单完整范围重读。"""
+    order = moves._order_for_task(session, task)
+    warehouses = {task.warehouse_id}
+    if order and order.to_warehouse_id:
+        warehouses.add(order.to_warehouse_id)
+    for warehouse in warehouses:
+        scope.assert_warehouse(warehouse)
+    session.flush()
+    acquire_admin_lock(session)
+    for warehouse in sorted(warehouses):
+        acquire_scope_lock(session, warehouse)
+    session.expire_all()
+    if (task.kind != "transfer" or task.warehouse_id not in warehouses
+            or moves._order_for_task(session, task) is not order
+            or (order and (order.warehouse_id != task.warehouse_id
+                or order.to_warehouse_id and order.to_warehouse_id not in warehouses))):
+        raise ScopeViolation("调拨单据或仓库已变化，请刷新。")
+    authorize_task(session, scope, task)
+    if order:
+        authorize_transfer_order(session, scope, order)
+    if (context and not context.delegation and context.principal.principal_type.value == "user"
+            and context.principal.issuer != "static-token"):
+        from factoryflow.services.document_review_service import _author
+        owners = {session.get(InventoryIdentity, line.identity_id).owner_id for line in task.lines}
+        for warehouse in warehouses:
+            for owner in owners:
+                _author(session, actor, permission, warehouse, owner)
+
+
+def bucket_claims(session, bucket, line, amount, *, starting=False):
+    """Legacy transfers have no split-claim history. Never guess a slice or another trip."""
+    from factoryflow.domain.models import StockBalance
+    from factoryflow.domain.reservation import ReservationAllocation, ReservationGroup
+
+    origin = line.from_location_id if starting else bucket.id
+    qty = Decimal(amount)
+    locs = {origin, bucket.id}
+    balances = {b.location_id: b for b in session.scalars(select(StockBalance).where(
+        StockBalance.location_id.in_(locs), StockBalance.identity_id == line.identity_id
+    ).order_by(StockBalance.location_id).with_for_update())}
+    current = balances.get(origin)
+    in_transit = balances.get(bucket.id)
+    claims = list(session.scalars(select(ReservationAllocation)
+        .join(ReservationGroup, ReservationGroup.id == ReservationAllocation.group_id)
+        .where(ReservationAllocation.location_id == origin,
+               ReservationAllocation.identity_id == line.identity_id,
+               ReservationAllocation.qty > ReservationAllocation.fulfilled_qty,
+               ReservationGroup.state.in_(("open", "partially_fulfilled")))
+        .order_by(ReservationAllocation.id).with_for_update()))
+    required = sum((a.remaining for a in claims), Decimal(0))
+    if not current or current.reserved != required or current.on_hand - current.held < qty:
+        raise ConflictError("在库实物与预占、冻结数量不符，请核查原始占用。")
+    if qty < required:
+        raise ConflictError(f"本次须完整携带预占 {required} {line.uom}，请先核对原订单。")
+    if starting:
+        available = moves.executable_quantity(session, location_id=origin, identity_id=line.identity_id,
+                                             exclude_line_id=line.id)
+        if (available["protected_reserved_by_others"]
+                or qty > available["available_free"] + available["available_reserved"]):
+            raise ConflictError("本次发出与已开始的其他搬运保护冲突。")
+        if in_transit and (in_transit.reserved or required and in_transit.on_hand):
+            raise ConflictError("同一身份还有未结在途业务，不能混合预占。")
+    elif required and in_transit.on_hand != line.qty - line.posted_qty:
+        raise ConflictError("预占无法唯一归属到当前在途行。")
+    return claims
+
+
+def before_cancel(session, task, line, transit, item, bucket):
+    origin = session.get(Location, line.from_location_id)
+    if (transit.identity_id != item.id or item.hu_id != line.hu_id or transit.qty != line.qty
+            or origin.id != transit.from_location_id or origin.warehouse_id != task.warehouse_id
+            or item.uom != line.uom or item.product_id != line.product_id):
+        raise ConflictError("原发出身份或数量不符。")
+    verify_journey(session, task, line, transit, item, bucket)
+    tasks._lock_target_locations(session, [origin.id, bucket.id])
+    claims = bucket_claims(session, bucket, line, transit.qty)
+    if (not origin.active or inventory_service.scope_gate(
+            session, location_id=origin.id, identity_id=item.id).blocked
+            or inventory_service.scope_gate(session, location_id=bucket.id, identity_id=item.id).blocked
+            or session.scalar(select(CountScope.id).where(
+                CountScope.location_id.in_([origin.id, bucket.id]), CountScope.state == "active"))
+            or not tasks._capacity_allows(session, location=origin, qty=transit.qty)[0]
+            or not tasks._mixing_allows(session, location=origin, identities=item)):
+        raise ConflictError("原位或在途实物受保护，或原位无法重新接收。")
+    tasks._validate_physical(session, location=origin, hu_id=item.hu_id, identity=item,
+                             qty=transit.qty, uom=line.uom)
+    return claims

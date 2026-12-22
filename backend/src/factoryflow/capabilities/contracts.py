@@ -5261,6 +5261,10 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             raise ConflictError("生产备料须从原工单处理，不能通过通用任务变更。")
 
 
+    def _movement_lock(task, permission):
+        from factoryflow.services.transfer_remainder import lock_execution
+        lock_execution(session, task, _require_scope(), _actor(), permission, context)
+
     def query_product_stock(payload: dict) -> dict:
         data_scope = _require_scope()
         return {
@@ -8021,8 +8025,13 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             # the generic line confirm.
             from factoryflow.services import transfer_service
 
+            _movement_lock(task, "task.execute")
+            selected = next((line for line in task.lines if line.line_no == payload["line_no"]), None)
+            if to_location_id is not None and (not selected or to_location_id != (
+                    selected.actual_to_location_id or selected.suggested_location_id)):
+                raise ScopeViolation("实际到货库位与原调拨不符。")
             result = transfer_service.confirm_transfer_line(
-                session, task_id=task.id, line_no=payload["line_no"],
+                session, task_id=task.id, line_no=payload["line_no"], actor=_actor(),
                 qty=payload.get("qty"),
                 evidence=[(item.get("kind", "manual"), str(item.get("value", "")))
                           for item in payload.get("evidence") or []])
@@ -8086,8 +8095,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             # task cancel would release the protection and leave the goods in the bucket.
             from factoryflow.services import transfer_service as _transfer
 
+            _movement_lock(task, "task.write")
             cancelled = _transfer.cancel_transfer_task(
-                session, payload["task_id"], reason=payload["reason"])
+                session, payload["task_id"], reason=payload["reason"], actor=_actor())
             session.flush()
             return {"task_id": cancelled.id, "state": cancelled.state,
                     "cancelled_from_state": cancelled.cancelled_from_state}
@@ -8213,8 +8223,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
+        _movement_lock(task, "task.execute")
         result = transfer_service.start_transfer_task(
-            session, payload["task_id"], device=payload.get("device")
+            session, payload["task_id"], device=payload.get("device"), actor=_actor()
         )
         session.flush()
         return result
@@ -8229,6 +8240,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if task is None:
             raise ScopeViolation("task is not available")
         _authorize_task(task)
+        _movement_lock(task, "task.post")
         result = transfer_service.post_transfer_task(session, payload["task_id"], actor=_actor())
         session.flush()
         return result

@@ -11,6 +11,8 @@ import {
   stockOnShelf, submitOperation, token, api,
 } from './support/console';
 
+import { role, staff } from './support/staff';
+
 const EVIDENCE = process.env.FFWMS_EVIDENCE
   ? `../docs/evidence/${process.env.FFWMS_EVIDENCE}` : '../docs/evidence/p0006.3';
 
@@ -21,6 +23,13 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   const suffix = Date.now().toString(36).slice(-5).toUpperCase();
   const fixture = await buildWarehouse(page, auth, suffix);
   // 4 units on the shelf, and a movement task from the shelf to another shelf slot
+  const operator = 'move' + suffix;
+  const supervisor = 'lead' + suffix;
+  await role(page, auth, operator, '移库执行' + suffix, ['task.read', 'task.execute', 'task.post',
+    'stock.read', 'masterdata.read']);
+  for (const code of [operator, supervisor]) {
+    await staff(page, auth, code, operator, { warehouses: [fixture.warehouseId], owners: [fixture.ownerId] });
+  }
   await stockOnShelf(page, auth, fixture, '4', 'J');
 
   const otherLocationCode = sql(`select code from location
@@ -52,9 +61,9 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   // Starting a movement is offered on the movement screen (it is where the operator is standing);
   // everything after it happens in the task centre, on the same task.
   await page.getByRole('button', { name: /刷\s*新/ }).first().click();
-  await expandRow(page, /MV-/);
-  const taskNo = await page.getByRole('row', { name: /MV-/ }).first()
-    .getByRole('cell').nth(1).innerText();
+  const taskNo = `MV-C3JM${suffix}`;
+  const card = page.locator('.ant-card').filter({ has: page.getByText('移库任务', { exact: true }) }).last();
+  await card.getByRole('row').filter({ hasText: taskNo }).getByRole('button', { name: '展开行' }).click();
   const stockBefore = (await api(page).call(auth, 'CAP-WEB-003', {
     warehouse_id: fixture.warehouseId, product_id: fixture.productId }))
     .body.result as { rows: { on_hand: string }[] };
@@ -62,9 +71,12 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
 
   // 1) assign while the task is still `created` (a started task cannot be assigned), then start
   await page.getByRole('button', { name: /分\s*派/ }).first().click();
-  await page.locator('.ant-modal-content').getByLabel('执行人').fill('e2e-operator');
+  await page.locator('.ant-modal-content').getByLabel('执行人').fill(operator);
+  await page.locator('.ant-modal-content').getByLabel('设备（可选）').fill('LIFT-' + suffix);
   await submitOperation(page, /分派任务 .*：已完成/);
 
+  expect(sql(`select assigned_to||'/'||device from warehouse_task where task_no='${taskNo}'`))
+    .toBe(operator + '/LIFT-' + suffix);
   await page.getByRole('button', { name: '开始位移' }).first().click();
   await submitOperation(page, /开始位移 .*：已完成/);
   expect(sql(`select state from warehouse_task where task_no='${taskNo}'`)).toBe('in_progress');
@@ -111,8 +123,10 @@ test('J. 任务异常、人工接管、暂停恢复与停滞诊断', async ({ pa
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '人工接管' }).first().click();
   const takeover = page.locator('.ant-modal-content');
-  await takeover.getByLabel('接管人').fill('e2e-supervisor');
+  await takeover.getByLabel('接管人').fill(supervisor);
+  await takeover.getByLabel('交接原因').fill('当班人员接回异常作业');
   await submitOperation(page, /人工接管 .*：已完成/);
+  expect(sql(`select assigned_to from warehouse_task where task_no='${taskNo}'`)).toBe(supervisor);
 
   await expandRow(page, new RegExp(taskNo));
   await page.getByRole('button', { name: '确认执行' }).first().click();
