@@ -170,3 +170,55 @@ FFWMS_E2E_DATABASE_URL、FFWMS_E2E_PORT、FFWMS_EVIDENCE 和私有测试口令�
 
 独立审查时建议同时复核原始范围、业务授权和跨系统责任。第一班和第二班有前后继承，浏览器场景共库但分别准备各自业务对象，
 故不将所有操作描述为同一订单。质量外部鉴定、返工制造、设备实际动作、纸张输出及品牌接口均无现场验收结论。
+
+## 4b830a08f92806baa0ba5b9365106bca6a06e37a 交付回归
+
+Python 3.12.12、PostgreSQL 16.16、Node 22.22、Chromium，0070，最终产品构建。
+`node_modules/.bin/playwright test --list --reporter=list` 收集 36 文件 71 项。
+以下各组使用独立 createdb，先确认实例、端口和库名，再迁移，使用 bootstrap_admin 及正式构建，
+在 web 目录执行 `node_modules/.bin/playwright test` 加表中参数和 --reporter=list，单 worker，零自动重试。
+
+| 隔离库后缀 | 端口 | 参数 | 实际结果 | 只读对账 |
+|---|---|---|---|---|
+| finalbase | 18177 | `e2e/ui-cleanliness.spec.ts e2e/web-console.spec.ts` | 11 passed，1.2 分钟，退出 0 | 10 流水、4 余额 |
+| finaldesign | 18176 | `e2e/designer.spec.ts` | 10 passed，3.9 分钟，退出 0 | 3 流水、2 余额 |
+| finalops | 18175 | `--grep-invert '产品界面不出现开发过程痕迹\|designer\.spec\.ts\|web-console\.spec\.ts'` | 50 passed，16.6 分钟，退出 0 | 201 流水、105 余额 |
+
+[浏览器逐项记录](browser.md)从三组成功日志按文件、行列和标题提取，使用多重集合与全部收集结果比对。
+71 项恰好各通过一次，缺失 0，多出 0。包含此前未执行和定位失败的所有场景。
+各库的 verify_invariants.py、reconcile.py --check all 均退出 0。业务组持续累积，没有在每项之间初始化数据库。
+[物料岗实测](material-profile.png)中仓内 10，销售已占 4，拣货任务计划 4 不另扣，现可分配 6。
+生产未占需求 7，缺 1。无历史实耗不计算保障天数。图中主数据名称、账号与业务号均为自动化生成。
+退拣页面复现既有可空 HU 查询 SAWarning，原断言与全库对账均成立，保留作依赖升级复查。
+
+另在本产品重新以 pg_restore --exit-on-error 恢复上述原版 0043、0045 两份备份至新建的独立库
+factoryflow_test_ret67_cont_final0043 和 factoryflow_test_ret67_cont_final0045。按本页接续步骤，
+两个库升级前和升级后均核实 11 表原列一致，原账号完成 10 件上架，各 3 条流水、净额 10、预占 0。
+恢复、升级、接续和两项独立校验全部退出 0。
+
+### 完整 CI 基线区分
+
+9b931fed6fc9b2acd0acfd0d4d8fc739f13a8604 独立 git archive，使用该目录 backend/src，
+独立 PostgreSQL 测试库 factoryflow_test_ret67_full70，PYTEST_ADDOPTS=-vv，nohup make ci。
+文档、编译、目录校验通过，合同 83 passed，1 warning。后端 2342 passed，22 warnings，
+3184.01 秒，退出 0。这一结果不覆盖后续物料档案、齐套预警和大仓推荐改动。
+
+### 双班同版复验
+
+1e57bd0 仅增加核验工具和文档，产品仍为 4b830a0。全新 factoryflow_test_ret67_plantfinal，
+backend 下 `.venv/bin/pytest -vv --tb=short tests/test_domain_foundation.py::test_s11_manifest_matches_help_docs tests/test_p0007_combined.py`，
+2 passed，20.44 秒，退出 0。以上述步骤接续到 factoryflow_test_ret67_plantnext3，脚本与两项检查退出 0。
+12 行余额、46 条流水，355 条审计。额外只读核对如下，顺序按仓库和物料，数量均为 EA。
+
+```sql
+SELECT warehouse_id, product_id, sum(on_hand), sum(reserved), sum(held)
+FROM stock_balance GROUP BY 1, 2 ORDER BY 1, 2;
+SELECT warehouse_id, product_id, sum(qty_change)
+FROM stock_ledger GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+| 维度 | 在手 | 预占 | 冻结 | 流水净额 |
+|---|---:|---:|---:|---:|
+| 原仓原料 | 9 | 0 | 0 | 9 |
+| 原仓成品 | 6 | 2 | 0 | 6 |
+| 分仓原料 | 4 | 0 | 0 | 4 |
