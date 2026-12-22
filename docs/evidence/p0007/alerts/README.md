@@ -56,3 +56,10 @@
   原失败库开只读可重复读事务复核，旧函数误收该条，新函数对恢复用例返回空，对真正的身份 761 仍检出原违规。
   不修改其数据，不把全库负向样本当作生产账差。修正后 `pytest -x -vv --tb=short tests/test_p00054_acceptance.py::test_c_put_back_returns_only_free_stock tests/test_recovery.py`
   18 passed，退出 0。完整回归另记。
+
+### 0068 迁移预期
+
+f005dd2 全量归档测试暴露 `test_p00051_migration_upgrade.py` 两个测试仍写死 0067。
+从同一 SHA 重新归档 backend，仅修改该文件，将 head 明确设为 0068 并追加三张预警表存在及
+无猜测回填断言。隔离库运行 `.venv/bin/pytest -vv --tb=short tests/test_p00051_migration_upgrade.py`
+2 passed，22.33 秒，退出 0。保留旧库十张业务表逐行比较。下次迁移同步更新明确版本和表断言。
