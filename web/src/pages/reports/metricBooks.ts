@@ -1,3 +1,4 @@
+import { phases } from '../integration/model';
 import { categories, stages, states } from '../inventory/incidentFacts';
 import { kindLabel, stateLabel } from '../../components/StatusTag';
 import { csvCell } from './historyFacts';
@@ -14,6 +15,10 @@ export const books = [
   ['supplier', '供应商退回', '011', 'return.read'],
   ['production', '工单供料', '012', 'production.read'],
   ['returns', '制造退料与完工', '013', 'production.read', 'inbound.read'],
+  ['exchange_production', '生产交换', '016', 'integration.read', 'production.read'],
+  ['exchange_supply', '供应交换', '017', 'integration.read', 'inbound.read'],
+  ['exchange_snapshot', '库存对账', '018', 'integration.read', 'stock.read'],
+  ['exchange_device', '设备反馈', '019', 'integration.read', 'task.read'],
   ['review', '单据审批时效', '014', 'approval.read'],
 ].map(([value, label, code, ...permissions]) => ({ value: value!, label: label!, cid: 'CAP-RPT-' + code, permissions }));
 
@@ -36,6 +41,10 @@ export function display(field: string, value: string | null | undefined, topic?:
   if (value == null) return '—';
   if (field === 'at') return new Date(value).toLocaleString();
   if (field === 'period') return value.slice(0, 10);
+  if (topic?.startsWith('exchange_')) {
+    if (field === 'state') return phases[value] ?? '待核实';
+    return value;
+  }
   if (topic === 'loss') {
     if (field === 'state') return states[value] ?? '待核对';
     if (field === 'stage') return stages[value] ?? '待核对';

@@ -31,7 +31,18 @@ class Book:
     materials: bool = True
 
 
+EXCHANGES = {
+    "exchange_production": ("016", "生产交换", "production.read"),
+    "exchange_supply": ("017", "供应交换", "inbound.read"),
+    "exchange_snapshot": ("018", "库存对账", "stock.read"),
+    "exchange_device": ("019", "设备反馈", "task.read"),
+}
+
 BOOKS = {
+    **{name: Book(code, title, ("integration.read", permission), "/integration?kind="+name[9:],
+           "路由及持久消息、反馈和对账", "入站接收", "入站消息", "已执行且全部签收无待核差异",
+           "计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。", False)
+       for name, (code, title, permission) in EXCHANGES.items()},
     "inbound": Book("005", "入库达成", ("inbound.read",), "/inbound", "入库需求行", "需求创建",
                     "应收", "已收", "含未结单，不含草稿和已取消单。超收按实绩，关闭耗时按行。"),
     "receipt": Book("005", "收货实绩", ("inbound.read",), "/inbound", "收货单行", "登记到达",
@@ -150,6 +161,40 @@ def _review(db, scope, actor, wh, owner):
             .where(r.warehouse_id == wh, r.owner_id == owner, r.id.in_(ids[0].union_all(*ids[1:]))))
 
 
+def _exchange(wh, owner, channel):
+    from factoryflow.domain.integration import Inbox, Outbox, Route
+    from factoryflow.identity import AppPrincipal
+
+    # 先限制路由再聚合事件。一份意图回传多次实绩也只有一条消息。
+    scoped = select(Inbox.id).join(Route, Route.id == Inbox.route_id).where(
+        Route.warehouse_id == wh, Route.owner_id == owner, Route.kind == channel)
+    events = (select(Outbox.request_id.label("request"), func.max(Outbox.confirmed_at).label("last"),
+        func.bool_and(Outbox.confirmed_at.is_not(None)).label("acked"),
+        func.bool_or(Outbox.comparison.in_(("different", "review"))).label("dispute"),
+        func.bool_and(Outbox.comparison.is_not(None)).filter(
+            Outbox.payload["data"]["state"].astext == "executed").label("compared"),
+        func.count().label("deliveries"), func.sum(Outbox.attempts).label("attempts"),
+        func.max(Outbox.id).label("latest"))
+        .where(Outbox.request_id.in_(scoped)).group_by(Outbox.request_id).subquery())
+    x = events.c
+    dispute = (Inbox.state == "disputed") | func.coalesce(x.dispute, False)
+    finished = Inbox.state.in_(("executed", "resolved")) & x.acked & ~dispute
+    phase = case((dispute, "有差异或待复查"), (x.request.is_(None), "暂无反馈"),
+        (~x.acked, "待签收"), (Inbox.state == "resolved", "更正核清"),
+        (Inbox.state != "executed", "仅签收处理状态"),
+        (channel == "snapshot", "快照相符"), (channel == "device", "已签收观察"),
+        (x.compared, "比对一致"), else_="已签收未比对")
+    return (_facts(Inbox.id, Inbox.message_id, Inbox.received_at, AppPrincipal.code, Inbox.state,
+        literal("条"), literal(1), case((finished, 1), else_=0), stage=phase,
+        end=case((x.acked, x.last))).add_columns(Inbox.external_ref, Inbox.revision,
+            Inbox.result["feedback"]["number"].astext.label("business_number"),
+            func.coalesce(x.deliveries, 0).label("deliveries"), func.coalesce(x.attempts, 0).label("attempts"),
+            Inbox.version.label("message_version"), x.latest)
+        .select_from(Inbox).join(Route, Route.id == Inbox.route_id)
+        .join(AppPrincipal, AppPrincipal.id == Route.peer_id).outerjoin(events, x.request == Inbox.id)
+        .where(Inbox.id.in_(scoped)))
+
+
 def facts(db, scope, actor, name, wh, owner):
     scope.assert_warehouse(wh)
     scope.assert_owner(owner)
@@ -159,6 +204,8 @@ def facts(db, scope, actor, name, wh, owner):
         from factoryflow.domain.models import Warehouse
         warehouses = frozenset(db.scalars(select(Warehouse.id)))
     selected = DataScope(warehouses, frozenset({owner}))
+    if name in EXCHANGES:
+        return _exchange(wh, owner, name[9:])
     if name in ("inbound", "outbound", "customer", "production"):
         return _order(wh, owner, name)
     if name == "receipt":

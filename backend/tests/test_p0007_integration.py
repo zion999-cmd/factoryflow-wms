@@ -212,7 +212,7 @@ def test_snapshot_comparison_requires_verified_correction(db, scene, link):
     assert ok(c, user, PROCESS, args)["state"] == "resolved"
     assert set(before) == set(db.scalars(select(StockLedger.id).filter_by(warehouse_id=key["warehouse_id"])))
 
-def test_confirmation_is_not_a_business_reconciliation(db, link):
+def test_confirmation_is_not_a_business_reconciliation(db, scene, link):
     from copy import deepcopy
     c, user, svc, key, msg, _ = link
     publish(c, user, key, msg)
@@ -230,6 +230,9 @@ def test_confirmation_is_not_a_business_reconciliation(db, link):
     request = dict(key, action="verify", event=eid, version=3, message_id=msg["message_id"],
                    peer=msg["source"], note="核对过账")
     assert call(c, user, PROCESS, request).status_code == 409
+    from test_p0007_metrics import metric
+    base = ok(c, user, "CAP-RPT-016", metric(scene, "exchange_production", group="stage"))
+    assert base["rows"][0]["stage"] == "有差异或待复查" and base["rows"][0]["actual"] == "0"
     live = dict(key, kind="exchange_production", action="live", threshold="1")
     hit, = ok(c, user, "CAP-ALR-001", live)["rows"]
     assert hit["message_id"] == msg["message_id"] and hit["peer"] == msg["source"]
@@ -239,6 +242,15 @@ def test_confirmation_is_not_a_business_reconciliation(db, link):
     detail = ok(c, user, READ, dict(key, action="detail", peer=msg["source"], message_id=msg["message_id"]))
     result, = detail["events"]
     assert ok(c, user, "CAP-ALR-001", live)["total"] == 0
+    summary = metric(scene, "exchange_production", group="stage")
+    after = ok(c, user, "CAP-RPT-016", summary)
+    assert after["rows"][0]["actual"] == "1" and after["rows"][0]["stage"] == "比对一致"
+    assert call(c, user, "CAP-RPT-016", dict(summary, snapshot=base["snapshot"],
+        until=base["until"], drill={k: base["rows"][0][k] for k in base["dimensions"]})).status_code == 409
+    view = ok(c, user, "CAP-RPT-016", dict(summary, group="detail", search=msg["external_ref"]))
+    row, = view["rows"]
+    assert row["category"] == msg["source"] and row["reference"] == msg["message_id"]
+    assert row["attempts"] == "1" and row["business_number"] == actual["number"]
     assert result["confirmed"] and result["comparison"] == "verified"
     assert [x["state"] for x in result["checks"]] == ["verified", "review", "different"]
     assert result["checks"][-1]["changes"] == [dict(line_ref="0001", field="issued_qty")]

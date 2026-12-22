@@ -18867,6 +18867,782 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-016",
+    "name": "生产交换",
+    "description": "分期汇总与明细。exchange_production 路由及持久消息、反馈和对账，计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "exchange_production"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "exchange_production"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "integration.read",
+      "production.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-017",
+    "name": "供应交换",
+    "description": "分期汇总与明细。exchange_supply 路由及持久消息、反馈和对账，计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "exchange_supply"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "exchange_supply"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "integration.read",
+      "inbound.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-018",
+    "name": "库存对账",
+    "description": "分期汇总与明细。exchange_snapshot 路由及持久消息、反馈和对账，计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "exchange_snapshot"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "exchange_snapshot"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "integration.read",
+      "stock.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-019",
+    "name": "设备反馈",
+    "description": "分期汇总与明细。exchange_device 路由及持久消息、反馈和对账，计至最后一次签收。未对账与已比对一致分列，签收不代表实物相符。",
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic",
+        "since",
+        "interval",
+        "group"
+      ],
+      "properties": {
+        "topic": {
+          "enum": [
+            "exchange_device"
+          ]
+        },
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "product_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "interval": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year",
+            "range"
+          ]
+        },
+        "group": {
+          "enum": [
+            "all",
+            "detail",
+            "state",
+            "person",
+            "category",
+            "sku",
+            "stage"
+          ]
+        },
+        "sort": {
+          "enum": [
+            "planned",
+            "actual",
+            "hours",
+            "percent"
+          ]
+        },
+        "ascending": {
+          "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "snapshot": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "xlsx": {
+          "type": "boolean"
+        },
+        "drill": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "info",
+        "columns",
+        "dimensions",
+        "rows",
+        "total",
+        "snapshot",
+        "since",
+        "until",
+        "view",
+        "workbook"
+      ],
+      "properties": {
+        "info": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "workbook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "until": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 42
+        },
+        "view": {
+          "enum": [
+            "exchange_device"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "单仓单货主，主题读权及完整业务可见范围"
+    ],
+    "permissions": [
+      "integration.read",
+      "task.read"
+    ],
+    "effects": [
+      "read:metric_report"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，原条件和摘要校验后下钻、导出",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",

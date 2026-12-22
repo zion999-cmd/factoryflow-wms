@@ -120,6 +120,17 @@ test('实施岗发布伙伴映射，生产岗核清异步意图，通用对端�
   await page.screenshot({ path: evidence + '/integration-verified.png', fullPage: true });
   expect(count()).toBe('1');
   expect(sql('select count(*) from stock_ledger where warehouse_id=' + f.warehouseId)).toBe('0');
+  await page.goto('/app/reports');
+  await selectWarehouse(page, f.warehouseCode);
+  await page.getByRole('tab', { name: '标准经营指标' }).click();
+  const tab = page.getByRole('tabpanel', { name: '标准经营指标' });
+  await searchPick(page, tab.locator('.ant-select-selector').first(), owner);
+  await tab.locator('.ant-select').filter({ has: page.getByRole('combobox', { name: '报表主题' }) }).click();
+  await page.locator('.ant-select-item-option:visible').filter({ hasText: '生产交换' }).click();
+  await tab.getByRole('button', { name: '查看明细' }).click();
+  await expect(tab.getByRole('row').filter({ hasText: 'plan-01' })).toContainText('比对一致');
+  await tab.getByRole('link', { name: '核对消息' }).click();
+  await expect(main.getByText('投递 2 次 · 已复查 · 最近反馈', { exact: true })).toBeVisible();
 });
 
 test('供应更正先到、分批接收、库存快照与现场设备到位独立核实', async ({ page }, info) => {

@@ -8,7 +8,7 @@ from sqlalchemy import Numeric, String, cast, func, or_, select, true
 
 from factoryflow.domain.models import Product
 from factoryflow.errors import ConflictError, ValidationError
-from factoryflow.services.metric_facts import BOOKS, facts
+from factoryflow.services.metric_facts import BOOKS, EXCHANGES, facts
 from factoryflow.services.stock_history import instant
 
 DIMENSIONS = {"state": "状态", "person": "人员", "category": "类别", "sku": "物料", "stage": "发生环节或差异"}
@@ -29,8 +29,10 @@ def _table(db, scope, actor, data, start, stop):
             raise ValidationError("此主题按整单统计，不能限定单项物料。")
         query = query.where(cols.product_id == data["product_id"])
     if search := data.get("search", "").strip():
-        query = query.where(or_(*(f.icontains(search, autoescape=True) for f in (
-            cols.reference, cols.person, Product.sku))))
+        searchable = [cols.reference, cols.person, Product.sku]
+        if topic in EXCHANGES:
+            searchable.extend([cols.category, cols.external_ref, cols.business_number])
+        query = query.where(or_(*(f.icontains(search, autoescape=True) for f in searchable)))
     return query.cte("filtered")
 
 
@@ -40,10 +42,17 @@ def _rows(facts, data):
     book = BOOKS[data["topic"]]
     if group == "sku" and not book.materials:
         raise ValidationError("此主题按整单统计，不能按物料分组。")
-    if group == "stage" and data["topic"] not in ("accuracy", "loss"):
+    exchange = data["topic"] in EXCHANGES
+    if group == "stage" and not exchange and data["topic"] not in ("accuracy", "loss"):
         raise ValidationError("该主题没有环节或差异维度。")
     detail = dict(DETAIL)
-    if data["topic"] not in ("loss", "accuracy"):
+    if exchange:
+        if group == "person":
+            raise ValidationError("消息按来源统计，无人员分组。")
+        detail.pop("person")
+        detail.update(reference="消息号", category="来源", stage="反馈进度", external_ref="外部单号",
+                      revision="外部版本", business_number="业务单号", deliveries="反馈条数", attempts="投递次数")
+    if not exchange and data["topic"] not in ("loss", "accuracy"):
         detail.pop("stage")
     if not book.materials:
         detail.pop("sku")
@@ -64,7 +73,7 @@ def _rows(facts, data):
         names["period"] = "期间起日（UTC）"
         dimensions.append(func.date_trunc(period, func.timezone("UTC", f.at)).label("period"))
     if group != "all":
-        names[group] = DIMENSIONS[group]
+        names[group] = detail.get(group, DIMENSIONS[group])
         dimensions.append(f[group])
     if drill := data.get("drill"):
         if set(drill) != {column.key for column in dimensions} or not data.get("snapshot"):

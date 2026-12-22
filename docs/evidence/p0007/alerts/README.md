@@ -63,3 +63,9 @@ f005dd2 全量归档测试暴露 `test_p00051_migration_upgrade.py` 两个测试
 从同一 SHA 重新归档 backend，仅修改该文件，将 head 明确设为 0068 并追加三张预警表存在及
 无猜测回填断言。隔离库运行 `.venv/bin/pytest -vv --tb=short tests/test_p00051_migration_upgrade.py`
 2 passed，22.33 秒，退出 0。保留旧库十张业务表逐行比较。下次迁移同步更新明确版本和表断言。
+
+f005dd22c5cb87011a093c31a53b79507dfe3516 完整 git archive，独立 factoryflow_test_ret67_ci176，
+PYTHONPATH 指向归档 src，执行 `make ci`。文档和 176 契约通过，合同 83 passed / 1 warning，
+后端 2236 passed / 2 failed / 20 warnings（2228.15 秒），make 退出 2。失败只在上述两项，
+实际均为 0068，期望 0067。恢复证据与补货夹具复测成功。a47bb79 已单独校验 0068，
+后续 0069 原断言更新为新版及五表检查。整体验收须以最新提交重新完整执行。

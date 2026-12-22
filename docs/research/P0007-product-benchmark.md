@@ -184,3 +184,6 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 项目级复盘与旧审批失效、独立审批与过账守卫、关闭/取消条件与进度准确率，证据见
 [盘点实测](../evidence/p0007/counting/README.md)。设计复用依据仍为 Dynamics 365 循环盘点与 Oracle WMS
 差异复核模式（未对品牌系统实测）。
+
+§6.4 对账报告补充。按 §7 外部权威划分，IGW 四通道接入 RPT-016 至 019，
+区分签收、匹配、数量争议与复查，见[实测](../evidence/p0007/integration/README.md)。待综合验收。

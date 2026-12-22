@@ -47,3 +47,14 @@
 - backend 执行 `.venv/bin/pytest -vv --tb=short tests/test_p0007_integration.py::test_disconnected_peer_recovers_after_gateway_starts`
   1 passed，退出 0。独占回环端口尚未监听时连接失败并保留本地命令，同一端口启动真实 Uvicorn，
   健康检查通过后送达，核对队列清空、原命令号和唯一工单，结束所属进程。
+
+## 期间对账报表
+
+以 831eb22 为父提交，四类消息使用原标准报表服务。backend 下
+`.venv/bin/pytest -vv --tb=short tests/test_p0007_integration.py::test_confirmation_is_not_a_business_reconciliation tests/test_p0007_metrics.py`
+10 passed，退出 0。已签收错记仍为 0，复查更正后为 1，旧摘要下钻 409，外部单号检索回到原消息。
+`make capabilities docs-check web-check web-build` 184 契约、66 项前端单测、构建通过，退出 0。
+连续库运行 `node_modules/.bin/playwright test e2e/p0007-integration.spec.ts e2e/p0007-metrics.spec.ts`
+2 通过 1 失败，报表主题标签同时命中外框与输入框，改按唯一组合框定位。重跑
+`node_modules/.bin/playwright test e2e/p0007-integration.spec.ts -g 实施岗`，1 passed，退出 0，
+复查完成后标准报表明细显示比对一致，点击回到同一货主和来源的实际消息。
