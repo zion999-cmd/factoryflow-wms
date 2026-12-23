@@ -499,9 +499,15 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
     # ---------------------------------------------------------------- CAP-CFG-008/009 imports
     def import_preview(payload: dict) -> dict:
         _require("masterdata.write")
-        return {"action": "preview", **onboarding_service.preview_import(
-            session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
-            actor=actor_id, permissions=granted)}
+        from factoryflow.services import master_workbook
+        dataset = payload["dataset"]
+        if payload.get("template"):
+            return {"action": "template", "dataset": dataset, "workbook": master_workbook.template(dataset)}
+        rows = (master_workbook.parse(dataset, payload["workbook"], payload.get("owner_id"))
+                if "workbook" in payload else payload["rows"])
+        result = onboarding_service.preview_import(
+            session, scope=scope, dataset=dataset, rows=rows, actor=actor_id, permissions=granted)
+        return {"action": "preview", "input_rows": rows, **result}
 
     def import_apply(payload: dict) -> dict:
         _require("masterdata.write")

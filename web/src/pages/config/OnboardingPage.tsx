@@ -8,6 +8,7 @@
  */
 import { Alert, Button, Card, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
 import { useSession } from '../../app/session-context';
 import { useSubmission } from '../../api/submission';
@@ -50,6 +51,7 @@ export function OnboardingPage() {
   }, [token]);
 
   useEffect(() => {
+    setPreview(null);
     if (!token || !warehouseId) { setReport(null); return; }
     void checkWarehouse(token, warehouseId, scope.ownerId)
       .then((result) => setReport(result.result))
@@ -71,7 +73,7 @@ export function OnboardingPage() {
   };
 
   const apply = async () => {
-    if (!preview) return;
+    if (!preview || preview.warehouse.id !== warehouseId || preview.template.code !== templateCode) return;
     const outcome = await submit.write('CAP-CFG-006', {
       template_code: preview.template.code, warehouse_id: preview.warehouse.id,
       expected_digest: preview.digest, area_codes: preview.objects.map((item) => item.code),
@@ -138,7 +140,7 @@ export function OnboardingPage() {
       <Card size="small" title="① 选择结构模板" style={{ marginBottom: 12 }}>
         <Space wrap align="start">
           <Select style={{ width: 260 }} value={templateCode ?? undefined}
-            placeholder="选择模板" onChange={setTemplateCode}
+            placeholder="选择模板" onChange={(code) => { setPreview(null); setTemplateCode(code); }}
             options={templates.map((item) => ({ value: item.code, label: item.name }))} />
           <Button type="primary" loading={busy} disabled={!warehouseId || !templateCode}
             onClick={() => void runPreview()}>预览变更</Button>
@@ -150,7 +152,7 @@ export function OnboardingPage() {
         )}
       </Card>
 
-      {preview && (
+      {preview && preview.warehouse.id === warehouseId && preview.template.code === templateCode && (
         <Card size="small" title="② 预览结果" style={{ marginBottom: 12 }}
           extra={<Button type="primary" disabled={!canApply || preview.conflicts.length > 0}
             onClick={() => void apply()}>应用（需全局配置权限）</Button>}>
@@ -176,6 +178,10 @@ export function OnboardingPage() {
             </Typography.Paragraph>
           )}
         </Card>
+      )}
+
+      {session?.permissions.includes('masterdata.write') && (
+        <MasterImport key={scope.ownerId ?? 'all'} onDone={refreshReport} />
       )}
 
       <Card size="small" title="③ 岗位授权" style={{ marginBottom: 12 }}>

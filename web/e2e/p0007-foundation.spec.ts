@@ -11,6 +11,7 @@
  *    server (search finds a code that is not on page one) and a business form selects that
  *    location through the picker instead of asking for a database id.
  */
+import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import { api, buildWarehouse, closeOverlays, login, relogin, searchPick, selectWarehouse,
   sql, stockOnShelf, submitOperation, token,
@@ -172,4 +173,46 @@ test('P0007-B 240 库位的服务端分页、搜索与选择', async ({ page }) 
   await submitOperation(page, /创建移库 \/ 调拨单：已完成/);
   expect(sql(`select count(*) from transfer_order where order_no='B7MV${suffix}'`)).toBe('1');
   await page.screenshot({ path: `${EVIDENCE}/b2-picker-selection.png`, fullPage: true });
+});
+
+test('实施岗下载模板、预览并原子导入物料', async ({ page }) => {
+  await login(page);
+  const suffix = Date.now().toString(36).slice(-6).toUpperCase();
+  const f = await buildWarehouse(page, await token(page), suffix);
+  await relogin(page);
+  await page.goto('/app/config/onboarding');
+  await selectWarehouse(page, f.warehouseCode);
+  const section = page.locator('.ant-card').filter({ hasText: '主数据批量导入' }).last();
+  const downloading = page.waitForEvent('download');
+  await section.getByRole('button', { name: '下载导入模板' }).click();
+  const download = await downloading;
+  const sku = '000' + suffix;
+  const template = await download.path();
+  const file = execFileSync('../backend/.venv/bin/python', ['-c', `
+from openpyxl import load_workbook
+from io import BytesIO
+import sys
+with open(sys.argv[1], "rb") as source:
+    book = load_workbook(source)
+book.active.append([sys.argv[2], "实施物料", "否", "EA", None, "否", "否", "否", 1.25])
+data = BytesIO()
+book.save(data)
+sys.stdout.buffer.write(data.getvalue())`, template, sku]);
+  const input = section.getByLabel('选择导入工作簿');
+  if (await input.isDisabled()) {
+    await searchPick(page, section.locator('.ant-select-selector').last(), 'C3OWN' + suffix);
+  }
+  const send = () => input.setInputFiles({ name: 'items.xlsx', mimeType:
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: file });
+  await send();
+  await expect(section.getByText('预览共 1 条')).toBeVisible();
+  const query = `select count(*) from product where sku='${sku}'`;
+  expect(sql(query)).toBe('0');
+  await section.getByRole('button', { name: '确认整批导入' }).click();
+  await expect(section.getByText('已导入，新增 1 条，更新 0 条。')).toBeVisible();
+  expect(sql(query + ` and owner_id=${f.ownerId} and not batch_tracked and unit_net_weight_kg=1.25`)).toBe('1');
+  await send();
+  await expect(section.getByRole('button', { name: '确认整批导入' })).toBeDisabled();
+  await expect(section.getByText('冲突', { exact: true })).toBeVisible();
+  expect(sql(query)).toBe('1');
 });

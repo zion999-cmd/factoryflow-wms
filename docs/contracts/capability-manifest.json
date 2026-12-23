@@ -1838,8 +1838,24 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "dataset",
-        "rows"
+        "dataset"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "rows"
+          ]
+        },
+        {
+          "required": [
+            "workbook"
+          ]
+        },
+        {
+          "required": [
+            "template"
+          ]
+        }
       ],
       "properties": {
         "dataset": {
@@ -1850,6 +1866,18 @@
             "uom",
             "category"
           ]
+        },
+        "template": {
+          "const": true
+        },
+        "workbook": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1398104
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
         },
         "rows": {
           "type": "array",
@@ -1865,11 +1893,21 @@
     },
     "output_schema": {
       "type": "object",
-      "required": [
-        "dataset",
-        "rows",
-        "summary",
-        "digest"
+      "oneOf": [
+        {
+          "required": [
+            "dataset",
+            "rows",
+            "summary",
+            "digest"
+          ]
+        },
+        {
+          "required": [
+            "dataset",
+            "workbook"
+          ]
+        }
       ]
     },
     "preconditions": [

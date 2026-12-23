@@ -27,3 +27,9 @@
 ## 相关
 
 - 应用：`CAP-CFG-009`
+
+### 工作簿入口
+
+在 dataset 之外，rows、template=true、workbook 三选一。模板返回 workbook（Base64 的 xlsx），
+工作簿预览按同一编码提交，物料与伙伴传授权 owner_id。预览返回 input_rows，
+核对后原样作为应用时的 rows 并携带 digest。旧预览需要重新获取。

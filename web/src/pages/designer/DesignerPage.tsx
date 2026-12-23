@@ -1,3 +1,4 @@
+import { fileToBase64, saveBlob } from '../../api/workbook';
 import { Alert, Button, Card, Col, Form, Input, Row, Segmented, Select, Space, Statistic,
   Table, Tag, Tabs, Tooltip, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1308,24 +1309,6 @@ function rectangle(values: Record<string, unknown>): string[][] {
   const depth = Number(values.depth_m ?? 4);
   return [[x0, y0], [x0 + width, y0], [x0 + width, y0 + depth], [x0, y0 + depth]]
     .map(([x, y]) => [String(x), String(y)]);
-}
-
-async function fileToBase64(file: File): Promise<string> {
-  const buffer = new Uint8Array(await file.arrayBuffer());
-  let binary = '';
-  for (const byte of buffer) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-function saveBlob(base64: string, filename: string) {
-  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 function PlanResult({ plan }: { plan: DesignerPlan | null }) {

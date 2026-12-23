@@ -4974,9 +4974,13 @@ def _config_schemas() -> dict[str, dict]:
         },
         "CAP-CFG-008": {
             "type": "object", "additionalProperties": False,
-            "required": ["dataset", "rows"],
+            "required": ["dataset"],
+            "oneOf": [{"required": ["rows"]}, {"required": ["workbook"]}, {"required": ["template"]}],
             "properties": {
                 "dataset": {"type": "string", "enum": ["product", "partner", "uom", "category"]},
+                "template": {"const": True},
+                "workbook": {"type": "string", "minLength": 1, "maxLength": 1398104},
+                "owner_id": {"type": "integer", "minimum": 1},
                 "rows": {"type": "array", "items": {"type": "object"}},
                 "command_ref": {"type": "string", "maxLength": 64},
             },
@@ -5005,7 +5009,9 @@ _CONFIG_OUTPUTS: dict[str, dict] = {
     "CAP-CFG-005": {"type": "object", "required": ["action"]},
     "CAP-CFG-006": {"type": "object", "required": ["warehouse_id", "created"]},
     "CAP-CFG-007": {"type": "object", "required": ["action"]},
-    "CAP-CFG-008": {"type": "object", "required": ["dataset", "rows", "summary", "digest"]},
+    "CAP-CFG-008": {"type": "object", "oneOf": [
+        {"required": ["dataset", "rows", "summary", "digest"]},
+        {"required": ["dataset", "workbook"]}]},
     "CAP-CFG-009": {"type": "object", "required": ["dataset", "created", "updated"]},
 }
 

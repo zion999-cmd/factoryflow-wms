@@ -127,3 +127,14 @@ cd backend && FFWMS_TEST_DATABASE_URL=.../factoryflow_test \
 bash web/e2e/prepare-db.sh && cd web && FFWMS_EVIDENCE=p0007/foundation \
   npx playwright test e2e/p0007-acceptance.spec.ts
 ```
+
+## 511841c 验收后复核
+
+初始化向导原无批量导入入口。red1 实测预览漏判两条非法行、分类并发改名未阻止过期写。
+red2 四项失败另含不同文本编码沿用相同预览和工作簿入口缺失。
+复用原双契约、影响预览、锁及审计，保护原编码、用途和实际货主。共享 Designer 下载与编码工具，
+无新增依赖。在 ff-astra-final 独立 imports1 库，make lint capabilities 后在 backend 运行
+`.venv/bin/pytest -x -vv --tb=short tests/test_p0007_master_import.py tests/test_p0007_foundation.py tests/test_p0007_review_guards.py tests/test_p0007_review_concurrency.py`，50 passed，10.52 秒，退出 0。
+make web-check web-build 退出 0。iwui1 下载文件在浏览器临时路径无扩展名导致测试读取失败，
+改按二进制打开真实文件，iwui2 运行 p0007-foundation.spec.ts 的实施岗下载场景，
+1 passed，9.9 秒，退出 0。对账覆盖预览无写入、文本编码、货主、净重、布尔值和重复拒绝。

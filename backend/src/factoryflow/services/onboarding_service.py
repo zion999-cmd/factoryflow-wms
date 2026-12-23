@@ -35,6 +35,7 @@ from factoryflow.domain.models import (
     Warehouse,
 )
 from factoryflow.domain.partner import PARTNER_ROLES, Partner
+from factoryflow.domain.definitions import DefinitionItem
 from factoryflow.errors import ConflictError, NotFoundError, ValidationError
 from factoryflow.security import PermissionDenied, ScopeViolation
 from factoryflow.services import definition_service, masterdata_service, partner_service
@@ -488,6 +489,12 @@ def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
     # row is validated against the committed facts and applied, or nothing is.
     acquire_config_lock(session)
     clean = _normalise_rows(dataset, rows)
+    if dataset == "product" and any(row.get("update") for row in clean):
+        from factoryflow.services.locks import acquire_scope_lock
+        for warehouse_id in session.scalars(select(Warehouse.id).order_by(Warehouse.id)):
+            acquire_scope_lock(session, warehouse_id)
+    session.flush()
+    session.expire_all()
     result = _validate_rows(session, scope=scope, dataset=dataset, rows=clean)
     digest = _import_digest(session, dataset=dataset, rows=clean, plan=result["rows"])
     if digest != expected_digest:
@@ -500,11 +507,11 @@ def apply_import(session: Session, *, scope, dataset: str, rows: list[dict],
     created, updated = 0, 0
     for row in result["rows"]:
         if row["action"] == "create":
-            _create_row(session, scope=scope, dataset=dataset, values=row["values"])
+            _create_row(session, scope=scope, dataset=dataset, values=row["values"], actor=actor)
             created += 1
         elif row["action"] == "update":
             _update_row(session, scope=scope, dataset=dataset, values=row["values"],
-                        record_id=row.get("record_id"))
+                        actor=actor, impact=row.get("impact"))
             updated += 1
     session.flush()
     audit_business(session, action="masterdata.import_applied", entity=dataset,
@@ -530,11 +537,14 @@ def _import_digest(session: Session, *, dataset: str, rows: list[dict],
             record = session.scalar(select(Partner).where(Partner.code == code))
         elif dataset == "uom":
             record = session.scalar(select(Uom).where(Uom.code == code))
-        targets.append({"row": item["row"], "action": item["action"], "code": code,
+        elif dataset == "category":
+            record = session.scalar(select(DefinitionItem).filter_by(group_code="product.category", code=code))
+        targets.append({"impact": item.get("impact"), "row": item["row"], "action": item["action"], "code": code,
                         "id": getattr(record, "id", None),
                         "version": getattr(record, "version", None),
                         "name": getattr(record, "name", None)})
-    return digest_of({"dataset": dataset, "rows": rows, "targets": targets})
+    # Identity fields are text. Decimal normalisation would collapse distinct SKUs such as 08 and 8.
+    return digest_of({"batch": json.dumps([dataset, rows, targets], sort_keys=True, ensure_ascii=False)})
 
 
 def _validate_rows(session: Session, *, scope, dataset: str, rows: list[dict]) -> dict:
@@ -546,7 +556,7 @@ def _validate_rows(session: Session, *, scope, dataset: str, rows: list[dict]) -
         try:
             verdict = _classify_row(session, scope=scope, dataset=dataset, values=values,
                                     seen=seen)
-        except (ValidationError, PermissionDenied) as error:
+        except (ValidationError, PermissionDenied, NotFoundError) as error:
             verdict = {"action": "invalid", "reason": str(error)}
         except ConflictError as error:
             verdict = {"action": "conflict", "reason": str(error)}
@@ -555,11 +565,34 @@ def _validate_rows(session: Session, *, scope, dataset: str, rows: list[dict]) -
     return {"rows": out, "summary": {**counts, "total": len(rows)}}
 
 
+def _flag(value):
+    if value is None:
+        return False
+    if str(value).strip().lower() in ("true", "1", "是"):
+        return True
+    if str(value).strip().lower() in ("false", "0", "否"):
+        return False
+    raise ValidationError("开关列请填写是或否。")
+
+
 def _classify_row(session: Session, *, scope, dataset: str, values: dict,
                   seen: set[str]) -> dict:
     key = str(values.get("code") or values.get("sku") or "").strip()
-    if not key:
-        raise ValidationError("code is required")
+    max_code, max_name = {"product": (64, 255), "partner": (64, 200),
+                          "category": (64, 120), "uom": (16, 64)}[dataset]
+    if not key or len(key) > max_code:
+        raise ValidationError(f"请填写不超过 {max_code} 字符的编码。")
+    if len(str(values.get("name") or "")) > max_name:
+        raise ValidationError(f"名称不能超过 {max_name} 字符。")
+    if dataset == "category":
+        if not key.replace("_", "").replace("-", "").replace(".", "").isalnum():
+            raise ValidationError("分类编码只能包含文字、数字、下划线、短横线和点。")
+        definition_service._clean_description(values.get("description"))
+    values["code"] = key
+    for field in ("update", "batch_tracked", "serial_controlled", "decimals_allowed"):
+        if field in values and values[field] is not None:
+            values[field] = _flag(values[field])
+    impact = None
     if key in seen:
         raise ValidationError(f"duplicate code {key!r} inside the file")
     seen.add(key)
@@ -568,29 +601,47 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
         # Preview must be as strict as the write: an owner outside the caller's scope makes the
         # whole batch illegal instead of failing halfway through the apply.
         existing_product = session.scalar(select(Product).where(Product.sku == key))
-        if existing_product is not None and update:
-            # The row's real owner authorises the update; the file cannot re-assign an existing
-            # product to an owner the caller happens to hold.
+        if existing_product is not None:
             _require_owner(session, scope, existing_product.owner_id)
-            if values.get("owner_id") not in (None, "", existing_product.owner_id):
-                raise ValidationError(
-                    "an existing product's owner is part of its stock identity and cannot be "
-                    "changed by an import")
+            if values.get("owner_id") is not None and _require_owner(
+                    session, scope, values["owner_id"]) != existing_product.owner_id:
+                raise ValidationError("不能通过导入更换物料货主。")
+            if update:
+                for field in ("uom", "batch_tracked", "serial_controlled", "decimals_allowed"):
+                    if values.get(field) is not None and values[field] != getattr(existing_product, field):
+                        raise ValidationError("不可通过导入变更已有物料的单位或追踪规则。")
         else:
             _require_owner(session, scope, values.get("owner_id"))
+            unit = session.scalar(select(Uom).filter_by(code=values.get("uom") or "EA"))
+            if unit is None or not unit.active:
+                raise ValidationError("单位未登记或已停用。")
+            if values.get("serial_controlled") and (values.get("batch_tracked")
+                                                   or values.get("decimals_allowed")):
+                raise ValidationError("序列追踪不能与批次追踪或小数数量同时启用。")
         if values.get("category"):
             definition_service.assert_code_usable(
                 session, group="product.category", code=str(values["category"]),
                 what="物料分类")
-        _dec(values.get("unit_net_weight_kg") or 0, field="unit_net_weight_kg") \
-            if values.get("unit_net_weight_kg") not in (None, "") else None
-        _dec(values.get("unit_volume_l") or 0, field="unit_volume_l") \
-            if values.get("unit_volume_l") not in (None, "") else None
+        for field in ("unit_net_weight_kg", "unit_volume_l"):
+            if values.get(field) is not None:
+                number = _dec(values[field], field=field)
+                if not 0 < number < 1_000_000 or number.normalize().as_tuple().exponent < -6:
+                    raise ValidationError("净重和体积应为正数，整数和小数各最多六位。")
+        changes = _product_changes(values)
+        if update and existing_product is not None and changes:
+            from factoryflow.services import config_guard
+            if not scope.is_global:
+                raise PermissionDenied("修改共享物理属性和分类需要全局范围。")
+            preview = config_guard.preview(session, scope=scope, entity="product",
+                                           entity_id=existing_product.id, changes=changes)
+            if not preview["allowed"]:
+                raise ValidationError("物料变更与库存或库位限制冲突，请先核对配置。")
+            impact = preview["digest"]
     if dataset == "partner":
         roles = values.get("roles") or []
         if isinstance(roles, str):
             roles = [item.strip() for item in roles.split(",") if item.strip()]
-        if not roles:
+        if not isinstance(roles, list) or not roles:
             raise ValidationError("a partner needs at least one role")
         unknown_roles = sorted({str(role).upper() for role in roles} - set(PARTNER_ROLES))
         if unknown_roles:
@@ -598,17 +649,28 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
         owner_ids = values.get("linked_owner_ids") or []
         if isinstance(owner_ids, str):
             owner_ids = [item.strip() for item in owner_ids.split(",") if item.strip()]
-        if not owner_ids:
-            raise ValidationError("a partner needs at least one owner link")
-        for owner_id in owner_ids:
-            _require_owner(session, scope, int(owner_id))
+        if not isinstance(owner_ids, list) or not owner_ids:
+            raise ValidationError("伙伴至少需要一个货主。")
+        values["linked_owner_ids"] = [_require_owner(session, scope, v) for v in owner_ids]
+        values["roles"] = partner_service._clean_roles(roles)
     existing = None
     if dataset == "product":
         existing = session.scalar(select(Product).where(Product.sku == key))
     elif dataset == "partner":
         existing = session.scalar(select(Partner).where(Partner.code == key))
+        if existing:
+            links = partner_service._partner_owner_ids(session, existing.id)
+            partner_service._assert_covers_links(scope, links)
+            if not links and not scope.is_global:
+                raise PermissionDenied("共享伙伴需要全局权限。")
+            if update and (set(links) != set(values["linked_owner_ids"]) or
+                           partner_service._row(session, existing, scope)["roles"] != values["roles"]):
+                raise ValidationError("请在伙伴管理中修改角色或货主关联。")
     elif dataset == "uom":
         existing = session.scalar(select(Uom).where(Uom.code == key))
+        if (existing and update and values.get("decimals_allowed") is not None
+                and values["decimals_allowed"] != existing.decimals_allowed):
+            raise ValidationError("不可通过导入变更已有单位的小数规则。")
     elif dataset == "category":
         existing = definition_service.describe(
             session, group="product.category", code=key) if _category_exists(
@@ -616,7 +678,7 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
     if existing is not None:
         if not update:
             raise ConflictError(f"{key} already exists")
-        return {"action": "update", "values": values,
+        return {"action": "update", "values": values, "impact": impact,
                 "record_id": getattr(existing, "id", None) or existing.get("id")}
     return {"action": "create", "values": values}
 
@@ -630,8 +692,8 @@ def _category_exists(session: Session, code: str) -> bool:
 
 
 def _require_owner(session: Session, scope, owner_id: int | None) -> int:
-    if owner_id is None:
-        raise ValidationError("owner_id is required")
+    if not re.fullmatch(r"[0-9]{1,10}", str(owner_id)) or int(owner_id) > 2147483647:
+        raise ValidationError("请选择有效货主。")
     if session.get(Owner, int(owner_id)) is None:
         raise ValidationError(f"unknown owner {owner_id}")
     if not (scope.is_global or int(owner_id) in scope.owner_ids):
@@ -639,7 +701,12 @@ def _require_owner(session: Session, scope, owner_id: int | None) -> int:
     return int(owner_id)
 
 
-def _create_row(session: Session, *, scope, dataset: str, values: dict) -> None:
+def _product_changes(values):
+    return {k: values[k] for k in ("category", "unit_net_weight_kg", "unit_volume_l")
+            if values.get(k) is not None}
+
+
+def _create_row(session: Session, *, scope, dataset: str, values: dict, actor: str) -> None:
     if dataset == "product":
         owner_id = _require_owner(session, scope, values.get("owner_id"))
         category = values.get("category")
@@ -667,7 +734,7 @@ def _create_row(session: Session, *, scope, dataset: str, values: dict) -> None:
         partner_service.create_partner(
             session, code=str(values["code"]), name=str(values.get("name") or values["code"]),
             roles=list(roles), owner_ids=[int(item) for item in owner_ids],
-            actor="import", scope=scope)
+            actor=actor, scope=scope)
         return
     if dataset == "uom":
         masterdata_service.create_uom(
@@ -679,43 +746,28 @@ def _create_row(session: Session, *, scope, dataset: str, values: dict) -> None:
         definition_service.create_item(
             session, group="product.category", code=str(values["code"]),
             name=str(values.get("name") or values["code"]),
-            description=str(values.get("description") or ""), actor="import")
+            description=str(values.get("description") or ""), actor=actor)
         return
     raise ValidationError(f"unknown dataset {dataset!r}")
 
 
 def _update_row(session: Session, *, scope, dataset: str, values: dict,
-                record_id: int | None) -> None:
+                actor: str, impact: str | None) -> None:
     key = str(values.get("code") or values.get("sku"))
     if dataset == "product":
         product = session.scalar(select(Product).where(Product.sku == key))
         if product is None:
             raise NotFoundError(f"unknown product {key!r}")
-        if values.get("name"):
-            product.name = str(values["name"])
-        if values.get("category"):
-            definition_service.assert_code_usable(
-                session, group="product.category", code=str(values["category"]),
-                what="物料分类")
-            product.category = str(values["category"])
-        changes = {}
-        if values.get("unit_net_weight_kg") not in (None, ""):
-            changes["unit_net_weight_kg"] = values["unit_net_weight_kg"]
-        if values.get("unit_volume_l") not in (None, ""):
-            changes["unit_volume_l"] = values["unit_volume_l"]
-        if values.get("category"):
-            changes["category"] = values["category"]
+        changes = _product_changes(values)
         if changes:
             from factoryflow.services import config_guard
-
-            config_guard.assert_change_is_safe(
-                session, scope=scope, entity="product", entity_id=product.id,
-                changes=changes, what=f"import of product {product.sku}")
-            for key, value in changes.items():
-                setattr(product, key, None if value in (None, "") else
-                        (_dec(value, field=key) if key.startswith("unit_") else value))
-            if hasattr(product, "version"):
-                product.version = int(product.version or 1) + 1
+            config_guard.apply_change(session, scope=scope, entity="product", entity_id=product.id,
+                                      changes=changes, actor=actor, expected_digest=impact,
+                                      expected_version=product.version)
+        if values.get("name"):
+            product.name = str(values["name"])
+            if not changes:
+                product.version += 1
         return
     if dataset == "partner":
         partner = session.scalar(select(Partner).where(Partner.code == key))
@@ -723,7 +775,7 @@ def _update_row(session: Session, *, scope, dataset: str, values: dict,
             raise NotFoundError(f"unknown partner {key!r}")
         partner_service.update_partner(
             session, scope=scope, partner_id=partner.id, expected_version=partner.version,
-            name=values.get("name"), roles=None, actor="import")
+            name=values.get("name"), roles=None, actor=actor)
         return
     if dataset == "uom":
         uom = session.scalar(select(Uom).where(Uom.code == key))
@@ -737,7 +789,7 @@ def _update_row(session: Session, *, scope, dataset: str, values: dict,
         definition_service.update_item(
             session, group="product.category", code=key,
             expected_version=int(row["version"]), name=values.get("name"),
-            description=values.get("description"), actor="import")
+            description=values.get("description"), actor=actor)
         return
     raise ValidationError(f"unknown dataset {dataset!r}")
 
