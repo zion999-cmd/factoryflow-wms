@@ -347,7 +347,7 @@ def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
     """
     from factoryflow.services.task_service import _now
 
-    identity_id = _identity(db, world)
+    identity_id = None if hu else _identity(db, world)
     task = WarehouseTask(task_no=f"T{uuid4().hex[:8]}", kind="transfer",
                          warehouse_id=world["wh"].id, state="posted",
                          confirmed_at=_now(), posted_at=_now())
@@ -356,10 +356,16 @@ def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
     hu_row = None
     if hu:
         hu_row = HandlingUnit(code=f"HU{uuid4().hex[:8]}", owner_id=world["ox"].id,
-                              warehouse_id=world["wh"].id, location_id=world["bin2"].id,
+                              warehouse_id=world["wh"].id, location_id=world["bin"].id,
                               status="full")
         db.add(hu_row)
         db.flush()
+        receipt = [PostingLine(location_id=world["bin"].id, product_id=world["product"].id,
+                               qty_change=qty, uom="EA", movement_type="receipt",
+                               owner_id=world["ox"].id, hu_id=hu_row.id)]
+        post(db, command_ref=f"rcv-{uuid4().hex[:10]}",
+             payload_hash=compute_payload_hash(receipt), lines=receipt)
+        identity_id = db.scalars(select(InventoryIdentity.id).filter_by(hu_id=hu_row.id)).one()
     line = TaskLine(task_id=task.id, line_no=1, product_id=world["product"].id,
                     identity_id=identity_id, qty=qty, uom="EA",
                     from_location_id=world["bin"].id,
@@ -372,7 +378,7 @@ def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
         db.add(TaskTransit(task_line_id=line.id, identity_id=identity_id, qty=part,
                            quantity_source=source, from_location_id=world["bin"].id,
                            to_location_id=world["bin2"].id, state="CONFIRMED_ARRIVAL",
-                           confirmed_at=func.now()))
+                           from_hu_id=line.hu_id, to_hu_id=line.hu_id, confirmed_at=func.now()))
     db.flush()
     moved = [
         PostingLine(location_id=world["bin"].id, product_id=world["product"].id,
@@ -386,6 +392,8 @@ def _posted_transfer_task(db, world, *, qty=D(2), hu=False, segments=None):
     ]
     post(db, command_ref=f"transfer:{task.task_no}:1",
          payload_hash=compute_payload_hash(moved), lines=moved, conserving=True)
+    if hu_row is not None:
+        hu_row.location_id = world["bin2"].id
     db.commit()
     return task
 
@@ -1595,6 +1603,8 @@ def test_mv002_confirmed_transit_hu_must_match_its_line(db, world):
                             status="active")
     db.add(other_hu)
     db.flush()
+    assert transit.to_hu_id == line.hu_id == db.get(InventoryIdentity, line.identity_id).hu_id
+    assert other_hu.id != line.hu_id
     transit.to_hu_id = other_hu.id
     db.commit()
     before = _facts(db)

@@ -80,7 +80,7 @@ def _world(db):
         for wh in (wh_a, wh_b):
             hu = HandlingUnit(
                 code=f"HU{u}-{owner.id}-{wh.id}", owner_id=owner.id, warehouse_id=wh.id,
-                hu_type="pallet", status="open",
+                hu_type="pallet", status="open", location_id=box[wh.id]["bin"].id,
             )
             db.add(hu)
             db.flush()
@@ -168,21 +168,12 @@ def _order_and_bindings(db, world, *, owner, qty=D(5)):
 
 
 # --------------------------------------------------------------- A: 一致性
-def test_a1_binding_identity_of_another_owner_is_refused(db, world):
+def test_a1_binding_identity_of_another_owner_is_refused(db, world, stage_foreign_pallet):
     """Caller holds both owners; the binding still belongs to the wrong one."""
     order, binding, shipment = _order_and_bindings(db, world, owner=world["ox"])
-    foreign = db.execute(
-        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
-    ).scalars().first()
+    foreign = stage_foreign_pallet(db, world, world["oy"])
     binding.identity_id = foreign
     shipment.lines[0].identity_id = foreign
-    db.commit()
-    # Put the foreign stock on STAGE so the shortage check cannot mask the refusal.
-    stage = world["box"][world["wh_a"].id]["stage"]
-    lines = [PostingLine(location_id=stage.id, product_id=world["product"].id,
-                         qty_change=D(5), uom="EA", movement_type="pick", identity_id=foreign)]
-    post(db, command_ref=f"pk-{uuid4().hex[:10]}",
-         payload_hash=compute_payload_hash(lines), lines=lines)
     db.commit()
 
     before = _facts(db)
@@ -301,18 +292,10 @@ def _add_second_line(db, world, *, shipment, order, owner_identity=None, stage=N
     return binding, allocation, out_line
 
 
-def test_b5_second_line_of_another_owner_blocks_the_first_line(db, world):
+def test_b5_second_line_of_another_owner_blocks_the_first_line(db, world, stage_foreign_pallet):
     """A bad second line must stop the whole shipment: line 1 is not posted."""
     order, binding, shipment = _order_and_bindings(db, world, owner=world["ox"])
-    foreign = db.execute(
-        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["oy"].id)
-    ).scalars().first()
-    stage = world["box"][world["wh_a"].id]["stage"]
-    lines = [PostingLine(location_id=stage.id, product_id=world["product"].id,
-                         qty_change=D(5), uom="EA", movement_type="pick", identity_id=foreign)]
-    post(db, command_ref=f"pk-{uuid4().hex[:10]}",
-         payload_hash=compute_payload_hash(lines), lines=lines)
-    db.commit()
+    foreign = stage_foreign_pallet(db, world, world["oy"])
     _add_second_line(db, world, shipment=shipment, order=order, owner_identity=foreign)
 
     before = _facts(db)

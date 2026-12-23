@@ -372,3 +372,62 @@ git diff 3439a0b 9a624e3 在 backend/src、backend/tests、backend/alembic、web
   只在 KG 物料明确允许小数。overviewfix 运营概览、保护及生产 29 项退出 0。
 - 契约总数未变。新增送检入口后 154 项 Web 代码直接引用、16 项动态选择、17 项查专用或等效入口。
   当前资格与早期 CallContext 审查发现分开说明，不开放 AI 执行。
+
+### 026ba32 综合复验
+
+2026-12-24，分支 p0007-astra-final，产品树 026ba3223ab9344083f32442d585ab441f08603c。
+Python 3.12.12、Node 22.22.0、PostgreSQL 16、Chromium。专用 ff-astra-final 只监听本机 55482。
+每组独立新建测试库，执行前核对容器、回环地址、库名和版本。真实业务数据及账号不进入证据。
+
+- plantfinal 在独立库执行 `cd backend && .venv/bin/pytest -vv --tb=short tests/test_p0007_combined.py`，
+  test_plant_continuity 通过，退出 0。使用测试夹具建立基础资料、真实账号、权限及服务路由，同库连续执行业务能力。
+  从生产、退料、成品发运、退货，到损毁、独立判定、盘点和供需查询，未在场景间重置库存。
+  末态按商品汇总，原料在手 15 EA、占用 0，成品在手 3 EA、占用 2。两者冻结为 0。
+  直接核对 stock_ledger 的 13 和 11 条记录，净额各 15 和 3。按 location_id、identity_id 汇总后全外联
+  stock_balance，差异 0，未找到缺少执行人或 PostingCommand 的流水。open 分配未履约合计 2。
+  audit_event 共 257 条，257 个不同 event_id，13 位执行主体，均有对象类型、对象与执行者。
+  该场景未注入跨请求 correlation_id，未以此证明跨系统链路覆盖。
+  `PYTHONPATH=src:tests:. .venv/bin/python ../tools/wms-ops/verify_invariants.py`
+  及同环境 `reconcile.py --check all` 分别退出 0。
+- drfinal 沿用上节真实 511841c 数据源，保留上次恢复库，重新执行备份和空库恢复。
+  以 026ba32 复验 126 表一致，执行待处理消息后在手 10、预占 2→4，3 笔原流水未变。
+  接续脚本、不变量及全量对账均退出 0。0071 到 0071 未新增迁移，验证的是带数据版本接续。
+- webpinned 在提交后核对源码与 HEAD 一致，`make web-check` 类型、ESLint、28 文件 69 项 Vitest 通过，
+  退出 0。先前 frontfinal 有一次 React ref 警告，提交后复查未再输出。
+  normalweb 执行 `make web-build`，Vite 大包提示保留。对测试静态目录及独立验收站点分别
+  `diff -qr` 均无差异，退出 0。
+- 独立产品验收库 ff-astra-eval，127.0.0.1 端口 55483，factoryflow_astra_eval。
+  按[操作路径](../../../help/P0007-acceptance.md)从空库安装、seed、初始化独立管理和复核账号，
+  原始库存与流水均为 0，0071，不变量和对账均通过。后台提交未启动成功，移除该会话任务。
+  在独立终端运行 start.command，18284 仅本机监听，health 返回 ok，smokeeval 两个 Chromium
+  会话分别登录，均看到运营工作台，退出 0。不依赖历史试用或验收库，不安装系统自启动服务。
+
+- Chromium 预跑 business 53 项通过，退出 0，仅作过程记录。
+  026ba32 的 finalbase 为控制台及界面 11 项，finaldesign 为仓库设计器 10 项，分别退出 0。
+  其中包含 2,400 库位、Excel 上传预览和原子应用、CAD 校准、多选、撤回、占用刷新及标签解码。
+  最终三组均用 Playwright 原配置和测试超时，指向独立构建目录、专用输出路径和端口 18283。
+  每组在新库执行 `alembic upgrade 0071` 和 `bootstrap_admin.py`。未对已有库执行清理。
+  finalbusiness 55 项退出 0。按文件、位置和标题比对 `playwright test --list`，
+  [37 文件 76 项](browser-final.md)各一次。分组依次选 ui-cleanliness.spec.ts 和 web-console.spec.ts、
+  designer.spec.ts、其余业务场景。实施导入、分类与伙伴分页、在库转待检和单件追溯均在本轮实测。
+
+### 发运授权回归夹具
+
+首轮全量后段 3 个跨货主拒绝场景未到授权判断。shipcheck 在新库执行
+`cd backend && .venv/bin/pytest -vv --tb=short tests/test_w4_1b1_ship_authorization.py tests/test_w4_1b_capability_review.py`，
+3 失败、24 通过，退出 1。a1、b5 和 out005 向暂存位单边添加 5 件货主 Y 的托盘身份，
+原托在原位仍有 30 件，提交时均被同一托盘不得分居两处的守卫拒绝。
+建立原位关系并改用 hu_service.move 整托移动，校验 Y 的实存仅在本仓暂存位、总量仍为 30。
+随后保留原错误归属、双行整体拒绝、无新增命令及流水等断言。shipfixed 原命令新库 27 通过，
+退出 0。未变更产品或权限规则。已启动的 pytest 进程在收集时已载入旧用例，交付另跑完整 CI。
+
+### 在途托盘反例与首轮汇总
+
+- 首轮 ciglobal 收集于最初的守恒整改期间，`make ci` 契约 83 通过，后端 2377 通过、7 失败，
+  make 退出 2。两单竞争采到 863、868、871 而缺少真实工作连接 872，旧采样会混入无关会话。
+  另外两项整件校验和三项发运夹具见上。第七项在以下准备阶段失败。
+- transred 独库执行 `tests/test_w4_5_high_risk.py::test_mv002_confirmed_transit_hu_must_match_its_line`，
+  退出 1，原夹具把新托盘号直接附加在无托盘库存身份上，统一过账拒绝，未执行到在途核验。
+  改为按实物数量先收进同一托盘，再按该身份整托转移，保留任务、过账与错误到达托盘反例。
+  transfix 该模块 51 项退出 0。再明确起止 HU、保持非 HU 路径的原事务顺序，transonly
+  原反例退出 0，先断言实际身份、任务与到达容器匹配，再证明错绑被拒且原有事实未变。

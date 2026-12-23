@@ -145,3 +145,35 @@ def structure(db):
 def two_locations(db):
     """Same foundation; kept for the earlier tests that expect loc_a/loc_b."""
     return _foundation(db, "t", two_locations=True)
+
+
+@pytest.fixture()
+def stage_foreign_pallet():
+    """Use real stock so a split pallet or shortage cannot mask an owner refusal."""
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from factoryflow.domain.hu import HandlingUnit
+    from factoryflow.domain.models import InventoryIdentity, StockBalance
+    from factoryflow.services import hu_service
+
+    def stage(db, world, owner):
+        warehouse = world["wh_a"]
+        target = world["box"][warehouse.id]["stage"]
+        hu = db.scalars(select(HandlingUnit).filter_by(
+            owner_id=owner.id, warehouse_id=warehouse.id,
+        )).one()
+        identity = db.scalars(select(InventoryIdentity.id).filter_by(
+            hu_id=hu.id, owner_id=owner.id, product_id=world["product"].id,
+        )).one()
+        moved = hu_service.move(db, hu=hu, to_location_id=target.id,
+                                command_ref=f"stage-{uuid4().hex}")
+        db.commit()
+        assert moved == 30
+        assert db.execute(select(StockBalance.location_id, StockBalance.on_hand).where(
+            StockBalance.identity_id == identity, StockBalance.on_hand > 0,
+        )).one() == (target.id, moved)
+        return identity
+
+    return stage

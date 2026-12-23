@@ -237,14 +237,14 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 
 | 要求与对标 | 实现与岗位入口 | 应能核对的事实与自主设计 | 验证定位 | 当前缺口或边界 |
 |---|---|---|---|---|
-| P0000–3.2 工程及恢复 | config、db、main，wms-ops | 版本、事务、审计、真实备份 | demand_continuity、migration、consistency | 安装说明已落后 |
+| P0000–3.2 工程及恢复 | config、db、main，wms-ops | 版本、事务、审计、真实备份 | demand_continuity、migration、consistency | 已更新安装路径，实测空库、备份与在办接续 |
 | P0004 系列、P0005 A–D 核心 | domain/posting、reservation_service，库存及对账 | 不可变身份、流水、保护与同命令重放 | posting、domain_hardening、stock_dimensions | 已加身份守恒、重放与精度校验 |
 | P0005.1、P0006.1、§5.1/7 身份与审批 | identity、security、approvals、document_review，系统管理及待办 | 业务版本、职责分离、强制许可与真实操作者 | p00051、review_guards、review_concurrency | 已保护查询到重发的整个窗口 |
 | §5.2–5.5 配置实施，Dynamics 数据管理 | onboarding、config_guard、master_workbook，初始化、物料、标准定义与伙伴 | 预览、版本、全批事务、受控字典 | master_import、foundation | 已补导入向导和列表翻页 |
 | P0005.2、P0006.2、§5.18 物理资源 | designer、hu、space、stack，布局与库存容器 | 在库身份和实物载具分离、真实承重、位置 | designer、hu_pick_split、carriers | 防止提交跨位容器 |
 | §5.6–8、13 入库，EWM 收货质检 | arrival、inbound、inspection、putaway，入库、待检、上架 | 到货、收货、待检、放行、上架与剩余各有凭据 | receipt、inspection、putaway、shelf_life | 整件与小数精度，序列旧策略兼容 |
 | §5.9 库存档案 | material_profile、stock_history、lot_trace，库存、报表 | 占用来源、在途、历史、批次与序列，缺失留未知 | profile、stock_history、lot_trace | 已补单序列追溯入口 |
-| §5.10 出库，EWM 拣配包装 | outbound、staging_pack、putback、dispatch，出库与发运 | 预占、部分脱托、封箱、余量、实际扣账 | depallet_pack_chain、remaining、dispatch | 并发回归失败待定因 |
+| §5.10 出库，EWM 拣配包装 | outbound、staging_pack、putback、dispatch，出库与发运 | 预占、部分脱托、封箱、余量、实际扣账 | depallet_pack_chain、remaining、dispatch | 已按两实际事务取证，争用同一库存未超卖 |
 | §5.11 库内与跨仓 | transfer、transfer_remainder、replenishment，库内作业 | 源仓、在途、实到、损失与返源守恒 | transfer_transit、transfer_remainder、replenishment | 计量和整托移动回归 |
 | §5.12 盘点，Dynamics 循环盘点、EWM 差异 | count、counting，盲盘和管理详情 | 计划应盘、实盘、复盘、独立审批、调整与解冻 | count_evidence、counting_closure | 已补完整范围与盲盘实物查找 |
 | §5.13–14 在库质量及事故 | quality、incident、incident_repack，待检及异常 | 隔离、判定、处置、过账、结案分离 | freeze_quality、incident_repack、incidents | 已补在库转待检和数量校验 |

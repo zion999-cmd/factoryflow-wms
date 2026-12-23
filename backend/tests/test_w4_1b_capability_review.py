@@ -74,7 +74,7 @@ def _world(db):
         for wh in (wh_a, wh_b):
             hu = HandlingUnit(
                 code=f"HU{u}-{owner.id}-{wh.id}", owner_id=owner.id, warehouse_id=wh.id,
-                hu_type="pallet", status="open",
+                hu_type="pallet", status="open", location_id=box[wh.id]["bin"].id,
             )
             db.add(hu)
             db.flush()
@@ -402,7 +402,7 @@ def test_out002_allocates_only_the_order_owners_stock(db, world):
     assert owner_ids == {world["owner_x"].id}, "allocation never picks another owner"
 
 
-def test_out005_foreign_binding_is_refused_and_stock_stays(db, world):
+def test_out005_foreign_binding_is_refused_and_stock_stays(db, world, stage_foreign_pallet):
     """Documents the current defence: a binding on another owner's stock cannot ship.
 
     The shipment refuses because the order's reservation does not cover that identity
@@ -423,17 +423,8 @@ def test_out005_foreign_binding_is_refused_and_stock_stays(db, world):
 
     from factoryflow.domain.outbound import Shipment, ShipmentLine
 
-    foreign_identity = db.execute(
-        select(InventoryIdentity.id).where(InventoryIdentity.owner_id == world["owner_y"].id)
-    ).scalars().first()
+    foreign_identity = stage_foreign_pallet(db, world, world["owner_y"])
     stage = world["box"][world["wh_a"].id]["stage"]
-    lines = [
-        PostingLine(location_id=stage.id, product_id=world["product"].id,
-                    qty_change=D(5), uom="EA", movement_type="pick",
-                    identity_id=foreign_identity)
-    ]
-    post(db, command_ref=f"pk-{uuid4().hex[:8]}",
-         payload_hash=compute_payload_hash(lines), lines=lines)
     binding = StagingBinding(
         outbound_line_id=order.lines[0].id, allocation_id=allocation.id,
         identity_id=foreign_identity, staging_location_id=stage.id, qty=D(5), uom="EA",
