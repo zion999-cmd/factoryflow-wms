@@ -3,6 +3,40 @@
   "$id": "urn:factoryflow:1.0:mapping",
   "type": "object",
   "properties": {
+    "demand_links": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "properties": {
+          "external_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "demand_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^\\S(?:[^\\x00-\\x1f]*\\S)?(?![\\s\\S])"
+          },
+          "role": {
+            "enum": [
+              "authority",
+              "reference"
+            ]
+          }
+        },
+        "required": [
+          "external_ref",
+          "demand_id",
+          "role"
+        ],
+        "additionalProperties": false
+      }
+    },
     "header": {
       "type": "object",
       "additionalProperties": {

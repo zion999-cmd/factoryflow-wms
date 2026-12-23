@@ -223,3 +223,78 @@ test('供应更正先到、分批接收、库存快照与现场设备到位独�
   expect(disabled.status).toBe(200);
   expect(() => automation('pull')).toThrow(/HTTP 401/);
 });
+
+test('同仓双来源按实施关联办理同一生产需求', async ({ page }, info) => {
+  test.setTimeout(150_000);
+  await login(page);
+  const auth = await token(page);
+  const suffix = Date.now().toString(36).slice(-6).toUpperCase();
+  const f = await buildWarehouse(page, auth, suffix);
+  const owner = 'C3OWN' + suffix;
+  const manager = 'bind' + suffix;
+  const clerk = 'post' + suffix;
+  const feeds = [];
+  for (const [prefix, roleName] of [['erp', '主报，可办理工单'], ['mes', '参照，禁止执行']]) {
+    const source = prefix + suffix;
+    const secret = await issue(page, auth, source, f);
+    const peer = endpoint(info.outputPath(prefix + '.db'), source, secret, f, 'production');
+    const message = { source, target: 'FactoryFlow', schema_version: '1.0', type: 'production',
+      external_ref: prefix + '-008', revision: 1, action: 'create', warehouse: f.warehouseCode, owner,
+      correlation_id: 'plan-08', idempotency_key: 'K1', message_id: prefix + '-1',
+      occurred_at: new Date().toISOString(), data: { required_at: new Date(Date.now()+86400000).toISOString(),
+        priority: 'normal', destination: f.rack.code, custody: 'wms',
+        lines: [{ material: f.sku, line_ref: '001', unit: 'EA', required_qty: '2' }] } };
+    feeds.push({ source, peer, message, roleName });
+  }
+  for (const code of [manager, clerk]) {
+    await role(page, auth, code, code, ['stock.read', 'production.read', 'integration.read',
+      ...(code === manager ? ['integration.configure'] : ['integration.process', 'production.write'])]);
+    await staff(page, auth, code, code, { warehouses: [f.warehouseId], owners: [f.ownerId] });
+  }
+  const main = page.locator('.ffwms-page');
+  async function center(code: string) {
+    await switchUser(page, code);
+    await page.goto('/app/integration');
+    await selectWarehouse(page, f.warehouseCode);
+    await searchPick(page, main.locator('.ant-select-selector').first(), owner);
+  }
+  await center(manager);
+  await main.getByText('配置路由').click();
+  for (const { source, peer, message, roleName } of feeds) {
+    await main.getByRole('row').filter({ hasText: source }).getByText('设置映射').click();
+    await expect(main.getByText(source + ' · ' + f.warehouseCode + ' / ' + owner)).toBeVisible();
+    await main.getByText('追加需求关联').click();
+    await main.getByLabel('来源单号').fill(message.external_ref);
+    await main.getByLabel('统一需求号').fill('0008');
+    await main.getByRole('combobox', { name: '来源职责' }).click();
+    await page.locator('.ant-select-dropdown:visible').getByText(roleName).click();
+    for (const valid of [true, false]) {
+      await main.getByLabel(valid ? '正例文件' : '反例文件').setInputFiles({ name: 'sample.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(valid ? message : { ...message, revision: 0 })) });
+    }
+    await main.getByPlaceholder('变更依据').fill('工厂确认的权威矩阵');
+    await main.getByText('校验并预览').click();
+    await expect(main.getByText(/本次新增需求关联 1/)).toBeVisible();
+    await main.getByText('确认发布').click();
+    await expect(main.getByText('当前第 1 版')).toBeVisible();
+    peer('queue', { message });
+    expect(peer('flush')[0].result.state).toBe('received');
+  }
+  await center(clerk);
+  for (const { source, message, peer } of feeds.reverse()) {
+    const reference = source.startsWith('mes');
+    await main.getByRole('row').filter({ hasText: source }).getByText('查看消息').click();
+    await main.getByRole('row').filter({ hasText: message.external_ref }).getByText('核对消息').click();
+    await expect(main.getByText(/统一需求号 0008/)).toContainText(reference ? '仅参照' : '主报');
+    await expect(main.getByText(/主报来源 erp/)).toContainText('外部单号 erp-008');
+    await main.getByPlaceholder('处理或复查依据').fill('生产计划核实');
+    await main.getByText('执行本版').click();
+    await expect(main.getByText('待投递', { exact: true })).toBeVisible();
+    if (reference) await expect(main.getByText(/仅参照来源，已拒绝执行/)).toBeVisible();
+    else await expect(main.getByText(/主报来源 erp/)).toContainText('最新生效第 1 版 · 工单 INT-');
+    expect(sql('select count(*) from production_order where warehouse_id=' + f.warehouseId)).toBe(reference ? '0' : '1');
+    expect(peer('pull').new).toBe(1);
+    expect(peer('events')[0].event.data.state).toBe(reference ? 'rejected' : 'executed');
+    await page.screenshot({ path: evidence + (reference ? '/reference.png' : '/authority.png'), fullPage: true });
+  }
+});

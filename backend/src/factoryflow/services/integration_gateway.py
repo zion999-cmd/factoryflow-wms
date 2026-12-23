@@ -12,7 +12,7 @@ from factoryflow.identity import (AppPrincipal as Person, AppOwnerScope, AppWare
     AppPrincipalRole, AppRole, AppRolePermission, principal_permissions)
 from factoryflow.security import PermissionDenied, ScopeViolation
 from factoryflow.security.authorization import DataScope
-from factoryflow.services import task_roster
+from factoryflow.services import integration_demand, task_roster
 from factoryflow.services.document_review_service import _lock
 
 EXCHANGE = ("integration.exchange",)
@@ -140,6 +140,13 @@ def _publish(db, data, actor, wh, owner, peer, route):
                     kind=data["kind"], enabled=data["enabled"], mapping=mapping, impact=impact,
                     positive=digest_scope(data["sample"]), negative=digest_scope(data["negative"]),
                     normalized=digest_scope(sample), restore=data.get("restore"))
+    additions = []
+    if data["kind"] == "production":
+        additions, scope = integration_demand.prepare(db, wh.id, owner.id, route, mapping, data["enabled"])
+        proposal["demand_scope"] = scope
+        impact["new_links"] = [len(additions), 0]
+        impact["unidentified"] = scope["unconfirmed"]
+        impact["production_routes"] = [len(scope["routes"]) + int(not route), 0]
     digest = digest_scope(proposal)
     if data["action"] == "preview":
         return dict(digest=digest, sample=sample, impact=impact, version=data["version"])
@@ -153,6 +160,12 @@ def _publish(db, data, actor, wh, owner, peer, route):
     db.flush()
     db.add(Release(route_id=route.id, version=route.version, enabled=route.enabled, mapping=mapping,
                    note=data["note"].strip(), digest=digest, actor=actor))
+    if additions:
+        from factoryflow.domain.integration import DemandLink
+
+        db.flush()
+        db.add_all(DemandLink(route_id=route.id, mapping_version=route.version,
+                              warehouse_id=wh.id, owner_id=owner.id, **row) for row in additions)
     return dict(version=route.version, enabled=route.enabled)
 
 
@@ -228,6 +241,12 @@ def _message(db, item, detail=False):
         attempts=item.attempts, received_at=item.received_at.isoformat(), reason=item.reason,
         outstanding=sum(x.confirmed_at is None for x in events))
     if detail:
+        if item.envelope["type"] == "production":
+            link = integration_demand.link_for(db, item)
+            if link:
+                result["authority"] = integration_demand.authority_for(db, link)
+                result["demand"] = dict(demand_id=link.demand_id, role=link.role,
+                                        mapping_version=link.mapping_version)
         result.update(envelope=item.envelope, result=item.result,
             events=[dict(payload=x.payload, attempts=x.attempts, comparison=x.comparison,
                 checks=[dict(actor=k.actor, at=k.checked_at.isoformat(), state=k.state, **k.evidence)

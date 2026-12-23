@@ -6,7 +6,8 @@ import { Facts } from './IntegrationPage';
 import { fields, labels, read, type Commit, type Context, type Data, type Envelope } from './model';
 
 type Paths = Record<string, string>;
-type Mapping = { header?: Paths; fields?: Paths; items?: Paths; codes?: Record<string, Paths>;
+type Demand = { external_ref: string; demand_id: string; role?: 'authority' | 'reference' };
+type Mapping = { demand_links?: Demand[]; header?: Paths; fields?: Paths; items?: Paths; codes?: Record<string, Paths>;
   time_format?: string; defaults?: { priority?: string } };
 type Template = { template: string; mapping: Mapping; warehouse: string; owner: string; version: number };
 type Release = { version: number; actor: string; published_at: string; mapping: Mapping; enabled: boolean; note: string };
@@ -97,6 +98,37 @@ function Sample({ title, change }: { title: string; change: (data?: Data) => voi
   }} />{error && <Typography.Text type="danger">请使用不超过 256 KiB 的对象文件。</Typography.Text>}</label>;
 }
 
+const roles = [{ value: 'authority', label: '主报，可办理工单' }, { value: 'reference', label: '参照，禁止执行' }];
+function DemandLinks({ mapping, change }: { mapping: Mapping; change?: (m: Mapping) => void }) {
+  const links = mapping.demand_links ?? [];
+  const set = (next: Demand[]) => {
+    const copy = { ...mapping };
+    if (next.length) copy.demand_links = next;
+    else delete copy.demand_links;
+    change?.(copy);
+  };
+  const update = (i: number, fields: Partial<Demand>) =>
+    set(links.map((r, index) => index === i ? { ...r, ...fields } : r));
+  if (!change && !links.length) return null;
+  return <Space direction="vertical">
+    {change && <>
+      <Typography.Text>同仓同货主接入多个生产来源时，先登记主报，再登记参照。未核实的需求暂停办理。</Typography.Text>
+      <Button disabled={links.length >= 500}
+        onClick={() => set([...links, { external_ref: '', demand_id: '' }])}>追加需求关联</Button>
+    </>}
+    {links.map((row, i) => change ? <Space key={i} wrap>
+      <Input aria-label="来源单号" placeholder="映射后的外部单号" maxLength={64}
+        value={row.external_ref} onChange={e => update(i, { external_ref: e.target.value })} />
+      <Input aria-label="统一需求号" placeholder="实施确认的统一需求号" maxLength={64}
+        value={row.demand_id} onChange={e => update(i, { demand_id: e.target.value })} />
+      <Select aria-label="来源职责" style={{ width: 200 }} placeholder="选择已核实的职责"
+        value={row.role} options={roles} onChange={role => update(i, { role })} />
+      <Button onClick={() => set(links.filter((_, index) => index !== i))}>移除此行</Button>
+    </Space> : <div key={i}>来源单号 {row.external_ref} · 统一需求号 {row.demand_id} · {roles.find(r => r.value === row.role)?.label}</div>)}
+    {links.length > 0 && <Alert type="warning" message="仅追加本批关联。已发布的归属不能通过删行、停用或回退映射取消。请核对统一需求号及主报依据。" />}
+  </Space>;
+}
+
 export function Configuration(props: Props) {
   const { ctx } = props;
   const templates = useCapabilityRead<Rows<Template>>(read, { ...ctx, action: 'templates' });
@@ -125,10 +157,12 @@ export function Configuration(props: Props) {
       </Space>
       {restore ? <Alert message={'恢复第 ' + restore.version + ' 版映射，发布后将生成新版本。'} /> :
         <Editor mapping={mapping} change={change} />}
+      {ctx.kind === 'production' && <DemandLinks mapping={restore?.mapping ?? mapping} change={restore ? undefined : change} />}
       <Sample title="正例文件" change={put} />
       <Sample title="反例文件" change={reject} />
       <Space wrap><Input value={note} placeholder="变更依据" maxLength={240} onChange={e => edit(e.target.value)} />
-        <Button disabled={!sample || !negative || props.busy} onClick={() => preview(signature)}>校验并预览</Button></Space>
+        <Button disabled={!sample || !negative || props.busy ||
+          (restore?.mapping ?? mapping).demand_links?.some(r => !r.external_ref || !r.demand_id || !r.role)} onClick={() => preview(signature)}>校验并预览</Button></Space>
       {proposal === signature && <Impact key={signature} {...props} request={request} note={note.trim()} />}
       {history.error && <Alert type="error" message={history.error} />}
       {current.version > 0 && <Collapse items={[{ key: 'history', label: '版本历史与回退', children:
@@ -153,6 +187,7 @@ function Impact({ request, note, busy, commit }: Props & { request: Data; note: 
       <Typography.Text strong>正例通过，反例已拒绝。{data.sample.external_ref} · {labels[data.sample.action]}
         · 第 {data.sample.revision} 版 · 拟{request.enabled ? '启用' : '停用'}交换</Typography.Text>
       <Facts data={data.sample.data} />
+      {request.mapping != null && <DemandLinks mapping={request.mapping as Mapping} />}
       <div>原消息保留接收时的映射。停用期间中断拉取与签收。按消息与反馈分别列示。
         {Object.entries(data.impact).map(([s, [n]]) => labels[s] + ' ' + n).join('，')}</div>
       <Button type="primary" disabled={!note || busy} onClick={() => void commit('CAP-IGW-003',

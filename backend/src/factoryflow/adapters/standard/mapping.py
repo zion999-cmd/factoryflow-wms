@@ -11,7 +11,10 @@ PATHS = {"type": "object", "additionalProperties": PATH, "maxProperties": 40}
 CODES = {"type": "object", "maxProperties": 500, "propertyNames": CODE, "additionalProperties": CODE}
 TRANSLATABLE = ("type", "action", "warehouse", "owner", "material", "unit", "destination", "priority",
                 "custody", "observation", "quality", "bucket", "position")
-CONFIG = obj({}, header=PATHS, fields=PATHS, items=PATHS,
+DEMAND_LINKS = {"type": "array", "minItems": 1, "maxItems": 500,
+                "items": obj({"external_ref": CODE, "demand_id": CODE,
+                              "role": {"enum": ["authority", "reference"]}})}
+CONFIG = obj({}, demand_links=DEMAND_LINKS, header=PATHS, fields=PATHS, items=PATHS,
              defaults=obj({}, priority={"enum": ["urgent", "normal"]}),
              codes=obj({}, **{key: CODES for key in TRANSLATABLE}),
              time_format={"enum": ["iso", "compact_utc"]})
@@ -39,6 +42,9 @@ TEMPLATES = {
 def validate_mapping(spec, *, vocabulary=None):
     guard_size(spec)
     validate(CONFIG, spec, "映射")
+    links = spec.get("demand_links", [])
+    if links and (vocabulary is not None or len({r["external_ref"] for r in links}) != len(links)):
+        raise ValidationError("仅生产路由可登记需求，且同批外部单号不得重复。")
     for part, allowed in (vocabulary or KEYS).items():
         mapping = spec.get(part, {})
         if set(mapping) - allowed:
@@ -118,6 +124,8 @@ def normalize(spec, raw):
     validate_mapping(spec)
     env = _map(spec, deepcopy(raw), "header", ENVELOPE["properties"])
     validate(ENVELOPE, env, "信封")
+    if "demand_links" in spec and env["type"] != "production":
+        raise ValidationError("需求归属仅用于生产路由。")
     schema = SCHEMAS[env["type"]].get(env["action"])
     if not schema:
         raise ValidationError("该业务不接受此动作。")

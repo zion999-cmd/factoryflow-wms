@@ -83,3 +83,73 @@
 - 覆盖 22 个独立对象、现行四类通道、发布文件逐项一致性、真实 CLI 子进程正反例。
   采购行前导零保留，重复键拒绝并不回显输入。分别验证未知字段、错时区、退货来源、实到上限、
   批次日期、数量精度、同一序列重复、自嵌套与冲销自引用。22 类全部拒绝进入现行四通道。
+
+## 跨来源生产需求（0071，D0029）
+
+### 基线复现
+
+9b891833a615545013702ba49ca498f13389dfb2，0070，macOS、Python 3.12、PostgreSQL 16，
+独立实例 ff-ret67 回环 55467。所有测试库为本次新库。下列后端库名前缀 factoryflow_test_ret67_。
+drred 执行 `.venv/bin/pytest -x -vv -s --tb=short tests/test_p0007_demand_authority.py`。
+在该版本使用双来源用例的 channel、pair 和 projection，分别对两个账号发布空映射，
+每条生产消息经 IGW-001、IGW-004 建草稿，对所有产生的单据走 PROD-002 下达、
+PROD-004 预占，前后均查 RPT-004。原断言希望生产需求为 2，实测 4，1 failed，退出 1。
+以下是实测的独立账号，均经登录并仅授交换权。业务由同范围岗位办理。
+
+| 发送方 | 路由 | 消息号 | 外部引用 | 业务版 | 内部工单 | 计划及实际预占 |
+|---|---|---|---|---|---|---|
+| ERP-2b91ea95 | 1 | ERP-1 | ERP-008 | 1 | INT-1-1 | 2 EA |
+| MES-225396ce | 2 | MES-1 | MES-008 | 1 | INT-2-2 | 2 EA |
+
+两条均来自本例已知的 PLAN-0008 计划，关联号仅用于追踪。期初 10，客户情景另需 8。
+旧版下达后生产未占需求 4、缺口 2，预占后未占需求 0、可用 6、已占 4、缺口仍 2。
+integration_execution 按路由和外部引用找前版，integration_business 按路由与消息生成单号。
+material_coverage 已按工单行扣除实耗或占用，无需修改算法。整改在实际建单前按受控配置判定权威。
+
+### 业务与故障验证
+
+[专项用例](../../../../backend/tests/test_p0007_demand_authority.py)使用元数据、实收和上架、受控配置、
+真实 PostgreSQL 和服务登录。关键结果如下。
+
+- 参照先到，明确拒绝并发回原因。主报下达 2，试算未占需求 2、可用 10、缺口 0。
+  预占后未占需求 0、可用 8、已占 2、缺口 0，重复测算不改库存。重复提交仍返回原消息状态。
+- 同号、同量、同物料和相同关联号，实施确认统一号分别为 08 与 8，两单生效、合计 4。
+  主报也可以是第二个来源。入站后新增生产路由会改变执行判定，未核实的消息等待，登记后可接续。
+- 主报第二版先到会等待，第一版后原消息重试，调整到 3，再由主报第三版取消。
+  参照的乱序取消、修订和创建均不能改动原单。旧未归属有效单据阻止新建，禁止改成参照。
+- 发布影响变化、双主报、重复映射、冒用业务字段、未授权岗位、越货主、撤销服务角色均被拒绝。
+  首次测试对服务身份读取人员入口误期望 403，实际按网关隐藏入口为 404。保留确定的 404 及无业务影响断言。
+- 两线程同步投递。注入事务反馈异常后原工单、回执均未落库。另以独立连接仅持原管理和仓库 advisory 锁，
+  第四连接查询 pg_blocking_pids 证实两个执行请求均在等锁后释放。主报执行、参照拒绝，
+  只产生一张工单。旧执行版本被拒。未用延时或线程存活判定成功。
+
+相关回归 drreg 在 backend 运行，126 passed，255.01 秒，退出 0。后续追溯展示补充另记。
+
+```bash
+.venv/bin/pytest -vv --tb=short tests/test_p0007_demand_authority.py tests/test_p0007_standard_mapping.py tests/test_p0007_profiles.py tests/test_p0007_integration.py tests/test_p0007_exchange_transit.py tests/test_p0007_production*.py tests/test_p0007_supply.py tests/test_p0007_sales_readiness.py tests/test_p0007_alerts.py tests/test_p0007_combined.py tests/test_p00051_migration_upgrade.py
+```
+
+### 带数据升级
+
+1. 以 git archive 9b89183 backend 运行 0070 原源码和测试夹具。drlegacy 实收上架 10，
+   第一条需求下达预占 2，第二条不同需求留在 received。另保留 drred 旧双单库。
+2. 检查源库名及 alembic_version，停写后分别以 createdb -T 复制至 drcontinuity、drduplicate。
+   每步同时绑定独立目标的 FFWMS_DATABASE_URL、FFWMS_TEST_DATABASE_URL。
+   在新版 backend 运行 `.venv/bin/alembic upgrade 0071` 和
+   `PYTHONPATH=src:tests:. .venv/bin/python ../tools/wms-ops/demand_continuity.py`。
+   逐库核对源库 0070、目标 0071，对 public 除版本表外的 124 张原表全列转 JSONB 文本排序逐行相等。
+   唯一新表 integration_demand_link 为空。
+3. drduplicate 保留原两张已下达工单、已占 4、在手 10 和三条原流水。未自动合并或释放。
+   drcontinuity 接续原待执行消息，下达另一张单并预占 2，在手仍 10、累计占用 4、可用 6、未占需求 0，
+   三条库存流水逐行未变。两库 verify_invariants.py 和 reconcile.py --check all 均退出 0。
+4. 工具复现可将 demand_continuity.py 复制到隔离的 0070 归档 backend/tests/test_dr_seed.py，
+   使用全新 drseed 测试库单独执行该文件。实测 1 passed。复制至 drrecheck 后重复上述迁移、比较和接续，
+   124 表一致，两项核查均退出 0。脚本只适用于专用测试实例和指定库名，切勿在验收库执行 pytest。
+
+### 岗位回读
+
+补齐主报最新生效版本和内部工单回读后，新库 drproof 在 backend 下执行
+`.venv/bin/pytest -vv --tb=short tests/test_p0007_demand_authority.py tests/test_p0007_integration.py`，
+17 passed，100.44 秒，退出 0。主报未落单时单号为空，主报生效及第三版取消后参照方的授权操作员能核对来源、
+单号和版本。仅参照回执不包含主报工单内容。make web-check、make web-build 退出 0，
+28 个文件 68 项前端单测通过。

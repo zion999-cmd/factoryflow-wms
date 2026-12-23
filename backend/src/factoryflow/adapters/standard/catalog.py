@@ -23,6 +23,8 @@ def dictionary():
             "message_id": "来源分区内唯一投递标识，重发不变",
             "idempotency_key": "同一意图的重试键，不能复用于不同内容",
             "correlation_id": "请求与结果关联号", "causation_id": "直接原因消息号",
+            "demand_links": "实施岗在生产路由发布时追加的关联，不接受报文自报归属。",
+            "demand_id": "仓库与货主内统一生产需求号，authority 唯一主报，reference 仅参照。",
             "external_ref": "对象在来源系统的业务编码", "revision": "正整数，按同一对象递增",
             "line_ref": "当前凭据内唯一行号，保留前导零", "source_line": "引用原单行号",
             "source_ref": "以来源系统与单据类型限定原单编号", "reverses": "冲销所引用的原实绩",

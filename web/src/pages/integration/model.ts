@@ -23,12 +23,16 @@ export type Event = {
   checks: { state: string; actor: string; at: string; note?: string; observed?: Content;
     changes?: { line_ref?: string; field: string }[] }[];
 };
-export type Detail = Message & { envelope: Envelope; events: Event[] };
+export type Detail = Message & {
+  authority?: { source: string; external_ref: string; number: string | null; revision: number | null };
+  demand?: { demand_id: string; role: 'authority' | 'reference'; mapping_version: number };
+  envelope: Envelope; events: Event[] };
 export const phases: Record<string, string> = {
   received: '待执行', executed: '已执行', waiting: '等待前序版本', failed: '执行失败',
   rejected: '已拒绝', disputed: '库存待核实', resolved: '已核清',
 };
 export const labels: Record<string, string> = {
+  new_links: '本次新增需求关联', unidentified: '登记前待核实在办工单', production_routes: '生产来源（含停用）',
   unconfirmed: '待签收反馈', unresolved: '待核清反馈',
   ...phases, create: '创建', cancel: '取消', revise: '修订', release: '下达', observe: '记录观察', compare: '核对库存',
   unknown: '数据不足', different: '结果不一致', difference: '库存差异', matched: '一致', review: '更正待复查',

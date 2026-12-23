@@ -24,6 +24,14 @@ def _emit(db, item):
 
 
 def _process(db, ctx, route, item, history):
+    if route.kind == "production":
+        from factoryflow.services.integration_demand import refusal
+
+        reason = refusal(db, route, item)
+        if reason:
+            item.state = "rejected" if reason == "DEMAND_REFERENCE" else "waiting"
+            item.reason = reason
+            return
     previous = db.scalar(history.where(Inbox.revision == item.revision - 1))
     if item.revision > 1 and not previous:
         item.state, item.reason = "waiting", "MISSING_REVISION"

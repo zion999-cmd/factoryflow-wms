@@ -16,6 +16,9 @@ type Peer = { peer: string; name?: string; enabled?: boolean; version?: number; 
 const actionLabels: Record<string, string> = { process: '执行本版', reject: '拒绝本版', refresh: '同步实绩', resolve: '复查库存' };
 const errors: Record<string, string> = {
   CONFLICT: '请核实原单号、审批、版本和可用余量。', VALIDATION_ERROR: '请核对物料、单位、时间和目标位置。',
+  DEMAND_UNVERIFIED: '生产需求归属未核实，请联系实施岗登记主报或参照后重试。',
+  DEMAND_REFERENCE: '仅参照来源，已拒绝执行。请在主报来源核实工单。',
+  DEMAND_LEGACY: '在办工单归属未核清，请先核实原工单与主报的关联。',
   MISSING_REVISION: '先补齐缺失的前序业务版本，再重试。', REJECTED: '如需更正，请使用新消息号和防重复标识。',
 };
 export function IntegrationPage() {
@@ -161,6 +164,11 @@ function Inspector({ ctx, message, kind, busy, commit }: {
   return <Card size="small" title={message + ' · ' + phases[d.state]} extra={'映射第 ' + d.mapping_version + ' 版'}>
     <Space direction="vertical" style={{ width: '100%' }}>
       <div>{d.external_ref} · 第 {d.revision} 版 · {labels[d.action]} · 已尝试 {d.attempts} 次</div>
+      {d.demand && <div>统一需求号 {d.demand.demand_id} · {d.demand.role === 'authority' ? '主报' : '仅参照'}
+        {' · '}归属登记第 {d.demand.mapping_version} 版</div>}
+      {d.authority && <div>主报来源 {d.authority.source} · 外部单号 {d.authority.external_ref}
+        {d.authority.number ? ' · 最新生效第 ' + d.authority.revision + ' 版 · 工单 ' + d.authority.number
+          : ' · 暂无生效工单'}</div>}
       {d.reason && <Alert type="warning" message={errors[d.reason] ?? '请核对业务依据后再操作。'} />}
       <Facts data={d.envelope.data} />
       {authority && <Space wrap>

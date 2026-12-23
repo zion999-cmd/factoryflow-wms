@@ -73,3 +73,16 @@ class Check(Base):
     evidence: Mapped[dict] = mapped_column(JSONB)
     actor: Mapped[str]
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DemandLink(Base):
+    """归属与授权确认版本。主报唯一性另由 0071 的部分唯一索引保证。"""
+    __tablename__ = "integration_demand_link"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
+    route_id: Mapped[int]
+    mapping_version: Mapped[int]
+    external_ref: Mapped[str]
+    demand_id: Mapped[str]
+    role: Mapped[str]
