@@ -68,7 +68,7 @@ def serial_product(db, scene, *, sku_prefix="SER", policy="single_piece"):
 
 
 def receive_serials(db, scene, product_id, serials, *, client=None, headers=None,
-                    hu_id=None, qty=None, command_ref=None):
+                    hu_id=None, qty=None, command_ref=None, expected_qty=None):
     """Receive named serials through the real inbound flow."""
     client = client or http(db)
     headers = headers or operator(db, scene, permissions=PERMS)
@@ -76,7 +76,7 @@ def receive_serials(db, scene, product_id, serials, *, client=None, headers=None
     order = call(client, headers, "CAP-IN-006", {
         "order_no": uniq("IN"), "owner_id": scene["ox"].id,
         "warehouse_id": scene["wh"].id,
-        "lines": [{"product_id": product_id, "expected_qty": str(qty or count)}]})
+        "lines": [{"product_id": product_id, "expected_qty": str(expected_qty or qty or count)}]})
     assert order.status_code == 200, order.text
     order_id = order.json()["result"]["inbound_order_id"]
     _dispatch(db, order_id)
@@ -142,7 +142,12 @@ def test_serial_receipt_creates_one_identity_per_piece(db, scene):
     assert serial_numbers == set(serials)
 
     # A non-integer quantity for a serialised product is refused before any stock moves.
-    fractional, _, _, _ = receive_serials(db, scene, product_id, [], qty="1.5")
+    invalid = call(client, headers, "CAP-IN-006", {
+        "order_no": uniq("IN"), "owner_id": scene["ox"].id,
+        "warehouse_id": scene["wh"].id,
+        "lines": [{"product_id": product_id, "expected_qty": "1.5"}]})
+    assert invalid.status_code == 422, invalid.text
+    fractional, _, _, _ = receive_serials(db, scene, product_id, [], qty="1.5", expected_qty="2")
     assert fractional.status_code in (400, 409, 422), fractional.text
 
 
@@ -1140,6 +1145,12 @@ def test_serial_trace_scope_filters_before_disambiguating(db, scene):
     assert mine.status_code == 200, mine.text
     body = mine.json()["result"]["result"]
     assert body["product_id"] == product_id, "the other owner's product is not even named"
+    for extra in ({}, {"product_id": product_id}):
+        ledger = call(client, headers, "CAP-INV-001", dict(
+            action="ledger", warehouse_id=scene["wh"].id, owner_id=scene["ox"].id,
+            serial_no=serial, **extra))
+        assert ledger.status_code == 200, ledger.text
+        assert {row["product_id"] for row in ledger.json()["result"]["rows"]} == {product_id}
     assert {row["owner_id"] for row in body["movements"]} == {scene["ox"].id}
 
     other = operator(db, scene, permissions=PERMS, owner=scene["oy"].id)

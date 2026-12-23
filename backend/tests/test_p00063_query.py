@@ -346,3 +346,33 @@ def test_console_surfaces_refuse_without_scope(db, scene):
     assert response.status_code == 404, response.text
     stock = call(client, headers, "CAP-WEB-003", {"warehouse_id": scene["wh"].id})
     assert stock.status_code == 200, "its own read permission is enough"
+
+
+@pytest.mark.parametrize("kind", ["outbound", "document"])
+def test_document_picker_filters_before_window_and_reloads_selected_id(db, scene, kind):
+    from factoryflow.services.outbound_service import create_outbound_order
+    from factoryflow.domain.models import Warehouse
+
+    f, owner = scene["wh"], scene["ox"]
+    foreign = Warehouse(code=uniq("else"), name="异仓")
+    db.add(foreign)
+    db.flush()
+    def create(wh):
+        data = dict(scene, wh=wh)
+        if kind == "document":
+            return db.get(InboundOrder, _inbound_order(db, data))
+        return create_outbound_order(db, order_no=uniq("wave"), warehouse_id=wh.id,
+            owner_id=owner.id, lines=[dict(product_id=scene["product"].id, qty="1")])
+    target = create(f)
+    more = [create(f) for _ in range(32)]
+    other = create(foreign)
+    db.commit()
+    def query(**kw):
+        return query_service.picker_options(db, scope=_global_scope(f.id), kind=kind,
+            warehouse_id=f.id, owner_id=owner.id, limit=30, **kw)["rows"]
+    assert [r["id"] for r in query(search=target.order_no)] == [target.id]
+    assert [r["id"] for r in query(object_id=target.id)] == [target.id]
+    assert query(object_id=other.id) == []
+    assert [r["id"] for r in query(offset=30)] == [more[1].id, more[0].id, target.id]
+    with pytest.raises(AppError):
+        query_service.picker_options(db, scope=_scope(f.id, owner.id), kind=kind, owner_id=owner.id+1000)

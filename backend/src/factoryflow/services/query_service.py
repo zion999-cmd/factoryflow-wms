@@ -1580,6 +1580,8 @@ def picker_options(
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     limit: Any = 20,
+    offset: int = 0,
+    object_id: int | None = None,
 ) -> dict[str, Any]:
     """Bounded, scope-correct option lists for the business object pickers.
 
@@ -1589,7 +1591,13 @@ def picker_options(
     if kind not in PICKER_KINDS:
         raise ValidationError(f"unknown picker kind {kind!r}")
     _scope_warehouse(scope, warehouse_id)
-    _, size = _page(0, limit)
+    start, size = _page(offset, limit)
+
+    def candidates(stmt, model, sort):
+        if object_id is not None:
+            stmt = stmt.where(model.id == object_id)
+        return session.scalars(stmt.order_by(sort, model.id).offset(start).limit(size)).all()
+
     pattern = _like(search) if search else None
 
     if kind == "product":
@@ -1606,7 +1614,7 @@ def picker_options(
                  "owner_id": row.owner_id, "batch_tracked": row.batch_tracked,
                  "serial_policy": row.serial_policy,
                  "inspection_required": row.inspection_required}
-                for row in session.scalars(stmt.order_by(Product.sku).limit(size)).all()]
+                for row in candidates(stmt, Product, Product.sku)]
         return {"kind": kind, "rows": rows}
 
     if kind == "owner":
@@ -1617,7 +1625,7 @@ def picker_options(
             stmt = stmt.where(or_(Owner.code.ilike(pattern, escape="\\"),
                                   Owner.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.code, "label": row.name}
-                for row in session.scalars(stmt.order_by(Owner.code).limit(size)).all()]
+                for row in candidates(stmt, Owner, Owner.code)]
         return {"kind": kind, "rows": rows}
 
     if kind == "zone":
@@ -1630,7 +1638,7 @@ def picker_options(
             stmt = stmt.where(or_(Zone.code.ilike(pattern, escape="\\"),
                                   Zone.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.code, "label": row.name, "warehouse_id": row.warehouse_id}
-                for row in session.scalars(stmt.order_by(Zone.code).limit(size)).all()]
+                for row in candidates(stmt, Zone, Zone.code)]
         return {"kind": kind, "rows": rows}
 
     if kind == "uom":
@@ -1640,7 +1648,7 @@ def picker_options(
                                   Uom.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.code, "label": row.name,
                  "decimals_allowed": row.decimals_allowed}
-                for row in session.scalars(stmt.order_by(Uom.code).limit(size)).all()]
+                for row in candidates(stmt, Uom, Uom.code)]
         return {"kind": kind, "rows": rows}
 
     if kind == "lot":
@@ -1659,7 +1667,7 @@ def picker_options(
         rows = [{"id": row.id, "code": row.code, "label": row.code,
                  "product_id": row.product_id, "expiry_date": _time(row.expiry_date),
                  "blocked": row.batch_blocked}
-                for row in session.scalars(stmt.order_by(Lot.code).limit(size)).all()]
+                for row in candidates(stmt, Lot, Lot.code)]
         return {"kind": kind, "rows": rows}
 
     if kind == "serial":
@@ -1675,7 +1683,7 @@ def picker_options(
             stmt = stmt.where(Serial.serial_no.ilike(pattern, escape="\\"))
         rows = [{"id": row.id, "code": row.serial_no, "label": row.serial_no,
                  "product_id": row.product_id}
-                for row in session.scalars(stmt.order_by(Serial.serial_no).limit(size)).all()]
+                for row in candidates(stmt, Serial, Serial.serial_no)]
         return {"kind": kind, "rows": rows}
 
     if kind in ("location", "receiving_dock"):
@@ -1688,12 +1696,13 @@ def picker_options(
         if warehouse_id is not None:
             stmt = stmt.where(Location.warehouse_id == int(warehouse_id))
         if pattern:
-            stmt = stmt.where(Location.code.ilike(pattern, escape="\\"))
+            stmt = stmt.where(or_(Location.code.ilike(pattern, escape="\\"),
+                                  Location.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.code, "label": row.name,
                  "warehouse_id": row.warehouse_id, "kind": row.kind,
                  "zone_id": row.zone_id, "capacity": None if row.capacity is None
                  else str(row.capacity), "capacity_uom": row.capacity_uom}
-                for row in session.scalars(stmt.order_by(Location.code).limit(size)).all()]
+                for row in candidates(stmt, Location, Location.code)]
         return {"kind": kind, "rows": rows}
 
     if kind == "hu":
@@ -1711,34 +1720,25 @@ def picker_options(
                  "hu_type_code": row.hu_type_code, "owner_id": row.owner_id,
                  "warehouse_id": row.warehouse_id, "location_id": row.location_id,
                  "status": row.status, "parent_hu_id": row.parent_hu_id}
-                for row in session.scalars(stmt.order_by(HandlingUnit.code).limit(size)).all()]
+                for row in candidates(stmt, HandlingUnit, HandlingUnit.code)]
         return {"kind": kind, "rows": rows}
 
-    # outbound: the demand orders a wave can group; scoped in SQL like every other picker
-    if kind == "outbound":
-        stmt = select(OutboundOrder).order_by(OutboundOrder.id.desc()).limit(size)
-        if not scope.is_global:
-            stmt = stmt.where(*scope.predicates(OutboundOrder))
-        rows = [{"kind": "outbound_order", "id": row.id, "code": row.order_no,
-                 "label": f"{row.order_no} · {row.state}", "state": row.state,
-                 "warehouse_id": row.warehouse_id, "owner_id": row.owner_id}
-                for row in session.scalars(stmt).all()]
-        return {"kind": kind, "rows": rows}
-    # document: one uniform index over the business documents the caller may see
+    # Preserve the two existing picker kinds, always intersecting the current context.
+    model = OutboundOrder if kind == "outbound" else InboundOrder
+    stmt = select(model)
     if not scope.is_global:
-        inbound = [{
-            "kind": "inbound_order", "id": row.id, "code": row.order_no, "state": row.state,
-            "warehouse_id": row.warehouse_id, "owner_id": row.owner_id,
-        } for row in session.scalars(
-            select(InboundOrder).where(*scope.predicates(InboundOrder))
-            .order_by(InboundOrder.id.desc()).limit(size)).all()]
-    else:
-        inbound = [{
-            "kind": "inbound_order", "id": row.id, "code": row.order_no, "state": row.state,
-            "warehouse_id": row.warehouse_id, "owner_id": row.owner_id,
-        } for row in session.scalars(
-            select(InboundOrder).order_by(InboundOrder.id.desc()).limit(size)).all()]
-    rows = inbound
+        stmt = stmt.where(*scope.predicates(model))
+    if warehouse_id is not None:
+        stmt = stmt.where(model.warehouse_id == warehouse_id)
+    if owner_id is not None:
+        scope.assert_owner(owner_id)
+        stmt = stmt.where(model.owner_id == owner_id)
+    if pattern:
+        stmt = stmt.where(model.order_no.ilike(pattern, escape="\\"))
+    rows = [{"kind": "outbound_order" if kind == "outbound" else "inbound_order",
+             "id": row.id, "code": row.order_no, "label": row.order_no, "state": row.state,
+             "warehouse_id": row.warehouse_id, "owner_id": row.owner_id}
+            for row in candidates(stmt, model, model.id.desc())]
     return {"kind": kind, "rows": rows}
 
 

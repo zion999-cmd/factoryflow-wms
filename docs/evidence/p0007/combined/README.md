@@ -328,3 +328,33 @@ git diff 3439a0b 9a624e3 在 backend/src、backend/tests、backend/alembic、web
 | 回归 | ciglobal 两单竞争失败，单独 twoorders 通过 | 保留失败，待完整错误及确定性交错 |
 | 交付缺陷 | README 标记 P0000、架构仍标未实现、验收说明停在 0070、序列帮助将历史策略列为可用 | 按现状订正 |
 | 待决、冻结及可选 | 按能力矩阵末段分列 | 不扩项 |
+
+### 复现和定点回归（ca89b78 后的后端改动，0071）
+
+执行环境为本地独立 PostgreSQL 16，ff-astra-final，端口 55482。
+各次运行独立 factoryflow_test_astra_*，同时显式设置 FFWMS_DATABASE_URL 和 FFWMS_TEST_DATABASE_URL。
+下列 pytest 均从 backend 使用 .venv/bin/pytest -vv --tb=short，测试模块省略 tests/test_ 和 .py。
+
+- stock_dimensions 逐批加入反例。dimred 11 失败，splitred 1 失败 1 通过，resred 5 失败。
+  pickerred 同时证明原过账接受半件、两类单据选择搜索第 1 张却返回 34 到 5。以上退出 1。
+  修复见 D0030。重放兼容旧摘要，按原流水逐行核对。整件、称重、容器、多连接、冻结复验见下。
+- dim2 初次 306 项退出 1，原日志文件后被同名只读诊断覆盖，保留当时终端汇总和独立重跑结果。
+  对账差异定位于 test_posting 人工预占 7 无分配、test_transfer_transit 只改已履约 30 导致余额仍占 40 而应占 10。
+  改为现有 reserve/fulfil 创建真实保护。序列负例拆成建单拒绝与合法单上实收拒绝。
+  integrity2 105 通过 1 失败退出 1，30.5 重建正例物料须明确允许小数，另保留整件拒绝断言。
+- integrity3 执行 concurrency、posting、transfer_transit、consistency、p00055_serial_trace、p0007_stock_dimensions，
+  106 通过退出 0。并发取证使用双事务与观察连接屏障，按两个实际 PID 和 xact_start 取样，完成后再检查业务结果。
+- qualred 2 失败退出 1。不同送检只带信封引用时第二次 409，跨货主同号查询 422。
+  转换传递命令引用，按授权范围内的原流水消歧。quality1 运行 p00055_freeze_quality、
+  p00055_serial_trace、p0007_inspection、p0007_lot_trace、p0007_reverse，63 通过退出 0。
+- mdred 可见 X、Y 两货主但指定 Y，错误返回两家。交集过滤后 md1 运行 object_authorization、
+  domain_foundation、p00063_query、p00063_authz，84 通过退出 0。
+  包含跨仓选单、翻页、原身份重读与越权拒绝。make capabilities、make docs-check 退出 0。
+- res1 90 通过退出 0，含 test_p0007_combined.py 的 test_plant_continuity，
+  同一业务环境接续采购、制造、逆向、损毁、盘点、预警、供需测算和外部回执。最终仍须按交付代码重跑。
+- tools/wms-ops/demand_continuity.py 新增隔离 0071 备份恢复核验，保留原 0070 验证。
+  git archive 511841c backend，复制此脚本至归档 backend/tests/test_dr_seed.py，以旧代码在专用
+  factoryflow_test_astra_source 执行该文件 1 通过。pg_dump -Fc 与 pg_restore --exit-on-error 恢复到空库
+  factoryflow_test_astra_restored，再以工作树 PYTHONPATH=src:tests:. 执行原脚本。
+  126 表逐行 JSONB 一致。接续未执行消息和新工单后在手 10、预占 2→4、原 3 笔流水逐行未变。
+  verify_invariants.py 与 reconcile.py --check all 退出 0。无新迁移。

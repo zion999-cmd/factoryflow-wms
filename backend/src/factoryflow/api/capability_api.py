@@ -364,7 +364,14 @@ def invoke_capability(
         else None
     )
     try:
-        result = client.invoke(capability_id, dict(body.payload), approval=token)
+        payload = dict(body.payload)
+        if (capability_id == "CAP-IE-003" and payload.get("action") == "convert"
+                and not payload.get("command_ref") and body.command_ref):
+            # Keep the original envelope digest. Only adapt the internal posting key.
+            from hashlib import sha256
+            ref = body.command_ref
+            payload["command_ref"] = ref if len(ref) <= 64 else sha256(ref.encode()).hexdigest()
+        result = client.invoke(capability_id, payload, approval=token)
         # Consume inside the business transaction: approval consumption, business facts
         # and audit commit together or not at all (decision 3 closes the old window).
         client.finalise_approval()

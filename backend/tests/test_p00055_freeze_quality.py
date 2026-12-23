@@ -954,3 +954,32 @@ def test_hu_range_freeze_covers_nested_content_and_units(db, scene):
         "action": "freeze", "freeze_scope": "hu", "hu_id": loose.id,
         "reason_code": uniq("unplaced"), "responsible": "clerk"})
     assert refused_unplaced.status_code in (400, 409, 422), refused_unplaced.text
+
+
+def test_quality_commands_have_one_transition_per_posting(db, scene):
+    from factoryflow.domain.masterdata import QualityTransition
+
+    identity, location_id = _stocked(db, scene, 10)
+    client, headers = http(db), operator(db, scene, permissions=PERMS)
+    payload = dict(action="convert", identity_id=identity.id, location_id=location_id,
+                   qty="2", to_status="QUARANTINE", reason="现场复验")
+    def send(ref, body):
+        return client.post("/v1/capabilities/CAP-IE-003", headers=headers,
+                           json={"payload": body, "command_ref": ref})
+
+    refs = [uniq("q"), uniq("q")]
+    for ref in refs:
+        response = send(ref, payload)
+        assert response.status_code == 200, response.text
+        assert send(ref, payload).json()["result"] == response.json()["result"]
+    db.expire_all()
+    rows = db.scalars(select(QualityTransition).filter_by(from_identity_id=identity.id)).all()
+    assert len(rows) == 2
+    assert {row.command_ref for row in rows} == set(refs)
+    assert db.scalar(select(StockBalance.on_hand).filter_by(
+        identity_id=identity.id, location_id=location_id)) == D(6)
+    # A distinct envelope cannot reuse a spent underlying posting and append more evidence.
+    assert send(uniq("another"), dict(payload, command_ref=refs[0])).status_code == 409
+    assert send(uniq("bad"), dict(payload, qty="1.5")).status_code == 422
+    assert send(uniq("bad"), dict(payload, qty="x")).status_code == 422
+    assert len(db.scalars(select(QualityTransition).filter_by(from_identity_id=identity.id)).all()) == 2

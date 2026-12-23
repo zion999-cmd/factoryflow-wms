@@ -4610,6 +4610,8 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                 "search": {"type": "string"},
                 "warehouse_id": {"type": "integer"},
                 "owner_id": {"type": "integer"},
+                "object_id": {"type": "integer", "minimum": 1},
+                "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
             },
         },
@@ -5290,7 +5292,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         data_scope = _require_scope()
         return {
             "rows": inventory_service.stock_by_product(
-                session, product_id=payload["product_id"], scope=data_scope
+                session, product_id=payload["product_id"], scope=data_scope,
+                owner_id=payload.get("owner_id"),
             )
         }
 
@@ -5539,6 +5542,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                            entity_id=str(payload["warehouse_id"]), actor=_actor(),
                            metadata={"configured": rules["configured"]})
             return {"action": action, "rows": [], **rules}
+        if not all(payload.get(field) for field in ("identity_id", "location_id", "qty", "to_status")):
+            raise ValidationError("质量转换需要库存身份、实际库位、数量及目标状态。")
         identity = session.get(InventoryIdentity, payload["identity_id"])
         if identity is None:
             raise ValidationError(f"unknown identity {payload['identity_id']}")

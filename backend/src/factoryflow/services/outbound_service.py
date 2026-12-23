@@ -30,6 +30,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.audit.service import record_audit
 from factoryflow.domain.errors import ConflictError, DomainError, IdempotencyConflict, ValidationError
 from factoryflow.domain.hu import HandlingUnit
@@ -207,6 +208,7 @@ def create_outbound_order(
         if product is None:
             raise ValidationError(f"unknown product {item['product_id']}")
         qty = _dec(item["qty"])
+        validate_stock_quantity(product, qty, item.get("uom"))
         if qty <= 0:
             raise ValidationError(f"qty must be positive, got {qty}")
         session.add(

@@ -9,7 +9,7 @@ is required, and the history that makes a conversion traceable.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import select
@@ -20,8 +20,10 @@ from factoryflow.domain.masterdata import QualityTransition
 from factoryflow.domain.models import (
     InventoryIdentity,
     Location,
+    Product,
     StockBalance,
 )
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.services import reservation_service
 
 D = Decimal
@@ -135,8 +137,11 @@ def convert(
     """Convert part of an identity's stock to another quality status, conserving quantity."""
     from factoryflow.domain.posting import PostingLine, compute_payload_hash, post
 
-    quantity = D(str(qty))
-    if quantity <= 0:
+    try:
+        quantity = D(str(qty))
+    except InvalidOperation as exc:
+        raise ValidationError("请填写有效的质量转换数量。") from exc
+    if not quantity.is_finite() or quantity <= 0:
         raise ValidationError("a quality conversion needs a positive quantity")
     location = session.get(Location, location_id)
     if location is None:
@@ -157,6 +162,7 @@ def convert(
     if scope is not None:
         authorize_object(session, scope, identity)
         authorize_object(session, scope, location)
+    validate_stock_quantity(session.get(Product, identity.product_id), quantity, identity.uom)
     configured = rules_of(session, warehouse_id=location.warehouse_id)
     assert_transition(identity.quality_status, to_status,
                       configured["transitions"])

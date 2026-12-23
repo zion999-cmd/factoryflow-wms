@@ -156,27 +156,30 @@ def reserved_total(db, identity_id: int) -> Decimal:
     )
 
 
-def run_two(fn_a, fn_b, *, watch_seconds: float = 2.0) -> dict:
+def run_two(fn_a, fn_b) -> dict:
     """Run two closures in separate sessions and prove they overlapped.
 
     `fn(session)` must not commit; the runner commits on success and rolls back on
     failure, returning the outcome. While both run, `pg_stat_activity` is sampled
     so the test can assert two of our backends existed simultaneously.
     """
-    barrier = threading.Barrier(2, timeout=10)
+    barrier = threading.Barrier(3, timeout=15)
+    start = threading.Event()
+    done = threading.Event()
     outcomes: dict[str, str] = {}
     errors: list[str] = []
     pids: list[int] = []
-    lock_waits: list[int] = []
+    completed = 0
     lock = threading.Lock()
 
     def worker(name, fn):
         session = OrmSession(ENGINE)
         try:
-            barrier.wait()
             pid = session.execute(text("SELECT pg_backend_pid()")).scalar()
             with lock:
                 pids.append(pid)
+            barrier.wait()
+            assert start.wait(15), "worker observation never completed"
             fn(session)
             session.commit()
             outcomes[name] = "ok"
@@ -186,6 +189,11 @@ def run_two(fn_a, fn_b, *, watch_seconds: float = 2.0) -> dict:
             errors.append(f"{name}: {type(exc).__name__}: {exc}")
         finally:
             session.close()
+            nonlocal completed
+            with lock:
+                completed += 1
+                if completed == 2:
+                    done.set()
 
     threads = [
         threading.Thread(target=worker, args=("a", fn_a)),
@@ -194,25 +202,33 @@ def run_two(fn_a, fn_b, *, watch_seconds: float = 2.0) -> dict:
     for t in threads:
         t.start()
 
-    # Sample while they are working: two live backends, and any lock wait.
-    deadline = time.monotonic() + watch_seconds
-    observed = set()
-    waits = set()
-    while time.monotonic() < deadline and len(observed) < 2:
+    # Hold both actual transactions at the barrier until the observer has
+    # identified them. Idle pooled connections provide no overlap evidence.
+    observed, waits = set(), set()
+    try:
+        barrier.wait()
         with ENGINE.connect() as observer:
-            rows = observer.execute(
-                text(
+            def sample():
+                rows = observer.execute(text(
                     "SELECT pid, wait_event_type FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND pid <> pg_backend_pid()"
-                )
-            ).all()
-        for pid, wait_type in rows:
-            observed.add(pid)
-            if wait_type == "Lock":
-                waits.add(pid)
-        time.sleep(0.01)
-    for t in threads:
-        t.join(timeout=30)
+                    "WHERE datname = current_database() AND pid IN (:a, :b) "
+                    "AND xact_start IS NOT NULL"), {"a": pids[0], "b": pids[1]}).all()
+                observer.rollback()  # new snapshot on the next sample
+                waits.update(pid for pid, wait in rows if wait == "Lock")
+                return {pid for pid, _ in rows}
+
+            observed = sample()
+            assert observed == set(pids) and len(observed) == 2
+            start.set()
+            deadline = time.monotonic() + 30
+            while not done.wait(0.01):
+                sample()
+                assert time.monotonic() < deadline, "workers did not complete"
+    finally:
+        start.set()
+        for t in threads:
+            t.join(timeout=30)
+    assert done.is_set() and len(outcomes) == 2, outcomes
 
     return {
         "outcomes": outcomes,

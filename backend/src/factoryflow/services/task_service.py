@@ -31,6 +31,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.audit.service import record_audit
 from factoryflow.domain.errors import ConflictError, DomainError, ValidationError
 from factoryflow.domain.hu import HandlingUnit
@@ -654,6 +655,7 @@ def confirm_task_line(
             f"line {line_no} has no suggested location; say where the goods go"
         )
     confirmed = _dec(qty) if qty is not None else _dec(line.qty)
+    validate_stock_quantity(session.get(Product, line.product_id), confirmed, line.uom)
     if confirmed <= 0 or confirmed > _dec(line.qty):
         raise ValidationError(
             f"confirmed quantity {confirmed} must be within (0, {line.qty}]"

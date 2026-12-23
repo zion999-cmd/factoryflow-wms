@@ -31,6 +31,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.audit.service import record_audit
 from factoryflow.domain.errors import ConflictError, DomainError, UomMismatch, ValidationError
 from factoryflow.domain.hu import HandlingUnit
@@ -166,6 +167,7 @@ def create_transfer_order(
         product = session.get(Product, identity.product_id)
         if product is not None and product.uom != identity.uom:
             raise UomMismatch(identity.product_id, product.uom, identity.uom)
+        validate_stock_quantity(product, qty, identity.uom)
         session.add(
             TransferLine(
                 order_id=order.id,

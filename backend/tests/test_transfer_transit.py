@@ -863,7 +863,8 @@ def test_f01_reserved_uses_the_unfulfilled_remainder(db, site):
             ReservationAllocation.location_id == site.source.id,
         )
     )
-    allocation.fulfilled_qty = D(30)  # 30 of the 40 already picked
+    reservation_service.fulfil(db, allocation_id=allocation.id, qty=D(30))
+    assert allocation.remaining == D(10)
     db.commit()
 
     order = make_transfer(db, site, identity, 50)

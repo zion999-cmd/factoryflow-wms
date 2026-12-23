@@ -27,6 +27,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.audit.service import record_audit
 from factoryflow.capabilities.approval import ApprovalGrant
 from factoryflow.domain.errors import (
@@ -291,6 +292,7 @@ def create_inbound_order(
         uom = item.uom or product.uom
         if uom != product.uom:
             raise UomMismatch(item.product_id, product.uom, uom)
+        validate_stock_quantity(product, _positive(item.expected_qty, "expected_qty"), uom)
         session.add(
             InboundLine(
                 order_id=order.id,
@@ -646,6 +648,7 @@ def confirm_receipt_line(
         raise ValidationError(f"unknown product {line.product_id}")
     if line.uom != product.uom:
         raise UomMismatch(line.product_id, product.uom, line.uom)
+    validate_stock_quantity(product, qty, line.uom)
 
     lot = lot_code or line.lot_code
     if getattr(product, "batch_tracked", False) and not lot:

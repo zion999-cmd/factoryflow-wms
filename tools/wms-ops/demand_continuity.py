@@ -16,7 +16,9 @@ from test_p0007_supply import READ, scenario
 
 
 def test_prepare(db, scene, link):
-    assert db.scalar(text("select version_num from alembic_version")) == "0070"
+    name = db.scalar(text("select current_database()"))
+    version = "0071" if name == "factoryflow_test_astra_source" else "0070"
+    assert db.scalar(text("select version_num from alembic_version")) == version
     c, user, _, key, msg, _ = link
     _stocked(db, c, user, scene, 10)
     publish(c, user, key, msg)
@@ -39,19 +41,27 @@ def verify():
 
     target = create_engine(settings.database_url)
     url = target.url
-    assert url.host in ("127.0.0.1", "localhost") and url.port == 55467
-    pairs = {"drcontinuity": "drlegacy", "drduplicate": "drred", "drrecheck": "drseed"}
-    assert url.database.startswith("factoryflow_test_ret67_")
-    original = pairs[url.database.removeprefix("factoryflow_test_ret67_")]
-    source = create_engine(url.set(database="factoryflow_test_ret67_" + original))
+    assert url.host in ("127.0.0.1", "localhost")
+    if url.port == 55482 and url.database == "factoryflow_test_astra_restored":
+        prefix, original, version = "factoryflow_test_astra_", "source", "0071"
+    else:
+        assert url.port == 55467
+        prefix, version = "factoryflow_test_ret67_", "0070"
+        pairs = {"drcontinuity": "drlegacy", "drduplicate": "drred", "drrecheck": "drseed"}
+        assert url.database.startswith(prefix)
+        original = pairs[url.database.removeprefix(prefix)]
+    source = create_engine(url.set(database=prefix + original))
     with Session(source) as old, Session(target) as db:
         old.execute(text("set transaction read only"))
-        for conn, version in [(old, "0070"), (db, "0071")]:
+        for conn, expected in [(old, version), (db, "0071")]:
             assert conn.scalar(text("select current_database()")) == conn.bind.url.database
-            assert conn.scalar(text("select version_num from alembic_version")) == version
+            assert conn.scalar(text("select version_num from alembic_version")) == expected
         names = set(inspect(old.connection()).get_table_names(schema="public"))
         assert set(inspect(db.connection()).get_table_names(schema="public")) == names | {"integration_demand_link"}
-        names.remove("alembic_version")
+        if version == "0070":
+            names.remove("alembic_version")
+        else:
+            assert "integration_demand_link" in names
         for name in sorted(names):
             assert rows(db, name) == rows(old, name), name
         assert not db.scalar(select(DemandLink.id))

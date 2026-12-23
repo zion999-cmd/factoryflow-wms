@@ -1070,3 +1070,16 @@ def test_r03_legal_demands_keep_the_original_flow(db, grid):
     db.commit()
     assert tasks, "a fully authorised batch still creates the tasks"
     assert all(t.warehouse_id == grid["wh_a"].id for t in tasks)
+
+
+def test_product_balance_respects_a_selected_owner_within_a_larger_scope(db, grid):
+    wh = grid["wh_a"].id
+    x, y = grid["owner_x"].id, grid["owner_y"].id
+    payload = {"product_id": grid["product"].id, "owner_id": y}
+    client = _client(db, warehouse_ids={wh}, owner_ids={x, y})
+    rows = client.invoke("CAP-MD-001", payload)["rows"]
+    assert {r["owner_id"] for r in rows} == {y}
+    assert sum(D(r["on_hand"]) for r in rows) == 70
+    other = _client(db, warehouse_ids={wh}, owner_ids={x})
+    with pytest.raises(ScopeViolation):
+        other.invoke("CAP-MD-001", payload)

@@ -135,21 +135,27 @@ def ledger(session: Session, *, warehouse_id: int, owner_id: int,
     if offset < 0:
         raise ValidationError("offset must not be negative")
 
-    if serial_no is not None and serial_id is None:
+    if serial_no is not None:
         from factoryflow.domain.masterdata import Serial
 
-        rows = session.scalars(select(Serial.id).where(
-            Serial.serial_no == serial_no)).all()
+        candidates = (select(Serial.id)
+                      .join(InventoryIdentity, InventoryIdentity.serial_id == Serial.id)
+                      .join(StockLedger, StockLedger.identity_id == InventoryIdentity.id)
+                      .where(Serial.serial_no == serial_no,
+                             InventoryIdentity.product_id == Serial.product_id,
+                             StockLedger.warehouse_id == warehouse_id,
+                             StockLedger.owner_id == InventoryIdentity.owner_id))
+        if owner_id is not None:
+            candidates = candidates.where(InventoryIdentity.owner_id == owner_id)
+        if product_id is not None:
+            candidates = candidates.where(Serial.product_id == product_id)
+        if serial_id is not None:
+            candidates = candidates.where(Serial.id == serial_id)
+        rows = session.scalars(candidates.distinct().limit(2)).all()
         if not rows:
-            raise ValidationError(f"unknown serial {serial_no!r}")
+            raise ValidationError("当前仓库、货主及物料范围内没有此序列号的流水。")
         if len(rows) > 1:
-            # The same serial string can exist for two different products; refusing beats
-            # returning a mixture of both.
-            raise ValidationError(
-                f"serial {serial_no!r} exists for several products; name the product too",
-                details={"products": sorted({
-                    pid for pid in session.scalars(select(Serial.product_id).where(
-                        Serial.serial_no == serial_no)).all()})})
+            raise ValidationError("多个物料使用此序列号，请同时选择物料。")
         serial_id = rows[0]
 
     stmt = (select(StockLedger)

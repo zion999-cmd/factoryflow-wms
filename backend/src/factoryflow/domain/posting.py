@@ -10,13 +10,14 @@ Design is derived from Q7 Simple WMS (MIT, commit d0b1cbe) with two fixes:
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -27,8 +28,10 @@ from factoryflow.domain.errors import (
     InsufficientStock,
     PostingConflict,
     UomMismatch,
+    ValidationError,
 )
 from factoryflow.domain.masterdata import QUALITY_STATUSES, Lot, Owner, Serial
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.domain.models import (
     InventoryIdentity,
     Location,
@@ -57,7 +60,7 @@ class PostingLine:
     #: Existing identity id; when omitted it is resolved from the dimensions.
     identity_id: int | None = None
     owner_id: int | None = None
-    quality_status: str = "AVAILABLE"
+    quality_status: str | None = None
     hu_id: int | None = None
     serial_no: str | None = None
     received_at: datetime | None = None
@@ -76,6 +79,10 @@ class PostingResult:
 
 def compute_payload_hash(lines: list[PostingLine]) -> str:
     """Canonical hash of a posting's request content (order-independent)."""
+    return _payload_hash(lines, legacy=False)
+
+
+def _payload_hash(lines: list[PostingLine], *, legacy: bool) -> str:
     # None must be normalised before sorting: comparing None with str raises,
     # and the hash must stay stable for "no batch" lines.
     canonical = sorted(
@@ -88,7 +95,10 @@ def compute_payload_hash(lines: list[PostingLine]) -> str:
                 line.uom,
                 line.movement_type,
                 -1 if line.identity_id is None else line.identity_id,
-            ]
+            ] + ([] if legacy else [
+                line.owner_id, line.hu_id, line.serial_no,
+                line.quality_status if line.identity_id is not None else line.quality_status or "AVAILABLE",
+            ])
         )
         for line in lines
     )
@@ -131,6 +141,7 @@ def _prepare_lines(
 
     # Resolve the identity for each line (D0007) so that locking can be ordered
     # by the real balance key and writes are keyed by (location, identity).
+    net = Counter()
     for line in prepared:
         if line.identity_id is None:
             identity = resolve_identity(
@@ -140,16 +151,30 @@ def _prepare_lines(
                 uom=line.uom,
                 lot_code=line.batch,
                 serial_no=line.serial_no,
-                quality_status=line.quality_status,
+                quality_status="AVAILABLE" if line.quality_status is None else line.quality_status,
                 hu_id=line.hu_id,
             )
             line.identity_id = identity.id
-        if line.hu_id is None:
+        else:
             identity = session.get(InventoryIdentity, line.identity_id)
-            line.hu_id = identity.hu_id if identity else None
-        if line.owner_id is None:
-            identity = session.get(InventoryIdentity, line.identity_id)
-            line.owner_id = identity.owner_id if identity else None
+        if identity is None or (identity.product_id, identity.uom) != (line.product_id, line.uom):
+            raise ValidationError("请核对库存身份、物料和单位。")
+        lot = session.get(Lot, identity.lot_id) if identity.lot_id is not None else None
+        serial = session.get(Serial, identity.serial_id) if identity.serial_id is not None else None
+        if ((lot and lot.product_id != line.product_id) or (serial and serial.product_id != line.product_id)
+                or (line.owner_id is not None and line.owner_id != identity.owner_id)
+                or (line.hu_id is not None and line.hu_id != identity.hu_id)
+                or (line.quality_status is not None and line.quality_status != identity.quality_status)
+                or (line.batch and (not lot or line.batch != lot.code))
+                or (line.serial_no and (not serial or line.serial_no != serial.serial_no))):
+            raise ValidationError("货主、容器、质量、批次或序列与库存身份不符。")
+        line.owner_id, line.hu_id = identity.owner_id, identity.hu_id
+        line.batch = lot.code if lot else None
+        if conserving:
+            net[(identity.owner_id, identity.product_id, identity.uom,
+                 identity.lot_id, identity.serial_id)] += line.qty_change
+    if any(net.values()):
+        raise ValidationError("移转前后的货主、物料、单位、批次和序列必须分别守恒。")
 
     # Deterministic lock order to avoid deadlocks between opposing moves.
     return sorted(
@@ -334,6 +359,7 @@ def _apply_lines(
                 -line.qty_change,
             )
 
+        validate_stock_quantity(session.get(Product, line.product_id), line.qty_change, line.uom)
         row = StockLedger(
             command_id=command.id,
             warehouse_id=location.warehouse_id,
@@ -460,27 +486,46 @@ def _assert_serial_rules(session, lines) -> None:
             also_exclude=draining)
 
 
-def _sync_hu_positions(session, lines) -> None:
-    """Keep every touched HU's position equal to where its stock actually is.
+def _check_hu_locations(session):
+    """A multi-line pallet transfer may post each identity separately."""
+    if session.in_nested_transaction():
+        return
+    ids = session.info.get("posting_hus")
+    if not ids:
+        return
+    session.flush()
+    split = session.scalar(
+        select(InventoryIdentity.hu_id)
+        .join(StockBalance, StockBalance.identity_id == InventoryIdentity.id)
+        .where(InventoryIdentity.hu_id.in_(ids), StockBalance.on_hand > 0)
+        .group_by(InventoryIdentity.hu_id)
+        .having(func.count(StockBalance.location_id.distinct()) > 1)
+        .limit(1))
+    if split is not None:
+        raise ConflictError("同一容器不能同时在多个库位，请整托移动或先拆分实物。")
 
-    A posting is the only way stock changes location, so it is the right place to state the
-    physical consequence: one location for the whole content means the container is there;
-    content in several places (a partial pick) is left alone and reported by I-B6 instead of
-    being teleported.
-    """
+
+def _clear_hu_checks(session, transaction):
+    if transaction.parent is None:
+        session.info.pop("posting_hus", None)
+
+
+def _lock_posting_hus(session, lines):
     from factoryflow.domain.hu import HandlingUnit
-    from factoryflow.services import hu_service as _hu
 
     ids = {line.hu_id for line in lines if line.hu_id is not None}
-    for identity_line in lines:
-        if identity_line.hu_id is None and getattr(identity_line, "identity_id", None):
-            identity = session.get(InventoryIdentity, identity_line.identity_id)
-            if identity is not None and identity.hu_id is not None:
-                ids.add(identity.hu_id)
-    for hu_id in ids:
-        hu = session.get(HandlingUnit, hu_id)
-        if hu is not None:
-            _hu.sync_position(session, hu)
+    if not ids:
+        return []
+    units = session.scalars(select(HandlingUnit).where(HandlingUnit.id.in_(ids))
+                            .order_by(HandlingUnit.id).with_for_update()
+                            .execution_options(populate_existing=True)).all()
+    if len(units) != len(ids):
+        raise ValidationError("请核对库存容器。")
+    if not event.contains(session, "before_commit", _check_hu_locations):
+        event.listen(session, "before_commit", _check_hu_locations)
+        event.listen(session, "after_transaction_end", _clear_hu_checks)
+    session.info.setdefault("posting_hus", set()).update(ids)
+    return units
 
 
 def _assert_hus_changeable(session, lines) -> None:
@@ -525,14 +570,11 @@ def post(
     - Same command_ref with different payload_hash raises IdempotencyConflict.
     - Command record, ledger rows and balance updates share one transaction.
     """
-    # A sealed packing unit is closed: no stock may be added to it, and it may only be
-    # emptied by the sanctioned shipment posting. Every other path (receipt, pick, move,
-    # adjustment) has to reopen the unit first.
-    _assert_hus_changeable(session, lines)
-
     if not command_ref or not payload_hash:
         raise ValueError("command_ref and payload_hash are required")
 
+    # Resolution fills in dimensions. Capture the incoming request first.
+    legacy = _payload_hash(lines, legacy=True) if payload_hash == compute_payload_hash(lines) else None
     ordered = _prepare_lines(session, lines, conserving)
 
     compensates_id = None
@@ -557,7 +599,8 @@ def post(
             .where(PostingCommand.command_ref == command_ref)
             .with_for_update()
         ).scalar_one()
-        if command.payload_hash != payload_hash:
+        if (command.payload_hash not in (payload_hash, legacy)
+                or command.compensates_command_id != compensates_id or command.approval_ref != approval_ref):
             session.rollback()
             raise IdempotencyConflict(command_ref)
         rows = session.execute(
@@ -565,15 +608,29 @@ def post(
             .where(StockLedger.command_id == command.id)
             .order_by(StockLedger.id)
         ).scalars().all()
+        # An old digest alone cannot establish owner, HU, serial or quality.
+        def effects(entries):
+            return Counter((r.location_id, r.identity_id, r.product_id, r.uom, r.qty_change,
+                            r.movement_type) for r in entries)
+
+        if effects(rows) != effects(ordered):
+            session.rollback()
+            raise IdempotencyConflict(command_ref)
         return PostingResult(command_id=command.id, ledger_rows=rows, replayed=True)
 
     command = session.get(PostingCommand, command_id)
     try:
         # Only a *new* command validates serial facts: a replay must return the original
         # result, not re-judge the stock its own first execution created.
+        units = _lock_posting_hus(session, ordered)
+        _assert_hus_changeable(session, ordered)
         _assert_serial_rules(session, ordered)
         rows = _apply_lines(session, command, ordered)
         session.flush()
+        if units:
+            from factoryflow.services import hu_service
+            for unit in units:
+                hu_service.sync_position(session, unit)
     except OperationalError as exc:
         session.rollback()
         if _is_retryable(exc):
@@ -585,7 +642,6 @@ def post(
         session.rollback()
         raise
 
-    _sync_hu_positions(session, lines)
     return PostingResult(command_id=command.id, ledger_rows=rows, replayed=False)
 
 
@@ -604,7 +660,7 @@ def move(
     payload_hash: str | None = None,
     identity_id: int | None = None,
     owner_id: int | None = None,
-    quality_status: str = "AVAILABLE",
+    quality_status: str | None = None,
     hu_id: int | None = None,
     serial_no: str | None = None,
 ) -> PostingResult:

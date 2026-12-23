@@ -21,7 +21,8 @@ from decimal import Decimal
 from sqlalchemy import false, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.models import InventoryIdentity, Location, StockBalance
+from factoryflow.domain.models import InventoryIdentity, Location, Product, StockBalance
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.domain.reservation import (
     ACTIVE_GROUP_STATES,
     ReservationAllocation,
@@ -178,18 +179,52 @@ def create_reservation(
     slices. `reserved` is increased on each balance in the same transaction.
     """
     wanted = Decimal(str(qty))
+    product = session.get(Product, product_id)
+    validate_stock_quantity(product, wanted, uom)
     if wanted <= 0:
         raise ValidationError("reservation qty must be positive")
 
-    hash_ = _payload_hash(
-        source_type=source_type, source_id=source_id, source_line=source_line,
-        product_id=product_id, qty=str(wanted), uom=uom,
-    )
-    existing_cmd = session.execute(
-        select(ReservationCommand).where(ReservationCommand.command_ref == command_ref)
-    ).scalar_one_or_none()
+    if pins is not None:
+        for _, _, amount in pins:
+            validate_stock_quantity(product, amount, uom)
+            if amount <= 0:
+                raise ValidationError("指定预占数量必须为正数。")
+    request = dict(source_type=source_type, source_id=source_id, source_line=source_line,
+                   product_id=product_id, qty=str(wanted), uom=uom)
+    legacy = _payload_hash(**request)
+    hash_ = _payload_hash(**dict(request, qty=str(wanted.normalize())),
+                          warehouse_id=warehouse_id, owner_id=owner_id, lot_code=lot_code,
+                          pins=None if pins is None else sorted(
+                              (loc, identity, str(Decimal(amount).normalize())) for loc, identity, amount in pins))
+
+    def matches(command):
+        if command is None or command.action != "create":
+            return False
+        if command.payload_hash == hash_:
+            return True
+        if command.payload_hash != legacy:
+            return False
+        # Older commands did not bind scope. Demand positive evidence before reuse.
+        from factoryflow.domain.masterdata import Lot
+        slices = session.scalars(select(ReservationAllocation)
+                                 .filter_by(group_id=command.group_id)).all()
+        if not slices:
+            return False
+        for row in slices:
+            identity = session.get(InventoryIdentity, row.identity_id)
+            location = session.get(Location, row.location_id)
+            if (identity.product_id != product_id or identity.uom != uom
+                    or (owner_id is not None and identity.owner_id != owner_id)
+                    or (warehouse_id is not None and location.warehouse_id != warehouse_id)
+                    or (lot_code and (not identity.lot_id or session.get(Lot, identity.lot_id).code != lot_code))):
+                return False
+        return pins is None or sorted(pins) == sorted(
+            (row.location_id, row.identity_id, row.qty) for row in slices)
+
+    existing_cmd = session.scalar(
+        select(ReservationCommand).where(ReservationCommand.command_ref == command_ref))
     if existing_cmd is not None:
-        if existing_cmd.payload_hash != hash_:
+        if not matches(existing_cmd):
             raise IdempotencyConflict(command_ref)
         return session.get(ReservationGroup, existing_cmd.group_id)
 
@@ -213,6 +248,10 @@ def create_reservation(
         )
     ).scalar_one_or_none()
     if active is not None:
+        original = session.scalar(select(ReservationCommand).filter_by(group_id=active.id, action="create")
+                                  .order_by(ReservationCommand.id).limit(1))
+        if not matches(original):
+            raise ConflictError("该需求行已有不同的预占，请先核实原申请。")
         session.add(
             ReservationCommand(
                 command_ref=command_ref, payload_hash=hash_, action="create",
@@ -437,6 +476,8 @@ def fulfil(
     ).scalar_one_or_none()
     if alloc is None:
         raise ValidationError(f"unknown allocation {allocation_id}")
+    identity = session.get(InventoryIdentity, alloc.identity_id)
+    validate_stock_quantity(session.get(Product, identity.product_id), amount, identity.uom)
     if amount <= 0 or amount > alloc.remaining:
         raise ValidationError("fulfil qty must be within the allocation remainder")
 
@@ -696,6 +737,8 @@ def create_hold(
         take = min(take, free_now)
         if take <= 0:
             continue
+        identity = session.get(InventoryIdentity, id_id)
+        validate_stock_quantity(session.get(Product, identity.product_id), take, row_uom)
         session.add(
             StockHoldAllocation(
                 hold_id=hold.id, location_id=loc_id, identity_id=id_id,

@@ -10,7 +10,9 @@
 
 | 字段 | 说明 |
 |---|---|
-| `kind` | `product/owner/uom/lot/serial/location/hu/document` |
+| `kind` | `product/owner/uom/lot/serial/location/hu/document/outbound/zone/receiving_dock` |
+| `object_id` | 在当前授权和筛选范围内重新核对已选对象 |
+| `offset` | 从零开始的偏移，按稳定排序连续读取 |
 | `search` | 编码或名称前缀/模糊匹配 |
 | `warehouse_id` / `owner_id` | 收窄 |
 | `limit` | 返回数量上限（≤200） |

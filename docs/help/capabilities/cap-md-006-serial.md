@@ -8,7 +8,7 @@
 
 | `action` | 说明 |
 |---|---|
-| `set_policy` | `single_piece`（默认）或 `quantity` |
+| `set_policy` | `single_piece`（默认）。`quantity` 仅兼容历史事实，不可新设 |
 | `trace` | 序列号全生命周期：主数据、身份、当前在库位置与全部流水 |
 
 ## 规则（在权威过账事务内生效）

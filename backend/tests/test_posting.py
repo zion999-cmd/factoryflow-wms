@@ -250,6 +250,9 @@ def test_uom_mismatch_rejected(db, structure):
 
 
 def test_balances_rebuild_exactly_from_ledger(db, structure):
+    # This case intentionally receives 30.5 base units.
+    structure.product.decimals_allowed = True
+    db.flush()
     lid, pid = structure.location.id, structure.product.id
     do_post(db, [receipt(lid, pid, "120")])
     do_post(db, [receipt(lid, pid, "30.5")])
@@ -293,7 +296,13 @@ def test_rebuild_preserves_reserved(db, structure):
             StockBalance.location_id == lid, StockBalance.product_id == pid
         )
     ).scalar_one()
-    balance.reserved = Decimal("7")
+    from factoryflow.services import reservation_service
+    reservation_service.create_reservation(
+        db, source_type="outbound", source_id=str(uuid4()), source_line="1",
+        product_id=pid, qty="7", uom="EA", command_ref=str(uuid4()),
+        owner_id=structure.owner.id, warehouse_id=structure.warehouse.id)
+    db.refresh(balance)
+    assert balance.reserved == Decimal("7")
     db.commit()
 
     rebuild_balances(db)

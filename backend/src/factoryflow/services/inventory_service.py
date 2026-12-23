@@ -636,7 +636,7 @@ def reconcile(session: Session, *, warehouse_id: int | None = None) -> dict:
     }
 
 
-def stock_by_product(session: Session, *, product_id: int, scope=None) -> list[dict]:
+def stock_by_product(session: Session, *, product_id: int, scope=None, owner_id: int | None = None) -> list[dict]:
     """Balances for a product.
 
     `scope` (a :class:`factoryflow.security.authorization.DataScope`) is applied as
@@ -654,6 +654,9 @@ def stock_by_product(session: Session, *, product_id: int, scope=None) -> list[d
 
         raise PermissionDenied("stock queries require a verified data scope")
     query = query.where(*scope.predicates(StockBalance))
+    if owner_id is not None:
+        scope.assert_owner(owner_id)
+        query = query.where(InventoryIdentity.owner_id == owner_id)
     rows = session.execute(query.order_by(StockBalance.location_id)).all()
     return [
         {

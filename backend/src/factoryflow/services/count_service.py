@@ -28,6 +28,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from factoryflow.domain.quantity import validate_stock_quantity
 from factoryflow.audit.service import record_audit
 from factoryflow.capabilities.approval import ApprovalGrant
 from factoryflow.domain.counting import (
@@ -504,6 +505,7 @@ def record_count(
             or previous.location_id != location_id
             or previous.identity_id != identity_id
             or _dec(previous.counted_qty) != _dec(counted_qty)
+            or (uom is not None and previous.uom != uom)
         ):
             raise ConflictError(
                 f"command_ref {command_ref!r} was already used for a different count"
@@ -575,6 +577,9 @@ def record_count(
     if identity is None:
         raise ValidationError(f"unknown inventory identity {identity_id}")
     product = session.get(Product, identity.product_id)
+    validate_stock_quantity(product, counted, uom)
+    if identity.serial_id is not None and counted > 1 and product.serial_policy != "quantity":
+        raise ValidationError("一个序列号只能核实一件实物。")
     if item is None:
         # An unplanned finding (stock the plan did not expect here). It must name a real,
         # fully specified identity that is physically at this location: no guessed batch,
