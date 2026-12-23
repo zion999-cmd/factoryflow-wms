@@ -219,3 +219,10 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 0071 复用实施权威矩阵、规范映射和受控发布，补充[主报与参照关联](../product/P0007-integration.md)。
 [定向证据](../evidence/p0007/integration/README.md)覆盖不同真实需求、重复投递、并发、越权、存量升级和接续。
 既有客户数据需按实施依据确认归属，不能用字段相似性推定。
+
+## 511841c 验收后复核
+
+2026-12-24 对照在线 [Dynamics 365 SCM 循环盘点](https://learn.microsoft.com/dynamics365/supply-chain/warehousing/cycle-counting)、
+[SAP EWM 差异分析](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/4cb4e7d24c1f1921e10000000a15822b.html)
+和 [Dynamics 数据管理](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/data-entities-data-packages)。
+以差异可核清、数据分步校验为参照，按本站原业务执行和审批。未引入厂商财务过账或新增依赖。

@@ -1287,6 +1287,39 @@ def _mask_identity(session: Session, identity_id: int | None) -> dict[str, Any]:
     }
 
 
+def finding_identities(session, *, scope, actor, plan_id, location_id, sku, offset):
+    """实物发现只查身份档案。不能从候选项或排序推断账面数量、差异或在库位置。"""
+    from factoryflow.domain.masterdata import Lot, Owner, Serial
+    from factoryflow.security.authorization import authorize_count_plan
+
+    if not plan_id or not location_id or not sku.strip():
+        raise ValidationError("请选择计划内库位并填写现场物料编码。")
+    plan = authorize_count_plan(session, scope, plan_id)
+    if (plan.state != "counting" or plan.recovery_issue or not actor
+            or (plan.assigned_to and plan.assigned_to != actor)):
+        raise CountError("当前计划不可由您录入，请核对状态和分派。")
+    if not session.scalar(select(CountScope.id).where(
+            CountScope.plan_id == plan.id, CountScope.location_id == location_id,
+            CountScope.state == "active")):
+        raise CountError("请选择本计划内有效库位。")
+    i = InventoryIdentity
+    stmt = (select(i.id.label("identity_id"), Product.sku, Owner.code.label("owner"),
+                   Lot.code.label("lot"), Serial.serial_no.label("serial"),
+                   HandlingUnit.code.label("hu"), i.quality_status.label("quality"), i.uom)
+            .join(Product, Product.id == i.product_id).join(Owner, Owner.id == i.owner_id)
+            .outerjoin(Lot, Lot.id == i.lot_id).outerjoin(Serial, Serial.id == i.serial_id)
+            .outerjoin(HandlingUnit, HandlingUnit.id == i.hu_id)
+            .where(Product.sku == sku.strip(), or_(i.hu_id.is_(None),
+                   (HandlingUnit.location_id == location_id) & (HandlingUnit.warehouse_id == plan.warehouse_id))))
+    if not scope.is_global:
+        stmt = stmt.where(i.owner_id.in_(scope.owner_ids))
+    if plan.scope_kind == "product":
+        stmt = stmt.where(i.product_id == plan.product_id)
+    total = session.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = session.execute(stmt.order_by(i.id).offset(offset).limit(25)).mappings()
+    return {"identities": [dict(r) for r in rows], "total": total}
+
+
 def count_worklist(session: Session, *, plan_id: int | None, scope,
                    location_id: int | None = None, only_pending: bool = False,
                    actor: str | None = None) -> dict[str, Any]:

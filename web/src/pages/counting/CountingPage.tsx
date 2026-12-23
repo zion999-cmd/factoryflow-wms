@@ -12,7 +12,7 @@
  * plan as finished because a number was typed; every expected item counted and the adjustment's
  * own posting decide that.
  */
-import { Alert, Button, Descriptions, Form, Input, InputNumber, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Descriptions, Form, Input, InputNumber, Pagination, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import type { FormInstance } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { Page } from '../../components/Page';
@@ -26,11 +26,12 @@ import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { ApprovalAction } from '../../components/console/ApprovalAction';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { invokeRead } from '../../api/commands';
 import { useSubmission } from '../../api/submission';
 import { describeError } from '../../api/errors';
 import {
   loadCounts, loadCountProgress, loadCountWorklist,
-  type CountPlanItemRow, type CountPlanRow, type CountProgress, type CountWorklist,
+  type CountIdentity, type CountPlanItemRow, type CountPlanRow, type CountProgress, type CountWorklist,
   type CountWorklistItem,
 } from '../../api/console';
 
@@ -53,7 +54,7 @@ export function CountingPage() {
 function CountingConsole() {
   const [state, setState] = useState<string[]>([]);
   const [search, setSearch] = useState('');
-  const query = useConsoleQuery((token, filters) => loadCounts(token, filters), { pageSize: 25 });
+  const query = useConsoleQuery((token, filters) => loadCounts(token, { ...filters, summary_only: true }), { pageSize: 25 });
   const rows = (query.rows as { rows?: CountPlanRow[] }).rows ?? [];
   const { can, scope } = useSession();
   const [subject, setSubject] = useState<{ label: string; state: string } | null>(null);
@@ -104,8 +105,7 @@ function CountingConsole() {
         onPageSize={query.setPageSize}
         rowKey={(row) => row.id}
         empty="没有符合条件的盘点计划"
-        rowWarning={(row) => row.variances.some((variance) => variance.state !== 'closed'
-          && variance.state !== 'rejected' && variance.state !== 'superseded')}
+        rowWarning={(row) => row.open_variance_count > 0}
         extra={can('count.write') ? <CreatePlan onDone={() => void query.reload()} /> : null}
         columns={[
           { title: '计划号', dataIndex: 'plan_no', width: 170 },
@@ -124,16 +124,13 @@ function CountingConsole() {
               `${row.counted_item_count ?? 0} / ${row.item_count ?? 0}`) },
           { title: '分派', width: 120,
             render: (_: unknown, row: CountPlanRow) => row.assigned_to ?? '—' },
-          { title: '未结差异', width: 90,
-            render: (_: unknown, row: CountPlanRow) => row.variances.filter((variance) =>
-              variance.state !== 'closed' && variance.state !== 'rejected'
-              && variance.state !== 'superseded').length },
+          { title: '未结差异', width: 90, dataIndex: 'open_variance_count' },
           { title: '创建', dataIndex: 'created_at', width: 160,
             render: (value: string | null) => value?.replace('T', ' ').slice(0, 19) ?? '—' },
         ]}
         detailTitle={(row) => `盘点计划 ${row.plan_no}`}
         onSelect={(row) => setSubject(row ? { label: row.plan_no, state: row.state } : null)}
-        detail={(row) => <PlanDetail row={row} onChanged={() => void query.reload()} />}
+        detail={(row) => <PlanEvidence key={row.id} summary={row} onChanged={() => void query.reload()} />}
       />
     </Page>
   );
@@ -267,6 +264,35 @@ function ProgressPanel({ planId, reloadKey }: { planId: number; reloadKey: numbe
   );
 }
 
+function PlanEvidence({ summary, onChanged }: { summary: CountPlanRow; onChanged: () => void }) {
+  const { token } = useSession();
+  const [data, setData] = useState<CountPlanRow | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setError('');
+    void loadCounts(token, { plan_id: summary.id, warehouse_id: summary.warehouse_id }).then((page) => {
+      if (!active) return;
+      const row = page.rows.find((r) => r.id === summary.id);
+      if (row) setData(row);
+      else setError('无法读取该计划，请刷新并核对当前授权。');
+    }).catch((cause) => { if (active) setError(describeError(cause)); });
+    return () => { active = false; };
+  }, [token, summary]);
+  if (error) return <Alert type="error" message={error} />;
+  if (!data) return <Typography.Text>正在读取盘点明细…</Typography.Text>;
+  return <PlanDetail row={data} onChanged={onChanged} />;
+}
+
+function describeIdentity(value: CountIdentity | null, empty = '空库位核实') {
+  if (!value) return empty;
+  return [value.sku, value.owner, value.lot && `批次 ${value.lot}`,
+    value.serial && `序列 ${value.serial}`, value.hu && `容器 ${value.hu}`,
+    stateLabel(value.quality)].filter(Boolean).join(' · ');
+}
+
+const detailPage = { defaultPageSize: 25, hideOnSinglePage: true, showSizeChanger: true };
+
 function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => void }) {
   const { can } = useSession();
   const [reloadKey, setReloadKey] = useState(0);
@@ -300,12 +326,12 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
               <Table
                 size="small"
                 rowKey={(item) => item.id}
-                pagination={false}
+                pagination={detailPage}
                 dataSource={items}
                 columns={[
                   { title: '库位', dataIndex: 'location_code', width: 160 },
-                  { title: '库存身份', dataIndex: 'identity_id', width: 110,
-                    render: (value: number | null) => value ?? '空库位核实' },
+                  { title: '库存身份', dataIndex: 'identity', width: 205,
+                    render: (value: CountIdentity | null) => describeIdentity(value) },
                   { title: '单位', dataIndex: 'uom', width: 80,
                     render: (value: string | null) => value ?? '—' },
                   { title: '状态', dataIndex: 'state', width: 110,
@@ -329,12 +355,12 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
               <Table
                 size="small"
                 rowKey="id"
-                pagination={false}
+                pagination={detailPage}
                 dataSource={row.scopes}
                 columns={[
                   { title: '库位', dataIndex: 'location_code', width: 170 },
-                  { title: '库存身份', dataIndex: 'identity_id', width: 110,
-                    render: (value: number | null) => value ?? '整库位' },
+                  { title: '库存身份', dataIndex: 'identity', width: 205,
+                    render: (value: CountIdentity | null) => describeIdentity(value, '整库位') },
                   { title: '状态', dataIndex: 'state', width: 110,
                     render: (value: string) => <StatusTag state={value} /> },
                   { title: '冻结', dataIndex: 'frozen', width: 90,
@@ -354,12 +380,12 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
               <Table
                 size="small"
                 rowKey="id"
-                pagination={false}
+                pagination={detailPage}
                 dataSource={row.results}
                 columns={[
                   { title: '库位', dataIndex: 'location_code', width: 160 },
-                  { title: '身份', dataIndex: 'identity_id', width: 90,
-                    render: (value: number | null) => value ?? '空库位核实' },
+                  { title: '库存身份', dataIndex: 'identity', width: 205,
+                    render: (value: CountIdentity | null) => describeIdentity(value) },
                   { title: '轮次', dataIndex: 'round', width: 70 },
                   { title: '账面', width: 110,
                     render: (_: unknown, line) => <Quantity value={line.book_qty} uom={line.uom ?? ''} /> },
@@ -381,10 +407,11 @@ function PlanDetail({ row, onChanged }: { row: CountPlanRow; onChanged: () => vo
               <Table
                 size="small"
                 rowKey="id"
-                pagination={false}
+                pagination={detailPage}
                 dataSource={row.variances}
                 columns={[
                   { title: '库位', dataIndex: 'location_code', width: 140 },
+                  { title: '库存身份', dataIndex: 'identity', width: 190, render: (v: CountIdentity | null) => describeIdentity(v) },
                   { title: '账面', dataIndex: 'book_qty', width: 80 },
                   { title: '实盘', dataIndex: 'counted_qty', width: 80 },
                   { title: '差异', dataIndex: 'delta', width: 80 },
@@ -640,6 +667,50 @@ function VarianceOps({ plan, variance, onDone }: {
 // Blind workbench: the counter's execution view. No book figure, no difference, ever.
 // -------------------------------------------------------------------------------------------
 
+type Finding = CountIdentity & { identity_id: number; uom: string };
+
+function FindingPicker({ form, planId, value, onChange }: {
+  form: FormInstance; planId: number; value?: number; onChange?: (id?: number) => void;
+}) {
+  const { token } = useSession();
+  const location = Form.useWatch('location_id', form);
+  const [sku, setSku] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [choices, setChoices] = useState<{ identities: Finding[]; total: number }>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    form.setFieldValue('identity_id', undefined);
+    setChoices(undefined); setOffset(0); setError('');
+  }, [form, location]);
+  useEffect(() => {
+    if (!location || !sku.trim()) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void invokeRead<{ identities: Finding[]; total: number }>(token, 'CAP-CNT-012',
+        { plan_id: planId, location_id: Number(location), finding_sku: sku.trim(), finding_offset: offset },
+        { signal: abort.signal }).then(({ result }) => {
+          if (!abort.signal.aborted) setChoices(result);
+        }).catch((cause) => { if (!abort.signal.aborted) setError(describeError(cause)); });
+    }, 250);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [token, planId, location, offset, sku]);
+  const clear = () => { onChange?.(undefined); setChoices(undefined); setError(''); };
+  return <Space direction="vertical" style={{ width: '100%' }}>
+    <Input placeholder="现场物料编码" disabled={!location} value={sku} onChange={(e) => {
+      clear(); setSku(e.target.value); setOffset(0);
+    }} />
+    {error && <Alert type="error" message={error} />}
+    <Select style={{ width: '100%' }} value={value} onChange={onChange} disabled={!choices}
+      placeholder="核对实物并选择" notFoundContent="未找到对应身份，请核对物料和库位"
+      options={choices?.identities.map((item) => ({ value: item.identity_id,
+        label: describeIdentity(item) + ' · ' + item.uom }))} />
+    <Pagination size="small" hideOnSinglePage total={choices?.total ?? 0} pageSize={25}
+      current={offset / 25 + 1} showSizeChanger={false} onChange={(page) => {
+        clear(); setOffset((page - 1) * 25);
+      }} />
+  </Space>;
+}
+
 function BlindWorkbench() {
   const { token, can, scope } = useSession();
   const [plans, setPlans] = useState<CountWorklist['plans']>([]);
@@ -721,7 +792,7 @@ function BlindWorkbench() {
           <Table<CountWorklistItem>
             size="small"
             rowKey={(row) => `${row.location_id}-${row.identity_id ?? 'empty'}`}
-            pagination={false}
+            pagination={detailPage}
             dataSource={work.items ?? []}
             columns={[
               { title: '库位', dataIndex: 'location_code', width: 140 },
@@ -849,9 +920,9 @@ function BlindWorkbench() {
                     ))}
                   </select>
                 ) },
-              { name: 'identity_id', label: '库存身份编号',
-                rules: [{ required: true, message: '需要库存身份' }],
-                render: () => <InputNumber min={1} style={{ width: 180 }} /> },
+              { name: 'identity_id', label: '库存身份',
+                rules: [{ required: true, message: '请选择与实物一致的身份' }],
+                render: (form) => <FindingPicker form={form} planId={work.plan!.id} /> },
               { name: 'counted_qty', label: '实盘数量',
                 rules: [{ required: true, message: '需要实盘数量' }],
                 render: () => <InputNumber min={0} style={{ width: 160 }} /> },

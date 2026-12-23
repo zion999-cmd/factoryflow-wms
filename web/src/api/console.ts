@@ -365,7 +365,13 @@ export async function loadTasks(token: string | null, filters: Filters): Promise
 }
 
 // ------------------------------------------------------------------ counting
+export interface CountIdentity {
+  sku: string; owner: string; lot: string | null; serial: string | null;
+  hu: string | null; quality: string;
+}
+
 export interface CountVarianceRow {
+  identity: CountIdentity | null;
   id: number;
   location_id: number;
   location_code: string | null;
@@ -385,6 +391,7 @@ export interface CountVarianceRow {
 }
 
 export interface CountPlanItemRow {
+  identity: CountIdentity | null;
   id: number;
   location_id: number;
   location_code: string | null;
@@ -396,6 +403,7 @@ export interface CountPlanItemRow {
 }
 
 export interface CountPlanRow {
+  open_variance_count: number;
   id: number;
   plan_no: string;
   warehouse_id: number;
@@ -420,10 +428,10 @@ export interface CountPlanRow {
   counted_item_count?: number;
   pending_item_count?: number;
   items?: CountPlanItemRow[];
-  scopes: { id: number; location_id: number; location_code: string | null; identity_id: number;
+  scopes: { id: number; location_id: number; location_code: string | null; identity_id: number | null; identity: CountIdentity | null;
     state: string; frozen: boolean; released_at: string | null }[];
   results: { id: number; scope_id: number; location_id: number; location_code: string | null;
-    identity_id: number; round: number; book_qty: string; counted_qty: string; uom: string;
+    identity_id: number | null; identity: CountIdentity | null; round: number; book_qty: string; counted_qty: string; uom: string;
     counted_by: string; evidence_ref: string | null; state: string; created_at: string | null }[];
   variances: CountVarianceRow[];
 }

@@ -10,7 +10,8 @@
 
 | 字段 | 说明 |
 |---|---|
-| `warehouse_id` / `plan_id` | 仓库与单张计划 |
+| `warehouse_id` / `plan_id` | 仓库与单张计划，明细按记录序号返回全部范围、项目、实盘与差异 |
+| `summary_only` | 传 true 仅取汇总与未结差异数，展开时按计划重读 |
 | `status` | 计划状态（`counting/closed/cancelled`） |
 | `search` | 计划号 |
 

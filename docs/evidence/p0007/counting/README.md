@@ -181,3 +181,13 @@ done
 - 未使用生产或试用数据，未做多实例压力测试或全部非盘点浏览器回归。验证涵盖本页列明的历史形态，不能推断客户存量都能唯一还原。
 
 本节最终 CI 与 4 项浏览器回归对应产品提交 `90472312da882c169984ac0499a7560c4f7a6406` 的执行代码。测试结束后仅补充文档、证据和提交编号。
+
+## 511841c 后全产品复审
+
+red1 在 204 个库位全仓计划中实测仅 200 个库位可见。原明细对范围、实盘、差异截到 200，
+应盘截到 500。切换到按计划读取并分页，列表仅汇总。盘点员可通过原执行授权按物料和库位查身份，
+不读数量，管理端显示完整业务身份。首次回归因处理器参数顺序错误 18 失败、15 通过，修正后 33 通过。
+最终 count3 在 backend 执行 `.venv/bin/pytest -x -vv --tb=short tests/test_p0007_count_evidence.py tests/test_p0007_counting_closure.py tests/test_p00063_authz.py tests/test_p00063_query.py`
+（新增两项当时在 test_p0007_astra.py，后按领域拆文件），34 passed，50.35 秒，退出 0。
+make web-check web-build 通过，68 项单测，退出 0。独立 countui 库 Chromium 实跑 p0007-counting.spec.ts，
+2 passed，49.2 秒，退出 0。含现场编码查找、盲盘、审核、调整与再分派。

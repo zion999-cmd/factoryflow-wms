@@ -160,6 +160,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
     def counts(payload: dict) -> dict:
         return query_service.count_documents(
             session, scope=scope, warehouse_id=_int(payload, "warehouse_id"),
+            summary_only=payload.get("summary_only", False),
             status=_ids(payload, "status"), search=_text(payload, "search"),
             plan_id=_int(payload, "plan_id"), offset=payload.get("offset", 0),
             limit=payload.get("limit", query_service.DEFAULT_LIMIT))

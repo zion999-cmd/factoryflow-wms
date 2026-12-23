@@ -81,6 +81,17 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
   await page.screenshot({ path: `${evidence}/screenshots/worklist-blind.png`,
     fullPage: true, animations: 'disabled' });
 
+  // 发现实物时，盘点员能用现场编码查身份，无需查询库存数量。
+  await page.getByRole('button', { name: '发现未入账实物' }).click();
+  const finding = page.locator('.ant-modal-content');
+  await finding.locator('select').first().selectOption({ index: 1 });
+  await finding.getByPlaceholder('现场物料编码').fill(f.sku);
+  await finding.getByRole('combobox').and(finding.locator('input')).click();
+  await expect(page.locator('.ant-select-dropdown:visible').getByText(f.sku, { exact: false }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('.ant-modal-close').click();
+  await expect(finding).toBeHidden();
+
   // empty-location checks are real items: verify every one of them as 0
   for (let index = 0; index < itemCount - 1; index += 1) {
     const emptyRow = page.locator('tr').filter({ hasText: '空库位核实' })

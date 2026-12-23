@@ -2564,6 +2564,16 @@
           "type": "integer",
           "minimum": 1
         },
+        "finding_sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "finding_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
         "only_pending": {
           "type": "boolean"
         }
@@ -2583,6 +2593,12 @@
         },
         "items": {
           "type": "array"
+        },
+        "identities": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
         },
         "found": {
           "type": "array"
@@ -21199,6 +21215,9 @@
         },
         "warehouse_id": {
           "type": "integer"
+        },
+        "summary_only": {
+          "type": "boolean"
         },
         "status": {
           "type": "array",

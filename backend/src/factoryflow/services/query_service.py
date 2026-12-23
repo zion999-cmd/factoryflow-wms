@@ -1077,6 +1077,7 @@ def count_documents(
     status: Sequence[str] | None = None,
     search: str | None = None,
     plan_id: int | None = None,
+    summary_only: bool = False,
     offset: Any = 0,
     limit: Any = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
@@ -1109,24 +1110,42 @@ def count_documents(
     variances: dict[int, list[CountVariance]] = {}
     adjustments: dict[int, list[CountAdjustment]] = {}
     items: dict[int, list[object]] = {}
-    if ids:
-        from factoryflow.domain.counting import CountItem as _CountItem
+    from factoryflow.domain.counting import CountItem as _CountItem
 
-        for row in session.scalars(select(_CountItem).where(
+    totals = {}
+    if ids and summary_only:
+        # The authorized plan page bounds all aggregates. Never truncate the evidence for
+        # a selected plan or derive open counts from a page of variances.
+        for model, fields in (
+            (CountScope, {"scope_count": None, "open_scope_count": CountScope.state != "released"}),
+            (_CountItem, {"item_count": None, "counted_item_count": _CountItem.state == "counted",
+                          "pending_item_count": _CountItem.state == "pending"}),
+            (CountResult, {"result_count": None}),
+            (CountVariance, {"open_variance_count": CountVariance.state.not_in(
+                ("closed", "rejected", "superseded"))}),
+        ):
+            counts = [func.count().filter(cond) if cond is not None else func.count()
+                      for cond in fields.values()]
+            for key, *values in session.execute(select(model.plan_id, *counts)
+                    .where(model.plan_id.in_(ids)).group_by(model.plan_id)):
+                totals.setdefault(key, {}).update(zip(fields, values))
+    elif ids:
+
+        for row in session.scalars(select(_CountItem).order_by(_CountItem.id).where(
                 _CountItem.plan_id.in_(ids))).all():
             items.setdefault(row.plan_id, []).append(row)
-        for row in session.scalars(select(CountScope).where(
+        for row in session.scalars(select(CountScope).order_by(CountScope.id).where(
                 CountScope.plan_id.in_(ids))).all():
             scopes.setdefault(row.plan_id, []).append(row)
-        for row in session.scalars(select(CountResult).where(
+        for row in session.scalars(select(CountResult).order_by(CountResult.id).where(
                 CountResult.plan_id.in_(ids))).all():
             results.setdefault(row.plan_id, []).append(row)
-        for row in session.scalars(select(CountVariance).where(
+        for row in session.scalars(select(CountVariance).order_by(CountVariance.id).where(
                 CountVariance.plan_id.in_(ids))).all():
             variances.setdefault(row.plan_id, []).append(row)
         variance_ids = [row.id for rows in variances.values() for row in rows]
         if variance_ids:
-            for row in session.scalars(select(CountAdjustment).where(
+            for row in session.scalars(select(CountAdjustment).order_by(CountAdjustment.id).where(
                     CountAdjustment.variance_id.in_(variance_ids))).all():
                 adjustments.setdefault(row.variance_id, []).append(row)
     location_ids = {row.location_id for rows in scopes.values() for row in rows}
@@ -1135,10 +1154,21 @@ def count_documents(
     owners = {row.id: row for row in session.scalars(select(Owner).where(Owner.id.in_(
         list(scope.owner_ids) if not scope.is_global else [-1]))).all()} \
         if not scope.is_global else {}
-    identity_ids = {row.identity_id for rows in results.values() for row in rows} | \
-        {row.identity_id for rows in variances.values() for row in rows}
-    identities = {row.id: row for row in session.scalars(select(InventoryIdentity).where(
-        InventoryIdentity.id.in_(identity_ids))).all()} if identity_ids else {}
+    identity_ids = {row.identity_id for collection in (items, scopes, results, variances)
+                    for group in collection.values() for row in group if row.identity_id is not None}
+    identities, labels = {}, {}
+    if identity_ids:
+        i = InventoryIdentity
+        facts = (select(i, Product.sku, Owner.code, Lot.code, Serial.serial_no, HandlingUnit.code)
+                 .join(Product, Product.id == i.product_id).join(Owner, Owner.id == i.owner_id)
+                 .outerjoin(Lot, Lot.id == i.lot_id).outerjoin(Serial, Serial.id == i.serial_id)
+                 .outerjoin(HandlingUnit, HandlingUnit.id == i.hu_id).where(i.id.in_(identity_ids)))
+        if not scope.is_global:
+            facts = facts.where(i.owner_id.in_(scope.owner_ids))
+        for identity, sku, owner, lot, serial, hu in session.execute(facts):
+            identities[identity.id] = identity
+            labels[identity.id] = dict(sku=sku, owner=owner, lot=lot, serial=serial, hu=hu,
+                                       quality=identity.quality_status)
     visible_owners = None if scope.is_global else set(scope.owner_ids)
 
     def _visible(identity_id: int | None) -> bool:
@@ -1182,27 +1212,32 @@ def count_documents(
                                       if row.state == "counted"),
             "pending_item_count": sum(1 for row in items.get(plan.id, [])
                                       if row.state == "pending"),
+            "open_variance_count": sum(row.state not in ("closed", "rejected", "superseded")
+                                       for row in plan_variances),
+            **totals.get(plan.id, {}),
             "items": [{
                 "id": row.id,
                 "location_id": row.location_id,
                 "location_code": (locations[row.location_id].code
                                   if row.location_id in locations else None),
                 "identity_id": row.identity_id,
+                "identity": labels.get(row.identity_id),
                 "product_id": row.product_id,
                 "uom": row.uom,
                 "state": row.state,
                 "empty_location_check": row.identity_id is None,
-            } for row in items.get(plan.id, [])][:500],
+            } for row in items.get(plan.id, [])],
             "scopes": [{
                 "id": row.id,
                 "location_id": row.location_id,
                 "location_code": (locations[row.location_id].code
                                   if row.location_id in locations else None),
                 "identity_id": row.identity_id,
+                "identity": labels.get(row.identity_id),
                 "state": row.state,
                 "frozen": row.hold_id is not None,
                 "released_at": _time(row.released_at),
-            } for row in scopes.get(plan.id, [])][:200],
+            } for row in scopes.get(plan.id, [])],
             "results": [{
                 "id": row.id,
                 "scope_id": row.scope_id,
@@ -1210,6 +1245,7 @@ def count_documents(
                 "location_code": (locations[row.location_id].code
                                   if row.location_id in locations else None),
                 "identity_id": row.identity_id,
+                "identity": labels.get(row.identity_id),
                 "round": row.round,
                 "book_qty": str(row.book_qty),
                 "counted_qty": str(row.counted_qty),
@@ -1218,13 +1254,14 @@ def count_documents(
                 "evidence_ref": row.evidence_ref,
                 "state": row.state,
                 "created_at": _time(row.created_at),
-            } for row in results.get(plan.id, []) if _visible(row.identity_id)][:200],
+            } for row in results.get(plan.id, []) if _visible(row.identity_id)],
             "variances": [{
                 "id": row.id,
                 "location_id": row.location_id,
                 "location_code": (locations[row.location_id].code
                                   if row.location_id in locations else None),
                 "identity_id": row.identity_id,
+                "identity": labels.get(row.identity_id),
                 "book_qty": str(row.book_qty),
                 "counted_qty": str(row.counted_qty),
                 "delta": str(row.delta),
@@ -1242,7 +1279,7 @@ def count_documents(
                     "created_at": _time(adj.created_at),
                     "posted_at": _time(adj.posted_at),
                 } for adj in adjustments.get(row.id, [])],
-            } for row in plan_variances][:200],
+            } for row in plan_variances],
             "owners": sorted({identities[row.identity_id].owner_id
                               for row in plan_variances
                               if row.identity_id in identities

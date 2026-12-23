@@ -3219,6 +3219,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "properties": {
                     "plan_id": _PLAN_ID,
                     "location_id": _LOCATION_ID,
+                    "finding_sku": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "finding_offset": {"type": "integer", "minimum": 0, "maximum": 2147483647},
                     "only_pending": {"type": "boolean"},
                 },
             },
@@ -3229,6 +3231,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "plan": {"type": "object"},
                     "progress": {"type": "object"},
                     "items": {"type": "array"},
+                    "identities": {"type": "array"},
+                    "total": {"type": "integer"},
                     "found": {"type": "array"},
                 },
             },
@@ -4584,7 +4588,8 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                         "source_type": {"type": "string"},
                                         "search": {"type": "string"},
                                         "open_only": {"type": "boolean"}}),
-        "CAP-WEB-005": _surface_schema({"status": {"type": "array", "items": {"type": "string"}},
+        "CAP-WEB-005": _surface_schema({"summary_only": {"type": "boolean"},
+                                        "status": {"type": "array", "items": {"type": "string"}},
                                         "search": {"type": "string"},
                                         "plan_id": {"type": "integer"}}),
         "CAP-WEB-006": _surface_schema({**_OWNER_FILTER,
@@ -8722,6 +8727,11 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     def count_worklist(payload: dict) -> dict:
         from factoryflow.services import count_service
 
+        if "finding_sku" in payload:
+            return count_service.finding_identities(
+                session, scope=_require_scope(), actor=_actor(), plan_id=payload.get("plan_id"),
+                location_id=payload.get("location_id"), sku=payload["finding_sku"],
+                offset=payload.get("finding_offset", 0))
         return count_service.count_worklist(
             session, plan_id=payload.get("plan_id"), scope=_require_scope(),
             location_id=payload.get("location_id"),
