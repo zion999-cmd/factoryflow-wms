@@ -233,7 +233,11 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 [逐契约定位](../evidence/p0007/combined/capability-paths.md)列权限、资格、入口与测试定位，
 [问题单与复验](../evidence/p0007/combined/README.md#全产品复审)区分已执行与待执行。
 路径按 backend/src/factoryflow 和 web/src/pages，相应测试在 backend/tests、web/e2e。
-表中测试名是核查路径，不是通过声明。
+表中测试名是核查路径。2026-12-24 复验以产品 026ba32、测试提交 2b5a9ac 的
+[实际执行记录](../evidence/p0007/combined/README.md#本轮送审结果)为准。
+标准仓储对照本文件的 EWM、Dynamics 365 和 Oracle 业务场景。自主设计另核对制造用料责任、
+身份和实物分离、事实追溯、解释与受控调用、现场观测分责及配置驱动实施。
+通用对端、标准契约、AI 资格与客户现场和运行时分别记载。
 
 | 要求与对标 | 实现与岗位入口 | 应能核对的事实与自主设计 | 验证定位 | 当前缺口或边界 |
 |---|---|---|---|---|
