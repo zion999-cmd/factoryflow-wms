@@ -1,5 +1,23 @@
 # P0007 §12 综合工程验证
 
+本页同时保留阶段记录和[交付版结果](#交付核对入口)。
+
+## 交付核对入口
+
+工程版本 3439a0b，0070，187 项契约。浏览器多仓步骤补充于 9a624e3。
+三组 Chromium 均通过，见[逐项清单](browser-final.md)。文末列出最终各组命令、完整 CI 结果及警告。
+[操作指南](../../../help/P0007-acceptance.md)与[交接](../../../handoffs/P0007.md)列明复验路径与外部边界。
+
+| 在办版本 | 核对及接续 | 专项记录 |
+|---|---|---|
+| 0043、0045 → 0070 | 原版实收 10，旧上架任务接续。原列核对、备份还原和期末对账均通过 | 本页旧库恢复及文末复测 |
+| 0066 → 0067 | 16 表逐行相同，部分退货续收，已批准退供接续 | [逆向](../reverse/README.md) |
+| 0067 → 0068 | 117 张原表行数和摘要一致，预警不覆盖旧业务 | [预警](../alerts/README.md) |
+| 0068 → 0069 | 120 张旧表一致，既有数据和权限保留 | [集成](../integration/README.md) |
+| 0069 → 0070 | 125 张原表相同，旧载具绑定接续实际变动 | [经营情报](../intelligence/README.md) |
+
+各专项数据集不同，不能相加。下文按执行顺序保留失败、修正和复测。
+
 ## 旧库在办业务、恢复演练（2026-12-23）
 
 接续产品 9c07a67，macOS，Python 3.12，PostgreSQL 16.16，专用实例 ff-ret67 监听本机 55467。
@@ -250,3 +268,36 @@ FROM stock_ledger GROUP BY 1, 2 ORDER BY 1, 2;
 - 重跑使用全新 endbiz 库，按原顺序在 F、G 真实建仓和作业后执行 H，三项均通过。
   基础控制台组 endbase 11 项和 Designer 组 enddesign 10 项已分别通过。
   独立只读不变量及对账均退出 0，前者 10 条流水和 4 行余额，后者 3 条流水和 2 行余额。
+
+### 完整浏览器结果（产品 3439a0b，H 操作步骤 9a624e3）
+
+初批 endops 为 50 通过、1 失败，退出 1，详见前述默认仓问题。该批不计入下表。
+所有组都从空库迁移至 0070，执行 bootstrap_admin，使用实际登录和本次 web/dist。
+库名前缀 factoryflow_e2e_ret67_，下表列出组名后缀。Playwright 追加 --reporter=list。
+结果按文件、行列、标题与 `node_modules/.bin/playwright test --list --reporter=list` 多重集比较，
+[36 个文件 72 项](browser-final.md)全部命中且各一次。三个库使用只读连接分别执行
+verify_invariants.py 与 reconcile.py --check all，均退出 0，无不变量错误及对账差异。
+
+| 组别 | 端口 | playwright test 参数 | 实测 | 流水、余额行数 |
+|---|---:|---|---|---|
+| endbase | 18177 | `e2e/ui-cleanliness.spec.ts e2e/web-console.spec.ts` | 11 passed，1.1 分钟，退出 0 | 10、4 |
+| enddesign | 18176 | `e2e/designer.spec.ts` | 10 passed，4.3 分钟，退出 0 | 3、2 |
+| endbiz | 18177 | `--grep-invert '产品界面不出现开发过程痕迹\|designer\.spec\.ts\|web-console\.spec\.ts'` | 51 passed，17.1 分钟，退出 0 | 209、108 |
+
+endbase 结束后才将端口用于 endbiz。三组各自累积，不互相覆盖数据。
+截图、原始日志与恢复介质在执行机独立忽略目录 tmp/ret67，截图子目录为各组名下的 screenshots。
+Git 中保留复现入口、实测数和逐项结果，避免提交会话、凭据和数据库备份。
+
+### 最终完整 CI
+
+从 git archive 3439a0b 独立取出跟踪文件。虚拟环境沿用本次隔离副本，显式将 PYTHONPATH 指向归档的
+backend/src 并断言 factoryflow.__file__ 位于归档之内。新库 factoryflow_test_ret67_ciend。
+`PYTEST_ADDOPTS=-vv nohup make ci` 的退出码为 0。编译、文档 C1 至 C27、能力目录 187 项通过。
+契约 83 passed，1 warning，0.95 秒。后端收集 2352 项，2352 passed，20 warnings，2289.00 秒。
+执行机日志 tmp/ret67/ciend.log 与退出码 ciend.exit。9a624e3 对该产品仅补浏览器步骤和文档，
+git diff 3439a0b 9a624e3 在 backend/src、backend/tests、backend/alembic、web/src 及 tools 无变化。
+
+保留的警告涉及 TestAdmissionClient 辅助类收集、TestClient 依赖弃用提示、健康检查 operation ID 重复、
+测试使用空主键读取和前端包体积。未降低业务断言或将超时解释为业务结果。
+验收站点核实 18179 的 /health 和 /app/ 均为 HTTP 200。验收数据库 0070 的余额和流水均为 0 行。
+自动化浏览器端口 18175 至 18177 已无监听。专用验证数据库及备份保留供核查。
