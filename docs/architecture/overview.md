@@ -1,8 +1,9 @@
 # 架构总览（Architecture Overview）
 
-> 状态：P0003 技术基线 + P0003.2 工程基础（均已实现）；P0004 目标领域架构（**设计态，未实现**）。
-> P0004 的候选模型**不是**已实现结构；实现状态以
-> `docs/domain/wms-capability-coverage.md` 为准。
+> P0007 实现见[状态](../status.md)、[交接](../handoffs/P0007.md)与[产品矩阵](../research/P0007-product-benchmark.md)。
+> 下文 P0003、P0004 为历史起点。当前 Web 与外部意图经受控能力调用，身份和权限由服务端核定。
+> PostgreSQL 承载权威事实，库存过账见 domain/posting.py，保护和重建见 services/reservation_service.py。
+> 预警、查询、标签和设备观测不自行改变库存。
 
 ## 目标架构（D0004）
 
@@ -56,7 +57,7 @@ adapters ───┘（只做协议转换/事件，不得直接写核心库）
 
 详细契约见 [technical-baseline.md](technical-baseline.md)。
 
-## 目标领域架构（P0004，DESIGNED / 未实现）
+## 目标领域架构（P0004 设计快照）
 
 ```text
 主数据:    Warehouse → Zone → Location(类型/容量)   Owner  Product  Uom  Lot  Serial

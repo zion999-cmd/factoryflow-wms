@@ -21,7 +21,7 @@
 | CAP-CFG-008 | Master data import preview | masterdata.write | READ_ONLY_ELIGIBLE | MasterImport | p0007_master_import |
 | CAP-CFG-009 | Master data import apply | masterdata.write | HUMAN_ONLY | MasterImport | p0007_master_import |
 | CAP-CNT-001 | Open count plan (freezes the area) | count.write | HUMAN_ONLY | CountingPage | p0007_incidents、p0007_incident_repack |
-| CAP-CNT-002 | Record a count result | count.execute | HUMAN_ONLY | CountingPage | p0007_stock_dimensions、p0007_counting_closure |
+| CAP-CNT-002 | Record a count result | count.execute | HUMAN_ONLY | CountingPage | p0007_counting_closure、p0007_stock_dimensions |
 | CAP-CNT-003 | Review a variance | count.review | HUMAN_ONLY | CountingPage | p0007_counting_closure、w4_4_1_count_chain |
 | CAP-CNT-008 | Query count plan and evidence | count.read | READ_ONLY_ELIGIBLE | 盘点 / WEB-005 | p0007_counting_closure、count_integrity |
 | CAP-CNT-009 | Approve an adjustment (authorised) | count.approve | APPROVAL_REQUIRED | CountingPage | p0007_counting_closure、count_integrity |
@@ -55,7 +55,7 @@
 | CAP-HU-009 | Carrier lifecycle | carrier.write | HUMAN_ONLY | InventoryPage、entities | p0007_carriers、p00052_rework |
 | CAP-IE-001 | Replenishment and put-back | task.write | HUMAN_ONLY | ReplenishmentWorkbench | p0007_replenishment、p00054_ops |
 | CAP-IE-002 | Stock freeze and unfreeze | count.write | HUMAN_ONLY | InspectionPage、ProtectionWorkbench | p0007_incidents、p0007_inventory_protection |
-| CAP-IE-003 | Quality-status conversion | return.quality | APPROVAL_REQUIRED | 检验处置已有 RET-005，通用转隔离待补 | p0007_putaway、p00055_serial_trace |
+| CAP-IE-003 | Quality-status conversion | return.quality | APPROVAL_REQUIRED | SerialTrace | p0007_putaway、p00055_serial_trace |
 | CAP-IE-005 | Cross-warehouse receipt and return to source | task.execute, task.post | APPROVAL_REQUIRED | OperationsPage | p0007_supply、p0007_reports |
 | CAP-IGW-001 | 接收外部意图、投递结果和登记回执 | integration.exchange | HUMAN_ONLY | 外部服务主体，管理端 IntegrationPage | 查场景矩阵 |
 | CAP-IGW-002 | 查询集成运行、查看消息和测试映射 | integration.read | READ_ONLY_ELIGIBLE | model | 查场景矩阵 |
@@ -76,7 +76,7 @@
 | CAP-INC-002 | 登记隔离、调查、恢复、实物处置与结案 | incident.read, stock.read, incident.write, count.write | HUMAN_ONLY | IncidentsPage | p0007_alerts、p0007_metrics |
 | CAP-INC-003 | 独立判定异常恢复、换装、报废或退回重查 | incident.read, stock.read, incident.decide | HUMAN_ONLY | IncidentsPage | p0007_incidents |
 | CAP-INC-004 | 按异常判定实际装入或更换容器 | incident.read, stock.read, incident.write, count.write, hu.write | APPROVAL_REQUIRED | IncidentsPage | p0007_incident_repack |
-| CAP-INV-001 | Business trace of stock facts | stock.read | READ_ONLY_ELIGIBLE | LotTrace | p0007_lot_trace、p00055_serial_trace |
+| CAP-INV-001 | Business trace of stock facts | stock.read | READ_ONLY_ELIGIBLE | LotTrace、SerialTrace | p0007_lot_trace、p00055_serial_trace |
 | CAP-INV-008 | Reservations follow the stock | stock.read, stock.reconcile | READ_ONLY_ELIGIBLE | 库存保护与对账 | p00055_cross_warehouse |
 | CAP-INV-011 | In-transit stock management | task.read | READ_ONLY_ELIGIBLE | InventoryPage | p00055_cross_warehouse |
 | CAP-INV-012 | Position discrepancy reconciliation | stock.reconcile | HUMAN_ONLY | InventoryPage | p00055_cross_warehouse |
@@ -85,7 +85,7 @@
 | CAP-INV-016 | Rebuild reserved (authorised apply) | stock.reconcile, stock.reconcile.apply | APPROVAL_REQUIRED | InventoryPage | w4_5_high_risk、domain_hardening |
 | CAP-INV-017 | 按库存身份和实际来源查询保护及释放历史 | stock.read, count.write | READ_ONLY_ELIGIBLE | ProtectionWorkbench | p0007_inventory_protection |
 | CAP-MD-001 | Query product stock | stock.read | READ_ONLY_ELIGIBLE | 库存 / SKU 档案 | domain_hardening、security_context |
-| CAP-MD-006 | Serial-number control | masterdata.write, stock.read | HUMAN_ONLY | 物料、收货与拣选，旧多件仅历史。序列追溯核对 | p00055_serial_trace、p00055_cross_warehouse |
+| CAP-MD-006 | Serial-number control | masterdata.write, stock.read | HUMAN_ONLY | 物料、收货与拣选，旧多件仅历史。单件流水用 INV-001 | p00055_serial_trace、p00055_cross_warehouse |
 | CAP-MD-008 | Create inventory zone | masterdata.write | HUMAN_ONLY | 主数据 / MD-012 | domain_foundation、p00051_http_masterdata |
 | CAP-MD-009 | Packaging specs and package conversion | masterdata.write | HUMAN_ONLY | entities | p00052_masterdata_packaging |
 | CAP-MD-010 | UoM conversion maintenance | masterdata.write | HUMAN_ONLY | entities | p00052_masterdata_packaging |

@@ -101,6 +101,7 @@ def _identity(db, structure, *, location: Location | None = None, sku_suffix: st
             sku=f"{structure.product.sku}{sku_suffix}",
             name="Second product",
             uom="EA" if not sku_suffix else "KG",
+            decimals_allowed=bool(sku_suffix),  # KG includes the 2.5 kg frozen quantity.
             owner_id=owner_id if owner_id is not None else structure.owner.id,
         )
         db.add(product)

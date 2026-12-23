@@ -327,7 +327,7 @@ function WavePanel() {
             description="波次释放前必须有需求单：这里只建立编组关系，不动库存。"
             fields={[{ name: 'order_id', label: '需求单',
               rules: [{ required: true, message: '选择要编入的需求单' }],
-              render: () => <ObjectPicker kind="outbound" /> }]}
+              render: () => <ObjectPicker kind="outbound" warehouseId={scope.warehouseId} ownerId={scope.ownerId} /> }]}
             onDone={() => void progress.reload()}
           />
           <OperationForm

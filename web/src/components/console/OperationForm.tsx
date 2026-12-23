@@ -101,9 +101,7 @@ export function OperationForm({
       return;
     }
     if (outcome.kind === 'duplicate') {
-      message.info(`${title}：该提交此前已受理，未重复执行`);
-      setOpen(false);
-      onDone?.(outcome.record.result);
+      message.info('正在提交，请等待原操作结果。');
       return;
     }
     if (outcome.kind === 'unknown') {

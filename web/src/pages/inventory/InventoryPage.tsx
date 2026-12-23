@@ -28,6 +28,7 @@ import { useConsoleQuery } from '../../components/console/useConsoleQuery';
 import { useSession } from '../../app/session-context';
 import { FreezeItem, ProtectionWorkbench } from './ProtectionWorkbench';
 import { ReportIncident } from './IncidentsPage';
+import { SerialTrace, Retest } from './SerialTrace';
 import { LotTrace } from './LotTrace';
 import { allocationReason, lifeText } from './shelfLife';
 import { loadStock, type StockRow } from '../../api/console';
@@ -50,6 +51,7 @@ export function InventoryPage() {
         onChange={setTab}
         items={[
           { key: 'stock', label: '库存查询', children: <StockWorkbench /> },
+          { key: 'serial', label: '序列追溯', children: <SerialTrace /> },
           { key: 'lot', label: '批次追溯', children: <LotTrace /> },
           { key: 'hu', label: '容器与载具', children: <HuWorkbench /> },
           { key: 'protection', label: '库存保护', children: <ProtectionWorkbench /> },
@@ -192,8 +194,8 @@ function StockWorkbench() {
             render: value => value ? new Date(value).toLocaleString() : '历史不足' },
           { title: '仓内其他库位', dataIndex: 'other_locations', width: 90,
             render: (value: number) => value > 0 ? <Badge count={value} color="blue" /> : '—' },
-          { title: '库存保护', width: 195, fixed: 'right', render: (_, row) => <Space>
-            <FreezeItem row={row} done={query.reload} /><ReportIncident row={row} done={query.reload} />
+          { title: '库存保护', width: 292, fixed: 'right', render: (_, row) => <Space>
+            <Retest row={row} done={query.reload} /><FreezeItem row={row} done={query.reload} /><ReportIncident row={row} done={query.reload} />
           </Space> },
         ]}
       />

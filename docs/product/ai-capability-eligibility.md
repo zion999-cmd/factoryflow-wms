@@ -1,7 +1,7 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
 > 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **187** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
-> 基线 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
+> 早期审计起点 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
 
@@ -16,9 +16,14 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 187 项就绪度均为 `NOT_READY`：B1（可信身份与作用域）缺省影响所有契约。
+> 全部 187 项就绪度均为 `NOT_READY`：P0006.5 冻结，当前未授权 AI 执行。资格不替代人员权限与操作审批。
 
-## 二、三处安全事实（B-F01）
+## 二、历史 B-F01 与当前边界
+
+下表及旧行中的 CallContext、B1 为当时发现。现有人员入口使用可信主体和 DataScope，
+query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范围并按指定货主取交集。
+身份校验见 security/authorization.py 和 test_object_authorization.py。
+旧阻断描述不代表当前人员接口失效。未为 AI 重新认证任何操作。
 
 | 事实 | 证据 | 影响 |
 |---|---|---|
@@ -26,7 +31,7 @@
 | 只读契约 `CAP-HU-007`：仅按 `hu_code` 全局查找 | `query_hu_contents` 用 `HandlingUnit.code == payload['hu_code']` 直接查 | 任一货主可读他人 HU 内容与位置 |
 | `authorise()` 仅校验权限字符串 | `capabilities/__init__.py::authorise` 只做 `permissions - granted`；`CallContext` 仅含 `user_id/service_id/session_id` | 无仓库/货主作用域，无行级过滤 |
 
-## 三、45 项逐项审计
+## 三、187 项逐项审计
 
 | Contract | 业务能力 | 操作 | Side Effect | Permissions | Approval | Identity & Scope | AI Eligibility | Readiness | Blockers | Verification |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -200,16 +205,6 @@
 | `CAP-IN-015` | CAP-IN-015 | 到货计划及月台预约进度 | read | inbound.read | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 预约进度，运行时冻结 | `backend/tests/test_p0007_arrival.py` |
 | `CAP-IN-012` | CAP-IN-012 | 批准后短收并关闭入库需求 | high_risk | inbound.receive | 是（receipt_id、digest、reason） | 仓库和货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 短收，运行时冻结 | `backend/tests/test_p0007_receipt.py` |
 | `CAP-IN-013` | CAP-IN-013 | 核对原单短收影响与本人申请 | read | inbound.receive | 否 | 仓库和货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 短收，运行时冻结 | `backend/tests/test_p0007_receipt.py` |
-
-## 四、分类统计（由表格逐行计算，非硬编码）
-
-| AI Eligibility | 数量 |
-|---|---:|
-| `READ_ONLY_ELIGIBLE` | 84 |
-| `APPROVAL_REQUIRED` | 27 |
-| `HUMAN_ONLY` | 76 |
-| `PROPOSAL_ONLY` | 0 |
-| `NOT_EXPOSED` | 0 |
 | `CAP-WEB-001` | CAP-WEB-001 | Inbound document console | read | inbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-002` | CAP-WEB-002 | Outbound document console | read | outbound.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-003` | CAP-WEB-003 | Stock workbench | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
@@ -227,6 +222,17 @@
 | `CAP-WEB-015` | CAP-WEB-015 | Create a transfer order (internal move or cross-warehouse) | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-016` | CAP-WEB-016 | Handling-unit lifecycle | write | hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
 | `CAP-WEB-017` | CAP-WEB-017 | Create a receiving dock or staging position | write | masterdata.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 控制台读写面；未向 AI 开放 | `backend/tests/test_p00063_query.py`、`web/e2e/console.spec.ts` |
+
+## 四、分类统计（由表格逐行计算，非硬编码）
+
+| AI Eligibility | 数量 |
+|---|---:|
+| `READ_ONLY_ELIGIBLE` | 84 |
+| `APPROVAL_REQUIRED` | 27 |
+| `HUMAN_ONLY` | 76 |
+| `PROPOSAL_ONLY` | 0 |
+| `NOT_EXPOSED` | 0 |
+
 | **合计** | **187** |
 
 | Readiness | 数量 |

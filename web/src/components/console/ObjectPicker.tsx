@@ -7,7 +7,7 @@
  * a candidate is missing rather than guessing.
  */
 import { Select, Spin, Tag, Typography } from 'antd';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { describeError } from '../../api/errors';
 import { loadPicker, type PickerKind, type PickerRow } from '../../api/console';
@@ -46,56 +46,86 @@ export function ObjectPicker({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const sequence = useRef(0);
 
-  // The selected row is kept so the closed select can still show a label after the option list
-  // is replaced by a new search.
   const [selected, setSelected] = useState<PickerRow | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [more, setMore] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (value === null || value === undefined) setSelected(null);
-  }, [value]);
+    setRows([]);
+    setMore(false);
+    setOffset(0);
+  }, [token, kind, search, warehouseId, ownerId]);
+
+  useEffect(() => {
+    let live = true;
+    setSelectionError(null);
+    setSelected(null);
+    if (!token || value == null) return;
+    void loadPicker(token, kind, { warehouseId, ownerId, objectId: value, limit: 1 })
+      .then((result) => {
+        if (!live) return;
+        const row = result.find((item) => item.id === value);
+        if (row) setSelected(row);
+        else setSelectionError('原选择已不可用，请重新选择。');
+      })
+      .catch((cause) => { if (live) setSelectionError(describeError(cause)); });
+    return () => { live = false; };
+  }, [token, kind, value, warehouseId, ownerId]);
 
   useEffect(() => {
     if (!token) return;
-    const current = ++sequence.current;
+    let live = true;
     setLoading(true);
     setError(null);
     const timer = setTimeout(() => {
-      void loadPicker(token, kind, { search, warehouseId, ownerId, limit: 30 })
+      void loadPicker(token, kind, { search, warehouseId, ownerId, offset, limit: 31 })
         .then((next) => {
-          if (current !== sequence.current) return;
-          setRows(next);
-          setSelected((current2) => current2 ?? next.find((row) => row.id === value) ?? null);
+          if (!live) return;
+          setMore(next.length > 30);
+          setRows((prev) => {
+            const all = offset ? [...prev, ...next.slice(0, 30)] : next.slice(0, 30);
+            return [...new Map(all.map((row) => [row.id, row])).values()];
+          });
         })
         .catch((cause) => {
-          if (current !== sequence.current) return;
+          if (!live) return;
           setError(describeError(cause));
-          setRows([]);
+          setMore(false);
         })
         .finally(() => {
-          if (current === sequence.current) setLoading(false);
+          if (live) setLoading(false);
         });
     }, 200);
-    return () => clearTimeout(timer);
-  }, [token, kind, search, warehouseId, ownerId, value]);
+    return () => { live = false; clearTimeout(timer); };
+  }, [token, kind, search, warehouseId, ownerId, offset]);
 
   const options = useMemo(() => {
     const merged = [...rows];
-    if (selected && !merged.some((row) => row.id === selected.id)) merged.unshift(selected);
+    if (!search && selected && selected.id === value && !merged.some((row) => row.id === selected.id)) merged.unshift(selected);
     return merged.map((row) => ({
       value: row.id,
       label: label(row),
       row,
     }));
-  }, [rows, selected]);
+  }, [rows, selected, search, value]);
 
   return (
     <>
       <Select
         id={id}
-        labelRender={currentObject ? ({ label, value }) =>
-          label ?? (currentObject.id === value ? currentObject.code : '正在核对所选对象') : undefined}
+        labelRender={({ label: text, value: idValue }) =>
+          text ?? (selected && selected.id === idValue ? label(selected)
+            : currentObject && currentObject.id === idValue && !selectionError
+              ? currentObject.code : selectionError ? '请重新选择' : '正在核对所选对象')}
+        onPopupScroll={(event) => {
+          const list = event.currentTarget;
+          if (more && !loading && list.scrollTop + list.clientHeight >= list.scrollHeight - 32) {
+            setMore(false);
+            setOffset(offset + 30);
+          }
+        }}
         showSearch
         allowClear={allowClear}
         disabled={disabled}
@@ -117,6 +147,7 @@ export function ObjectPicker({
           onChange?.(null, null);
         }}
       />
+      {selectionError && <Typography.Text type="danger">{selectionError}</Typography.Text>}
       {error && (
         <Typography.Text type="danger" style={{ fontSize: 12 }}>
           候选查询失败：{error}

@@ -78,7 +78,11 @@ export function OnboardingPage() {
       template_code: preview.template.code, warehouse_id: preview.warehouse.id,
       expected_digest: preview.digest, area_codes: preview.objects.map((item) => item.code),
     });
-    if (outcome.kind === 'done' || outcome.kind === 'duplicate') {
+    if (outcome.kind === 'duplicate') {
+      message.info('正在提交，请等待原操作结果。');
+      return;
+    }
+    if (outcome.kind === 'done') {
       message.success('已按预览创建功能区：已完成');
       setPreview(null);
       if (token && warehouseId) {

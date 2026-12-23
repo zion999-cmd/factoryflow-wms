@@ -358,3 +358,17 @@ git diff 3439a0b 9a624e3 在 backend/src、backend/tests、backend/alembic、web
   factoryflow_test_astra_restored，再以工作树 PYTHONPATH=src:tests:. 执行原脚本。
   126 表逐行 JSONB 一致。接续未执行消息和新工单后在手 10、预占 2→4、原 3 笔流水逐行未变。
   verify_invariants.py 与 reconcile.py --check all 退出 0。无新迁移。
+
+### 控制台接续（2852c6c 后）
+
+- 两个重试并发查询时，submitred 中第二次被当成独立执行，Vitest 1 失败 8 通过，退出 1。
+  现在查询、重发和原引用恢复共用在途标记。操作表单和三个基础配置入口只在 done 关闭并回读。
+- 早期 web2、type4 类型检查各退出 2，分别发现提交参数类型缺项及新页面引用了错误的查询与校验属性。
+  订正后 web4 的 TypeScript、ESLint、Vitest 69 项和 Vite 构建通过，退出 0。
+- 独立新库 sui1 Chromium 5 项退出 0，覆盖策略选单、基础配置、跨页选择、模板导入、
+  实物送检和序列查账。新收一件转待检，在库仍一件、质量转换一条、流水含收货及转换正负两笔。
+  pagingui 另用真实能力写入分类、伙伴各 26 项，二页与搜索重置 1 项通过。
+- 全量过程中发现 overview 的 2.5 KG 夹具未启用可分量标志，保留 3 EA 和 2.5 KG 原断言，
+  只在 KG 物料明确允许小数。overviewfix 运营概览、保护及生产 29 项退出 0。
+- 契约总数未变。新增送检入口后 154 项 Web 代码直接引用、16 项动态选择、17 项查专用或等效入口。
+  当前资格与早期 CallContext 审查发现分开说明，不开放 AI 执行。

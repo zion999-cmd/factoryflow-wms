@@ -81,10 +81,10 @@ export function describeSettlement(settlement: Settlement): string {
 
 export interface UseSubmission {
   run: (capabilityId: string, payload: Record<string, unknown>,
-        options?: { approvalToken?: string }) => Promise<SubmissionRecord>;
+        options?: { approvalToken?: string; commandRef?: string }) => Promise<SubmissionRecord>;
   /** A write, reported as an outcome a page can branch on without guessing. */
   write: (capabilityId: string, payload: Record<string, unknown>,
-          options?: { approvalToken?: string }) => Promise<SubmissionOutcome>;
+          options?: { approvalToken?: string; commandRef?: string }) => Promise<SubmissionOutcome>;
   busy: boolean;
   last: SubmissionRecord | null;
   /** Ask the server about an unknown reference; settles and clears it when executed. */
@@ -159,90 +159,90 @@ export function useSubmission(): UseSubmission {
     // A legal retry reuses the reference of the unanswered attempt for the same submission,
     // so the server replays its original result instead of creating a second business fact.
     const earlierRef = pendingRefFor(principal, capabilityId, payload);
-    if (earlierRef) {
-      // Never re-send a write before asking what happened to the earlier attempt: the server may
-      // already have executed it. Only "not found" makes a send safe, and it must reuse the ref.
-      const settlement = await reconcile(earlierRef);
-      if (settlement.kind === 'executed') {
-        // Recovered: the business fact exists. Report it; the operator sees the real result and
-        // no second write leaves the browser.
-        const recovered: SubmissionRecord = {
-          commandRef: earlierRef, capabilityId, state: 'done', result: settlement.result,
-          message: '系统已完成该提交（结果已恢复）',
-        };
-        setLast(recovered);
-        return recovered;
-      }
-      if (settlement.kind !== 'not_found') {
-        // Denied or the query itself failed: the outcome is still unknown, so keep the form and
-        // the reference rather than firing a second, possibly duplicate, write.
-        const blocked: SubmissionRecord = {
-          commandRef: earlierRef, capabilityId, state: 'unknown',
-          message: describeSettlement(settlement),
-        };
-        setLast(blocked);
-        return blocked;
-      }
-      // Not found: safe to retry below, with the original reference.
-    }
-    // A caller that must place the reference *inside* the payload computes it first and passes
-    // it here, so the envelope reference and the payload reference are the same command.
-    const commandRef = options.commandRef ?? earlierRef ?? newCommandRef('web');
+    const commandRef = earlierRef ?? options.commandRef ?? newCommandRef('web');
     inFlight.current.set(key, commandRef);
     setBusy(true);
-    rememberPending({
-      commandRef,
-      capabilityId,
-      principal,
-      payload: canonicalPayload(payload),
-      createdAt: new Date().toISOString(),
-    });
-    refreshPending();
     try {
-      const response = await invoke(token, capabilityId, payload, {
+      if (earlierRef) {
+        // Never re-send a write before asking what happened to the earlier attempt: the server may
+        // already have executed it. Only "not found" makes a send safe, and it must reuse the ref.
+        const settlement = await reconcile(earlierRef);
+        if (settlement.kind === 'executed') {
+          // Recovered: the business fact exists. Report it; the operator sees the real result and
+          // no second write leaves the browser.
+          const recovered: SubmissionRecord = {
+            commandRef: earlierRef, capabilityId, state: 'done', result: settlement.result,
+            message: '系统已完成该提交（结果已恢复）',
+          };
+          setLast(recovered);
+          return recovered;
+        }
+        if (settlement.kind !== 'not_found') {
+          // Denied or the query itself failed: the outcome is still unknown, so keep the form and
+          // the reference rather than firing a second, possibly duplicate, write.
+          const blocked: SubmissionRecord = {
+            commandRef: earlierRef, capabilityId, state: 'unknown',
+            message: describeSettlement(settlement),
+          };
+          setLast(blocked);
+          return blocked;
+        }
+        // Not found: safe to retry below, with the original reference.
+      }
+      rememberPending({
         commandRef,
-        approvalToken: options.approvalToken,
+        capabilityId,
         principal,
+        payload: canonicalPayload(payload),
+        createdAt: new Date().toISOString(),
       });
-      // The server answered: nothing about this submission is unknown any more.
-      forgetSubmission(principal, capabilityId, payload);
       refreshPending();
-      announce();
-      const record: SubmissionRecord = {
-        commandRef, capabilityId, state: 'done', result: response.result,
-      };
-      setLast(record);
-      return record;
-    } catch (error) {
-      const unknown = !(error instanceof ApiError) || error.kind === 'network'
-        || error.kind === 'server';
-      if (unknown) {
+      try {
+        const response = await invoke(token, capabilityId, payload, {
+          commandRef,
+          approvalToken: options.approvalToken,
+          principal,
+        });
+        // The server answered: nothing about this submission is unknown any more.
+        forgetSubmission(principal, capabilityId, payload);
         refreshPending();
-        // Tell the shell: the pending bar owns "we do not know", so it must appear now rather
-        // than after the next navigation.
         announce();
         const record: SubmissionRecord = {
-          commandRef, capabilityId, state: 'unknown',
-          message: '结果未确认：已保留本次提交，请先查询再决定是否重试。',
+          commandRef, capabilityId, state: 'done', result: response.result,
         };
         setLast(record);
         return record;
+      } catch (error) {
+        const unknown = !(error instanceof ApiError) || error.kind === 'network'
+          || error.kind === 'server';
+        if (unknown) {
+          refreshPending();
+          // Tell the shell: the pending bar owns "we do not know", so it must appear now rather
+          // than after the next navigation.
+          announce();
+          const record: SubmissionRecord = {
+            commandRef, capabilityId, state: 'unknown',
+            message: '结果未确认：已保留本次提交，请先查询再决定是否重试。',
+          };
+          setLast(record);
+          return record;
+        }
+        // A definitive answer: the server refused it, so nothing is pending any more.
+        forgetPending(commandRef);
+        refreshPending();
+        announce();
+        if (error instanceof ApiError && error.kind === 'auth') {
+          setLast({ commandRef, capabilityId, state: 'refused',
+                    message: '会话已失效，请重新登录' });
+        } else {
+          setLast({ commandRef, capabilityId, state: 'refused',
+                    message: describeError(error) });
+        }
+        throw error;
       }
-      // A definitive answer: the server refused it, so nothing is pending any more.
-      forgetPending(commandRef);
-      refreshPending();
-      announce();
-      if (error instanceof ApiError && error.kind === 'auth') {
-        setLast({ commandRef, capabilityId, state: 'refused',
-                  message: '会话已失效，请重新登录' });
-      } else {
-        setLast({ commandRef, capabilityId, state: 'refused',
-                  message: describeError(error) });
-      }
-      throw error;
     } finally {
       inFlight.current.delete(key);
-      setBusy(false);
+      setBusy(inFlight.current.size > 0);
     }
   }, [token, principal, refreshPending, reconcile]);
 

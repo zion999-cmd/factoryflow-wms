@@ -13,7 +13,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
-import { api, buildWarehouse, closeOverlays, login, relogin, searchPick, selectWarehouse,
+import { api, business, buildWarehouse, closeOverlays, login, relogin, searchPick, selectWarehouse,
   sql, stockOnShelf, submitOperation, token,
 } from './support/console';
 
@@ -215,4 +215,36 @@ sys.stdout.buffer.write(data.getvalue())`, template, sku]);
   await expect(section.getByRole('button', { name: '确认整批导入' })).toBeDisabled();
   await expect(section.getByText('冲突', { exact: true })).toBeVisible();
   expect(sql(query)).toBe('1');
+});
+
+test('实施岗按筛选跨页查分类与伙伴，切换搜索回到第一页', async ({ page }) => {
+  test.setTimeout(300_000);
+  await login(page);
+  const prefix = 'PG' + Date.now().toString(36).slice(-6).toUpperCase();
+  const f = await buildWarehouse(page, await token(page), prefix);
+  await relogin(page);
+  const auth = await token(page);
+  for (let n = 1; n <= 26; n++) {
+    const code = prefix + String(n).padStart(2, '0');
+    await business(page, auth, 'CAP-CFG-002', {
+      action: 'create', group: 'product.category', code, name: '分类' + code,
+    });
+    await business(page, auth, 'CAP-CFG-007', {
+      action: 'create', code, name: '伙伴' + code, roles: ['SUPPLIER'], linked_owner_ids: [f.ownerId],
+    });
+  }
+  for (const path of ['definitions', 'partners']) {
+    await page.goto('/app/config/' + path);
+    if (path === 'definitions') await page.getByRole('tab', { name: '物料分类' }).click();
+    const search = page.getByPlaceholder('搜索代码或名称');
+    await search.fill(prefix);
+    const cell = (suffix: string) => page.getByRole('cell', { name: prefix + suffix, exact: true });
+    await expect(cell('01')).toBeVisible();
+    await expect(cell('26')).toHaveCount(0);
+    await page.locator('.ant-pagination-item-2').click();
+    await expect(cell('26')).toBeVisible();
+    await search.fill(prefix + '01');
+    await expect(cell('01')).toBeVisible();
+    await expect(cell('26')).toHaveCount(0);
+  }
 });

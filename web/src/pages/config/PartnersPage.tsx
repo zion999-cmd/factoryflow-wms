@@ -30,6 +30,8 @@ export function PartnersPage() {
   const submit = useSubmission();
   const canWrite = (session?.permissions ?? []).includes('masterdata.write');
   const [rows, setRows] = useState<PartnerRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,24 +46,42 @@ export function PartnersPage() {
   const [form, setForm] = useState<{ code: string; name: string; roles: string[];
     ownerIds: number[] }>({ code: '', name: '', roles: ['SUPPLIER'], ownerIds: [] });
 
-  const load = () => {
-    if (!token) return;
-    setLoading(true);
-    void loadPartners(token, { search, ownerId: scope.ownerId, limit: 100 })
-      .then((result) => { setRows(result.result.rows); setTotal(result.result.total); })
-      .catch((cause) => setError(describeError(cause)))
-      .finally(() => setLoading(false));
-  };
+  useEffect(() => {
+    setPage(1);
+    setOpen(false);
+    setEditing(null);
+  }, [scope.ownerId, token]);
 
-  useEffect(load, [token, search, scope.ownerId]);
+  useEffect(() => {
+    if (!token) return;
+    let current = true;
+    setLoading(true);
+    setRows([]);
+    void loadPartners(token, { search, ownerId: scope.ownerId,
+      offset: (page - 1) * 25, limit: 25 })
+      .then(({ result }) => {
+        if (!current) return;
+        setRows(result.rows);
+        setTotal(result.total);
+        setPage(Math.min(page, Math.max(1, Math.ceil(result.total / 25))));
+        setError(null);
+      })
+      .catch((cause) => { if (current) setError(describeError(cause)); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [token, search, scope.ownerId, page, revision]);
 
   const write = async (payload: Record<string, unknown>, label: string) => {
     const outcome = await submit.write('CAP-CFG-007', payload);
-    if (outcome.kind === 'done' || outcome.kind === 'duplicate') {
+    if (outcome.kind === 'duplicate') {
+      message.info('正在提交，请等待原操作结果。');
+      return;
+    }
+    if (outcome.kind === 'done') {
       message.success(`${label}：已完成`);
       setOpen(false);
       setEditing(null);
-      load();
+      setRevision((n) => n + 1);
       return;
     }
     if (outcome.kind === 'refused') message.error(describeError(outcome.error));
@@ -74,7 +94,7 @@ export function PartnersPage() {
       <Card size="small">
         <Space wrap style={{ marginBottom: 12 }}>
           <Input.Search allowClear placeholder="搜索代码或名称" style={{ width: 240 }}
-            value={search} onChange={(event) => setSearch(event.target.value)} />
+            value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} />
           {canWrite && (
             <Button type="primary" onClick={() => {
               setEditing(null);
@@ -88,7 +108,8 @@ export function PartnersPage() {
           )}
           <Typography.Text type="secondary">共 {total} 个</Typography.Text>
         </Space>
-        <Table size="small" rowKey="id" loading={loading} dataSource={rows} pagination={false}
+        <Table size="small" rowKey="id" loading={loading} dataSource={rows} pagination={{ current: page, pageSize: 25, total,
+            showSizeChanger: false, onChange: setPage }}
           columns={[
             { title: '代码', dataIndex: 'code', width: 160 },
             { title: '名称', dataIndex: 'name', width: 220 },

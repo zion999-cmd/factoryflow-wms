@@ -2,7 +2,8 @@
 
 面向制造型企业的仓储及厂内物流管理平台。
 
-> 当前阶段：工程初始化与治理基线（P0000）。技术选型尚未确定，仓库暂不包含业务实现。
+> [当前状态](docs/status.md) · [部署与验收](docs/help/P0007-acceptance.md) · [能力与岗位](docs/evidence/p0007/combined/capability-paths.md)
+> 已交付 Web、库存事务、生产物流、经营情报及通用集成。现场设备与客户系统须另行联调。
 
 ## 项目定位
 
@@ -53,7 +54,7 @@ FactoryFlow WMS 面向制造型企业，负责物料与库存状态、仓库/库
 ## 技术路线（D0005）
 
 - 后端：Python 3.12 / FastAPI + PostgreSQL 16 + SQLAlchemy 2 + Alembic
-- 前端：React + TypeScript（本阶段不开发）；PDA：Web/PWA（本阶段不开发）
+- 前端：React + TypeScript，见 `web/`。PDA 和 Copilot Runtime 仍冻结
 - 首选源码复用来源：Q7 Simple WMS（MIT，固定 commit `d0b1cbe`）；领域与工程设计参考：InvenTree（MIT）
 - 工程骨架见 `backend/`；复用清单见 [docs/research/q7-reuse-manifest.md](docs/research/q7-reuse-manifest.md)；
   技术基线与契约见 [docs/architecture/technical-baseline.md](docs/architecture/technical-baseline.md)。
@@ -62,5 +63,5 @@ FactoryFlow WMS 面向制造型企业，负责物料与库存状态、仓库/库
 
 ## 许可证
 
-仓库现为 Public（D0003）。FactoryFlow 自身产品开源许可证待商业化与开源策略正式决策
+仓库访问按项目负责人授权。D0003 记录历史安排，未授予再发行许可。FactoryFlow 自身产品开源许可证待商业化与开源策略正式决策
 （见 `docs/decisions.md`）；复用第三方代码保留 MIT 声明。

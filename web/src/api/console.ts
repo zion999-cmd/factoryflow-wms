@@ -609,7 +609,8 @@ export interface PickerRow {
 export async function loadPicker(
   token: string | null,
   kind: PickerKind,
-  options: { search?: string; warehouseId?: number | null; ownerId?: number | null; limit?: number } = {},
+  options: { search?: string; warehouseId?: number | null; ownerId?: number | null; limit?: number;
+    offset?: number; objectId?: number } = {},
 ): Promise<PickerRow[]> {
   const envelope = await invokeRead<{ kind: string; rows: PickerRow[] }>(token, 'CAP-WEB-008', {
     kind,
@@ -617,6 +618,8 @@ export async function loadPicker(
     warehouse_id: options.warehouseId ?? undefined,
     owner_id: options.ownerId ?? undefined,
     limit: options.limit ?? 20,
+    offset: options.offset,
+    object_id: options.objectId,
   });
   return envelope.result.rows;
 }

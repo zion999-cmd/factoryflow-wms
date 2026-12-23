@@ -25,6 +25,8 @@ export function DefinitionsPage() {
   const [groups, setGroups] = useState<DefinitionGroupRow[]>([]);
   const [group, setGroup] = useState<string>('zone.kind');
   const [rows, setRows] = useState<DefinitionItemRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
   const [activeOnly, setActiveOnly] = useState(false);
@@ -43,26 +45,29 @@ export function DefinitionsPage() {
 
   useEffect(() => {
     if (!token) return;
+    let current = true;
     setLoading(true);
+    setRows([]);
     void loadDefinitionItems(token, group, { search, active: activeOnly ? true : undefined,
-      limit: 100 })
-      .then((result) => {
-        setRows(result.result.rows);
-        setTotal(result.result.total);
+      offset: (page - 1) * 25, limit: 25 })
+      .then(({ result }) => {
+        if (!current) return;
+        setRows(result.rows);
+        setTotal(result.total);
+        setPage(Math.min(page, Math.max(1, Math.ceil(result.total / 25))));
         setError(null);
       })
-      .catch((cause) => setError(describeError(cause)))
-      .finally(() => setLoading(false));
-  }, [token, group, search, activeOnly]);
+      .catch((cause) => { if (current) setError(describeError(cause)); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [token, group, search, activeOnly, page, revision]);
 
   const current = useMemo(() => groups.find((row) => row.code === group),
     [groups, group]);
 
   const reload = () => {
     if (!token) return;
-    void loadDefinitionItems(token, group, { search, limit: 100 })
-      .then((result) => { setRows(result.result.rows); setTotal(result.result.total); })
-      .catch((cause) => setError(describeError(cause)));
+    setRevision((n) => n + 1);
     void loadDefinitionGroups(token)
       .then((result) => setGroups(result.result.groups))
       .catch(() => undefined);
@@ -70,7 +75,11 @@ export function DefinitionsPage() {
 
   const write = async (payload: Record<string, unknown>, label: string) => {
     const outcome = await submit.write('CAP-CFG-002', payload);
-    if (outcome.kind === 'done' || outcome.kind === 'duplicate') {
+    if (outcome.kind === 'duplicate') {
+      message.info('正在提交，请等待原操作结果。');
+      return;
+    }
+    if (outcome.kind === 'done') {
       message.success(`${label}：已完成`);
       setEditing(null);
       setCreating(false);
@@ -118,15 +127,15 @@ export function DefinitionsPage() {
       <Card size="small">
         <Tabs
           activeKey={group}
-          onChange={(key) => { setGroup(key); setSearch(''); }}
+          onChange={(key) => { setPage(1); setGroup(key); setSearch(''); }}
           items={groups.map((row) => ({ key: row.code, label: row.name }))}
         />
         <Space wrap style={{ marginBottom: 12 }}>
           <Input.Search allowClear placeholder="搜索代码或名称" style={{ width: 240 }}
-            value={search} onChange={(event) => setSearch(event.target.value)} />
+            value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} />
           <Space size={4}>
             <Typography.Text type="secondary">只显示启用</Typography.Text>
-            <Switch checked={activeOnly} onChange={setActiveOnly} size="small" />
+            <Switch checked={activeOnly} onChange={(active) => { setPage(1); setActiveOnly(active); }} size="small" />
           </Space>
           {canWrite && current?.editable && (
             <Button type="primary" onClick={() => {
@@ -147,7 +156,8 @@ export function DefinitionsPage() {
           </Typography.Paragraph>
         )}
         <Table size="small" rowKey={(row) => `${row.group}:${row.code}`} loading={loading}
-          dataSource={rows} columns={columns} pagination={false} />
+          dataSource={rows} columns={columns} pagination={{ current: page, pageSize: 25, total,
+            showSizeChanger: false, onChange: setPage }} />
       </Card>
 
       <Modal open={creating || editing !== null} destroyOnClose

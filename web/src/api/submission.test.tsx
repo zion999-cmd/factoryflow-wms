@@ -60,6 +60,27 @@ describe('submission lifecycle', () => {
     expect(pendingCommands('alice')).toEqual([]);
   });
 
+  it('keeps concurrent retries on one original reference while the query is pending', async () => {
+    const payload = { name: '供应商' };
+    rememberPending({ principal: 'alice', capabilityId: 'CAP-CFG-007',
+      payload: canonicalPayload(payload), commandRef: 'original', createdAt: new Date().toISOString() });
+    const { result } = renderHook(() => useSubmission());
+    const transport = vi.fn(async (url: string) => String(url).startsWith('/v1/commands/')
+      ? { ok: false, status: 404, text: async () => '{}' }
+      : { ok: true, status: 200, text: async () => '{"result":{"ok":true}}' });
+    vi.stubGlobal('fetch', transport);
+    await act(async () => {
+      const [first, second] = await Promise.all([
+        result.current.write('CAP-CFG-007', payload, { commandRef: 'another' }),
+        result.current.write('CAP-CFG-007', payload),
+      ]);
+      expect(second).toMatchObject({ kind: 'duplicate', record: { state: 'sending', commandRef: 'original' } });
+      expect(first).toMatchObject({ kind: 'done', record: { commandRef: 'original' } });
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(pendingCommands('alice')).toEqual([]);
+  });
+
   it('asks the server about the earlier attempt before re-sending (GET → POST)', async () => {
     // The first attempt lost its response.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
