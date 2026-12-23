@@ -153,3 +153,50 @@ material_coverage 已按工单行扣除实耗或占用，无需修改算法。�
 17 passed，100.44 秒，退出 0。主报未落单时单号为空，主报生效及第三版取消后参照方的授权操作员能核对来源、
 单号和版本。仅参照回执不包含主报工单内容。make web-check、make web-build 退出 0，
 28 个文件 68 项前端单测通过。
+
+在 drproof 以只读事务从 integration_demand_link 按路由、来源单号关联 integration_inbox，
+用同仓同货主与消息结果单号核对 production_order、production_line，另按各自独立仓汇总 stock_balance。
+以下为前两例留存的真实测试数据，四条均为业务第 1 版。
+
+| 仓／货主 | 路由及服务主体 | 消息／来源单号 | 统一号及职责 | 业务结果 |
+|---|---|---|---|---|
+| 1／2 | 1 ERP-5e61050b | ERP-1／ERP-008 | `000008` 主报 | INT-1-2 下达 2 EA |
+| 1／2 | 2 MES-8d3ef204 | MES-1／MES-008 | `000008` 参照 | DEMAND_REFERENCE，无工单 |
+| 2／4 | 3 ERP-b1a177f2 | ERP-1／ERP-008 | `08` 主报 | INT-3-3 下达 2 EA |
+| 2／4 | 4 MES-f3faf08e | ERP-1／ERP-008 | `8` 主报 | INT-4-4 下达 2 EA |
+
+仓 1 在手 10、预占 2。仓 2 在手 10、预占 4。第二例刻意复用相同消息号、来源单号和计划内容，
+用以验证按实施确认的不同统一号独立办理。
+
+### 防误降级
+
+在 9de9cc1 用 createdb -T 将 drproof 复制到新库 drdownguard，确认两库均为 0071 并核对目标身份，
+只在副本运行 `.venv/bin/alembic downgrade 0070`。因已有生产需求路由，明确拒绝丢失归属保护，
+Alembic 按预期退出 1。随后在只读事务中与源库逐表逐行比较，含版本在内 126 表未变，16 条关联完整，
+版本仍为 0071。负例验证脚本退出 0。
+
+### 产品提交 9de9cc1800158090574a50a74bc52bb0bbaff55d 的岗位验证
+
+先前 drui1 定位“来源职责”同时命中两个元素，严格模式退出 1。改按组合框角色与名称定位，
+drui2 专项 1 项、drui3 相关 8 项均通过。保留岗位操作、工单、消息及版本断言。
+补充主报回读后再在全新 factoryflow_e2e_ret67_drweb 升至 0071，使用 Chromium，
+在 web 目录执行以下命令，8 passed，2.5 分钟，退出 0。
+
+```bash
+node_modules/.bin/playwright test e2e/p0007-integration.spec.ts e2e/p0007-production.spec.ts e2e/p0007-supply.spec.ts e2e/p0007-alerts.spec.ts e2e/p0007-profile.spec.ts --reporter=list
+```
+
+覆盖实施发布、参照拒绝、主报执行与岗位追溯、供应和设备、工单、情景测算、物料档案、预警及权限隔离。
+同库以 PGOPTIONS 限制只读，实查 21 条库存流水、12 行余额，运行 `tools/wms-ops/verify_invariants.py`
+和 `tools/wms-ops/reconcile.py --check all`，不变量违规 0，全项对账通过，退出 0。
+前端构建仍有混合动态和静态导入及大包提示。此处为相关场景回归，未连接真实客户系统。
+
+### 最终完整 CI
+
+2026-12-23，以 `git archive 9de9cc1` 解出的独立目录运行 `make ci`，后端绑定新建的
+factoryflow_test_ret67_drci，执行输出和退出码分开保存至本地 tmp/ret67/demand/drci.log、drci.exit。
+实际退出 0。编译、文档一致性、187 项能力校验通过。契约 83 passed，1 条警告，1.66 秒。
+后端 2360 passed，21 条警告，2491.91 秒。含空库至 0071、0017 升级、全部 8 项新增用例及原有回归。
+定向与全量结果有重叠，不累加。保留测试辅助类收集、Starlette 客户端弃用、字段别名、健康检查
+Operation ID 重复及 SQLAlchemy 空主键等警告。归档时 tar 提示默认区域设置失败，解包和后续命令正常完成。
+后续交接只改文档。未在已交付的 0070 验收库或试用库执行任何检查或迁移。
