@@ -226,3 +226,38 @@ P0006.3 USER ACCEPTANCE PENDING；P0006.4/5 冻结；Pi STANDBY。
 [SAP EWM 差异分析](https://help.sap.com/docs/SAP_EXTENDED_WAREHOUSE_MANAGEMENT/3d97bec9bf1649099384bb8167df3cf2/4cb4e7d24c1f1921e10000000a15822b.html)
 和 [Dynamics 数据管理](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/data-entities-data-packages)。
 以差异可核清、数据分步校验为参照，按本站原业务执行和审批。未引入厂商财务过账或新增依赖。
+
+### 验收后全产品审查矩阵（511841c 起，p0007-astra-final）
+
+下表覆盖本阶段业务目标，替代上文旧版的缺口状态判断。保留原需求、决策和历史证据。
+[逐契约定位](../evidence/p0007/combined/capability-paths.md)列权限、资格、入口与测试定位，
+[问题单与复验](../evidence/p0007/combined/README.md#全产品复审)区分已执行与待执行。
+路径按 backend/src/factoryflow 和 web/src/pages，相应测试在 backend/tests、web/e2e。
+表中测试名是核查路径，不是通过声明。
+
+| 要求与对标 | 实现与岗位入口 | 应能核对的事实与自主设计 | 验证定位 | 当前缺口或边界 |
+|---|---|---|---|---|
+| P0000–3.2 工程及恢复 | config、db、main，wms-ops | 版本、事务、审计、真实备份 | demand_continuity、migration、consistency | 安装说明已落后 |
+| P0004 系列、P0005 A–D 核心 | domain/posting、reservation_service，库存及对账 | 不可变身份、流水、保护与同命令重放 | posting、domain_hardening、stock_dimensions | 必修身份守恒、重放与精度 |
+| P0005.1、P0006.1、§5.1/7 身份与审批 | identity、security、approvals、document_review，系统管理及待办 | 业务版本、职责分离、强制许可与真实操作者 | p00051、review_guards、review_concurrency | 统一提交的重试窗口待核清 |
+| §5.2–5.5 配置实施，Dynamics 数据管理 | onboarding、config_guard、master_workbook，初始化、物料、标准定义与伙伴 | 预览、版本、全批事务、受控字典 | master_import、foundation | 必补导入向导和列表翻页 |
+| P0005.2、P0006.2、§5.18 物理资源 | designer、hu、space、stack，布局与库存容器 | 在库身份和实物载具分离、真实承重、位置 | designer、hu_pick_split、carriers | 防止提交跨位容器 |
+| §5.6–8、13 入库，EWM 收货质检 | arrival、inbound、inspection、putaway，入库、待检、上架 | 到货、收货、待检、放行、上架与剩余各有凭据 | receipt、inspection、putaway、shelf_life | 整件与小数精度，序列旧策略兼容 |
+| §5.9 库存档案 | material_profile、stock_history、lot_trace，库存、报表 | 占用来源、在途、历史、批次与序列，缺失留未知 | profile、stock_history、lot_trace | 核对单序列追溯入口 |
+| §5.10 出库，EWM 拣配包装 | outbound、staging_pack、putback、dispatch，出库与发运 | 预占、部分脱托、封箱、余量、实际扣账 | depallet_pack_chain、remaining、dispatch | 并发回归失败待定因 |
+| §5.11 库内与跨仓 | transfer、transfer_remainder、replenishment，库内作业 | 源仓、在途、实到、损失与返源守恒 | transfer_transit、transfer_remainder、replenishment | 计量和整托移动回归 |
+| §5.12 盘点，Dynamics 循环盘点、EWM 差异 | count、counting，盲盘和管理详情 | 计划应盘、实盘、复盘、独立审批、调整与解冻 | count_evidence、counting_closure | 必补完整范围与盲盘实物查找 |
+| §5.13–14 在库质量及事故 | quality、incident、incident_repack，待检及异常 | 隔离、判定、处置、过账、结案分离 | freeze_quality、incident_repack、incidents | 在库主动转隔离与数量保护需核实 |
+| §5.15 逆向 | reverse_execution、return，逆向管理 | 原发运及累计量、实收、质量、退供实际扣减 | reverse、serial_trace | 复用领域专用入口 |
+| §5.16、§6.2 制造保障 | production_execution、production_settlement、supply_projection，生产与供需 | 线边及接管分责、单次消耗、余料和完工 | production_execution、production_notice、combined | 不建 MRP |
+| §5.17、19–20 任务策略、波次、交接 | task、wave、slotting、printing，任务中心、策略、打印 | 资源、实际执行、波次选单、补打记录 | task_roster、console-strategy、printing | 波次选单搜索未按条件查询 |
+| §6.1–4 经营分析 | metric_report、metric_facts、sales_readiness，经营报表与情景 | 标准目录、同口径下钻、时间、单位、授权导出 | metrics、sales_readiness、supply | 16 项由 metricBooks 动态选择 |
+| §6.5–6 工作台 | risk_facts、alert，岗位风险及预警 | 持续风险去重、分派、复查、解除 | alerts、combined | 不代用户处置库存 |
+| §7–8 集成 | integration_gateway、integration_demand、integration_execution，集成管理和服务主体 | 主报、消息与业务版本、结果回执、对账、设备观测 | integration、demand_authority、exchange_transit | 22 类保持离线 |
+| §9–10 能力与控制台 | capabilities、audit、api/submission、copilot/page-context | 共享受控调用、只读解释、未知结果、原引用恢复 | validate_capabilities、submission、web-console | 资格不授予执行权，运行时冻结 |
+
+P0001、P0001.1 和 P0002 的早期候选、P0003 的开发占位、P0004-R00 系列和 RP-01 的治理记录
+按后续决策及真实落地解释。P0005.3–5.5 的库内策略、拣配执行和序列追溯按领域接续。
+P0006.3 保留产品裁决。新阶段的 PDA、Copilot Runtime、客户现场和品牌连接器不实施。
+越库、组包、VAS、动态盘点扩展需范围决定。完整运输、人力、财务与行业监管不在本期。
+可选增强为多实例压力曲线和更多实施模板，不以此替代当前并发、回滚与空仓验证。
