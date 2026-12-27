@@ -1,4 +1,5 @@
 """Private persisted state. Business evidence remains owned by the gateway."""
+
 from datetime import datetime
 from uuid import uuid4
 
@@ -54,16 +55,43 @@ class Run(Base):
 
 def boundary(ctx):
     scope = DataScope.from_context(ctx)
-    return dict(actor=ctx.principal.principal_id, permissions=sorted(ctx.permissions),
-                warehouses=sorted(scope.warehouse_ids), owners=sorted(scope.owner_ids),
-                unrestricted=scope.is_global)
+    extra = (
+        dict(
+            delegator=ctx.delegation.delegator_id,
+            delegation_id=ctx.delegation.delegation_id,
+        )
+        if ctx.delegation
+        else {}
+    )
+    return dict(
+        **extra,
+        actor=ctx.principal.principal_id,
+        permissions=sorted(ctx.permissions),
+        warehouses=sorted(scope.warehouse_ids),
+        owners=sorted(scope.owner_ids),
+        unrestricted=scope.is_global,
+    )
 
 
-def account(db, ctx):
+def account(db, ctx, *, plans=False):
+    if plans and ctx.principal.principal_type.value == "agent" and ctx.delegation:
+        pk = db.scalar(
+            select(AppPrincipal.id).where(
+                AppPrincipal.kind == "agent",
+                AppPrincipal.status == "active",
+                AppPrincipal.code == ctx.principal.principal_id,
+            )
+        )
+        if pk is not None:
+            return pk
     if ctx.principal.principal_type.value == "user" and not ctx.delegation:
-        pk = db.scalar(select(AppPrincipal.id).where(
-            AppPrincipal.kind == "user", AppPrincipal.status == "active",
-            AppPrincipal.code == ctx.principal.principal_id))
+        pk = db.scalar(
+            select(AppPrincipal.id).where(
+                AppPrincipal.kind == "user",
+                AppPrincipal.status == "active",
+                AppPrincipal.code == ctx.principal.principal_id,
+            )
+        )
         if pk is not None:
             return pk
     raise HTTPException(403, "仅在用的个人账号可使用助手。")
@@ -78,7 +106,11 @@ def owned(db, ctx, key, lock=False):
 
 
 def accessible(db, ctx, key, lock=False):
-    stmt = select(Run).join(Thread).where(Thread.user_id == account(db, ctx), Run.id == key)
+    stmt = (
+        select(Run)
+        .join(Thread)
+        .where(Thread.user_id == account(db, ctx, plans=True), Run.id == key)
+    )
     run = db.scalar(stmt.with_for_update() if lock else stmt)
     if not run:
         raise HTTPException(404, "未找到任务")
@@ -88,12 +120,63 @@ def accessible(db, ctx, key, lock=False):
 
 
 def view(run):
-    return {name: getattr(run, name) for name in (
-        "id", "thread_id", "state", "revision", "goal", "page", "events", "pending",
-        "draft", "attempts", "tokens", "created_at")}
+    from .provider import minimize
+    from fastapi.encoders import jsonable_encoder
+
+    result = {
+        name: getattr(run, name)
+        for name in (
+            "id",
+            "thread_id",
+            "state",
+            "revision",
+            "goal",
+            "pending",
+            "draft",
+            "attempts",
+            "tokens",
+            "created_at",
+        )
+    }
+    events = []
+    for e in run.events:
+        if e["kind"] == "tool" and e.get("has_receipt"):
+            e = dict(e, result=minimize(e["result"]))
+        elif e["kind"] == "tool":
+            e = dict(e, partial=True, message="旧版摘要，不能确认完整范围。")
+        events.append(e)
+    plan = run.page.get("plan", [])
+    done = {e.get("number") for e in events if e["kind"] == "tool"}
+    next_step = next((s["number"] for s in plan if s["number"] not in done), None)
+    result["steps"] = [
+        dict(
+            s,
+            status="succeeded"
+            if s["number"] in done
+            else run.state
+            if s["number"] == next_step
+            else "pending",
+        )
+        for s in plan
+    ]
+    result["events"] = events
+    result["page"] = {
+        k: v for k, v in run.page.items() if k not in {"plan", "plan_digest", "source"}
+    }
+    return jsonable_encoder(result)
 
 
 def audit(db, run, action):
-    audit_business(db, action="copilot." + action, entity="assistant_run", entity_id=run.id,
-                   actor=run.boundary["actor"], metadata=dict(thread=run.thread_id,
-                   version=run.revision, state=run.state, command=(run.pending or {}).get("ref")))
+    audit_business(
+        db,
+        action="copilot." + action,
+        entity="assistant_run",
+        entity_id=run.id,
+        actor=run.boundary["actor"],
+        metadata=dict(
+            thread=run.thread_id,
+            version=run.revision,
+            state=run.state,
+            command=(run.pending or {}).get("ref"),
+        ),
+    )

@@ -1,13 +1,21 @@
 """Reduce the server catalog to permitted contracts. No generated routing code."""
+
+from collections import Counter
 import json
 import re
 
 from fastapi import HTTPException
 
-from factoryflow.api.capability_api import _registry, _contract, _validate_payload_against_contract, RESERVED
-from factoryflow.api.tool_policy import mode
+from factoryflow.api.capability_api import (
+    _registry,
+    _contract,
+    _validate_payload_against_contract,
+    RESERVED,
+)
+from factoryflow.api.tool_policy import mode, allowed_action, ACTIONS, is_agent
 from factoryflow.security import ADMITTED_CAPABILITIES
-from .provider import ProviderError, SECRET
+from .provider import ProviderError, SECRET, minimize
+from .recipes import TEMPLATES
 
 TOPICS = {
     "库存|在库|库位余额|可用|存量": "WEB-003",
@@ -34,9 +42,14 @@ RULES = """你是制造仓储助手。中文回答。先分解目标，逐步调
 
 
 def catalog(ctx):
-    return {c.capability_id: c for c in _registry().all()
-            if c.capability_id in ADMITTED_CAPABILITIES and mode(c) != "human"
-            and set(c.permissions) <= ctx.permissions}
+    return {
+        c.capability_id: c
+        for c in _registry().all()
+        if c.capability_id in ADMITTED_CAPABILITIES
+        and mode(c) != "human"
+        and (c.capability_id != "CAP-TASK-008" or "task.read" in ctx.permissions)
+        and set(c.permissions) <= ctx.permissions
+    }
 
 
 def search(index, query):
@@ -45,77 +58,245 @@ def search(index, query):
     for pattern, keys in TOPICS.items():
         if re.search(pattern, text):
             hits.extend("CAP-" + key for key in keys.split())
-    hits.extend(k for k, c in index.items() if text in (k + c.name + c.description).upper())
+    hits.extend(
+        k for k, c in index.items() if text in (k + c.name + c.description).upper()
+    )
     return [k for k in dict.fromkeys(hits) if k in index][:8]
 
 
 def function(name, description, params):
-    return {"type": "function", "function": dict(name=name, description=description, parameters=params)}
+    return {
+        "type": "function",
+        "function": dict(name=name, description=description, parameters=params),
+    }
+
+
+INTENTS = (
+    (
+        r"查(?:看|询)?(?:当前|可用|剩余|实时|实际|本仓|一下|仓库|和货主|的|该仓)*库存|核(?:实|对)库存|在库量",
+        "WEB-003",
+    ),
+    (r"(?:查询|查看|核实|核对|检查)出库(?:单|进度)", "WEB-002"),
+    (r"(?:查询|查看|核实|核对|检查)入库(?:单|进度)", "WEB-001"),
+    (r"(?:创建|建立|新增|新建|登记)(?:采购)?入库(?:单|需求)", "IN-006"),
+    (r"(?:创建|建立|新增|新建|登记)(?:销售)?出库(?:单|需求)", "OUT-001"),
+    (r"(?:新建|创建|建立|新增)仓库", "MD-012"),
+    (r"(?:新建|创建|建立|新增)物料", "MD-013"),
+    (r"(?:创建|生成|安排|建立)拣货任务", "WEB-014"),
+    (r"(?:分派|分配)任务|分派给", "TASK-008"),
+    (r"生成上架任务|安排上架", "PA-004"),
+    (r"出库分配|分配出库", "OUT-002"),
+    (r"确认收货|登记实收", "IN-008"),
+    (r"确认发运|实际发运", "OUT-005"),
+    (r"(?:组织|发起|创建)盘点", "CNT-001"),
+    (r"报废申请|申请报废", "RET-004"),
+)
 
 
 def checklist(run):
     """A named call is evidence only once an actual gateway result has been captured."""
-    requested = re.findall(r"(?<![A-Z0-9_])CAP[-_]([A-Z]+)[-_](\d{3})(?![A-Z0-9_])", run.goal.upper())
+    requested = re.findall(
+        r"(?<![A-Z0-9_])CAP[-_]([A-Z]+)[-_](\d{3})(?![A-Z0-9_])", run.goal.upper()
+    )
     keys = [f"CAP-{area}-{number}" for area, number in requested]
-    done = {e["key"] for e in run.events if e["kind"] == "tool"}
-    pending = [k for k in dict.fromkeys(keys) if k not in done]
+    if not keys:
+        matches = sorted(
+            (m.start(), "CAP-" + key)
+            for pattern, key in INTENTS
+            for m in re.finditer(pattern, run.goal)
+        )
+        keys = [key for _, key in matches]
+        if "出库单" in run.goal and re.search("以及库存|和库存|及库存", run.goal):
+            keys.append("CAP-WEB-003")
+        required = {
+            "build_factory": ["MD-012", "MD-013", "WEB-017"],
+            "create_documents": ["IN-006", "OUT-001"],
+            "assign_pick": ["WEB-014", "TASK-008", "PA-006"],
+            "check_order_stock": ["WEB-002", "WEB-003"],
+        }
+        for code in required.get(business_template(run.goal), []):
+            if "CAP-" + code not in keys:
+                keys.append("CAP-" + code)
+    done = Counter(e["key"] for e in run.events if e["kind"] == "tool")
+    pending = list((Counter(keys) - done).elements())
+    if re.search("全部|合计|所有|汇总|总计|全量|分析", run.goal):
+        # Only full evidence can support an aggregate claim, including plan-based tasks.
+        for key in done:
+            last = next(
+                e
+                for e in reversed(run.events)
+                if e.get("key") == key and e["kind"] == "tool"
+            )
+            if last.get("partial") and isinstance(
+                last.get("result", {}).get("rows"), list
+            ):
+                pending.append(key)
     return keys, pending
+
+
+def business_template(goal):
+    if re.search("建|初始化|搭建", goal) and all(
+        w in goal for w in ("工厂", "仓", "物料")
+    ):
+        return "build_factory"
+    if re.search("建|登记", goal) and "采购入库" in goal and "销售出库" in goal:
+        return "create_documents"
+    if "预占" in goal and "拣货" in goal and "分派" in goal:
+        return "assign_pick"
+    if (
+        "出库单" in goal
+        and "库存" in goal
+        and re.search("出库单(?:编号|号)?\\s*[0-9]", goal)
+    ):
+        return "check_order_stock"
+    return None
 
 
 def prompt(ctx, run, history):
     index = catalog(ctx)
+    recipe = run.page.get("template") or business_template(run.goal)
+    if (
+        recipe
+        and recipe in TEMPLATES
+        and not any(e["kind"] == "tool" for e in run.events)
+    ):
+        cls, label = TEMPLATES[recipe]
+        return [
+            dict(
+                role="system",
+                content="仅用给定函数提出有序计划。按用户给出的编码和数量原样提取，缺项请询问，禁止猜测。",
+            ),
+            dict(role="user", content=run.goal),
+        ], [function(recipe, label, cls.model_json_schema())]
     named, pending = checklist(run)
     hits = search(index, run.goal)
     for event in run.events:
         if event["kind"] == "catalog":
             hits = event["keys"] + hits
-    tools = [function("find_capabilities", "按业务关键词或英文名查找更多工具", dict(
-        type="object", properties={"query": {"type": "string"}}, required=["query"]))]
+    tools = [
+        function(
+            "find_capabilities",
+            "按业务关键词或英文名查找更多工具",
+            dict(
+                type="object",
+                properties={"query": {"type": "string"}},
+                required=["query"],
+            ),
+        )
+    ]
     if named:
         hits, tools = pending, []
-    for key in list(dict.fromkeys(hits if named or hits else ["CAP-WEB-003", "CAP-WEB-004"]))[:6]:
+    elif re.search("批量|分步计划|按计划", run.goal):
+        tools.append(
+            function(
+                "propose_steps",
+                TEMPLATES["propose_steps"][1],
+                TEMPLATES["propose_steps"][0].model_json_schema(),
+            )
+        )
+    for key in list(
+        dict.fromkeys(hits if named or hits else ["CAP-WEB-003", "CAP-WEB-004"])
+    )[:6]:
         if key not in index:
             continue
         c = index[key]
-        schema = dict(c.input_schema)
-        if key == "CAP-OUT-002":
-            schema["required"] = ["order_id"]
-            schema["properties"] = {k:v for k,v in schema["properties"].items() if k != "command_ref"}
-        tools.append(function(key.replace("-", "_"), mode(c) + " " + c.name + " " + c.description[:120], schema))
+        from factoryflow.api.tool_policy import model_schema
+
+        schema = model_schema(c)
+        if "command_ref" in schema.get("required", []):
+            schema["required"] = [k for k in schema["required"] if k != "command_ref"]
+            schema["properties"] = {
+                k: v for k, v in schema["properties"].items() if k != "command_ref"
+            }
+        hint = (" 仅允许 " + ",".join(sorted(ACTIONS[key]))) if key in ACTIONS else ""
+        if key == "CAP-WEB-003":
+            hint += " 默认分页，无明确要求时不要传limit和offset。不要推断未读取的行。"
+        tools.append(
+            function(
+                key.replace("-", "_"),
+                mode(c) + " " + c.name + " " + c.description[:120] + hint,
+                schema,
+            )
+        )
     messages = [dict(role="system", content=RULES)]
     for item in reversed(history):
-        messages.extend([dict(role="user", content=item.goal[:500]),
-                         dict(role="assistant", content=item.draft[:500])])
-    messages.append(dict(role="user", content=run.goal + "\n页面线索 " +
-                         json.dumps(run.page, ensure_ascii=False)))
+        messages.extend(
+            [
+                dict(role="user", content=item.goal[:500]),
+                dict(role="assistant", content=item.draft[:500]),
+            ]
+        )
+    messages.append(
+        dict(
+            role="user",
+            content=run.goal + "\n页面线索 " + json.dumps(run.page, ensure_ascii=False),
+        )
+    )
     for e in [e for e in run.events if e["kind"] in ("tool", "catalog")][-6:]:
         if e["kind"] == "catalog":
-            messages.append(dict(role="user", content="授权工具目录 " + ", ".join(e["keys"])))
+            messages.append(
+                dict(role="user", content="授权工具目录 " + ", ".join(e["keys"]))
+            )
             continue
         name = e["key"].replace("-", "_")
         call_id = "call_" + str(len(messages))
         args = json.dumps(e["payload"], ensure_ascii=False)
         if len(args) > 1500:
             args = "{}"  # omit large originals; result is independently authoritative
-        messages.append(dict(role="assistant", content="", tool_calls=[dict(
-            id=call_id, type="function", function=dict(name=name, arguments=args))]))
-        result = json.dumps(e["result"], ensure_ascii=False)
-        messages.append(dict(role="tool", tool_call_id=call_id, name=name,
-                             content=result if len(result)<=2400 else result[:2400]+"…（已截断）"))
+        messages.append(
+            dict(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    dict(
+                        id=call_id,
+                        type="function",
+                        function=dict(name=name, arguments=args),
+                    )
+                ],
+            )
+        )
+        result = json.dumps(minimize(e["result"]), ensure_ascii=False)
+        if e.get("partial") or len(result) > 2400:
+            result = "有限摘要，不可据此报告全量总计。逐页查看原始回执。" + result
+        messages.append(
+            dict(
+                role="tool",
+                tool_call_id=call_id,
+                name=name,
+                content=result
+                if len(result) <= 2400
+                else result[:2400] + "…（已截断）",
+            )
+        )
     if pending:
-        messages.append(dict(role="user", content="尚无回执：" + "、".join(k.replace("-", "_") for k in pending)
-                             + "。有足够信息时请使用函数调用，文字描述不能代替操作。缺少信息请向我说明，不要编造。"))
+        messages.append(
+            dict(
+                role="user",
+                content="尚无回执："
+                + "、".join(k.replace("-", "_") for k in pending)
+                + "。有足够信息时请使用函数调用，文字描述不能代替操作。缺少信息请向我说明，不要编造。",
+            )
+        )
     elif named:
-        messages.append(dict(role="user",content="请用上述回执简明回答最初的问题，不再执行。"))
-    elif len(tools)>1:
+        messages.append(
+            dict(role="user", content="请用上述回执简明回答最初的问题，不再执行。")
+        )
+    elif len(tools) > 1:
         tools.append(tools.pop(0))
     return messages, tools
 
 
 def validate(ctx, key, data):
-    if key not in catalog(ctx) or not isinstance(data, dict) or RESERVED.intersection(data):
+    if (
+        key not in catalog(ctx)
+        or not isinstance(data, dict)
+        or RESERVED.intersection(data)
+    ):
         raise ProviderError("工具不可用或参数越界，未执行该动作。")
-    c = _contract(key, ctx)
+    c = catalog(ctx)[key] if is_agent(ctx) else _contract(key, ctx)
+    if not allowed_action(key, data):
+        raise ProviderError("该业务动作须由岗位人员办理。")
     if key in {"CAP-MD-012", "CAP-MD-013"} and data.get("action") != "create":
         raise ProviderError("仅支持提议创建，修改配置需由负责人办理。")
     if key == "CAP-RET-004" and data.get("post") is not False:

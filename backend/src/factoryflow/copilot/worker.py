@@ -1,4 +1,6 @@
 """Checkpointed planning and execution. A row lock fences every effect against stop/restart."""
+
+import json
 from threading import BoundedSemaphore
 from time import monotonic
 
@@ -7,14 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factoryflow.api import capability_api as gateway
-from factoryflow.api.tool_policy import mode
+from factoryflow.api.tool_policy import mode, authorized_step, is_agent
+from .plans import advance, confirmed, install, receipts, matches, steps, limit
+from .recipes import TEMPLATES
 from factoryflow.db import get_engine
 from factoryflow.errors import AppError
 from .models import Run, boundary, audit, uid, account
 from .provider import Provider, ProviderError, minimize, SECRET
 from .tools import catalog, search, validate, prompt, checklist
 
-slots = BoundedSemaphore(3)
+slots = BoundedSemaphore(limit("CONCURRENCY", 3, 12))
 
 
 class Superseded(Exception):
@@ -31,7 +35,7 @@ def locked(db, key, version):
 def fresh(db, verify, run):
     try:
         ctx = verify()
-        account(db, ctx)
+        account(db, ctx, plans=True)
     except Exception:
         raise ProviderError("登录已失效，请重新认证。") from None
     if boundary(ctx) != run.boundary:
@@ -40,16 +44,18 @@ def fresh(db, verify, run):
 
 
 def safe_result(value):
-    import json
-    safe = minimize(value)
-    if len(json.dumps(safe, ensure_ascii=False)) <= 16000:
-        return safe
-    return {"summary": "结果较大，请按条件缩小范围并查阅原业务页面。"}
+    # This is the authenticated receipt. Only the prompt and compact UI use minimize().
+    from fastapi.encoders import jsonable_encoder
+
+    return jsonable_encoder(value)
 
 
 def prepare(ctx, run, name, payload, offered):
     if name not in offered or not isinstance(payload, dict):
         raise ProviderError("未开放该工具或输入不合法。")
+    if name in TEMPLATES:
+        install(ctx, run, name, payload)
+        return
     if name == "find_capabilities":
         q = payload.get("query")
         if not isinstance(q, str) or not 1 <= len(q) <= 120:
@@ -58,15 +64,30 @@ def prepare(ctx, run, name, payload, offered):
         run.record("catalog", "已按权限检索工具", keys=keys)
         return
     key = name.replace("_", "-")
+    if "command_ref" in payload:
+        raise ProviderError("命令号由服务器分配，请勿指定。")
     ref = "ai-" + uid()
-    if key == "CAP-OUT-002":
+    contract = catalog(ctx).get(key)
+    if contract and "command_ref" in contract.input_schema.get("required", ()):
         payload = dict(payload, command_ref=ref)
     c = validate(ctx, key, payload)
-    if any(e.get("key") == key and {k:v for k,v in e.get("payload",{}).items() if k != "command_ref"} ==
-           {k:v for k,v in payload.items() if k != "command_ref"} for e in run.events if e["kind"] == "tool" and mode(c) != "query"):
+    if any(
+        e.get("key") == key
+        and {k: v for k, v in e.get("payload", {}).items() if k != "command_ref"}
+        == {k: v for k, v in payload.items() if k != "command_ref"}
+        for e in run.events
+        if e["kind"] == "tool" and mode(c) != "query"
+    ):
         raise ProviderError("已核对相同请求，停止重复执行。请查阅回执。")
-    run.pending = dict(key=key, title=c.name, payload=payload, ref=ref,
-                       version=c.contract_version, mode=mode(c), confirmed=False)
+    run.pending = dict(
+        key=key,
+        title=c.name,
+        payload=payload,
+        ref=ref,
+        version=c.contract_version,
+        mode=mode(c),
+        confirmed=False,
+    )
     if mode(c) != "query":
         run.transition("waiting_confirmation")
         run.record("proposal", "请核对本步业务对象和全部参数。确认后才可继续。")
@@ -94,11 +115,18 @@ def execute(db, run, ctx):
     if mode(c) == "approval":
         approval = p.get("approval")
         if not approval:
-            row = gateway.prepare_approval(gateway.ApprovalRequestIn(
-                capability_id=p["key"], payload=p["payload"], request_id=p["ref"]), ctx, db)
+            row = gateway.prepare_approval(
+                gateway.ApprovalRequestIn(
+                    capability_id=p["key"], payload=p["payload"], request_id=p["ref"]
+                ),
+                ctx,
+                db,
+            )
             run.pending = dict(p, approval=row.approval_id)
             run.transition("waiting_approval")
-            run.record("approval", "等待独立审批，审批后请继续。", approval=row.approval_id)
+            run.record(
+                "approval", "等待独立审批，审批后请继续。", approval=row.approval_id
+            )
             audit(db, run, "approval_requested")
             db.commit()
             return
@@ -110,24 +138,94 @@ def execute(db, run, ctx):
         if not result["executable"]:
             raise ProviderError("审批已失效或被拒绝，未执行该提案。")
     if not p.get("attempted"):
+        if p["key"] == "CAP-TASK-008":
+            # A model may only hand unassigned work to a real, eligible account.
+            from factoryflow.services.task_roster import page
+
+            if "CAP-OPS-003" not in catalog(ctx):
+                raise ProviderError("请核对任务读取权限。")
+            payload = p["payload"]
+            candidates = page(
+                db,
+                gateway.DataScope.from_context(ctx),
+                ctx,
+                dict(task_id=payload["task_id"], search=payload["assignee"], limit=100),
+            )
+            person = next(
+                (r for r in candidates["rows"] if r["code"] == payload["assignee"]),
+                None,
+            )
+            if (
+                not person
+                or payload.get("account_id", person["id"]) != person["id"]
+                or payload.get("expected_assignee") is not None
+            ):
+                raise ProviderError(
+                    "请选择可覆盖整单的在岗执行人。接管已有任务请走岗位交接。"
+                )
+            p = dict(
+                p,
+                payload=dict(payload, account_id=person["id"], expected_assignee=None),
+            )
         run.pending = dict(p, attempted=True)
         db.commit()
         return
-    request = Request({"type":"http", "headers":[], "state":{"verified_origin":"copilot"}})
-    return gateway.invoke_capability(p["key"], gateway.CapabilityRequest(
-        payload=p["payload"], command_ref=p["ref"], approval_token=p.get("approval"),
-        request_id=run.id), request, Response(), ctx, db)
+    request = Request(
+        {
+            "type": "http",
+            "headers": [],
+            "state": {"verified_origin": "mcp" if is_agent(ctx) else "copilot"},
+        }
+    )
+    return gateway.invoke_capability(
+        p["key"],
+        gateway.CapabilityRequest(
+            payload=p["payload"],
+            command_ref=p["ref"],
+            approval_token=p.get("approval"),
+            request_id=run.id,
+        ),
+        request,
+        Response(),
+        ctx,
+        db,
+    )
 
 
 def drive(key, version, verify):
     provider = Provider()
+    count = 0
+    rounds = 0
+    spent = 0
     while True:
         with Session(get_engine(), expire_on_commit=False) as db:
             run = locked(db, key, version)
             ctx = fresh(db, verify, run)
+            if steps(run) and not run.pending:
+                if (
+                    count >= limit("STEPS_PER_RUN", 40, 80)
+                    and count
+                    and len(receipts(run)) < len(steps(run))
+                ):
+                    run.transition("stopped")
+                    run.record(
+                        "pause", "本轮执行额度用完，已保存回执，继续时从下一步办理。"
+                    )
+                else:
+                    advance(run)
+                audit(db, run, run.state)
+                db.commit()
+                if run.state != "running":
+                    return
+                continue
             if run.pending:
                 p = run.pending
-                result = execute(db, run, ctx)
+                if steps(run) and not confirmed(run):
+                    run.transition("waiting_confirmation")
+                    db.commit()
+                    return
+                with authorized_step(ctx, p):
+                    result = execute(db, run, ctx)
                 if not result:
                     if run.state != "running":
                         return
@@ -138,20 +236,72 @@ def drive(key, version, verify):
                 if result["status"] != "succeeded":
                     raise RuntimeError("not confirmed")
                 if p["mode"] != "query":
-                    result = gateway.get_command(p["ref"], ctx, db)
-                    if result["status"] != "succeeded" or result["capability_id"] != p["key"]:
+                    with authorized_step(ctx, p):
+                        result = gateway.get_command(p["ref"], ctx, db)
+                    if (
+                        result["status"] != "succeeded"
+                        or result["capability_id"] != p["key"]
+                    ):
                         raise RuntimeError("not confirmed")
-                run.record("tool", "已核对调用结果", key=p["key"], ref=p["ref"],
-                           title=p["title"], payload=p["payload"], result=safe_result(result["result"]))
+                data = safe_result(result["result"])
+                if not matches(p, data):
+                    run.pending = dict(p, attempted=False, ref="check-" + uid())
+                    run.transition("stopped")
+                    run.record(
+                        "field",
+                        "等待实际岗位过账。完成后继续，重新查询现场结果。",
+                        number=p["number"],
+                    )
+                    audit(db, run, "waiting_field")
+                    db.commit()
+                    return
+                partial = (
+                    len(json.dumps(data, ensure_ascii=False)) > 2400
+                    or minimize(data) != data
+                    or (
+                        isinstance(data, dict)
+                        and isinstance(data.get("rows"), list)
+                        and (data.get("total") or 0) > len(data["rows"])
+                    )
+                )
+                run.record(
+                    "tool",
+                    "已核对本次回执"
+                    if not partial
+                    else "仅展示摘要或当前页，不代表全部记录。",
+                    key=p["key"],
+                    ref=p["ref"],
+                    number=p.get("number"),
+                    partial=partial,
+                    has_receipt=True,
+                    title=p["title"],
+                    payload=p["payload"],
+                    result=data,
+                )
+                count += 1
                 run.pending = None
                 db.commit()
                 continue
-            if run.attempts >= 10 or run.tokens >= 48000:
-                raise ProviderError("已达到会话任务资源限额，请拆分目标。")
-            history = db.scalars(select(Run).where(
-                Run.thread_id == run.thread_id, Run.state == "succeeded",
-                Run.boundary == run.boundary, Run.created_at < run.created_at
-            ).order_by(Run.created_at.desc()).limit(3))
+            if rounds >= limit("ROUNDS", 10, 48) or spent >= limit(
+                "TOKENS", 48000, 200000
+            ):
+                run.transition("stopped")
+                run.record("pause", "本轮推理达到限额，已保留实绩，可继续核实。")
+                audit(db, run, "budget")
+                db.commit()
+                return
+            rounds += 1
+            history = db.scalars(
+                select(Run)
+                .where(
+                    Run.thread_id == run.thread_id,
+                    Run.state == "succeeded",
+                    Run.boundary == run.boundary,
+                    Run.created_at < run.created_at,
+                )
+                .order_by(Run.created_at.desc())
+                .limit(3)
+            )
             messages, tools = prompt(ctx, run, list(history))
             run.attempts += 1
             run.draft = ""
@@ -162,7 +312,7 @@ def drive(key, version, verify):
 
         def emit(fragment):
             nonlocal last
-            if monotonic() - last < .18:
+            if monotonic() - last < 0.18:
                 return
             with Session(get_engine()) as db:
                 row = locked(db, key, version)
@@ -176,22 +326,46 @@ def drive(key, version, verify):
             ctx = fresh(db, verify, run)
             run.tokens += max(int(usage), 1)
             run.draft = SECRET.sub("[已隐藏]", answer.strip())
-            if run.tokens > 48000:
-                run.transition("failed")
+            spent += max(int(usage), 1)
+            if spent > limit("TOKENS", 48000, 200000):
+                run.transition("stopped")
                 run.record("error", "达到资源上限，未执行后续动作。")
             elif not calls:
                 if not run.draft:
                     raise ProviderError("模型未提供有效答复。")
                 _, missing = checklist(run)
-                if not missing:
+                if not missing and not any(e["kind"] == "tool" for e in run.events):
+                    run.transition("failed")
+                    run.record(
+                        "error", "尚无业务回执。请根据说明补充信息，未确认业务完成。"
+                    )
+                elif not missing:
                     run.transition("succeeded")
                     run.record("end", "分析已结束，业务实绩以工具回执为准。")
-                elif not tools or any(e.get("remaining") == missing for e in run.events):
+                elif any(
+                    e.get("partial") and e.get("key") in missing for e in run.events
+                ):
                     run.transition("failed")
-                    run.record("error", "部分指定动作没有业务回执。请核对授权或补充信息，勿重复已完成的动作。")
+                    run.draft = ""
+                    run.record(
+                        "error",
+                        "只有当前页或摘要，无法核实全量分析。请查看完整回执或使用汇总报表。",
+                    )
+                elif not tools or any(
+                    e.get("remaining") == missing for e in run.events
+                ):
+                    run.transition("failed")
+                    run.record(
+                        "error",
+                        "部分指定动作没有业务回执。请核对授权或补充信息，勿重复已完成的动作。",
+                    )
                 else:
                     run.draft = ""
-                    run.record("incomplete", "仍有指定动作缺少回执，正在重新核实。", remaining=missing)
+                    run.record(
+                        "incomplete",
+                        "仍有指定动作缺少回执，正在重新核实。",
+                        remaining=missing,
+                    )
             else:
                 if run.draft:
                     run.record("analysis", run.draft)
@@ -199,7 +373,9 @@ def drive(key, version, verify):
                 # Perform a single step then re-plan from its actual result, never speculate.
                 prepare(ctx, run, *calls[0], {t["function"]["name"] for t in tools})
                 if len(calls) > 1:
-                    run.record("progress", "本轮只采纳第一步，取得实际结果后重新判断余项。")
+                    run.record(
+                        "progress", "本轮只采纳第一步，取得实际结果后重新判断余项。"
+                    )
             if run.state != "running":
                 audit(db, run, run.state)
             db.commit()
@@ -228,7 +404,8 @@ def work(key, version, verify):
             else:
                 message = "执行中断，请继续以查证原命令，勿重复创建。"
             uncertain = (row.pending or {}).get("attempted") and not isinstance(
-                exc, (HTTPException, AppError, ProviderError))
+                exc, (HTTPException, AppError, ProviderError)
+            )
             row.transition("unknown" if uncertain else "failed")
             row.record("error", message)
             audit(db, row, row.state)

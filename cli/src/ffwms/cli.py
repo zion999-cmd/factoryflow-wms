@@ -59,6 +59,12 @@ def execute(argv):
         item.add_argument("task", type=int)
     cancel.add_argument("--reason", required=True)
     cancel.add_argument("--ref", required=True)
+    _,offer,_,decide,receipt=group("plan","catalog offer reviews decide receipt")
+    offer.add_argument("--input",required=True)
+    decide.add_argument("key")
+    decide.add_argument("--input",required=True)
+    receipt.add_argument("key")
+    receipt.add_argument("ref")
     for item in group("job", "status stop resume"):
         item.add_argument("key")
     admin = commands.add_parser("provision", help="仅人工管理员，经服务端创建测试或业务岗位")
@@ -96,6 +102,15 @@ def execute(argv):
         return dict(total=len(items), offset=args.offset, capabilities=items[args.offset:args.offset + args.limit])
     if g == "command":
         return c.status(args.key)
+    if g == "plan":
+        if a=="offer":
+            row=c.call("/copilot/plans",load(args.input))
+            return dict(status=row["state"],result=row)
+        if a=="decide":
+            return c.call("/copilot/reviews/"+segment(args.key),load(args.input))
+        if a=="receipt":
+            return c.call("/copilot/jobs/"+segment(args.key)+"/receipts/"+segment(args.ref))
+        return c.call("/copilot/"+("planning" if a=="catalog" else "reviews"))
     if g == "job":
         route = "/copilot/jobs/" + segment(args.key)
         row = c.call(route)
