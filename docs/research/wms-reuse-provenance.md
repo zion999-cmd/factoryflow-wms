@@ -224,3 +224,12 @@ Celery/Dramatiq（无需异步工作队列）、通用 BPMN 引擎（任务书 �
 P0007 D0029 直接复用 D0027 服务身份、路由版本、事务发件箱和工单链，适配已有规范映射。
 沿用项目[集成研究](../product/P0007-integration.md)的消息与业务身份分离。原路由唯一性无法跨源证明同一需求，
 以 PostgreSQL 唯一约束及实施确认记录补足。未引入外部代码、运行库或新许可。
+
+## 2026-12-27 P0006.4 / P0006.5
+
+优先复用仓库的 HTTP、Capability、审批、命令、PostgreSQL、React 和 Ant Design。
+独立 CLI 使用 Python 3.12 标准库（PSF）。MCP 用官方 [Python SDK](https://github.com/modelcontextprotocol/python-sdk)
+1.30.0，安装包 METADATA 标明 MIT，可商业使用，独立可选依赖，保留许可，不复制源代码。
+依据 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+与[工具接口](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)适配。
+参考 [Ollama 模型工具调用](https://docs.ollama.com/capabilities/tool-calling)，只使用已安装模型做本机验证，不发行模型。
