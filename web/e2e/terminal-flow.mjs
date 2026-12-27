@@ -3,9 +3,11 @@ import process from 'node:process';
 import { chromium, expect } from '@playwright/test';
 
 const [warehouse, order, task, sku] = process.argv.slice(2);
+const baseURL = process.env.FFWMS_CLI_TEST_URL;
+if (!['http://127.0.0.1:18365','http://127.0.0.1:18366'].includes(baseURL)) throw new Error('仅限本机联验站');
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({baseURL:'http://127.0.0.1:18366'});
+  const page = await browser.newPage({baseURL});
   await page.goto('/app/');
   await page.getByLabel('账号').fill('admin');
   await page.getByLabel('密码').fill(process.env.FFWMS_CLI_TEST_PASSWORD);

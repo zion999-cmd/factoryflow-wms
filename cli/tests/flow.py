@@ -26,7 +26,7 @@ async def external(scope):
 
 
 def run():
-    assert host == "http://127.0.0.1:18366"
+    assert host in ("http://127.0.0.1:18365", "http://127.0.0.1:18366")
     cli("connect", host)
     cli("auth", "login", "--user", "admin", "--password-stdin", data=os.environ["FFWMS_CLI_TEST_PASSWORD"])
     md = "CAP-MD-012"
@@ -96,6 +96,8 @@ def run():
     invoke("CAP-TASK-008",task_id=pick["task_id"],assignee="admin")
     subprocess.run(["node","e2e/terminal-flow.mjs",wh_code,order_no,pick["task_no"],sku],
                    cwd=Path(__file__).resolve().parents[2]/"web",check=True,timeout=150)
+    detail = cli("task", "status", str(pick["task_id"]))["result"]["document"]
+    assert detail["state"] == "posted" and detail["task_no"] == pick["task_no"]
     def read_order():
         return invoke("CAP-WEB-002",order_id=order_id,**scope)["rows"][0]
     binding=read_order()["lines"][0]["staged"][0]["id"]

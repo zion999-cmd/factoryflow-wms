@@ -18,6 +18,7 @@ ffwms invoke CAP-IN-006 --input order.json --ref external-101
 ffwms command status external-101
 ffwms invoke CAP-IN-006 --input order.json --ref external-101 --recover
 ffwms task status 42
+ffwms task diagnose 42
 ffwms task cancel 42 --reason '未开始，申请方撤回' --ref stop-42
 ffwms auth logout
 ```

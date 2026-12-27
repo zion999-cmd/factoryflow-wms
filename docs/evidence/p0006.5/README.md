@@ -1,0 +1,82 @@
+# P0006.4 / P0006.5 现场与助手交付证据
+
+环境为本机独立工作树、Python 3.12、独立 Node 22、PostgreSQL 16、真实 Chromium。
+验收库 factoryflow_pda_accept，升级原库 factoryflow_pda_dev 恢复到 factoryflow_pda_upgrade。
+空厂复跑库 factoryflow_pda_repeat。均为本批创建的 ff-pda-65 实例，不用旧交付或试用库。
+原始日志与退出码保存在该工作树忽略目录 tmp/terminal 下，按下述短名取 .log、.rc。
+含合成数据和本机会话信息的材料禁止随 Git 传播。测试执行不经过截断输出的管道。
+
+## 基线与运行方式
+
+- 接续 3cd4e97，fc8784e 登记授权，f55daad CLI、MCP、委托身份，27c188a 现场端，
+  82b9d65 助手与 0072，4152d8f 优化手机触控及侧栏、增加代理审批实测与站点指南。
+- CLI 使用独立 Python 环境安装 `pip install './cli[mcp]'`。真实验收脚本只接受本机隔离服务。
+  新库核对 current_database()、容器 ID 和端口后迁移并执行 tools/wms-ops/bootstrap_admin.py，
+  以 database 认证和 web/dist 启动；合成验收账号与口令仅从受控环境注入。
+  设置 FFWMS_CLI_TEST_URL 和 FFWMS_CLI_TEST_PASSWORD 后，
+  `python cli/tests/flow.py` 经 CLI、Playwright 和独立 MCP 客户端验证连续业务。
+  `python cli/tests/live.py` 验证基础客户端。已准备实际库存的隔离升级站，
+  通过 TEST_WAREHOUSE 和 TEST_OWNER 选择范围，再执行 `python cli/tests/approval.py`。
+  这些脚本会真实创建业务，请勿在正式环境中运行。
+- 后端定向测试在 backend/ 下用 `.venv/bin/pytest -x -vv --tb=short`。
+  FFWMS_DATABASE_URL 与 FFWMS_TEST_DATABASE_URL 同指当次独立测试目标。
+  专项 ai3 涵盖 test_p00065_runtime.py、test_p00051_migration_upgrade.py 和
+  test_p00051_http_contract.py，13 通过。ai4 加入异常回滚及兼容格式传输测试后运行
+  test_p00065_runtime.py 和 test_p00065_agents.py，8 通过。均为退出 0，存在重叠，不累加。
+- 每组浏览器用独立新库分别升级、引导、传入 FFWMS_E2E_DATABASE_URL、
+  FFWMS_E2E_DB、FFWMS_E2E_CONTAINER、FFWMS_E2E_PASSWORD、FFWMS_E2E_PORT 和
+  FFWMS_EVIDENCE。使用 web 的 Playwright 配置及 list 报告。浏览器模拟键盘回车与设备宽度。
+
+## 委托 A–F 与关键事实
+
+|要求|真实执行与判断依据|证据|
+|---|---|---|
+|A 空厂配置|经 CLI 建仓、区、库位、月台、分配属性、货主、单位、两种物料、批次、HU 类型及实例、载具、独立人员与委托角色。仅引导账号由运维工具初始化|flow1、repeat6 均退出 0|
+|B 收发|10 件入托上架，在 Web 读 CLI 原单，手机用真实任务扫码确认 4 件并单独过账。部分脱托、实际装箱和封箱、关联发运、复核装车，发运前在库 10，发运后原批次原托 6，单据 shipped|OUT9F3A444、PICK-OUT9F3A444；第二次独立空库 OUTA8E6FFC|
+|C 生产|仓库管理线边，另收原料 10，备料、送达和交接 6 后仍 10，消耗 4、退回 2 后仍 6，5 项事件。退回仍保留原需求占用，未当作额外可用量|flow1、repeat6 原工单 1、任务 4，原始 read 接口逐步断言|
+|D 异常与盘点|使用既有真实多岗位流程，登记冻结、独立判定、同位换装、核销、现场处置、盲盘认领、复核、独立审批、差异过账及关闭|p0007-incidents.spec.ts、p0007-counting.spec.ts，参见最终浏览器清单|
+|E 同一业务事实|CLI 创建，Web 定位原单，PDA 拣货，MCP 委托主体逐行与 CLI 比较，两种物料各余 6。本机模型读回同仓物料 LOT53D274A、批次 BATCH542D34F 余 6，程序断言工具回执|flow1、factsE、siteui2 均退出 0|
+|F 故障及授权|提交前注入审计故障时单据和命令均未提交，原键恢复只建一次；提交后丢响应原单已存在，恢复不重建。事件屏障控制停止和撤权，两个同版本确认仅一个 200，另一个 409。跨账号不可读，权限变化旧历史不可见|ai3、ai4，均用真实 PostgreSQL，模型由确定性输入替代|
+|F 真实代理|独立 Python SDK 协商 stdio 2025-11-25，查询岗位发现 15 项含状态工具，写入和登出后拒绝。另一委托验证禁直接过账、申请、分别查询待审批、独立审批、核销、原键重放、撤权后拒绝，库存未动|live1、live2、grant1、repeat6 退出 0。非商业客户端或设备现场验收|
+
+## 运行时与界面
+
+- 本机已安装 Ollama qwen3.5:9b，通过原生流式工具接口，未调用收费云模型。
+  real2 按仓 3、货主 4 核对在库 13，write1 中文提案核对 create、warehouse、编码及名称，
+  本人确认后从 /v1/auth/me 的仓库列表核实新增仓库。均 2 轮，退出 0。
+  panel1 以此模型运行 assistant.spec.ts，最小化、导航到现场、全屏、换设备、换人隔离通过。
+  未配置模型的分支单独在全量浏览器验证，不把离线错误当作真实推理。
+- 现场专项 field4 运行 field.spec.ts 和 p0007-picking.spec.ts，3 通过。
+  断线移除实时数据，错扫拒绝、重扫不重复写、截断已提交响应后从原命令查证。
+  行确认后库存流水增量 0，按任务过账后增量 2，扫描证据仅一条。
+  siteui2 在独立终端实际启动的 18366 上重登 field、checker、admin，
+  核对容器入口、批次 6 件、盲盘账号只有一个现场模块、同一助手回执恢复、宽屏侧栏不遮住作业区。
+- 兼容 OpenAI 格式的分片、限流和中断通过固定数据流测试，没有向托管服务发送业务事实。
+  工业扫描头、相机、蓝牙设备、真实客户网络、商用 AI 客户端和多实例压测未验证。
+
+## 0071 到 0072
+
+在原代码运行的 0071 服务用 CLI 创建在办单，计划 17 实收 13。
+停止本次开发监听，用 pg_dump -Fc 备份并 pg_restore --exit-on-error 到另一空库。
+alembic upgrade head 后从两库分别读取每张原表 `select to_jsonb(r)::text from ... r order by 1`，
+除 alembic_version 外 125 张表共 398 行完全一致。仅增加 assistant_thread、assistant_run。
+含 1 行库存余额、1 行流水、1 行上架需求、19 条命令、84 条审计、6 个主体及委托记录。
+原收货单继续接收 4，按相同引用 --recover 后 replayed 为真且在库 17。
+备份、up72、continue71 退出 0。恢复前后均运行 verify_invariants.py、reconcile.py --check all。
+独立验收站截至联验后，余额 7 行、流水 16 行，库存和入库违规及冻结不一致均为 0。
+注意余额包含零量身份。验收站保留，不把恢复副本覆盖回原库。
+
+## 已整改与诊断
+
+- agred 复现代理身份和委托人丢失。改为真实委托与资格准入后 agents 24 通过。
+- w1、w2 类型及 lint 错误修复。field2 误把行确认等同过账，按实际生命周期纠正。
+- seedold 收货缺少业务命令号。CLI 在契约必填且未传时复制稳定外层号，seedold2 在原收货单成功。
+- genai 初次比较未做 JSON 规范化，genai2 核对所有旧路径无变更后增补新路径和类型。
+- ai1 空范围按网关隐藏返回 404，改用另一有效货主证实运行中范围变化；ai2 发现等待状态误识别，
+  按正式 requested 状态修正三入口，独立审批及不扣账均实测。
+- real1 使用 qwen3.5:0.8b 重复发现工具，未完成查询。明确点名的工具按允许集合收窄，
+  改用本机 9b 验证，不主张小模型或任意模型稳定完成。
+- webai、front2、front4 发现浏览器类型或 Node 全局声明问题。修正代码后再次执行完整 Web 检查。
+- taskstatus1 发现 CLI 状态命令给出在途诊断而非完整任务行。改用任务详情，诊断独立保留。
+  taskstatus2 与原拣货任务详情相等，单测 4 通过，repeat6 在全新业务中再次验证，均退出 0。
+- 运行期间主动停止的本次临时 uvicorn 监听收到 TERM（143），与测试退出码分开记录。

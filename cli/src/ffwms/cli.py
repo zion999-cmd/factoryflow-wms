@@ -54,8 +54,8 @@ def execute(argv):
     call.add_argument("--ref")
     call.add_argument("--recover", action="store_true")
     call.add_argument("--approval")
-    inspect, cancel = group("task", "status cancel")
-    for item in (inspect, cancel):
+    inspect, cancel, diagnose = group("task", "status cancel diagnose")
+    for item in (inspect, cancel, diagnose):
         item.add_argument("task", type=int)
     cancel.add_argument("--reason", required=True)
     cancel.add_argument("--ref", required=True)
@@ -104,6 +104,8 @@ def execute(argv):
         return dict(status=row["state"], result=row)
     if g == "task":
         if a == "status":
+            return c.invoke("CAP-PA-006", {"task_id": args.task})
+        if a == "diagnose":
             return c.invoke("CAP-TASK-012", {"task_id": args.task})
         return c.invoke("CAP-TASK-009", {"task_id": args.task, "reason": args.reason}, ref=args.ref)
     if g == "approval":
