@@ -135,3 +135,17 @@ alembic upgrade head 后从两库分别读取每张原表 `select to_jsonb(r)::t
   最新前端 front8 经 make web-check、npm run build 退出 0，72 项单测通过，保留 Vite 包体积提示。
   同构建 uiclean 在空库先执行 ui-cleanliness.spec.ts、web-console.spec.ts，11 通过。
   designfinal 另一空库跑 designer.spec.ts，10 通过，均退出 0。混跑复测也已通过原地堆用例。
+
+## 末次界面复核
+
+- aeb11c7 后，初轮正式分库 uiclean、designfinal、routesfinal 依次 11、10、58 通过，均退出 0。
+  原单库混跑 browserfinal 地堆通过，合计 69 通过、2 失败、8 因串行依赖未执行，退出 1。
+  两项均为上述空厂数据前提。finalsite 经 ffwms 1.0.0 用 auditor 登录和退出，发现并执行
+  库存查询，与 compare6 一致。再以现场、盲盘及管理员三角色检查实际站点，退出 0。
+- 仅助手分析文字显示继续修正。原截图的表格分隔符在手机和侧栏换行后无法对应列名。
+  front9 发现 TypeScript 判空问题，front10 测试误匹配外层容器，修成比较所有列名。
+  front11 的 make web-check 和独立目录构建通过，74 单测，退出 0。show1 对同一真实任务
+  以 390 和 1400 宽度恢复，逐行断言物料、在库、预占、工具批次及面板无横向溢出，退出 0。
+  panel3 本机 qwen3.5:9b + 新库运行助手、现场 3 项，再次退出 0。分析文字未变更业务事实。
+- 本机隔离合成数据截图见[现场查库](field.png)、[盲盘空队列](checker.png)、
+  [同一账号在手机上恢复查库分析](assistant.png)。空队列仅证明岗位视图，盲盘业务见独立多账号用例。

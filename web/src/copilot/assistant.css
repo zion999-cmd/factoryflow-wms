@@ -37,3 +37,6 @@
 }
 .assistantLog .analysis {line-height:1.75;}
 .assistantBox footer>div:last-child {margin-bottom:0;}
+.assistantLog .analysisRows dl {display:grid;gap:3px;margin:8px 0;padding:8px 0;border-top:1px solid #d4dfe7;}
+.assistantLog .analysisRows dl>div {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;}
+.assistantLog .analysisRows dd {font-weight:600;font-variant-numeric:tabular-nums;}

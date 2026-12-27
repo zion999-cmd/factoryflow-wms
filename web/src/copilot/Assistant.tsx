@@ -1,4 +1,5 @@
 import { stateLabel } from '../components/StatusTag';
+import { AnalysisText } from './AnalysisText';
 import { links } from './links';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
@@ -184,7 +185,7 @@ export function Assistant(){
         <p className="assistantGoal">{job.goal}</p>
         <Tag color={job.state==='failed'||job.state==='unknown'?'red':'blue'}>{labels[job.state]}</Tag>
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
-          {e.kind==='analysis'?'助手分析 · ':''}{assistantText(e.message)}
+          {e.kind==='analysis'?<>助手分析 · <AnalysisText text={assistantText(e.message)} /></>:assistantText(e.message)}
           {e.kind==='tool'&&<><strong> · {terms[e.key??'']??'业务回执'}</strong><Facts data={e.result}/></>}
           {links(e).map(({label,to,warehouseId,ownerId})=>{
             const warehouse=warehouses.find(w=>w.id===warehouseId);
@@ -202,7 +203,7 @@ export function Assistant(){
             }}>{label}{names?' · '+names:''} ↗</Link>;
           })}
         </div>)}
-        {job.draft&&<p className="analysis">助手分析 · {assistantText(job.draft)}</p>}
+        {job.draft&&<div className="analysis">助手分析 · <AnalysisText text={assistantText(job.draft)} /></div>}
         {job.pending&&job.state!=='running'&&<div className="proposal"><b>{terms[job.pending.key]??'业务提案'}</b>
           <Facts data={job.pending.payload} full/></div>}
         {active(job)&&<Button danger disabled={busy} onClick={()=>act(job,'stop')}>停止任务</Button>}
