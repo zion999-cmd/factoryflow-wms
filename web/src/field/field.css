@@ -32,3 +32,9 @@ body:has(.field) :is(.ant-modal .ant-btn,.ant-select-item,.ant-drawer .ant-btn) 
   .field .ant-card-head-wrapper { flex-wrap:wrap; }
   .field .ant-card-head-title { white-space:normal; }
 }
+.field .fieldScan button {min-width:80px;flex-shrink:0;white-space:nowrap;}
+.field .fieldScan input {font-size:16px;}
+.field header a,.field .fieldBack,.fieldMenu a {text-decoration:none;}
+.field .fieldBack {display:inline-block;color:#135967;font-weight:600;min-height:44px;}
+.field .fieldMenu a {line-height:1.5;}
+.field small {color:#495b6c;}

@@ -30,3 +30,10 @@
   .field {padding-bottom:70px;}
   .assistantBox footer {padding-bottom:max(6px,env(safe-area-inset-bottom));}
 }
+
+@media(min-width:1120px){
+  body:has(.assistantBox.panel) #root {margin-inline-end:min(var(--assistant-width,436px),calc(100vw - 740px));}
+  .assistantBox.panel {max-width:calc(100vw - 740px);}
+}
+.assistantLog .analysis {line-height:1.75;}
+.assistantBox footer>div:last-child {margin-bottom:0;}

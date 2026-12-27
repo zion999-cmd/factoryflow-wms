@@ -8,7 +8,7 @@ python3.12 -m venv .client
 .client/bin/pip install './cli[mcp]'
 source .client/bin/activate
 ffwms --version
-ffwms connect http://127.0.0.1:18365
+ffwms connect http://127.0.0.1:18366
 ffwms auth login
 ffwms auth whoami
 ffwms capabilities list --search 库存 --offset 0 --limit 20
@@ -41,3 +41,12 @@ ffwms auth logout
   tools/list 从当前主体的在线资格生成，tools/call 参数在 payload 中，工具描述含版本和 Schema。
   审批型操作必须用 command_ref 和 post=false，先取得申请号，由独立人员审查，再带 approval_id。
   approval_status、command_status 用 id 查询。每次重新验证当前会话，协议不授予额外权限。
+
+- 长任务命令为 `ffwms job status 任务号`、`ffwms job stop 任务号` 及
+  `ffwms job resume 任务号`。控制时携带刚查到的版本。等待本人确认返回 8，任务失败 9，
+  已停止 10。助手生成的提案需在对应账号会话内核实。停止不撤销原业务。
+- 网关命令号与业务契约内的命令号含义不同。契约声明必填且缺少内层引用时，客户端会复制外层键。
+  条件必填的命令号按具体契约显式提供。审批状态 requested 表示等待；仅 approved、
+  consumed 视为已准予或已核销，不能以它们代替业务查询。
+
+[本次站点、操作路径和模型配置](P0006-terminal.md)

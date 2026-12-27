@@ -33,6 +33,13 @@ const terms:Record<string,string> = {
   staging_location_id:'暂存位',task_no:'任务单号',reason:'原因',doc_no:'单号',note:'说明',
 };
 
+export function assistantText(text:string){
+  return text.replace(/\bCAP[-_][A-Z]+[-_]\d{3}\b/gi,
+    key=>terms[key.toUpperCase().replaceAll('_','-')]??'业务工具')
+    .replace(/\*\*([^*]+)\*\*/g,'$1').replace(/`([^`\n]+)`/g,'$1')
+    .replace(/^\s*[*-]\s+/gm,'• ');
+}
+
 function Facts({data,full=false}:{data:unknown;full?:boolean}):React.ReactNode {
   const {warehouses,owners} = useSession();
   if (Array.isArray(data)) return data.map((obj,i)=><section key={i}><Facts data={obj} full={full}/></section>);
@@ -77,6 +84,12 @@ export function Assistant(){
   const threadPath=api+'/threads';
   const pref='ffwms.assistant.'+session?.principal_id;
   const refresh=()=>setReload(n=>n+1);
+  useEffect(()=>{
+    if(mode!=='panel')return;
+    const style=document.documentElement.style;
+    style.setProperty('--assistant-width',width+'px');
+    return ()=>{style.removeProperty('--assistant-width');};
+  },[mode,width]);
   const opened=mode!=='mini';
   const newest=jobs.at(-1);
   const current=jobs.find(active);
@@ -178,11 +191,11 @@ export function Assistant(){
         <p className="assistantGoal">{job.goal}</p>
         <Tag color={job.state==='failed'||job.state==='unknown'?'red':'blue'}>{labels[job.state]}</Tag>
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
-          {e.kind==='analysis'?'助手分析 · ':''}{e.message}
+          {e.kind==='analysis'?'助手分析 · ':''}{assistantText(e.message)}
           {e.kind==='tool'&&<><strong> · {terms[e.key??'']??'业务回执'}</strong><Facts data={e.result}/></>}
           {links(e).map(([label,to])=><Link key={to} to={to} onClick={()=>setMode('mini')}>{label} ↗</Link>)}
         </div>)}
-        {job.draft&&<p className="analysis">助手分析 · {job.draft}</p>}
+        {job.draft&&<p className="analysis">助手分析 · {assistantText(job.draft)}</p>}
         {job.pending&&job.state!=='running'&&<div className="proposal"><b>{terms[job.pending.key]??'业务提案'}</b>
           <Facts data={job.pending.payload} full/></div>}
         {active(job)&&<Button danger disabled={busy} onClick={()=>act(job,'stop')}>停止任务</Button>}
