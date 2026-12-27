@@ -64,6 +64,7 @@ function describeBody(body: ErrorBody, status: number): string {
 export async function request<T>(path: string, options: HttpOptions = {}): Promise<HttpResult<T>> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  headers['X-FFWMS-Client'] = window.location.pathname.startsWith('/app/pda') ? 'pda' : 'web';
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
 
   let response: Response;

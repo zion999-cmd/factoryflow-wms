@@ -1,0 +1,34 @@
+.field { min-height:100dvh; background:#edf2f6; color:#143047; font-size:16px; overflow-wrap:anywhere; }
+.field header { display:flex; align-items:center; gap:12px; padding:8px 14px; background:#11334a; color:white; }
+.field header a { color:white; padding:10px 0; }
+.field header span { flex:1; font-size:14px; }
+.field main, .fieldScope { max-width:880px; margin:auto; padding:12px; }
+.fieldScope,.fieldMenu { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.fieldMenu a { display:flex; align-items:center; color:#143047; background:white; border-radius:12px;
+  padding:16px; min-height:74px; font-weight:600; border:1px solid #ccdae5; font-size:17px; }
+.fieldMenu a:nth-child(-n+2) { background:#086956; color:white; }
+.field h1 { font-size:24px; margin:0 0 18px; }
+.field h2 { font-size:19px; }
+.field article { border:1px solid #cadae4; padding:16px; margin:14px 0; background:white; border-radius:14px; }
+.field section { border-top:1px solid #dae4ed; margin:10px 0; padding-top:12px; }
+.fieldScan { display:flex; gap:6px; margin:12px 0; }
+.fieldScan .ant-input-affix-wrapper { min-width:0; }
+.fieldBack { display:inline-block; padding:10px 0 18px; }
+.field :is(.ant-btn,.ant-select,.ant-input:not(.ant-input-affix-wrapper input),.ant-input-affix-wrapper) {
+  min-height:46px; height:auto; font-size:16px; }
+.field .ant-btn { white-space:normal; }
+.field .ffwms-page { padding:0; }
+.field :is(.ant-table-content,.ant-table-body,.ant-table-container) { overflow-x:auto; }
+.field .ant-card-body { padding:12px; }
+.field .ant-space { flex-wrap:wrap; max-width:100%; }
+.field .ant-select { max-width:100%; }
+body:has(.field) :is(.ant-modal .ant-btn,.ant-select-item,.ant-drawer .ant-btn) { min-height:44px; height:auto; }
+@media (min-width:700px) { .fieldMenu {grid-template-columns:repeat(3,1fr)} }
+@media (max-width:600px) {
+  .field header { font-size:14px; gap:8px; }
+  body:has(.field) .ant-drawer-content-wrapper { max-width:100vw; }
+  body:has(.field) .ant-modal :is(.ant-select,.ant-input-number,.ant-form-item) { max-width:100%; }
+  .field .ant-card-head { flex-wrap:wrap; padding:8px; }
+  .field .ant-card-head-wrapper { flex-wrap:wrap; }
+  .field .ant-card-head-title { white-space:normal; }
+}

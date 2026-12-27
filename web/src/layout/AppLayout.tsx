@@ -110,6 +110,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           <div style={{ marginInlineStart: 'auto' }}>
             <Space>
               {session?.global_scope && <Tag color="blue">全局作用域</Tag>}
+              <Button onClick={() => navigate('/pda')}>现场作业</Button>
               <Dropdown
                 menu={{
                   items: [

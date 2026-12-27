@@ -1,3 +1,4 @@
+import { FieldApp } from '../field/FieldApp';
 import { ConfigProvider, Result } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
@@ -46,7 +47,7 @@ export function App() {
         <LoginPage />
       ) : (
         <BrowserRouter basename="/app">
-          <AppLayout>
+          <Routes><Route path="/pda/*" element={<FieldApp/>}/><Route path="*" element={<AppLayout>
             <Routes>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/integration" element={<IntegrationPage />} />
@@ -80,7 +81,7 @@ export function App() {
                 </RequireSession>
               } />
             </Routes>
-          </AppLayout>
+          </AppLayout>}/></Routes>
         </BrowserRouter>
       )}
     </ConfigProvider>

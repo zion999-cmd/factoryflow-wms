@@ -265,8 +265,7 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
   const canTakeover = ['created', 'assigned', 'in_progress', 'paused', 'exception']
     .includes(task.state);
   const canConfirm = ['created', 'assigned', 'in_progress'].includes(task.state);
-  // A pick is confirmed **and posted** by its own contract (`CAP-OUT-004`): the outbound line moves
-  // BIN → STAGE in one step. Putaway and movement confirm first and post separately.
+  // CAP-OUT-004 confirms a specified line. A separate task-level call posts confirmed quantities.
   const isPick = task.kind === 'pick';
   return (
     <Space wrap>
