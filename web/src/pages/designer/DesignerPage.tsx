@@ -855,7 +855,7 @@ export function DesignerPage() {
                       ...numeric(rackForm.getFieldsValue(), RACK_NUMERIC) })}>
                     预览结果
                   </Button>
-                  <Button disabled={!plan?.applicable} loading={busy}
+                  <Button aria-label="应用" aria-busy={busy} disabled={busy || !plan?.applicable} loading={busy}
                     onClick={() => void runApply({ kind: 'rack_grid',
                       ...numeric(rackForm.getFieldsValue(), RACK_NUMERIC) },
                                                    '库位已生成',
@@ -931,7 +931,7 @@ export function DesignerPage() {
                   }}>
                     预览结果
                   </Button>
-                  <Button disabled={!plan?.applicable} loading={busy} onClick={() => {
+                  <Button aria-label="应用" aria-busy={busy} disabled={busy || !plan?.applicable} loading={busy} onClick={() => {
                     const values = floorForm.getFieldsValue();
                     const lanes = String(values.lane_spec ?? '').split('\n')
                       .map((line) => line.split(',').map((part) => part.trim()))
