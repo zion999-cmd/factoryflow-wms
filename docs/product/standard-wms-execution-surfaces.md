@@ -1,5 +1,9 @@
 # Standard WMS 产品操作面与统一能力架构（P0005-C1 / C2 / C3 / C4）
 
+> 2026-12-27 接续说明。下文保留原阶段设计及当时的资格统计。
+> 当前实现见[多入口产品设计](P0006-terminal.md)、[运行时准入](ai-capability-eligibility.md)
+> 及 [D0031–0032](../decisions.md)。模型、站点和外部客户端的实测边界见[工程证据](../evidence/p0006.5/README.md)。
+
 > 基线 `defd393`。前置：P0005-A（能力基线）、P0005-B（Copilot 架构与准入，**AI READY = 0**）。
 > 本文件是**交互行为与状态设计**，不含页面、视觉稿或代码。
 > 能力状态沿用 `wms-capability-coverage.md`；契约事实沿用 `ai-capability-eligibility.md`（45 项）。

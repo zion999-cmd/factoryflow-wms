@@ -2,7 +2,7 @@
 
 面向制造型企业的仓储及厂内物流管理平台。
 
-> [当前状态](docs/status.md) · [部署与验收](docs/help/P0007-acceptance.md) · [能力与岗位](docs/evidence/p0007/combined/capability-paths.md)
+> [当前状态](docs/status.md) · [现场、CLI 与助手验收指南](docs/help/P0006-terminal.md) · [CLI 和外部代理](docs/help/ffwms.md) · [旧版部署](docs/help/P0007-acceptance.md) · [能力与岗位](docs/evidence/p0007/combined/capability-paths.md)
 > 已交付 Web、库存事务、生产物流、经营情报及通用集成。现场设备与客户系统须另行联调。
 
 ## 项目定位

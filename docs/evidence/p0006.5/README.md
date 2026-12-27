@@ -149,3 +149,44 @@ alembic upgrade head 后从两库分别读取每张原表 `select to_jsonb(r)::t
   panel3 本机 qwen3.5:9b + 新库运行助手、现场 3 项，再次退出 0。分析文字未变更业务事实。
 - 本机隔离合成数据截图见[现场查库](field.png)、[盲盘空队列](checker.png)、
   [同一账号在手机上恢复查库分析](assistant.png)。空队列仅证明岗位视图，盲盘业务见独立多账号用例。
+
+## 交付核验（2026-12-27）
+
+产品提交 63615b1b4d32a89d650f11d2a0edf214e9cebb6f。基线 3cd4e97。运行环境和开发分支见交接。
+
+|目标|最后执行记录|结果|
+|---|---|---|
+|后端和契约|independent，独立 PostgreSQL 16.16，make ci。后端、CLI 和工具与 b5d9478 无差异|退出 0，后端 2398 通过、20 条警告，契约 83 通过、1 条警告，包含文档和能力检查|
+|CLI、MCP、助手|真实委托、独立审批及原键恢复见前文。finalsite 校验实际客户端，panel3 真实推理，show1 双屏恢复|均退出 0|
+|Web|front11，make web-check，再从 web 执行 npm run build -- --outDir ../tmp/terminal/web-front11|类型、ESLint、31 文件 74 测试、构建退出 0。产物同步 dist，服务根文档用 cmp 与本次构建比对一致|
+|最终浏览器|release11、release10、release58 各自独立新库，各自主机回环端口 18368、18369、18370|三次退出 0，11 + 10 + 58 = 79，见[逐项清单](browser.md)|
+|升级和接续|backup71、up72、continue71，原版本真业务、备份恢复、逐表比较、续收和重放|均退出 0。旧库 125 张既有业务表 398 行一致|
+|验收站|18366，factoryflow_pda_accept，0072。末次健康、Web、现场台和 OpenAPI 均 HTTP 200|7 行余额、16 行流水、302 条审计。verify_invariants 和 reconcile --check all 退出 0，违规和差异均 0|
+
+### 浏览器复跑
+
+先构建 Web。每组都用新建空库、独立引导账号和可校验的数据库地址，按前文运行迁移和引导后，
+在 web 目录按以下组合调用 Playwright。禁止把正式数据、历史验收库或本次产品验收库作为清理目标。
+沿用 Makefile 各套件独立前提。第三组包含现场、助手、控制台业务、经营、集成与验收流程，
+同库累积。真实模型路径需另传模型配置，默认分组覆盖未配置提示。每组开始前分别设置本组的
+FFWMS_E2E_DB、FFWMS_DATABASE_URL、FFWMS_E2E_DATABASE_URL、FFWMS_E2E_CONTAINER、
+FFWMS_E2E_PASSWORD、FFWMS_E2E_PORT 和 FFWMS_EVIDENCE。
+
+```bash
+# 第一库
+node_modules/.bin/playwright test e2e/ui-cleanliness.spec.ts e2e/web-console.spec.ts --reporter=list
+# 第二库
+node_modules/.bin/playwright test e2e/designer.spec.ts --reporter=list
+# 第三库，当前文件名不含空格
+node_modules/.bin/playwright test $(find e2e -name '*.spec.ts' ! -name 'web-console.spec.ts' ! -name 'ui-cleanliness.spec.ts' ! -name 'designer.spec.ts' | sort) --reporter=list
+```
+
+### 保留边界
+
+- 真实本机 Provider 可用，不保证每条自然语言请求都能生成合法参数。分页请给出范围，
+  文字答复不参与库存对账，命令与回执逐步核实。当前模型资格不覆盖实物确认或代人审批。
+- 保留已有健康端点 operation ID 警告、退拣空 HU 的 SQLAlchemy 提示、测试辅助类收集及
+  Starlette 兼容提示、前端体积与安装时 npm 依赖提示。未放宽业务断言或关闭告警。
+- 临时测试实例 ff-pda-65-ci-only 和 ff-pda-65-web-only 已核对 ID、端口、无业务连接后停止并自动移除。
+  保留 ff-pda-65、升级原库与副本、本次验收站。原始日志和 .rc 仅留本机，未上传账号或密钥。
+  真实工业硬件、客户内网、云端供应商和具体商业 Agent 客户端未联调。

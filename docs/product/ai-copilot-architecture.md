@@ -1,5 +1,9 @@
 # AI Copilot 架构与安全边界（P0005-B2/B3/B4/B5）
 
+> 2026-12-27 接续说明。下文保留原阶段设计及当时的资格统计。
+> 当前实现见[多入口产品设计](P0006-terminal.md)、[运行时准入](ai-capability-eligibility.md)
+> 及 [D0031–0032](../decisions.md)。模型、站点和外部客户端的实测边界见[工程证据](../evidence/p0006.5/README.md)。
+
 > 基线 `96dd319`。**本文件只做设计**：不接模型、不部署 MCP Server、不写 Copilot UI、
 > 不修改业务服务或数据库。所有能力事实以 `ai-capability-eligibility.md` 的 45 项审计为准。
 
