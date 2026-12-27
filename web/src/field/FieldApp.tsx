@@ -1,8 +1,8 @@
-import { HuWorkbench } from '../pages/inventory/InventoryPage';
+import { HuWorkbench, InventoryPage } from '../pages/inventory/InventoryPage';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert, Button, Empty, Input, Pagination, Select, Tag } from 'antd';
 import { BarcodeOutlined, HomeOutlined, LogoutOutlined, SyncOutlined } from '@ant-design/icons';
-import { Link, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Route, Routes, useSearchParams, useLocation } from 'react-router-dom';
 import { useSession } from '../app/session-context';
 import { NAV_ITEMS } from '../app/navigation';
 import { useCapabilityRead } from '../components/console/useCapabilityRead';
@@ -71,16 +71,45 @@ export function FieldApp() {
             <div className="fieldMenu">
               {can('task.read') && <Link to="tasks">我的任务</Link>}
               {can('stock.read') && <Link to="stock">扫描查库存</Link>}
+              {can('stock.read') && <Link to="balances">库存明细 · 异常登记</Link>}
               {allowed.map(([key, label]) => <Link key={key} to={key}>{label}</Link>)}
             </div>
           </>}/>
           {can('task.read') && <Route path="tasks" element={<Queue/>}/>}
           {can('stock.read') && <Route path="stock" element={<FindStock/>}/>}
-          {allowed.map(([key, , Component]) => <Route key={key} path={key} element={<Component/>}/>)}
+          {can('stock.read') && <Route path="balances" element={<InventoryPage/>}/>}
+          {allowed.map(([key, , Component]) => <Route key={key} path={key} element={<Station name={key}><Component/></Station>}/>)}
           <Route path="*" element={<Alert type="warning" message="当前岗位无此作业，请返回核对权限。"/>}/>
         </Routes>
       </main>}
   </div>;
+}
+
+const guidance:Record<string,[string,string]> = {
+  inbound:['入库单号','先核对原单与到货批次，再按实收数量逐行登记。短收须单独申请。'],
+  outbound:['出库单号','核对暂存实物，装入正确容器后封箱。复核、装车和发运分别确认。'],
+  operations:['移库或调拨单号','核对起点、实扫终点。跨仓到达只确认实际签收量。'],
+  counting:['盘点计划号','进入计划后按库位清点，初盘和复盘分别留证。'],
+  reverse:['客户退货单号','核对原发运和可退余量。收货先隔离，质检人员另行判定。'],
+  production:['生产工单号','核对工单、实物与凭据号。送达和余料退回请扫实际库位。'],
+  incidents:['发现单号','记录发现与隔离，等待独立判定。处置后核对实物再结案。'],
+};
+
+function Station({name,children}:{name:string;children:React.ReactNode}) {
+  const {can}=useSession();
+  const [params,change]=useSearchParams();
+  const info=guidance[name];
+  const search=params.get('search')||'';
+  return <>
+    {info&&<div className="stationGuide">
+      <strong>{info[1]}</strong>
+      <Scanner label={'扫描'+info[0]} onCode={value=>change({search:value},{replace:true})}/>
+      {search&&<Button onClick={()=>change({},{replace:true})}>清除扫码条件 · {search}</Button>}
+    </div>}
+    {['putaway','outbound','operations'].includes(name)&&can('task.read')&&
+      <Link className="fieldBack" to="/pda/tasks">扫描任务号 · 执行已分派作业 →</Link>}
+    <div key={search}>{children}</div>
+  </>;
 }
 
 function Scanner({ label, onCode }: { label: string; onCode: (code: string) => void }) {
@@ -204,12 +233,12 @@ function FieldLine({ task, line, reload }: {task:TaskRow;line:TaskRow['lines'][n
   const pick = task.kind === 'pick';
   const target = line.suggested_code || line.to_code;
   const serial = pick && line.serial_required;
-  const barcode = pick ? line.hu_code || line.sku : target;
+  const barcode = pick ? line.hu_code || line.sku : target || '现场选位';
   const actionable = barcode && can('task.execute') && (!pick || can('task.post'))
     && ['assigned','in_progress'].includes(task.state)
     && !['posted','confirmed','cancelled'].includes(line.state);
   async function confirm() {
-    if (gate.current || !scan || (!serial && scan !== barcode) || !qty) return;
+    if (gate.current || !scan || (pick && !serial && scan !== barcode) || !qty) return;
     gate.current = true; setBusy(true); setReason('');
     try {
       const payload: Record<string,unknown> = { task_id: task.id, line_no: line.line_no, qty,
@@ -232,9 +261,9 @@ function FieldLine({ task, line, reload }: {task:TaskRow;line:TaskRow['lines'][n
     <p>{line.from_code || '来源待核'} → {target || '现场选位'}</p>
     {actionable && <>
       <Scanner label={serial ? '扫描实物序列号' : pick ? '扫描实物编码' : '扫描目标库位'} onCode={code => {
-        setScan(serial || code === barcode ? code : '');setReason(serial || code === barcode ? '' : '条码与本行不符，请重新核对。');
+        setScan(!pick || serial || code === barcode ? code : '');setReason(!pick || serial || code === barcode ? '' : '条码与本行不符，请重新核对。');
       }}/>
-      {scan && <p>{serial ? '提交时核对序列号' : '已核对'} {scan}</p>}
+      {scan && <p>{!pick ? '提交时核对库位' : serial ? '提交时核对序列号' : '已核对'} {scan}</p>}
       <Input aria-label="实际数量" placeholder="实际数量" value={qty} inputMode="decimal" onChange={e => setQty(e.target.value)}/>
       <Button type="primary" block disabled={!qty || !scan || write.last?.state === 'unknown'} loading={busy} onClick={confirm}>
         {pick?'确认本行拣货':'确认本行实作'}

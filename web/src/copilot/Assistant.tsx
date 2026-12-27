@@ -3,7 +3,7 @@ import { AnalysisText } from './AnalysisText';
 import { links } from './links';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Button, Input, Alert, Tag, Empty, Tooltip } from 'antd';
+import { Button, Input, Alert, Tag, Empty, Tooltip, Select } from 'antd';
 import { ArrowsAltOutlined, ShrinkOutlined, MinusOutlined, SendOutlined, PlusOutlined, EditOutlined, RobotOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useSession } from '../app/session-context';
 import { request, readProgress } from '../api/http';
@@ -14,8 +14,9 @@ const api = '/v1/copilot';
 const labels = { running:'处理中', waiting_confirmation:'待本人确认', waiting_approval:'等待独立审批',
   unknown:'业务结果待查', stopped:'已停止', failed:'未完成', succeeded:'本轮分析结束' };
 type RefData = Record<string,unknown>;
-interface Entry {kind:string; message:string; key?:string; payload?:RefData; result?:RefData; approval?:string}
+interface Entry {title?:string;ref?:string;has_receipt?:boolean;kind:string; message:string; key?:string; payload?:RefData; result?:RefData; approval?:string}
 interface Job {
+  steps?:Step[];
   id:string; goal:string; state:keyof typeof labels; revision:number; draft:string; events:Entry[];
   pending?:{key:string; payload:RefData; mode:string; approval?:string}; page:RefData;
 }
@@ -27,6 +28,7 @@ const terms:Record<string,string> = {
   'CAP-OUT-001':'创建出库单','CAP-OUT-002':'分配出库需求','CAP-WEB-014':'生成拣货任务',
   'CAP-RET-004':'申请报废（不直接过账）','CAP-CNT-001':'发起盘点并冻结范围',
   'CAP-WEB-003':'库存查询','CAP-WEB-004':'现场任务',
+  from_step:'引用步骤',path:'回执字段',id:'标识',owner:'货主',zone:'库区',location:'库位',assignee:'执行人',kind:'类型',
   orders:'入库单',receipts:'收货单',receipt_no:'收货单号',summary:'说明',product_name:'物料名称',
   expected_qty_text:'计划',received_qty:'已收',shipped_qty:'已发',accepted_qty:'接收数量',
   'CAP-WEB-001':'入库查询','CAP-WEB-002':'出库查询',
@@ -58,9 +60,63 @@ function Facts({data,full=false}:{data:unknown;full?:boolean}):React.ReactNode {
   })}</dl>;
 }
 
+interface Step {
+  number:number; title:string; payload:RefData; status?:Job['state']|'pending';
+  mode:'proposal'|'query'|'approval'; wait_for?:string;
+}
+interface Review {id:string; agent:string; goal:string; revision:number; digest:string; steps:Step[]}
+
+function Steps({steps}:{steps:Step[]}) {
+  const done=steps.filter(s=>s.status==='succeeded').length;
+  return <div className="proposal">
+    <strong>计划回执 {done} / {steps.length}</strong>
+    <p>顺序执行，后一步以先前回执为准。确认只对以下参数有效。中止不撤销已办理业务。</p>
+    {steps.map(s=><details key={s.number} open={s.status!=='succeeded'}>
+      <summary>第 {s.number} 步 · {s.title} · {!s.status||s.status==='pending'?'未执行':s.status==='succeeded'?'有回执':labels[s.status]}</summary>
+      {s.mode==='approval'&&<Tag color="gold">需独立审批</Tag>}
+      {s.wait_for&&<Tag color="blue">{s.wait_for==='posted_task'?'等待现场过账':'等待实际发运'}</Tag>}
+      <Facts data={s.payload} full/>
+    </details>)}
+  </div>;
+}
+
+function Receipt({id,event}:{id:string;event:Entry}) {
+  const {token}=useSession();
+  const [data,setData]=useState<RefData>();
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(false);
+  const rows=Array.isArray(event.result?.rows);
+  const path=api+'/jobs/'+id+'/receipts/'+event.ref;
+  const size=10;
+  const offset=Number(data?.offset??0);
+  async function load(start:number) {
+    setLoading(true);setError('');
+    try {
+      const res=await request<RefData>(path+(rows?'?section=rows&limit='+size+'&offset='+start:''),{token,method:'GET'});
+      setData(res.data);
+    } catch {setData(undefined);setError('回执读取失败，请刷新并核对当前授权。');}
+    finally {setLoading(false);}
+  }
+  return <>
+    {error&&<Alert message={error} type="error"/>}
+    {!data?<Button loading={loading} onClick={()=>void load(0)}>查看原始回执</Button>:<>
+      <Button onClick={()=>setData(undefined)} disabled={loading}>收起回执</Button>
+      {rows&&<>
+        <p>本次回执 {String(data.total)} 行，查询范围共 {String(event.result?.total??'未知')} 行</p>
+        <Button disabled={loading||!offset} onClick={()=>void load(offset-size)}>上一页</Button>
+        <Button disabled={loading||offset+size>=Number(data.total)} onClick={()=>void load(offset+size)}>下一页</Button>
+        <Facts data={Object.fromEntries(Object.entries(event.result??{}).filter(([k])=>k!=='rows'))}/>
+      </>}
+      <Facts data={rows?data.rows:data.result} full/>
+    </>}
+  </>;
+}
+
 export function Assistant(){
   const {session,token,scope,warehouses,owners,setScope} = useSession();
   const location=useLocation();
+  const [template,setTemplate]=useState('');
+  const [reviews,setReviews]=useState<Review[]>([]);
   const [mode,setMode]=useState<'mini'|'panel'|'full'>('mini');
   const [width,setWidth]=useState(436);
   const [threads,setThreads]=useState<Thread[]>([]);
@@ -96,7 +152,8 @@ export function Assistant(){
     let alive=true;
     setBusy(true);
     void (async()=>{
-      const list=await get<Thread[]>(threadPath);
+      const [list,inbox]=await Promise.all([get<Thread[]>(threadPath),get<Review[]>(api+'/reviews')]);
+      if(alive) setReviews(inbox);
       if (!alive) return;
       setThreads(list);
       const chosen=key||localStorage.getItem(pref);
@@ -106,7 +163,7 @@ export function Assistant(){
       localStorage.setItem(pref,id);
       const result=await get<History>(threadPath+'/'+id);
       if(alive){setJobs(result.jobs); setMore(result.more);setError('');}
-    })().catch(e=>{if(alive){setJobs([]);setError(e.message);}})
+    })().catch(e=>{if(alive){setJobs([]);setReviews([]);setError(e.message);}})
       .finally(()=>{if(alive)setBusy(false);});
     return ()=>{alive=false;};
   },[key,get,opened,pref,threadPath,reload]);
@@ -151,7 +208,7 @@ export function Assistant(){
         owner_id:context?.ownerId??scope.ownerId,kind:context?.subject?.kind,
         object_id:context?.subject?String(context.subject.id):undefined};
       const id=key||await create(text.trim().slice(0,24));
-      await get<Job>(threadPath+'/'+id+'/jobs',{goal:text,client_ref:crypto.randomUUID(),page});
+      await get<Job>(threadPath+'/'+id+'/jobs',{goal:text,template:template||undefined,client_ref:crypto.randomUUID(),page});
       setText('');bottom.current=true;refresh();
     });
   }
@@ -176,6 +233,14 @@ export function Assistant(){
       <Button disabled={busy||!title.trim()} onClick={()=>void send(async()=>{await get(threadPath+'/'+key,{title},'PUT');setTitle(null);refresh();})}>保存</Button>
       <Button onClick={()=>setTitle(null)}>取消</Button></>}</nav>
     <div className="assistantLog" ref={log} onScroll={e=>{const v=e.currentTarget;bottom.current=v.scrollHeight-v.scrollTop-v.clientHeight<60;}}>
+      {reviews.map(r=><article key={r.id}>
+        <b>委托计划 · {r.agent}</b><p>{r.goal}</p>
+        <Steps steps={r.steps}/>
+        {[true,false].map(accept=><Button key={String(accept)} danger={!accept} disabled={busy}
+          onClick={()=>void send(async()=>{
+            await get(api+'/reviews/'+r.id,{accept,digest:r.digest,revision:r.revision});refresh();
+          })}>{accept?'确认并交还原代理':'拒绝计划'}</Button>)}
+      </article>)}
       {more&&jobs[0]&&<Button onClick={()=>void send(async()=>{
         const older=await get<History>(threadPath+'/'+key+'?before='+jobs[0]?.id);
         setJobs(prev=>[...older.jobs,...prev]);setMore(older.more);
@@ -184,9 +249,10 @@ export function Assistant(){
       {jobs.map(job=><article key={job.id}>
         <p className="assistantGoal">{job.goal}</p>
         <Tag color={job.state==='failed'||job.state==='unknown'?'red':'blue'}>{labels[job.state]}</Tag>
+        {!!job.steps?.length&&<Steps steps={job.steps}/>}
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
           {e.kind==='analysis'?<>助手分析 · <AnalysisText text={assistantText(e.message)} /></>:assistantText(e.message)}
-          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??'业务回执'}</strong><Facts data={e.result}/></>}
+          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??e.title??'业务回执'}</strong><Facts data={e.result}/>{e.has_receipt&&<Receipt id={job.id} event={e}/>}</>}
           {links(e).map(({label,to,warehouseId,ownerId})=>{
             const warehouse=warehouses.find(w=>w.id===warehouseId);
             const owner=owners.find(o=>o.id===ownerId);
@@ -208,13 +274,17 @@ export function Assistant(){
           <Facts data={job.pending.payload} full/></div>}
         {active(job)&&<Button danger disabled={busy} onClick={()=>act(job,'stop')}>停止任务</Button>}
         {job.state==='waiting_confirmation'?<Button type="primary" disabled={busy} onClick={()=>act(job,'confirm')}>
-          {job.pending?.mode==='approval'?'确认发起独立审批':'确认执行本步'}</Button>:
+          {job.steps?.length?'确认执行整份计划':job.pending?.mode==='approval'?'确认发起独立审批':'确认执行本步'}</Button>:
           !['running','succeeded'].includes(job.state)&&(!current||job===current)&&
           <Button disabled={busy} onClick={()=>act(job,'resume')}>{job.state==='unknown'?'核实原命令':'继续任务'}</Button>}
       </article>)}
     </div>
     <footer>
       {error&&<Alert type="error" message={error}/>}
+      <Select aria-label="业务计划类型" value={template} onChange={setTemplate} style={{width:'100%'}}
+        options={[{value:'',label:'自动识别业务目标'},{value:'build_factory',label:'制造工厂初始化'},
+          {value:'create_documents',label:'采购与销售建单'},{value:'assign_pick',label:'组织拣货'},
+          {value:'check_order_stock',label:'核对出库与库存'}]}/>
       <small>页面仅供参考 · 请勿输入凭据或个人敏感信息</small>
       <div><Input.TextArea disabled={busy} aria-label="输入业务目标" autoSize={{minRows:2,maxRows:5}} maxLength={2000} value={text}
         onChange={e=>setText(e.target.value)} placeholder="例如，查询当前仓库有哪些可用库存" />

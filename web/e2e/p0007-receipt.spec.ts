@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { expect, test } from '@playwright/test';
 import { ADMIN, APPROVER, buildWarehouse, business, login, openRow, relogin, selectWarehouse,
   sql, submitOperation, token } from './support/console';
@@ -26,8 +27,14 @@ test('首批留单，次批按累计余量收货，独立审批后重新进入�
   });
   const drawer = page.locator('.ant-drawer-content');
   async function openReceipt(name: string) {
-    await page.goto('/app/inbound');
+    await openStation(page, 'inbound');
     await selectWarehouse(page, f.warehouseCode);
+    if (process.env.FFWMS_FIELD_TEST==='1') {
+      const scan=page.getByLabel('扫描入库单号');
+      await scan.fill(name);
+      await scan.press('Enter');
+      await expect(page.getByText('清除扫码条件 · '+name)).toBeVisible();
+    }
     await page.getByRole('tab', { name: /收货单/ }).click();
     await openRow(page, name);
     await expect(drawer.getByText(orderNo, { exact: true })).toBeVisible();

@@ -105,16 +105,32 @@ export function sql(query: string): string {
       '-tAc', flat], { encoding: 'utf8' }).trim();
 }
 
+/** Re-run the identical business assertions at the touch station when explicitly requested. */
+export async function openStation(page:Page, module:string) {
+  if(process.env.FFWMS_FIELD_TEST!=='1') return page.goto('/app/'+module);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/app/pda/'+(module==='inventory'?'balances':module));
+  expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0);
+  await expect(page.locator('.fieldScope')).toBeVisible();
+  if(module!=='inventory') await expect(page.locator('.stationGuide input')).toBeVisible();
+}
+
+export async function activate(control: Locator) {
+  if (process.env.FFWMS_FIELD_TEST === '1') await control.tap();
+  else await control.click();
+}
+
 /** Switch the header's business scope (a filter over the server scope). */
 export async function selectWarehouse(page: Page, code: string) {
-  const bar = page.locator('.ffwms-scope-bar .ant-select').first();
+  const selector=page.url().includes('/app/pda/')?'.fieldScope':'.ffwms-scope-bar';
+  const bar = page.locator(selector+' .ant-select').first();
   await bar.click();
   await page.keyboard.type(code);
   const option = page.locator('.ant-select-dropdown:visible .ant-select-item-option')
     .filter({ hasText: code }).first();
   await option.waitFor({ timeout: 20_000 });
   await option.click();
-  await expect(page.locator('.ffwms-scope-bar')).toContainText(code);
+  await expect(page.locator(selector)).toContainText(code);
   // the "scope switched" toast sits over the toolbar; wait it out so clicks are not intercepted
   await expect(page.locator('.ant-message-notice')).toHaveCount(0, { timeout: 15_000 })
     .catch(() => undefined);
@@ -160,7 +176,7 @@ export async function closeOverlays(page: Page) {
 /** Submit the operation modal that is open and wait for its settled message. */
 export async function submitOperation(page: Page, expected?: RegExp) {
   const modal = page.locator('.ant-modal-content').last();
-  await modal.getByRole('button', { name: /提\s*交/ }).click();
+  await activate(modal.getByRole('button', { name: /提\s*交/ }));
   if (expected) {
     await expect(page.getByText(expected).first()).toBeVisible({ timeout: 25_000 });
   }

@@ -38,3 +38,50 @@ body:has(.field) :is(.ant-modal .ant-btn,.ant-select-item,.ant-drawer .ant-btn) 
 .field .fieldBack {display:inline-block;color:#135967;font-weight:600;min-height:44px;}
 .field .fieldMenu a {line-height:1.5;}
 .field small {color:#495b6c;}
+
+.stationGuide { background:white; padding:12px; border-left:4px solid #087660; border-radius:8px; margin-bottom:14px; }
+.stationGuide strong { font-size:15px; font-weight:500; line-height:1.6; }
+@media (max-width:600px) {
+  .field :is(.ffwms-toolbar,.ant-space-item,.ant-card-extra,.ant-input-search,.ant-card-head-wrapper) { min-width:0;max-width:100%; }
+  .field .documentList :is(thead,colgroup) { display:none; }
+  .field .documentList table { width:100%!important; min-width:0!important; table-layout:auto!important; }
+  .field .documentList .ant-table-row { display:block; margin:0 0 12px; border-radius:10px; border:1px solid #cedde5; padding:8px 12px; }
+  .field .documentList .ant-table-row td { display:flex; flex-wrap:wrap; gap:8px; width:auto!important; align-items:center; min-height:36px; white-space:normal; padding:5px; border:0; }
+  .field .documentList .ant-table-row td[data-field]::before { content:attr(data-field); color:#536b7d; min-width:76px; }
+  .field .documentList .ant-table-row td:first-child { font-weight:600; font-size:16px; }
+  body:has(.field) :is(.ant-modal,.ant-drawer) :is(.ant-input,.ant-select,.ant-input-number-input,select) { min-height:44px; font-size:16px; }
+  body:has(.field) :is(.ant-modal,.ant-drawer) :is(.ant-space,.ant-space-item,.ant-card-head-wrapper) { flex-wrap:wrap; max-width:100%; min-width:0; }
+  body:has(.field) :is(.ant-drawer,.ant-modal) .ant-card-body { padding:10px; }
+}
+
+@media(max-width:600px) {
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-tabs-top > .ant-tabs-nav .ant-tabs-nav-list {
+    transform:none!important; flex-wrap:wrap; gap:6px; width:100%;
+  }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-tabs-top > .ant-tabs-nav .ant-tabs-tab {
+    margin:0; padding:10px; white-space:normal; min-height:44px; border-radius:6px; background:#f0f4f7;
+  }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-tabs-top > .ant-tabs-nav .ant-tabs-tab-active { background:#d9ebf9; }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-tabs-top > .ant-tabs-nav :is(.ant-tabs-ink-bar,.ant-tabs-nav-operations) { display:none; }
+}
+
+@media (max-width:600px) {
+  .field .documentList :is(table,tbody,.ant-table-row) { display:block; width:100%!important; }
+  .field .documentList .ant-table-row td { position:static!important; justify-content:space-between; }
+  .field .documentList .ant-table-row td::after { display:none; }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-descriptions-row {
+    display:flex; flex-wrap:wrap; align-items:stretch;
+  }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-descriptions-row>.ant-descriptions-item {
+    width:100%; padding-bottom:8px;
+  }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-descriptions-row:has(>.ant-descriptions-item-label):has(>.ant-descriptions-item-content) {
+    display:grid; grid-template-columns:minmax(0, 42fr) minmax(0, 58fr);
+    word-break:break-word;
+  }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-descriptions-view table { width:100%; display:block; }
+  body:has(.field) :is(.field,.ant-drawer,.ant-modal) .ant-descriptions-view tbody { display:block; }
+  body:has(.field) :is(.ant-drawer,.ant-modal) .ant-table-content { overflow-x:auto; max-width:100%; }
+  body:has(.field) :is(.ant-drawer,.ant-modal) .ant-table-content table { width:max-content; min-width:100%; }
+  body:has(.field) :is(.ant-drawer,.ant-modal) .ant-table-cell { max-width:245px; overflow-wrap:anywhere; }
+}

@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Drawer, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams, useLocation } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 import { invokeRead } from '../../api/commands';
 import type { StockRow } from '../../api/console';
@@ -121,13 +121,15 @@ export function DetailPanel({ id, reload }: { id: number; reload: () => void }) 
 
 function Cases() {
   const { scope } = useSession();
+  const [params]=useSearchParams();
+  const field=useLocation().pathname.startsWith('/pda/');
   const [selected, select] = useState<number>();
   const query = useConsoleQuery(async (token, filters) =>
     (await invokeRead<{ rows: Incident[]; total: number }>(token, read,
-      { ...filters, owner_id: scope.ownerId ?? undefined })).result);
-  return <Card title="库存异常台账" size="small" extra={<Link to="/inventory">从库存查询登记</Link>}>
+      { ...filters, owner_id: scope.ownerId ?? undefined })).result, {initial:{search:params.get('search')||undefined}});
+  return <Card title="库存异常台账" size="small" extra={<Link to={field?"/pda/balances":"/inventory"}>从库存查询登记</Link>}>
     <Space wrap style={{ marginBottom: 12 }}>
-      <Input.Search placeholder="发现单号、物料或责任人" allowClear maxLength={64} style={{ width: 245 }}
+      <Input.Search defaultValue={params.get('search')??''} placeholder="发现单号、物料或责任人" allowClear maxLength={64} style={{ width: 245 }}
         onSearch={search => query.apply({ ...query.applied, search })} />
       <Select allowClear placeholder="全部状态" style={{ width: 165 }} options={options(states)}
         onChange={state => query.apply({ ...query.applied, state })} />

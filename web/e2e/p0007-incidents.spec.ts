@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { expect, test, type Page } from '@playwright/test';
 import { APPROVER, buildWarehouse, business, login, relogin, searchPick, selectWarehouse, sql,
   stockOnShelf, submitOperation, token } from './support/console';
@@ -42,7 +43,7 @@ for (const repack of [false, true]) {
     const reference = 'DMG' + suffix;
     const stock = () => sql('select sum(on_hand)::int, sum(held)::int from stock_balance where product_id=' + f.productId);
     const open = async (p: Page) => {
-      await p.goto('/app/incidents');
+      await openStation(p, 'incidents');
       // A full reload rebuilds the header scope from the first authorised warehouse, so the
       // case's own warehouse has to be selected before the ledger can list it.
       await selectWarehouse(p, f.warehouseCode);
@@ -56,7 +57,7 @@ for (const repack of [false, true]) {
       await modal.getByLabel('凭据或关联单号').fill(reference + label);
       await submitOperation(p, new RegExp(label + '：已完成'));
     };
-    await page.goto('/app/inventory');
+    await openStation(page, 'inventory');
     await selectWarehouse(page, f.warehouseCode);
     await page.getByRole('row').filter({ hasText: f.sku }).getByRole('button', { name: '登记异常' }).click();
     const modal = page.locator('.ant-modal-content');
@@ -122,7 +123,7 @@ for (const repack of [false, true]) {
       watch(packerPage);
       await login(packerPage, packer);
       const secondReference = 'DMGB' + suffix;
-      await packerPage.goto('/app/inventory');
+      await openStation(packerPage, 'inventory');
       await packerPage.getByRole('row').filter({ hasText: box })
         .getByRole('button', { name: '登记异常' }).click();
       const reportModal = packerPage.locator('.ant-modal-content');
@@ -139,7 +140,7 @@ for (const repack of [false, true]) {
       expect(stock()).toBe('10|2');
 
       const openBoxCase = async (p: Page) => {
-        await p.goto('/app/incidents');
+        await openStation(p, 'incidents');
         await selectWarehouse(p, f.warehouseCode);
         await p.getByRole('button', { name: secondReference }).click();
         return p.locator('.ant-drawer-content:visible');

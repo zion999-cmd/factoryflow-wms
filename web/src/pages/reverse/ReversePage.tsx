@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 /**
  * Reverse logistics console (P0006.3 §10).
  *
@@ -50,8 +51,9 @@ export function ReversePage() {
 
 function CustomerReturns() {
   const { can } = useSession();
-  const [search, setSearch] = useState('');
-  const query = useConsoleQuery((token, filters) => loadReturns(token, filters), { pageSize: 25 });
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
+  const query = useConsoleQuery((token, filters) => loadReturns(token, filters), { initial: {search:search||undefined}, pageSize: 25 });
   const data = query.rows as { returns?: { rows: ReturnOrderRow[]; total: number } };
   const rows = data.returns?.rows ?? [];
 

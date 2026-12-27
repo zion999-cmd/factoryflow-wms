@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { business, buildWarehouse, expandRow, login, openRow, relogin, searchPick,
@@ -98,7 +99,7 @@ test('整托部分拣货脱托，散件装箱封箱后绑定发运', async ({ pa
     where sb.location_id=${f.rack.id} and i.hu_id=${palletHuId}`)).toBe('5.0000');
 
   // --- packing: open a box for the loose pieces, pack the five, seal it
-  await page.goto('/app/outbound');
+  await openStation(page, 'outbound');
   await selectWarehouse(page, f.warehouseCode);
   await openRow(page, name);
   const packing = page.locator('.ant-drawer');

@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { role, staff } from './support/staff';
 import { expect, test } from '@playwright/test';
 import { api, buildWarehouse, business, login, openRow, relogin, selectWarehouse,
@@ -51,7 +52,7 @@ test('客户分批退货与独立质检、供应商批准拣货发运和关闭',
   }
   async function visit(code: string) {
     await switchUser(page, code + suffix);
-    await page.goto('/app/reverse');
+    await openStation(page, 'reverse');
     await selectWarehouse(page, f.warehouseCode);
   }
   const modal = page.locator('.ant-modal-content:visible').last();

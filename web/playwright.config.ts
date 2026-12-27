@@ -32,13 +32,13 @@ export default defineConfig({
     trace: 'retain-on-failure',
     video: 'off',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], hasTouch: process.env.FFWMS_FIELD_TEST === '1' } }],
   webServer: {
     command: [
       'cd ../backend &&',
       'FFWMS_DATABASE_URL=' + DB_URL,
       'FFWMS_AUTH=database',
-      'FFWMS_WEB_DIST=../web/dist',
+      process.env.FFWMS_E2E_ISOLATED === '1' ? 'FFWMS_WEB_DIST="${FFWMS_WEB_DIST:?missing isolated Web build}"' : 'FFWMS_WEB_DIST=../web/dist',
       `.venv/bin/uvicorn factoryflow.main:create_app --factory --host 127.0.0.1 --port ${PORT}`,
     ].join(' '),
     url: `http://127.0.0.1:${PORT}/health`,

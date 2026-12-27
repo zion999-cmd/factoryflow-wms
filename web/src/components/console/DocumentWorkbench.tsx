@@ -69,7 +69,15 @@ export function DocumentWorkbench<Row>({
         rowKey={rowKey}
         loading={loading}
         dataSource={rows}
-        columns={columns}
+        className="documentList"
+        columns={columns.map(column=>({
+          ...column,
+          onCell:(row:Row,n?:number)=>({
+            style:undefined,
+            ...column.onCell?.(row,n),
+            'data-field':typeof column.title==='string'?column.title:undefined,
+          }),
+        }))}
         scroll={{ x: 'max-content' }}
         locale={{ emptyText: <Empty description={empty ?? '没有符合条件的单据'} /> }}
         onRow={(row) => ({

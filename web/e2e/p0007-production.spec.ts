@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { expect, test } from '@playwright/test';
 import { buildWarehouse, login, relogin, searchPick, selectWarehouse,
   sql, stockOnShelf, submitOperation, token } from './support/console';
@@ -17,7 +18,7 @@ test('登记生产工单、核对缺口、下达后只读测算插单影响', as
   const ledger = () => sql('select count(*) from stock_ledger where product_id=' + f.productId);
   const count = ledger();
   const work = 'WO' + suffix;
-  await page.goto('/app/production');
+  await openStation(page, 'production');
   await selectWarehouse(page, f.warehouseCode);
   await page.getByRole('button', { name: '登记生产需求' }).click();
   const form = page.locator('.ant-modal-content');

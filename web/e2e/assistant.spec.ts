@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { login, switchUser, APPROVER } from './support/console';
+import { login, switchUser, APPROVER, ADMIN, PASSWORD, sql, token } from './support/console';
 
 test('助手会话跨页、最小化、跨设备与换人隔离', async ({page,browser})=>{
   test.setTimeout(240000);
@@ -60,4 +60,75 @@ test('助手会话跨页、最小化、跨设备与换人隔离', async ({page,b
   await show();
   await expect(panel.getByText(/可查询库存/)).toBeVisible();
   await expect(panel.locator('option').filter({hasText:name})).toHaveCount(0);
+});
+
+test('手机核对有序计划，一次确认后能分步回读真实业务结果',async({page})=>{
+  await login(page);
+  const tag=Date.now().toString(36).toUpperCase();
+  const auth=await token(page);
+  const wh='PHONE'+tag;
+  const response=await page.request.post('/v1/copilot/plans',{
+    headers:{authorization:'Bearer '+auth},
+    data:{goal:'新增试制仓和原料区',client_ref:'phone'+tag,template:'propose_steps',arguments:{
+      steps:[
+        {key:'CAP-MD-012',payload:{entity:'warehouse',action:'create',name:'试制仓',code:wh}},
+        {key:'CAP-MD-012',payload:{entity:'zone',action:'create',name:'原料区',code:'Z'+tag,
+          warehouse_id:{from_step:1,path:'id'}}},
+      ],
+    }},
+  });
+  expect(response.status()).toBe(200);
+  expect((await response.json()).state).toBe('waiting_confirmation');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('.assistantEntry').click();
+  const panel=page.locator('.assistantBox');
+  await expect(panel.getByText('引用步骤')).toBeVisible();
+  await expect(panel.locator('.proposal')).toContainText(wh);
+  const count=()=>Number(sql("select count(*) from zone z join warehouse w on w.id=z.warehouse_id where w.code='"+wh+"'"));
+  expect(count()).toBe(0);
+  await panel.getByRole('button',{name:'确认执行整份计划'}).click();
+  await expect(panel.getByText('计划回执 2 / 2')).toBeVisible();
+  expect(count()).toBe(1);
+  await panel.getByRole('button',{name:'查看原始回执'}).last().click();
+  await expect(panel.getByText('收起回执')).toBeVisible();
+  await page.reload();
+  await page.locator('.assistantEntry').click();
+  await expect(panel.getByText('计划回执 2 / 2')).toBeVisible();
+  await expect(panel.getByText('确认执行整份计划')).toHaveCount(0);
+});
+
+test('委托人只能确认所见计划，必须由原代理继续办理',async({page})=>{
+  await login(page);
+  const tag=Date.now().toString(36).toUpperCase();
+  const who='assistant'+tag;
+  const manager=await token(page);
+  async function post(path:string,data:Record<string,unknown>,bearer=manager) {
+    const res=await page.request.post('/v1/'+path,{
+      headers:bearer?{authorization:'Bearer '+bearer}:{},data,
+    });
+    expect(res.ok()).toBeTruthy();
+    return res.json();
+  }
+  await post('admin/roles',{code:who,name:who,permissions:['masterdata.write','*.global']});
+  await post('admin/principals',{code:who,kind:'agent',password:PASSWORD,delegator_code:ADMIN});
+  await post('admin/principals/'+who+'/roles',{role_code:who});
+  await post('admin/delegations',{agent_code:who,delegator_code:ADMIN,purpose:'测试计划确认边界'});
+  const agent=(await post('auth/login',{code:who,password:PASSWORD},'')).access_token;
+  const wh='AG'+tag;
+  const job=await post('copilot/plans',{goal:'建立备件仓',client_ref:tag,template:'propose_steps',
+    arguments:{steps:[{key:'CAP-MD-012',payload:{entity:'warehouse',action:'create',name:'备件仓',code:wh}}]}},agent);
+  expect(job.state).toBe('waiting_confirmation');
+  const count=()=>Number(sql("select count(*) from warehouse where code='"+wh+"'"));
+  await page.locator('.assistantEntry').click();
+  const panel=page.locator('.assistantBox');
+  await expect(panel).toContainText('委托计划 · '+who);
+  await expect(panel.locator('.proposal').first()).toContainText(wh);
+  const release=page.waitForResponse(r=>r.url().endsWith('/copilot/reviews/'+job.id));
+  await panel.getByRole('button',{name:'确认并交还原代理'}).click();
+  const ack=await (await release).json();
+  expect(ack.state).toBe('stopped');
+  expect(count()).toBe(0);
+  await post('copilot/jobs/'+job.id+'/resume',{revision:ack.revision},agent);
+  await expect.poll(count).toBe(1);
+  expect(sql("select count(*) from audit_event where action='copilot.review' and entity_id='"+job.id+"'")).toBe('1');
 });

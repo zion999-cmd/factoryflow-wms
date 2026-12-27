@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 import { expect, test } from '@playwright/test';
 import {
   api, buildWarehouse, business, login, openRow, relogin, searchPick, selectWarehouse, sql,
@@ -37,7 +38,7 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
 
   // ---- manager opens a zone plan through the console (server resolves the scope + items)
   await switchUser(page, managerCode);
-  await page.goto('/app/counting');
+  await openStation(page, 'counting');
   await selectWarehouse(page, f.warehouseCode);
   await expect(page.getByRole('heading', { name: '盘点管理' })).toBeVisible();
   await page.getByRole('button', { name: '开启盘点' }).click();
@@ -66,7 +67,7 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
 
   // ---- the counter claims the task and records counts on the BLIND workbench
   await switchUser(page, counterCode);
-  await page.goto('/app/counting');
+  await openStation(page, 'counting');
   await selectWarehouse(page, f.warehouseCode);
   await expect(page.getByRole('heading', { name: '盘点执行' })).toBeVisible();
   await expect(page.getByRole('cell', { name: `CNT${suffix}` }).first()).toBeVisible();
@@ -113,7 +114,7 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
 
   // ---- reviewer reviews the variance under their own login
   await switchUser(page, reviewerCode);
-  await page.goto('/app/counting');
+  await openStation(page, 'counting');
   await selectWarehouse(page, f.warehouseCode);
   await openRow(page, `CNT${suffix}`);
   const reviewDrawer = page.locator('.ant-drawer-content');
@@ -129,7 +130,7 @@ test('盘点闭环：库区计划、分派认领、盲盘实盘、复核、独�
 
   // ---- manager requests the independent approval on the same variance
   await switchUser(page, managerCode);
-  await page.goto('/app/counting');
+  await openStation(page, 'counting');
   await selectWarehouse(page, f.warehouseCode);
   await openRow(page, `CNT${suffix}`);
   const managerDrawer = page.locator('.ant-drawer-content');
@@ -204,7 +205,7 @@ test('交接空库位后只显示本人的实盘并默认进入复盘', async ({
   });
   await business(page, admin, 'CAP-CNT-014', { plan_id: plan.plan_id, assignee: next });
   await switchUser(page, next);
-  await page.goto('/app/counting');
+  await openStation(page, 'counting');
   await selectWarehouse(page, f.warehouseCode);
   await page.getByRole('row').filter({ hasText: planNo }).getByRole('button', { name: '进入执行' }).click();
   const row = page.getByRole('row').filter({ hasText: '空库位核实' });

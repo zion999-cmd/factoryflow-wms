@@ -1,3 +1,4 @@
+import { openStation } from './support/console';
 /**
  * Scenarios F and G — internal movement/replenishment (F) and cross-warehouse transfer (G).
  *
@@ -39,7 +40,7 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
 
   await relogin(page);
   auth = await token(page);
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, fixture.warehouseCode);
 
   // --- internal movement, end to end through the UI
@@ -79,7 +80,7 @@ test('F. 库内移库、补货规则与需求生成', async ({ page }) => {
     .reduce((sum, row) => sum + Number(row.on_hand), 0)).toBe(2);
 
   // --- replenishment: a real rule, a real evaluated need, a real task
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, fixture.warehouseCode);
   await page.getByRole('tab', { name: '补货与退料' }).click();
   await page.getByRole('button', { name: '新建策略' }).click();
@@ -137,7 +138,7 @@ async function transferInTransit(page: Page) {
   // a cross-warehouse transfer needs both ends authorised and a destination warehouse
   await relogin(page);
   auth = await token(page);
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, source.warehouseCode);
   await page.getByRole('button', { name: '创建移库单' }).click();
   const create = page.locator('.ant-modal-content');
@@ -175,7 +176,7 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   const { source, target, suffix, taskNo, auth } = await transferInTransit(page);
   // Receiving happens in the *destination* warehouse - that is where the clerk stands, and the
   // console's scope is what the receipt is attributed to.
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, target.warehouseCode);
   // receive 3 of the 4 in the target warehouse: the shortfall must be recorded, not guessed
   await expandRow(page, new RegExp(`C3GM${suffix}`));
@@ -186,7 +187,7 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
   await submitOperation(page, /跨仓接收 .*：已完成/);
   // Arrival is a field fact; posting is what moves the stock into the destination warehouse.
   // The task belongs to the source warehouse, so it is posted by the crew that dispatched it.
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, source.warehouseCode);
   await movementTask(page, taskNo);
   await page.getByRole('button', { name: /过\s*账/ }).first().click();
@@ -220,7 +221,7 @@ test('G. 跨仓调拨：在途、部分接收与差异处置', async ({ page }) 
     .toBe(1);
   await page.screenshot({ path: `${EVIDENCE}/screenshots/g2-transfer-conserved.png`,
     fullPage: true });
-  await page.goto('/app/operations');
+  await openStation(page, 'operations');
   await selectWarehouse(page, source.warehouseCode);
   await expandRow(page, new RegExp(`C3GM${suffix}`));
   await page.getByRole('button', { name: '余量实返原仓' }).click();

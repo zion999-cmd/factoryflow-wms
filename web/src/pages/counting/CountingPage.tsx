@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 /**
  * Counting console (P0006.3 §9, P0007 §5.12).
  *
@@ -53,8 +54,9 @@ export function CountingPage() {
 
 function CountingConsole() {
   const [state, setState] = useState<string[]>([]);
-  const [search, setSearch] = useState('');
-  const query = useConsoleQuery((token, filters) => loadCounts(token, { ...filters, summary_only: true }), { pageSize: 25 });
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
+  const query = useConsoleQuery((token, filters) => loadCounts(token, { ...filters, summary_only: true }), { initial: {search:search||undefined}, pageSize: 25 });
   const rows = (query.rows as { rows?: CountPlanRow[] }).rows ?? [];
   const { can, scope } = useSession();
   const [subject, setSubject] = useState<{ label: string; state: string } | null>(null);
@@ -712,6 +714,9 @@ function FindingPicker({ form, planId, value, onChange }: {
 }
 
 function BlindWorkbench() {
+  const [params] = useSearchParams();
+  const code=params.get('search');
+  const [locationScan,scan]=useState('');
   const { token, can, scope } = useSession();
   const [plans, setPlans] = useState<CountWorklist['plans']>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -758,7 +763,7 @@ function BlindWorkbench() {
       >
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space wrap>
-            <Button onClick={() => { setSelected(null); setWork(null); reloadPlans(); }}>
+            <Button onClick={() => { setSelected(null); scan(''); setWork(null); reloadPlans(); }}>
               返回任务列表
             </Button>
             <Typography.Text strong>计划 {work.plan.plan_no}</Typography.Text>
@@ -789,11 +794,12 @@ function BlindWorkbench() {
             />
           )}
           {active && (<>
+          <Input.Search placeholder="扫描应盘库位或物料" allowClear onSearch={v=>scan(v.trim())}/>
           <Table<CountWorklistItem>
             size="small"
             rowKey={(row) => `${row.location_id}-${row.identity_id ?? 'empty'}`}
             pagination={detailPage}
-            dataSource={work.items ?? []}
+            dataSource={(work.items ?? []).filter(row=>!locationScan||row.location_code===locationScan||row.sku===locationScan)}
             columns={[
               { title: '库位', dataIndex: 'location_code', width: 140 },
               { title: '物料', width: 150,
@@ -960,7 +966,7 @@ function BlindWorkbench() {
         size="small"
         rowKey={(row) => row.id}
         pagination={false}
-        dataSource={plans ?? []}
+        dataSource={(plans ?? []).filter(row=>!code||row.plan_no===code)}
         locale={{ emptyText: '当前没有可执行的盘点任务' }}
         columns={[
           { title: '计划号', dataIndex: 'plan_no', width: 180 },
