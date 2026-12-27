@@ -51,6 +51,13 @@ class Provider:
         except ValueError:
             raise ProviderError("模型参数超出允许范围。") from None
         ollama = self.style == "ollama"
+        if ollama:
+            for entry in messages:
+                for call in entry.get("tool_calls", []):
+                    fn = call["function"]
+                    fn["arguments"] = json.loads(fn["arguments"])
+                if entry["role"] == "tool":
+                    entry["tool_name"] = entry["name"]
         request = dict(model=self.model, messages=messages, tools=tools, stream=True)
         if ollama:
             request.update(think=False, options=dict(temperature=temperature, num_predict=output, num_ctx=16384))

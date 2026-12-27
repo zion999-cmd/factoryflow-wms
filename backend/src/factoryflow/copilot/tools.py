@@ -53,14 +53,27 @@ def function(name, description, params):
     return {"type": "function", "function": dict(name=name, description=description, parameters=params)}
 
 
+def checklist(run):
+    """A named call is evidence only once an actual gateway result has been captured."""
+    requested = re.findall(r"(?<![A-Z0-9_])CAP[-_]([A-Z]+)[-_](\d{3})(?![A-Z0-9_])", run.goal.upper())
+    keys = [f"CAP-{area}-{number}" for area, number in requested]
+    done = {e["key"] for e in run.events if e["kind"] == "tool"}
+    pending = [k for k in dict.fromkeys(keys) if k not in done]
+    return keys, pending
+
+
 def prompt(ctx, run, history):
     index = catalog(ctx)
+    named, pending = checklist(run)
     hits = search(index, run.goal)
-    if run.events and run.events[-1]["kind"] == "catalog":
-        hits = run.events[-1]["keys"] + hits
+    for event in run.events:
+        if event["kind"] == "catalog":
+            hits = event["keys"] + hits
     tools = [function("find_capabilities", "按业务关键词或英文名查找更多工具", dict(
         type="object", properties={"query": {"type": "string"}}, required=["query"]))]
-    for key in list(dict.fromkeys(hits or ["CAP-WEB-003", "CAP-WEB-004"]))[:6]:
+    if named:
+        hits, tools = pending, []
+    for key in list(dict.fromkeys(hits if named or hits else ["CAP-WEB-003", "CAP-WEB-004"]))[:6]:
         if key not in index:
             continue
         c = index[key]
@@ -75,15 +88,25 @@ def prompt(ctx, run, history):
                          dict(role="assistant", content=item.draft[:500])])
     messages.append(dict(role="user", content=run.goal + "\n页面线索 " +
                          json.dumps(run.page, ensure_ascii=False)))
-    for e in run.events[-8:]:
-        if e["kind"] in ("tool", "catalog", "analysis"):
-            data = json.dumps(e, ensure_ascii=False)
-            messages.append(dict(role="assistant" if e["kind"] == "analysis" else "user",
-                                 content="执行记录（只读）" + data[:2050]))
-    explicit = [t for t in tools[1:] if t["function"]["name"] in run.goal.upper().replace("-","_")]
-    if explicit:
-        done = {e["key"].replace("-","_") for e in run.events if e["kind"] == "tool"}
-        tools = [t for t in explicit if t["function"]["name"] not in done]
+    for e in [e for e in run.events if e["kind"] in ("tool", "catalog")][-6:]:
+        if e["kind"] == "catalog":
+            messages.append(dict(role="user", content="授权工具目录 " + ", ".join(e["keys"])))
+            continue
+        name = e["key"].replace("-", "_")
+        call_id = "call_" + str(len(messages))
+        args = json.dumps(e["payload"], ensure_ascii=False)
+        if len(args) > 1500:
+            args = "{}"  # omit large originals; result is independently authoritative
+        messages.append(dict(role="assistant", content="", tool_calls=[dict(
+            id=call_id, type="function", function=dict(name=name, arguments=args))]))
+        result = json.dumps(e["result"], ensure_ascii=False)
+        messages.append(dict(role="tool", tool_call_id=call_id, name=name,
+                             content=result if len(result)<=2400 else result[:2400]+"…（已截断）"))
+    if pending:
+        messages.append(dict(role="user", content="尚无回执：" + "、".join(k.replace("-", "_") for k in pending)
+                             + "。有足够信息时请使用函数调用，文字描述不能代替操作。缺少信息请向我说明，不要编造。"))
+    elif named:
+        messages.append(dict(role="user",content="请用上述回执简明回答最初的问题，不再执行。"))
     elif len(tools)>1:
         tools.append(tools.pop(0))
     return messages, tools

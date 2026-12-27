@@ -1,3 +1,5 @@
+import { stateLabel } from '../components/StatusTag';
+import { links } from './links';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Button, Input, Alert, Tag, Empty, Tooltip } from 'antd';
@@ -21,9 +23,12 @@ interface Thread {id:string; title:string}
 const active = (j:Job) => ['running','unknown','waiting_confirmation','waiting_approval'].includes(j.state);
 const terms:Record<string,string> = {
   'CAP-MD-012':'新增仓库基础资料','CAP-MD-013':'新增物料','CAP-IN-006':'创建入库单',
-  'CAP-OUT-001':'创建出库单','CAP-OUT-002':'分配与预占','CAP-WEB-014':'生成拣货任务',
+  'CAP-OUT-001':'创建出库单','CAP-OUT-002':'分配出库需求','CAP-WEB-014':'生成拣货任务',
   'CAP-RET-004':'申请报废（不直接过账）','CAP-CNT-001':'发起盘点并冻结范围',
   'CAP-WEB-003':'库存查询','CAP-WEB-004':'现场任务',
+  orders:'入库单',receipts:'收货单',receipt_no:'收货单号',summary:'说明',product_name:'物料名称',
+  expected_qty_text:'计划',received_qty:'已收',shipped_qty:'已发',accepted_qty:'接收数量',
+  'CAP-WEB-001':'入库查询','CAP-WEB-002':'出库查询',
   action:'操作',create:'新增',code:'编码',entity:'资料类型',name:'名称',warehouse:'仓库',warehouse_id:'仓库',
   owner_id:'货主',product_id:'物料',zone_id:'库区',sku:'物料编码',qty:'数量',expected_qty:'预计数量',
   lot_code:'批次',serial_no:'序列',uom:'单位',location_code:'库位',order_no:'单号',order_id:'订单',
@@ -47,25 +52,13 @@ function Facts({data,full=false}:{data:unknown;full?:boolean}):React.ReactNode {
   return <dl>{Object.entries(data).map(([k,v])=>{
     if (k==='command_ref' || (!full && (!terms[k] || v==null))) return null;
     const label = (k==='warehouse_id'?warehouses:k==='owner_id'?owners:[]).find(w=>w.id===v)?.name;
+    if ((k==='state'||k==='status')&&typeof v==='string') return <div key={k}><dt>{terms[k]}</dt><dd>{stateLabel(v)}</dd></div>;
     return <div key={k}><dt>{terms[k]??k}</dt><dd>{label??<Facts data={v} full={full}/>}</dd></div>;
   })}</dl>;
 }
 
-function links(event:Entry) {
-  const data = event.result;
-  const refs:Record<string,string> = {};
-  for(const r of [event.payload,data,...(Array.isArray(data?.rows)?data.rows:[])]){
-    if (!r) continue;
-    if (r.task_no) refs['任务 '+r.task_no]='/tasks?search='+encodeURIComponent(r.task_no);
-    if (r.order_no) refs['单据 '+r.order_no]=(event.key?.startsWith('CAP-IN')?'/inbound':'/outbound')+'?search='+encodeURIComponent(r.order_no);
-    if (Number.isSafeInteger(r.location_id)) refs['库存 '+(r.location_code??'明细')]='/inventory?location_id='+r.location_id;
-  }
-  if (event.approval) refs['查看审批']='/approvals/'+encodeURIComponent(event.approval);
-  return Object.entries(refs);
-}
-
 export function Assistant(){
-  const {session,token,scope} = useSession();
+  const {session,token,scope,warehouses,owners,setScope} = useSession();
   const location=useLocation();
   const [mode,setMode]=useState<'mini'|'panel'|'full'>('mini');
   const [width,setWidth]=useState(436);
@@ -193,7 +186,21 @@ export function Assistant(){
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
           {e.kind==='analysis'?'助手分析 · ':''}{assistantText(e.message)}
           {e.kind==='tool'&&<><strong> · {terms[e.key??'']??'业务回执'}</strong><Facts data={e.result}/></>}
-          {links(e).map(([label,to])=><Link key={to} to={to} onClick={()=>setMode('mini')}>{label} ↗</Link>)}
+          {links(e).map(({label,to,warehouseId,ownerId})=>{
+            const warehouse=warehouses.find(w=>w.id===warehouseId);
+            const owner=owners.find(o=>o.id===ownerId);
+            const id=JSON.stringify([to,warehouseId,ownerId]);
+            if ((warehouseId!=null&&!warehouse)||(ownerId!=null&&!owner)) {
+              return <span key={id}>{label} · 请核对当前授权范围</span>;
+            }
+            const names=[warehouse?.code,owner?.code].filter(Boolean).join(' / ');
+            return <Link key={id} to={to} state={{assistantReceipt:true}} onClick={event=>{
+              if (event.metaKey||event.ctrlKey||event.shiftKey||event.altKey) return;
+              const next={warehouseId:warehouseId??scope.warehouseId,ownerId:ownerId??scope.ownerId};
+              if (next.warehouseId!==scope.warehouseId||next.ownerId!==scope.ownerId) setScope(next);
+              setMode('mini');
+            }}>{label}{names?' · '+names:''} ↗</Link>;
+          })}
         </div>)}
         {job.draft&&<p className="analysis">助手分析 · {assistantText(job.draft)}</p>}
         {job.pending&&job.state!=='running'&&<div className="proposal"><b>{terms[job.pending.key]??'业务提案'}</b>

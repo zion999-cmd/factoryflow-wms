@@ -128,7 +128,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         </Layout.Header>
         <Layout.Content>
-          <div style={{ maxWidth: 1440, margin: '0 auto' }}>
+          <div key={location.state?.assistantReceipt ? location.key : 'page'} style={{ maxWidth: 1440, margin: '0 auto' }}>
             <PendingCommandsBar />
             {children}
           </div>

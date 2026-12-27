@@ -12,7 +12,7 @@ from factoryflow.db import get_engine
 from factoryflow.errors import AppError
 from .models import Run, boundary, audit, uid, account
 from .provider import Provider, ProviderError, minimize, SECRET
-from .tools import catalog, search, validate, prompt
+from .tools import catalog, search, validate, prompt, checklist
 
 slots = BoundedSemaphore(3)
 
@@ -182,8 +182,16 @@ def drive(key, version, verify):
             elif not calls:
                 if not run.draft:
                     raise ProviderError("模型未提供有效答复。")
-                run.transition("succeeded")
-                run.record("end", "分析已结束，业务实绩以工具回执为准。")
+                _, missing = checklist(run)
+                if not missing:
+                    run.transition("succeeded")
+                    run.record("end", "分析已结束，业务实绩以工具回执为准。")
+                elif not tools or any(e.get("remaining") == missing for e in run.events):
+                    run.transition("failed")
+                    run.record("error", "部分指定动作没有业务回执。请核对授权或补充信息，勿重复已完成的动作。")
+                else:
+                    run.draft = ""
+                    run.record("incomplete", "仍有指定动作缺少回执，正在重新核实。", remaining=missing)
             else:
                 if run.draft:
                     run.record("analysis", run.draft)

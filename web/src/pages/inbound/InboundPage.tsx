@@ -67,11 +67,11 @@ function InboundWork() {
     subject: subject ? { kind: subject.kind, id: subject.label, label: subject.label,
       state: subject.state } : undefined,
   });
-  const [tab, setTab] = useState('orders');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(params.get('tab') === 'receipts' ? 'receipts' : 'orders');
   // Two state machines, two filters: `draft/open/received` says nothing about a receipt.
   const [orderStates, setOrderStates] = useState<string[]>([]);
   const [receiptStates, setReceiptStates] = useState<string[]>([]);
-  const [params] = useSearchParams();
   const [search, setSearch] = useState(params.get('search') ?? '');
 
 

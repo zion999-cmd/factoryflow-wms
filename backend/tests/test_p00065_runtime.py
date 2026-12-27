@@ -257,3 +257,18 @@ def test_actual_provider_transport_limits_and_redaction(monkeypatch):
         Provider().chat([], [], parts.append)
     assert minimize({"user":{"password":"example","access_token":"secret","note":"memo","qty":2}}) == {
         "user":{"qty":2}}
+
+def test_named_steps_must_be_proved_by_tool_receipts(station):
+    client, user, seq, ask, act, read, path = station
+    seq.extend([("CAP_WEB_002", {}), "接下来查询库存", ("CAP_WEB_003", {}), "两步完成"])
+    key = ask("先调用CAP_WEB_002，再调用CAP-WEB-003查库存。")
+    job = read(key)
+    assert job["state"] == "succeeded"
+    assert [e["key"] for e in job["events"] if e["kind"]=="tool"] == ["CAP-WEB-002","CAP-WEB-003"]
+    assert len([e for e in job["events"] if e["kind"]=="incomplete"])==1
+    seq.extend(["已执行", "查询完成"])
+    failed = read(ask("查询 CAP-WEB-003", "unproven"))
+    assert failed["state"] == "failed"
+    assert not [e for e in failed["events"] if e["kind"]=="tool"]
+    seq.extend(["不应产生收货"])
+    assert read(ask("调用 CAP_IN_008", "physical"))["state"]=="failed"
