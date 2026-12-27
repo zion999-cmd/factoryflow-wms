@@ -72,6 +72,8 @@ from factoryflow.security import (
     require_admission,
 )
 
+from factoryflow.api.tool_policy import eligible, enforce_agent, is_agent, mode
+
 router = APIRouter()
 
 RESERVED = frozenset(
@@ -155,7 +157,7 @@ def whoami(
             if scope.owner_ids else [])
     return {
         "principal_id": context.principal.principal_id,
-        "principal_type": getattr(context.principal, "kind", "user"),
+        "principal_type": context.principal.principal_type.value,
         "session_id": context.session_id,
         "permissions": sorted(context.permissions),
         "global_scope": scope.is_global,
@@ -166,7 +168,7 @@ def whoami(
         "owners": [{"id": row.id, "code": row.code, "name": row.name}
                    for row in owners],
         "delegated_by": (None if context.delegation is None
-                         else getattr(context.delegation, "delegator", None)),
+                         else context.delegation.delegator_id),
     }
 
 
@@ -220,7 +222,8 @@ def discover(
             continue
         if not set(contract.permissions) <= set(context.permissions):
             continue
-        items.append(_describe(contract))
+        if eligible(contract, context):
+            items.append(_describe(contract))
     total = len(items)
     page = items[offset:offset + limit]
     return {"count": len(page), "total": total, "limit": limit, "offset": offset,
@@ -246,6 +249,7 @@ def invoke_capability(
 ) -> dict:
     contract = _contract(capability_id, context)
     require_admission(capability_id)
+    enforce_agent(contract, context, body)
 
     reserved = RESERVED & set(body.payload)
     if reserved:
@@ -389,10 +393,18 @@ def invoke_capability(
                 if body.payload["doc_no"].startswith(PREFIX):
                     # 原案核销还要求异常经办权限，命令查询和幂等重放同样校验。
                     record.required_permissions = sorted(set(contract.permissions).union(WRITE))
+        source = getattr(request.state, "verified_origin", None)
+        if source is None:
+            channel = request.headers.get("X-FFWMS-Client")
+            source = channel if channel in {"cli", "mcp", "pda", "web"} else "api"
         audit_business(db, action="capability.invoked", entity="capability",
                        entity_id=capability_id, actor=context.principal.principal_id,
                        metadata={"command_ref": body.command_ref or "",
-                                 "approval_used": bool(token)})
+                                 "approval_used": bool(token), "client": source,
+                                 "principal_type": context.principal.principal_type.value,
+                                 "delegated_by": context.delegation.delegator_id if context.delegation else None,
+                                 "input_digest": payload_digest(body.payload),
+                                 "call_id": body.request_id or "", "result": "succeeded"})
         db.commit()
         _fault_after_commit()
     except IntegrityError:
@@ -429,6 +441,8 @@ def _contract(capability_id: str, context: AuthorizationContext):
         raise HTTPException(status_code=404, detail="not found")
     if not set(contract.permissions) <= set(context.permissions):
         raise HTTPException(status_code=404, detail="not found")
+    if not eligible(contract, context):
+        raise HTTPException(status_code=404, detail="not found")
     return contract
 
 
@@ -436,6 +450,8 @@ def _describe(contract) -> dict:
     return {
         "capability_id": contract.capability_id,
         "name": contract.name,
+        "contract_version": contract.contract_version,
+        "model_policy": mode(contract),
         "description": contract.description,
         "side_effect_level": str(contract.side_effect_level),
         "permissions": list(contract.permissions),
@@ -497,7 +513,7 @@ ADMIN_PERMISSION = "admin.identity"
 
 def _require_admin(context: AuthorizationContext) -> None:
     """Management is a *different* authority from business execution (task §5)."""
-    if ADMIN_PERMISSION not in set(context.permissions):
+    if is_agent(context) or ADMIN_PERMISSION not in set(context.permissions):
         from factoryflow.security import PermissionDenied
 
         raise PermissionDenied("management requires the platform admin permission")
@@ -965,7 +981,7 @@ ADMIN_PERMISSION_APPROVAL = "approval.decide"
 
 
 def _require_approval_authority(context: AuthorizationContext) -> None:
-    if ADMIN_PERMISSION_APPROVAL not in set(context.permissions):
+    if is_agent(context) or ADMIN_PERMISSION_APPROVAL not in set(context.permissions):
         from factoryflow.security import PermissionDenied
 
         raise PermissionDenied("approving requires the approval.decide permission")
@@ -1068,6 +1084,8 @@ def create_approval(
     if body.payload is None:
         raise HTTPException(status_code=422,
                             detail="the business payload is required to bind the subject")
+    if is_agent(context) and body.payload.get("post") is True:
+        raise HTTPException(403, "代理不能申请直接过账。")
     if body.scope is not None and body.scope != {}:
         # Not an authorisation input: the server resolves the subject from facts.
         raise HTTPException(

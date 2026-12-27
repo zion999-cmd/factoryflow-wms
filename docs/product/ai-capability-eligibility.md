@@ -265,3 +265,11 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | P-01 | 无副作用提案契约（建议移库/补货/重排） |
 | P-02 | 提案-执行参数绑定（对象 id + digest 比对） |
 
+
+## P0006.5 运行时增量
+
+上述 READY=0 和 HUMAN_ONLY 为冻结期静态业务风险基线，保留 C25 原检查。
+2026-12-27 起受控执行资格以 api/tool_policy.py 的显式名单、契约副作用、强制审批字段、
+在线准入、当前委托与作用域共同决定，发现响应新增 model_policy 及 contract_version。
+query 为可查询，proposal 仅可提案待人确认，approval 仅独立审批及原契约限定动作，
+human 不提供模型工具。未列出、新增及混合契约不自动开放。

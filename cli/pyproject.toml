@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ffwms"
+version = "1.0.0"
+description = "FactoryFlow WMS operator and delegated agent client"
+requires-python = ">=3.12"
+
+[project.optional-dependencies]
+mcp = ["mcp==1.30.0"]
+
+[project.scripts]
+ffwms = "ffwms.cli:main"
+ffwms-mcp = "ffwms.mcp:main"
