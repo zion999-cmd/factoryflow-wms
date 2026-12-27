@@ -273,3 +273,8 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 在线准入、当前委托与作用域共同决定，发现响应新增 model_policy 及 contract_version。
 query 为可查询，proposal 仅可提案待人确认，approval 仅独立审批及原契约限定动作，
 human 不提供模型工具。未列出、新增及混合契约不自动开放。
+
+0072 全目录按网关实际分类为 query 61、proposal 7、approval 1、human 118。
+这是上限，查询仍由当前角色、数据范围及实际参数逐项收窄。内部助手提案限新增仓库结构及物料、
+入库需求、出库需求、分配、建立拣货任务和开盘。独立审批仅报废申请且 post=false。
+外部委托代理仅能发现并使用经授权的 query 与 approval，禁止自行决定审批。

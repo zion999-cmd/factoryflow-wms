@@ -44,6 +44,8 @@ def create_app(config: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(router)
     app.include_router(capability_router)
+    from factoryflow.copilot.api import router as assistant_router
+    app.include_router(assistant_router)
     _mount_web_product(app, config)
     return app
 

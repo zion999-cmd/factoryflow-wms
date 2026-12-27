@@ -1,3 +1,4 @@
+import { Assistant } from '../copilot/Assistant';
 import { FieldApp } from '../field/FieldApp';
 import { ConfigProvider, Result } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -82,6 +83,7 @@ export function App() {
               } />
             </Routes>
           </AppLayout>}/></Routes>
+          <Assistant key={session.session_id}/>
         </BrowserRouter>
       )}
     </ConfigProvider>

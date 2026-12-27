@@ -1077,6 +1077,15 @@ def create_approval(
     db: Session = Depends(get_session),
 ) -> dict:
     """Ask for approval of a business request, with the subject resolved server-side."""
+    row = prepare_approval(body, context, db)
+    db.commit()
+    return {"approval_id": row.approval_id, "status": row.status,
+            "scope_digest": row.scope_digest, "warehouse_id": row.warehouse_id,
+            "owner_id": row.owner_id, "approved_for": row.approved_for}
+
+
+def prepare_approval(body, context, db):
+    """Bind a request inside the caller transaction, including an assistant checkpoint."""
     contract = _contract(body.capability_id, context)   # registered, admitted, permitted
     if not contract.approval_scope_fields:
         raise HTTPException(status_code=422,
@@ -1104,10 +1113,7 @@ def create_approval(
         requester_delegator=getattr(context.delegation, "delegator_id", None),
         requester_delegation_id=getattr(context.delegation, "delegation_id", None),
     )
-    db.commit()
-    return {"approval_id": row.approval_id, "status": row.status,
-            "scope_digest": row.scope_digest, "warehouse_id": row.warehouse_id,
-            "owner_id": row.owner_id, "approved_for": row.approved_for}
+    return row
 
 
 def approval_request_row(db: Session, approval_id: str) -> ApprovalRequestRow:

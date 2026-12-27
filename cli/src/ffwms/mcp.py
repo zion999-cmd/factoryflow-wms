@@ -61,7 +61,7 @@ def dispatch(name, args):
         return c.status(args["id"])
     if name == "approval_status":
         row = c.call("/approvals/" + segment(args["id"]))
-        return dict(status="waiting_approval" if row["status"] == "pending" else "succeeded",
+        return dict(status="waiting_approval" if row["status"] == "requested" else ("succeeded" if row["status"] in {"approved","consumed"} else "rejected"),
                     approval=row)
     spec = c.call("/capabilities/" + segment(name))
     body = args["payload"]

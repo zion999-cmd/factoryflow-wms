@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
 EXIT = {"succeeded": 0, "rejected": 3, "waiting_approval": 4, "running": 5,
-        "unknown": 6, "invalid": 2, "unavailable": 7}
+        "unknown": 6, "invalid": 2, "unavailable": 7, "waiting_confirmation": 8, "failed": 9, "stopped": 10}
 
 
 class Failure(Exception):
@@ -149,6 +149,8 @@ class Client:
                 # The server compares the original payload digest on replay.
         if spec["side_effect_level"] != "read" and not ref:
             ref = "cli-" + uuid4().hex
+        if ref and "command_ref" in spec.get("input_schema", {}).get("required", []) and "command_ref" not in payload:
+            payload = dict(payload, command_ref=ref)
         body = dict(payload=payload, command_ref=ref, approval_token=approval,
                     request_id=uuid4().hex)
         try:

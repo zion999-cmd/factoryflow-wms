@@ -1,3 +1,4 @@
+import { HuWorkbench } from '../pages/inventory/InventoryPage';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert, Button, Empty, Input, Pagination, Select, Tag } from 'antd';
 import { BarcodeOutlined, HomeOutlined, LogoutOutlined, SyncOutlined } from '@ant-design/icons';
@@ -25,7 +26,8 @@ import './field.css';
 const stations = [
   ['inbound', '收货登记', InboundPage], ['putaway', '上架执行', PutawayPage],
   ['inspection', '质量检验', InspectionPage], ['outbound', '拣配 · 复核 · 发运', OutboundPage],
-  ['operations', '移库 · 补货 · 换装', OperationsPage], ['counting', '盘点作业', CountingPage],
+  ['inventory', '容器 · 载具 · 换装', HuWorkbench],
+  ['operations', '移库 · 补货 · 调拨', OperationsPage], ['counting', '盘点作业', CountingPage],
   ['production', '生产供料与退料', ProductionPage], ['reverse', '退货交接', ReversePage],
   ['incidents', '异常上报', IncidentsPage],
 ] as const;

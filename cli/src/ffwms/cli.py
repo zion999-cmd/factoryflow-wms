@@ -98,7 +98,10 @@ def execute(argv):
         return c.status(args.key)
     if g == "job":
         route = "/copilot/jobs/" + segment(args.key)
-        return c.call(route) if a == "status" else c.call(route + "/" + a, {})
+        row = c.call(route)
+        if a != "status":
+            row = c.call(route + "/" + a, {"revision": row["revision"]})
+        return dict(status=row["state"], result=row)
     if g == "task":
         if a == "status":
             return c.invoke("CAP-TASK-012", {"task_id": args.task})
@@ -110,7 +113,7 @@ def execute(argv):
         if a == "list":
             return c.call("/approvals", query={"offset": args.offset, "limit": args.limit})
         row = c.call("/approvals/" + segment(args.key))
-        return {"status": "waiting_approval" if row["status"] == "pending" else "succeeded", "approval": row}
+        return {"status": "waiting_approval" if row["status"] == "requested" else ("succeeded" if row["status"] in {"approved","consumed"} else "rejected"), "approval": row}
     payload = load(args.input)
     if g == "provision":
         if c.call("/auth/me")["principal_type"] != "user":

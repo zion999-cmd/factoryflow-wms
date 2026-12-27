@@ -1,0 +1,32 @@
+.assistantEntry.ant-btn {position:fixed;right:14px;bottom:12px;z-index:40;background:#135967;box-shadow:0 3px 12px #15354240;height:40px;}
+.assistantBox {position:fixed;inset:0 0 0 auto;max-width:100%;z-index:850;display:flex;flex-direction:column;box-shadow:-8px 0 36px #15354226;
+  background:#f4f7f9;color:#163645;font-size:15px;line-height:1.6;overflow-wrap:anywhere;}
+.assistantBox header,.assistantBox nav,.assistantBox footer>div {display:flex;align-items:center;gap:8px;}
+.assistantBox header {padding:12px 16px;background:#124455;color:white;font-size:18px;}
+.assistantBox header b {flex:1;}
+.assistantBox header button {color:white;}
+.assistantBox header input {width:90px;accent-color:#69d2b9;}
+.assistantBox nav,.assistantBox footer {background:white;padding:12px 16px;}
+.assistantBox select {flex:1;min-width:0;border:1px solid #c9d7dd;background:white;padding:7px;border-radius:7px;font-size:15px;}
+.assistantLog {flex:1;overflow:auto;overscroll-behavior:contain;padding:16px;}
+.assistantLog article,.assistantBox footer>* {max-width:880px;margin:0 auto 14px;white-space:pre-wrap;}
+.assistantGoal {background:#d9f1ea;color:#10483b;border-radius:14px 14px 2px 14px;margin-left:12%;padding:10px 14px;}
+.assistantLog .step,.assistantLog .proposal,.assistantLog .analysis {border-radius:10px;background:white;padding:10px 12px;margin:8px 0;}
+.assistantLog .step.error {color:#a51a09;background:#fff1eb;}
+.assistantLog .proposal {background:#fff3d9;}
+.assistantLog .analysis {color:#3f5467;}
+.assistantLog .tool {border-left:4px solid #138574;}
+.assistantLog dl {display:flex;flex-wrap:wrap;gap:5px 12px;margin:4px 0;font-size:14px;}
+.assistantLog dt,.assistantLog dd {display:inline;margin:0 4px 0 0;}
+.assistantLog dt,.assistantBox small {color:#51667a;}
+.assistantLog section {border-top:1px solid #c8d6e2;margin:7px 0;}
+.assistantLog button,.assistantLog a {display:inline-block;margin:6px 10px 4px 0;}
+.assistantBox footer small {display:block;}
+@media(max-width:650px){
+  .assistantBox {width:100%!important;}
+  .assistantBox header input {display:none;}
+  .assistantBox .ant-btn {min-width:42px;height:42px;}
+  .assistantBox textarea {font-size:16px;}
+  .field {padding-bottom:70px;}
+  .assistantBox footer {padding-bottom:max(6px,env(safe-area-inset-bottom));}
+}

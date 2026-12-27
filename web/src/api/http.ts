@@ -102,3 +102,25 @@ export async function request<T>(path: string, options: HttpOptions = {}): Promi
   }
   return { status: response.status, data: (text ? JSON.parse(text) : {}) as T };
 }
+
+/** Same-origin authenticated stream. End of transport never implies completion. */
+export async function readProgress<T>(path:string, token:string, signal:AbortSignal, onRow:(item:T)=>void) {
+  const response = await fetch(path, {signal,credentials:'same-origin',
+    headers:{Authorization:'Bearer '+token, Accept:'application/x-ndjson'}});
+  if (!response.ok || !response.body) throw new Error('无法读取进度，请检查登录状态。');
+  let buffer = '';
+  const reader = response.body.pipeThrough(new window.TextDecoderStream()).getReader();
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) { if (buffer) throw new Error('进度传输中断。'); return; }
+      const parts = (buffer + value).split('\n');
+      buffer = parts.pop() ?? '';
+      for (const line of parts) {
+        const item = JSON.parse(line);
+        if (item.reauth) throw new Error('会话或授权已变化，请重新登录。');
+        onRow(item);
+      }
+    }
+  } finally { await reader.cancel(); }
+}

@@ -209,7 +209,7 @@ function StockWorkbench() {
   );
 }
 
-function HuWorkbench() {
+export function HuWorkbench() {
   const { can, scope, token } = useSession();
   const [huCode, setHuCode] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
