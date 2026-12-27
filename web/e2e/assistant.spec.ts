@@ -8,7 +8,25 @@ test('助手会话跨页、最小化、跨设备与换人隔离', async ({page,b
   const show=async()=>page.locator('.assistantEntry').click();
   await show();
   const panel=page.locator('.assistantBox');
-  await panel.getByText('新会话',{exact:true}).click();
+  // Hold only delivery of the real response. An edit here used to disappear upon switching.
+  let signal!:()=>void, release!:()=>void;
+  const ready=new Promise<void>(resolve=>{signal=resolve;});
+  const deliver=new Promise<void>(resolve=>{release=resolve;});
+  const url='**/v1/copilot/threads';
+  await page.route(url,async route=>{
+    if(route.request().method()!=='POST') return route.continue();
+    const response=await route.fetch();
+    signal();
+    await deliver;
+    await route.fulfill({response});
+  });
+  try {
+    await panel.getByRole('button').filter({hasText:'新会话'}).click();
+    await ready;
+    await expect(panel.getByLabel('输入业务目标')).toBeDisabled();
+  } finally { release(); }
+  await expect(panel.getByLabel('会话改名')).toBeEnabled();
+  await page.unroute(url);
   await panel.getByLabel('会话改名').click();
   await panel.getByLabel('会话名称').fill(name);
   await panel.getByRole('button',{name:/保\s*存/}).click();

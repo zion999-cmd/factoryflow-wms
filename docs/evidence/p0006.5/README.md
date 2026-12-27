@@ -102,3 +102,19 @@ alembic upgrade head 后从两库分别读取每张原表 `select to_jsonb(r)::t
   比对 39 文件 79 个唯一用例，覆盖原始清单。回执导航变更后另以 webonlyfull 进行全量复测。
 - ci65 与 finalci 分库并行时同一 PostgreSQL 实例在 11:15:49–53 拒绝 9 次连接。
   记录对应失败，另用相同镜像的独立实例重新完整运行 make ci，不修改测试或连接限制。
+
+## 新会话与中文查库
+
+- b5d9478 实机首次快速输入时发送不可用。draftred 将实际新会话响应暂留到填完输入，
+  实证收到回执后文字丢失（1）。新会话未就绪期间禁用编辑，draftgreen 同一屏障实测通过（0）。
+  natural2–5 辅助脚本分别遇到列表未就绪、同名选项及刷新按钮定位冲突、重复进入 web 目录，
+  已更正脚本。正式 Playwright 场景保留实际响应屏障、禁用断言，并在恢复后发送和核对目标。
+- natural6（1）普通中文查询时本地模型自行要求 limit=500。traceq 只读复现并独立校验
+  JSON Schema，最大值 200。维持拒绝，不改业务契约。natural7（0）用 auditor 本人、仓 WD6072C9、
+  货主 O9F888DD 在浏览器按指南用中文指定默认分页，无能力编号，得到两行。compare6（0）
+  只读比较该任务结果及 stock_balance 联接 inventory_identity、product 的在库正量记录，
+  核对总数、仓、货主、库存身份、物料、库位、单位、在库、预占及冻结。身份 1 的 LOT53D274A
+  为 6/0/0，身份 4 的 RAW1B4E997 为 6/2/0。无真实客户数据。
+- front7 类型、ESLint、72 单测及构建退出 0。paneloff 在独立新库重验类型、助手测试 lint 和
+  无模型路径，panel2 在另一空库使用本机 qwen3.5:9b。两次均运行 e2e/assistant.spec.ts、
+  e2e/field.spec.ts，各 3 通过、退出 0，含输入保护、最小化、跨设备恢复和不同账号隔离。

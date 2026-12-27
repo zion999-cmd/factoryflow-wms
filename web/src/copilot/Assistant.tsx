@@ -215,7 +215,7 @@ export function Assistant(){
     <footer>
       {error&&<Alert type="error" message={error}/>}
       <small>页面仅供参考 · 请勿输入凭据或个人敏感信息</small>
-      <div><Input.TextArea aria-label="输入业务目标" autoSize={{minRows:2,maxRows:5}} maxLength={2000} value={text}
+      <div><Input.TextArea disabled={busy} aria-label="输入业务目标" autoSize={{minRows:2,maxRows:5}} maxLength={2000} value={text}
         onChange={e=>setText(e.target.value)} placeholder="例如，查询当前仓库有哪些可用库存" />
         <Tooltip title="发送目标"><Button aria-label="发送目标" type="primary" disabled={!!current||!!error||busy||!text.trim()}
           icon={<SendOutlined/>} onClick={submit}/></Tooltip></div>
