@@ -190,3 +190,48 @@ node_modules/.bin/playwright test $(find e2e -name '*.spec.ts' ! -name 'web-cons
 - 临时测试实例 ff-pda-65-ci-only 和 ff-pda-65-web-only 已核对 ID、端口、无业务连接后停止并自动移除。
   保留 ff-pda-65、升级原库与副本、本次验收站。原始日志和 .rc 仅留本机，未上传账号或密钥。
   真实工业硬件、客户内网、云端供应商和具体商业 Agent 客户端未联调。
+
+## 4cedd6d 复审整改 · 成因及分层证据
+
+仅使用 Docker 容器 ff-pda-rework（127.0.0.1:55488）与独立的 ff-pda-rework-ci（55489）。
+应用库 factoryflow_pda_rework，测试库 factoryflow_test_pda_<批次>，浏览器每批独立
+factoryflow_e2e_pda_<批次>。沿用 0072，无迁移，不使用试用库或既有验收库。下列简称对应隔离工作树
+tmp/terminal 下的日志和真实退出码。日志含本机运行信息，不提交原始跟踪包、口令或会话凭据。
+
+### 业务计划与运行资格
+
+- rrred 在原 4cedd6d 复现。普通中文要求核实出库和库存，只有出库工具结果却结束为成功。
+  另一例传入 27 行只保留 12 行，源于把模型用的摘要写成了业务原文。两项均为失败，未改低断言。
+- rr2 首次委托确认比对使用了错误的授权快照字段，修正为 unrestricted。rr5 的资格测试只查顶层 properties，
+  未覆盖 oneOf，改为逐分支核对动作集合。rr6 在 89eb202 实现上执行，退出 0。
+  从 backend 运行 `.venv/bin/pytest -vv --tb=short tests/test_p00065_rework.py tests/test_p00065_agents.py tests/test_p00065_runtime.py tests/test_p00051_http_contract.py`。
+  25 项通过。逐项核对 187 项模式和混合动作，实收 14 个不同库存身份，完整回执 14，摘要 12，
+  分段 10+4 与原身份相等。越权回读被拒，只有局部事实时拒绝全量结论。多步额度停止、原键恢复、
+  审批、撤权、双确认、事务故障、越权中间步停止、前序结果保留、后继不执行，以及拒绝、变更摘要和前向引用均覆盖。
+- rcli1 在专用站运行 `python -m unittest discover -v -s cli/tests`（4 通过）、
+  `python cli/tests/live.py`、`TEST_WAREHOUSE=7 TEST_OWNER=5 python cli/tests/approval.py`、
+  `python cli/tests/flow.py`。四个命令均退出 0。CLI 环境为 tmp/terminal/client，MCP 1.30。
+  一次确认创建两仓、原计划重送不重建、代理不可直写、独立审批和撤权后拒绝。
+  OUT7545EBC 由 CLI 开单，Web 读取，PDA 扫码拣货与过账，实际装箱发运后结存 6，另一个原料供 6 耗 4 退 2，余额 6，CLI 和 MCP 同范围读一致。
+
+### 本地真实模型与独立核验程序
+
+测试端仅允许本机 18365、FFWMS_AI_ACCEPTANCE=isolated，使用合成编码。Ollama qwen3.5:9b 在
+127.0.0.1:11434 运行。没有业务模拟 API。独立测试驱动只通过 HTTP 或 MCP 操作。数据库核验程序另启进程，
+确认服务器、端口、库名后只读。重跑使用独立空库、原有迁移及引导工具和新标签，先在本机设置
+FFWMS_CLI_TEST_URL、FFWMS_CLI_TEST_PASSWORD 和 FFWMS_DATABASE_URL，口令从私有配置注入。
+必须使用有 MCP SDK 的 CLI 虚拟环境及后端虚拟环境。按顺序执行，不并发争抢本机模型。
+
+```bash
+FFWMS_AI_ACCEPTANCE=isolated tmp/terminal/client/bin/python cli/tests/ai_chain.py EC04 external
+FFWMS_AI_ACCEPTANCE=isolated tmp/terminal/client/bin/python cli/tests/ai_chain.py IC04 internal
+backend/.venv/bin/python cli/tests/ai_facts.py IC04:internal EC04:external
+backend/.venv/bin/python tools/wms-ops/verify_invariants.py
+backend/.venv/bin/python tools/wms-ops/reconcile.py --check all
+```
+
+IC01 首轮现场人员缺 task.read，分派拒绝，补齐测试人员岗位并要求助手按真实名册核准整单执行人。
+EC02 在创建上架计划时遇到嵌套 Schema 的本地引用解析失败，提取定义到 MCP 参数根。两次失败保留，
+不计作完成。IC02、EC03 先后跑通各 28 份回执，rcheck2 双链独立核对退出 0。最终加测让外部模型
+在四个计划工具中自行选择，审批后再自动查询库存，当前程序每条要求 29 份回执。外部 EC04 与
+reconcileExt 退出 0，仓库 13，货主 8，物料 11，出库单 6，发运 4（均为隔离库内部定位值）。

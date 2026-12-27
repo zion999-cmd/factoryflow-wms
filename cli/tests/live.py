@@ -41,6 +41,28 @@ async def run():
     cli("connect", host)
     cli("auth", "login", "--user", "admin", "--password-stdin", data=admin)
     assert cli("auth", "whoami")["result"]["global_scope"]
+    assert "build_factory" in cli("plan","catalog")["result"]["templates"]
+    assert isinstance(cli("plan","reviews")["result"],list)
+    plan=dict(goal="建立两个备件仓",client_ref="batch"+tag,template="propose_steps",
+              arguments=dict(steps=[dict(key="CAP-MD-012",payload=dict(entity="warehouse",
+                  action="create",name="备件仓"+n,code="BK"+n+tag)) for n in ("A","B")]))
+    offer=cli("plan","offer",data=plan,code=8)["result"]
+    assert offer["state"]=="waiting_confirmation"
+    key=offer["id"]
+    cli("job","confirm",key,"--revision",str(offer["revision"]),code=5)
+    from time import monotonic
+    until=monotonic()+30
+    while monotonic()<until:
+        probe=subprocess.run([BIN/"ffwms","job","status",key],env=env,capture_output=True,text=True,timeout=30)
+        if probe.returncode!=5:
+            assert probe.returncode==0
+            break
+    else:
+        raise TimeoutError("未取得终态")
+    job=json.loads(probe.stdout)["result"]
+    assert [step["status"] for step in job["steps"]]==["succeeded","succeeded"]
+    assert cli("plan","offer",data=plan)["result"]["id"]==key
+    assert cli("plan","receipt",key,job["steps"][1]["ref"])["result"]["result"]["id"]>0
     md = "CAP-MD-012"
     assert cli("capabilities", "list", "--search", md)["result"]["total"] == 1
     assert cli("capabilities", "describe", md)["result"]["contract_version"]

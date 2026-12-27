@@ -65,7 +65,12 @@ def execute(argv):
     decide.add_argument("--input",required=True)
     receipt.add_argument("key")
     receipt.add_argument("ref")
-    for item in group("job", "status stop resume"):
+    receipt.add_argument("--section",default="")
+    receipt.add_argument("--offset",type=int,default=0)
+    receipt.add_argument("--limit",type=int,default=40)
+    jobs=group("job","status stop resume confirm")
+    jobs[-1].add_argument("--revision",type=int,required=True)
+    for item in jobs:
         item.add_argument("key")
     admin = commands.add_parser("provision", help="仅人工管理员，经服务端创建测试或业务岗位")
     admin.add_argument("kind", choices=["principal", "role", "grant", "scope", "delegate"])
@@ -109,13 +114,13 @@ def execute(argv):
         if a=="decide":
             return c.call("/copilot/reviews/"+segment(args.key),load(args.input))
         if a=="receipt":
-            return c.call("/copilot/jobs/"+segment(args.key)+"/receipts/"+segment(args.ref))
+            return c.call("/copilot/jobs/"+segment(args.key)+"/receipts/"+segment(args.ref),query=dict(section=args.section,offset=args.offset,limit=args.limit))
         return c.call("/copilot/"+("planning" if a=="catalog" else "reviews"))
     if g == "job":
         route = "/copilot/jobs/" + segment(args.key)
         row = c.call(route)
         if a != "status":
-            row = c.call(route + "/" + a, {"revision": row["revision"]})
+            row = c.call(route + "/" + a, {"revision": args.revision if a=="confirm" else row["revision"]})
         return dict(status=row["state"], result=row)
     if g == "task":
         if a == "status":
@@ -175,7 +180,7 @@ def input_user():
 def main():
     try:
         data = execute(sys.argv[1:])
-        if data.get("status") not in EXIT:
+        if not isinstance(data,dict) or data.get("status") not in EXIT:
             data = {"status": "succeeded", "result": data}
     except Failure as exc:
         data = exc.data
