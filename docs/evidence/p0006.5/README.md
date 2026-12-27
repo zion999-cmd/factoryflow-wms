@@ -297,3 +297,23 @@ counter 进入盲盘入口。三岗位宽度 390，单号状态已发运。账�
 
 rdesk6 桌面 13 通过，退出 0。与最终触屏站共用业务断言，另覆盖出库异常和任务接管。
 两批均使用最终触摸配置及 rrweb5。合计 30 次浏览器执行，部分为跨入口重复场景，未重跑上轮其他无关页面。
+
+### 复审整改全量结果
+
+2026-12-27，产品 6eaeb12fb41d040d9f73046480713533ba4dcea8。rrcomplete 在一次性 PostgreSQL 16.16
+实例 55489 上运行，已校验库名 factoryflow_test_pda_rrcomplete。使用项目虚拟环境 Python 3.12，
+按项目迁移工具建库，仓库根执行 `make ci`。启动时为 89eb202；与最终产品之间
+`git diff 89eb202 6eaeb12 -- backend tests tools` 为空。后续 CLI、Web、文档单独按上文验证。
+
+| 验证 | 结果 |
+|---|---|
+| 编译、文档一致性、能力与帮助目录 | 通过，187 项 |
+| tests/contract | 83 通过，1 条 Starlette TestClient 依赖弃用警告 |
+| backend | 2408 通过，0 失败，20 条警告，2773.87 秒 |
+| make ci | 退出 0，保留原 pytest 限时保护 |
+
+后端警告涉及 TestAdmissionClient 辅助类收集、health 操作名重复、退拣服务空主键读取，未屏蔽。
+rfinalcheck 在产品提交后重跑 IC04/EC04 的 ai_facts、verify_invariants、reconcile --check all、
+复审站岗位核对与 make docs-check，退出 0。两条链各余 6，无预占或冻结，所有不变量通过。
+核对 CI 容器身份、端口和零客户端连接后停止该临时实例。保留本机 18365 复审站及 55488 隔离合成数据，
+未操作试用库及原验收库。没有新增迁移，没有重跑旧版升级。待技术复审与产品验收。
