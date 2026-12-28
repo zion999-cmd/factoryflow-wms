@@ -6,15 +6,16 @@
  * check panel answers "can this warehouse operate yet?" with blockers and warnings instead of a
  * green badge, and it never fills a physical fact that nobody measured.
  */
-import { Alert, Button, Card, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
 import { useSession } from '../../app/session-context';
+import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSubmission } from '../../api/submission';
 import { describeError } from '../../api/errors';
 import {
-  checkWarehouse, loadTemplates, previewTemplate,
+  loadTemplates, previewTemplate,
   type OnboardingTemplate, type TemplatePreview, type WarehouseCheckReport,
 } from '../../api/config';
 import { grantRole, listPrincipals, listRoles, type PrincipalRow, type RoleRow }
@@ -29,13 +30,23 @@ const STATUS_LABEL: Record<string, { text: string; colour: string }> = {
 };
 
 export function OnboardingPage() {
+  const {scopeGeneration} = useSession();
+  return <WarehouseSetup key={scopeGeneration}/>;
+}
+
+function WarehouseSetup() {
   const { token, session, scope, warehouses } = useSession();
   const submit = useSubmission();
-  const canApply = (session?.permissions ?? []).includes('config.manage');
+  const canApply = session?.global_scope && ['config.manage','masterdata.write']
+    .every(right => session.permissions.includes(right));
   const [templates, setTemplates] = useState<OnboardingTemplate[]>([]);
   const [templateCode, setTemplateCode] = useState<string | null>(null);
+  const [areas, chooseAreas] = useState<string[]>();
   const [preview, setPreview] = useState<TemplatePreview | null>(null);
-  const [report, setReport] = useState<WarehouseCheckReport | null>(null);
+  const check = useCapabilityRead<WarehouseCheckReport>('CAP-CFG-005', scope.warehouseId ? {
+    action:'check', warehouse_id:scope.warehouseId, owner_id:scope.ownerId ?? undefined,
+  } : null);
+  const report = check.loading ? null : check.data;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const warehouseId = scope.warehouseId;
@@ -50,19 +61,11 @@ export function OnboardingPage() {
       .catch((cause) => setError(describeError(cause)));
   }, [token]);
 
-  useEffect(() => {
-    setPreview(null);
-    if (!token || !warehouseId) { setReport(null); return; }
-    void checkWarehouse(token, warehouseId, scope.ownerId)
-      .then((result) => setReport(result.result))
-      .catch((cause) => setError(describeError(cause)));
-  }, [token, warehouseId, scope.ownerId]);
-
   const runPreview = async () => {
     if (!token || !warehouseId || !templateCode) return;
     setBusy(true);
     try {
-      const result = await previewTemplate(token, templateCode, warehouseId);
+      const result = await previewTemplate(token, templateCode, warehouseId, areas);
       setPreview(result.result);
       setError(null);
     } catch (cause) {
@@ -85,11 +88,12 @@ export function OnboardingPage() {
     if (outcome.kind === 'done') {
       message.success('已按预览创建功能区：已完成');
       setPreview(null);
-      if (token && warehouseId) {
-        const result = await checkWarehouse(token, warehouseId, scope.ownerId);
-        setReport(result.result);
-      }
+      await check.reload();
       return;
+    }
+    if (outcome.kind === 'unknown') {
+      setPreview(null);
+      setError('模板提交结果待核实。请先查看命令回执并重新检查实际库区。');
     }
     if (outcome.kind === 'refused') message.error(describeError(outcome.error));
   };
@@ -110,23 +114,13 @@ export function OnboardingPage() {
     void listRoles(token).then(setRoles).catch(() => setRoles([]));
   }, [token, canAdmin]);
 
-  const refreshReport = async () => {
-    if (!token || !warehouseId) return;
-    try {
-      const result = await checkWarehouse(token, warehouseId, scope.ownerId);
-      setReport(result.result);
-    } catch (cause) {
-      setError(describeError(cause));
-    }
-  };
-
   const grant = async () => {
     if (!token || !assignee || !assignRoleCode) return;
     try {
       await grantRole(token, assignee, assignRoleCode);
       message.success('岗位授权：已完成');
       setPrincipals(await listPrincipals(token));
-      await refreshReport();
+      await check.reload();
     } catch (cause) {
       message.error(describeError(cause));
     }
@@ -144,14 +138,22 @@ export function OnboardingPage() {
       <Card size="small" title="① 选择结构模板" style={{ marginBottom: 12 }}>
         <Space wrap align="start">
           <Select style={{ width: 260 }} value={templateCode ?? undefined}
-            placeholder="选择模板" onChange={(code) => { setPreview(null); setTemplateCode(code); }}
+            placeholder="选择模板" disabled={busy} onChange={(code) => { chooseAreas(undefined); setPreview(null); setTemplateCode(code); }}
             options={templates.map((item) => ({ value: item.code, label: item.name }))} />
-          <Button type="primary" loading={busy} disabled={!warehouseId || !templateCode}
+          <Button type="primary" loading={busy} disabled={!warehouseId || !templateCode || areas?.length === 0}
             onClick={() => void runPreview()}>预览变更</Button>
         </Space>
         {current && (
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
             {current.description}
+          </Typography.Paragraph>
+        )}
+        {current && (
+          <Typography.Paragraph>
+            <Checkbox.Group disabled={busy} value={areas ?? current.areas.map(a=>a.code)}
+              options={current.areas.map(a => ({value:a.code,label:a.name}))}
+              onChange={checked => {chooseAreas(checked.map(String)); setPreview(null);}}/>
+            {areas?.length===0 && <span>请至少选择一个功能区。</span>}
           </Typography.Paragraph>
         )}
       </Card>
@@ -164,14 +166,15 @@ export function OnboardingPage() {
             <Alert type="error" showIcon style={{ marginBottom: 8 }}
               message="与现有配置冲突，未应用"
               description={preview.conflicts.map((item) =>
-                `${item.area}：${item.reason}`).join('；')} />
+                `${item.area} · ${item.reason === 'inactive_zone' ? '已有同码停用区' : '已有不同类型的同码区'}`).join('；')} />
           )}
           <Table size="small" rowKey={(row) => `${row.entity}:${row.code}`}
             pagination={false} dataSource={preview.objects}
             columns={[
               { title: '功能区', dataIndex: 'name', width: 180 },
               { title: '代码', dataIndex: 'code', width: 160 },
-              { title: '类型', dataIndex: 'kind', width: 140 },
+              { title: '用途', dataIndex: 'code', width: 200,
+                render: (code:string) => current?.areas.find(a=>a.code===code)?.description ?? '请核实用途' },
               { title: '处理', dataIndex: 'action', width: 120,
                 render: (value: string) => <Tag color={value === 'create' ? 'blue' : 'default'}>
                   {value === 'create' ? '将创建' : '已存在'}</Tag> },
@@ -185,7 +188,7 @@ export function OnboardingPage() {
       )}
 
       {session?.permissions.includes('masterdata.write') && (
-        <MasterImport key={scope.ownerId ?? 'all'} onDone={refreshReport} />
+        <MasterImport key={scope.ownerId ?? 'all'} onDone={check.reload} />
       )}
 
       <Card size="small" title="③ 岗位授权" style={{ marginBottom: 12 }}>
@@ -213,7 +216,7 @@ export function OnboardingPage() {
             <Button type="primary" disabled={!assignee || !assignRoleCode}
               onClick={() => void grant()}>授权</Button>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              授权后下方检查会重新判定岗位是否齐备。
+              敏感授权请先由独立复核人处理，再按原内容提交。授权后重新检查人员覆盖。
             </Typography.Text>
           </Space>
         )}
@@ -222,11 +225,14 @@ export function OnboardingPage() {
       <Card size="small" title="④ 上线前配置检查"
         extra={report && (
           <Tag color={report.summary.ready ? 'green' : 'red'}>
-            {report.summary.ready ? '可以开始运营'
+            {report.summary.ready ? '基础配置检查通过'
               : `${report.summary.blockers} 项阻断`}
           </Tag>
         )}>
-        {!report && <Typography.Text type="secondary">选择仓库后显示检查结果。</Typography.Text>}
+        {check.error && <Alert type="error" message={check.error}/>}
+        {!report && !check.error && <Typography.Text type="secondary">
+          {check.loading ? '正在核对配置和岗位…' : '选择仓库后显示检查结果。'}
+        </Typography.Text>}
         {report && (
           <>
             <Table size="small" rowKey="code" pagination={false} dataSource={report.checks}
@@ -242,7 +248,7 @@ export function OnboardingPage() {
                   render: (value: string | null) => value ?? '—' },
               ]} />
             <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-              检查只读取现有事实：物理容量未知时显示"未知"而不是填 0；没有库位的仓库不能开始运营。
+              按本仓和所选货主核实有效人员。未指定货主时逐一核对可见的启用货主。上线前还须核实未知容量、真实物流和期初切换。
             </Typography.Paragraph>
           </>
         )}
@@ -250,12 +256,8 @@ export function OnboardingPage() {
           <Typography.Text type="secondary">
             当前仓库：{warehouses.find((row) => row.id === warehouseId)?.name ?? '未选择'}
           </Typography.Text>
-          <Button size="small" disabled={!warehouseId} onClick={() => {
-            if (!token || !warehouseId) return;
-            void checkWarehouse(token, warehouseId, scope.ownerId)
-              .then((result) => setReport(result.result))
-              .catch((cause) => setError(describeError(cause)));
-          }}>重新检查</Button>
+          <Button size="small" disabled={!warehouseId} loading={check.loading}
+            onClick={() => void check.reload()}>重新检查</Button>
         </Space>
       </Card>
     </Page>

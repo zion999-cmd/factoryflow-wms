@@ -116,3 +116,11 @@ web 目录依次 npm run typecheck、npm run lint、npm run test、npm run build
 - rp2 `tests/test_p0008_replenishment.py tests/test_p0007_replenishment.py tests/test_p00054*.py tests/test_p0008_waves.py tests/test_p00065_rework.py` 共 76 passed，退出 0。覆盖新旧路径、分派给他人、数量与库位不符、改派前拒绝、撤权重放、跨货主、原有竞争及回滚。rp3 只跑 CAP-XD-003 的发现用例，原测试仅取首页，实际漏查第 201 项，1 failed，退出 1。改为逐页核对偏移、数量、每页上限、无重复和总集合完全相等。rp4 `tests/test_p00051_capability_matrix.py tests/test_p0008_roles.py tests/test_p00051_http_contract.py tests/test_p00051_capability_http_matrix.py tests/test_p00065_agents.py tests/test_p0008_strategy.py` 共 666 passed，1 条 health 操作名重复警告，274.32 秒，退出 0。
 - Web 同上四项检查 76 单测通过，构建分块体积提示，退出 0。rpui1 独立库 npm run e2e -- e2e/p0007-replenishment.spec.ts e2e/p0008-replenishment.spec.ts，Chromium 2 passed，退出 0。原补货、退料与再移交保留。新例经正式授权复核建立两个岗位账号，派工不增账，现场核实后 10/0 → 4/6，流水增加两行。
 - make capabilities docs-check 首次 C25 两行静态风险不符，因实际包含库存写入已按规则归类 APPROVAL_REQUIRED，未改运行时准入。重跑及 permission_matrix.py 通过，退出 0。CLI 已有循环取页，未在此批重跑全部 CLI、MCP 或全量 CI。
+
+## D0042 新仓检查与模板应用
+
+9ba5228 上的本批差异，独立 PG16 / 0074，逐轮新库。最初 rd1 就绪反例 3 失败（不具备履职条件却通过），rd2 合并回归 39 通过 1 失败（物理配置正例缺少 D0039 要求的真实主体），均退出 1。只补齐夹具主体和授权并加入无主体拒绝。rd3 86 通过。rd4、rd5 各单跑 1 失败，退出 1，分别复现夹带未知功能区未拒绝和审计 actor_id 为函数描述。未改历史事件。
+
+最终 rd6 在 backend 用 .venv/bin/python -m pytest -vv --tb=short tests/test_p0008_readiness.py tests/test_p0007_foundation.py tests/test_p0007_review_guards.py tests/test_p0007_task_roster.py tests/test_p0007_config_fields.py tests/test_p0008_route.py tests/test_p0008_access.py，89 通过，42.30 秒，退出 0。含真实登录、部分区、重复与冲突、审计人及通过 pg_blocking_pids 证明等待后返回 409，只建一组区和一个事件。
+
+rdweb1 类型检查发现遗留刷新函数引用，退出 2，改用查询自身重载。rdweb2、rdweb3 在 web 依次 npm run typecheck、lint、test、build 均退出 0，76 项单测，构建仍有分块体积提示。rdui1、rdui2 分别 npm run e2e -- e2e/p0008-readiness.spec.ts e2e/p0007-foundation.spec.ts，Chromium 各 5 通过，退出 0。末轮增加取消勾选发运暂存区后核对实际区与事件主体。两轮结果不累加。基础检查不能证明正式上线。

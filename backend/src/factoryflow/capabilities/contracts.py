@@ -9108,7 +9108,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     # templates, impact preview and import). Counted in its own denominator.
     from factoryflow.capabilities.config_handlers import build_handlers as _config_handlers
 
-    handlers.update(_config_handlers(session, scope=scope, actor=_actor,
+    handlers.update(_config_handlers(session, scope=scope, actor=principal or "system", context=context,
                                     permissions=permissions))
     from factoryflow.capabilities.document_review import handlers as review_handlers
 

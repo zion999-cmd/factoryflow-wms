@@ -25,13 +25,25 @@ def _dimensions(db, task, scope):
     return warehouses, owners
 
 
-def _allowed(warehouses, owners, required):
-    def grant(permission):
-        return AppPrincipal.id.in_(select(AppPrincipalRole.principal_id)
+def _grant(permission):
+    return AppPrincipal.id.in_(select(AppPrincipalRole.principal_id)
             .join(AppRole, AppRole.id == AppPrincipalRole.role_id)
             .join(AppRolePermission, AppRolePermission.role_id == AppRole.id)
             .where(AppRole.active.is_(True), AppRolePermission.permission == permission))
 
+def candidates_per_owner(warehouse, owners, required):
+    """Authorised pairs for a set of owners, without requiring one person for all owners."""
+    from factoryflow.domain.masterdata import Owner
+    from sqlalchemy import true
+    local = select(AppOwnerScope.id).where(
+        AppOwnerScope.owner_id == Owner.id, AppOwnerScope.principal_id == AppPrincipal.id).exists()
+    return (_allowed({warehouse}, set(), required)
+            .with_only_columns(Owner.id,AppPrincipal.id)
+            .select_from(AppPrincipal).join(Owner,true())
+            .where(Owner.id.in_(owners), _grant("*.global") | local))
+
+
+def _allowed(warehouses, owners, required):
     scope = [AppPrincipal.id.in_(select(AppWarehouseScope.principal_id).where(
         AppWarehouseScope.warehouse_id == wh)) for wh in warehouses]
     scope.extend(AppPrincipal.id.in_(select(AppOwnerScope.principal_id).where(
@@ -40,7 +52,7 @@ def _allowed(warehouses, owners, required):
     return select(AppPrincipal.id, AppPrincipal.code, AppPrincipal.display_name).where(
         AppPrincipal.kind == "user", AppPrincipal.status == "active",
         AppPrincipal.locked_until.is_(None) | (AppPrincipal.locked_until <= func.now()),
-        *(grant(permission) for permission in required), grant("*.global") | and_(*scope))
+        *(_grant(permission) for permission in required), _grant("*.global") | and_(*scope))
 
 
 def _people(task, dimensions):

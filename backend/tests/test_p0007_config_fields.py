@@ -27,7 +27,7 @@ from factoryflow.errors import AppError, ValidationError
 from factoryflow.security import PermissionDenied
 from factoryflow.services import config_guard, resource_service
 
-from test_p0007_foundation import _scope, _site_warehouse
+from test_p0007_foundation import _scope, _site_warehouse, _physical_handlers
 
 D = Decimal
 
@@ -331,8 +331,7 @@ def test_the_write_refuses_when_the_value_did_not_land(db, monkeypatch):
 def test_set_physical_dimensions_need_the_previewed_digest(db, field, value):
     """A dimension changes what fits; it cannot be written without the preview."""
     warehouse, _owner, _zone_, location, _lt = _location(db, f"DIM{field[:2]}")
-    handlers = _handlers(db, _scope({"masterdata.write"}, warehouses={warehouse.id},
-                                    global_scope=True), {"masterdata.write"})
+    handlers = _physical_handlers(db, warehouse, _owner, global_scope=True)
 
     with pytest.raises(AppError):
         handlers["CAP-RES-008"]({"action": "set_physical", "location_id": location.id,
@@ -356,8 +355,7 @@ def test_set_physical_dimensions_need_the_previewed_digest(db, field, value):
 def test_set_physical_dimension_takes_the_guarded_path_not_a_second_writer(db):
     """`set_physical` must not reach the columns a second time after the guard."""
     warehouse, _owner, _zone_, location, _lt = _location(db, "ONCE")
-    handlers = _handlers(db, _scope({"masterdata.write"}, warehouses={warehouse.id},
-                                    global_scope=True), {"masterdata.write"})
+    handlers = _physical_handlers(db, warehouse, _owner, global_scope=True)
     preview = handlers["CAP-CFG-004"]({"entity": "location", "id": location.id,
                                        "changes": {"length_cm": "100"}})
     handlers["CAP-RES-008"]({"action": "set_physical", "location_id": location.id,
@@ -373,7 +371,7 @@ def test_set_physical_dimension_takes_the_guarded_path_not_a_second_writer(db):
 def test_set_physical_with_a_stale_digest_is_refused(db):
     warehouse, _owner, _zone_, location, _lt = _location(db, "STALE")
     scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, global_scope=True)
-    handlers = _handlers(db, scope, {"masterdata.write"})
+    handlers = _physical_handlers(db, warehouse, _owner, global_scope=True)
     preview = handlers["CAP-CFG-004"]({"entity": "location", "id": location.id,
                                        "changes": {"max_weight": "600"}})
     # Someone else saves first.

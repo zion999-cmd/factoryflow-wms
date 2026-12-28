@@ -176,7 +176,11 @@ def test_physical_service_入口_cannot_bypass_the_guard(db):
     _stock(db, warehouse=warehouse, owner=owner, product=product, location=location, qty="80")
 
     scope = _scope({"masterdata.write"}, warehouses={warehouse.id}, owners={owner.id})
-    handlers = make_handlers(db, scope=scope, permissions={"masterdata.write"})
+    from test_p0007_foundation import _physical_handlers
+    with pytest.raises(PermissionDenied):
+        make_handlers(db, scope=scope, permissions={"masterdata.write"})["CAP-RES-008"](
+            {"action":"set_physical","location_id":location.id,"max_weight":"500"})
+    handlers = _physical_handlers(db, warehouse, owner)
     with pytest.raises(ValidationError):
         handlers["CAP-RES-008"]({"action": "set_physical", "location_id": location.id,
                                  "max_weight": "500"})

@@ -109,9 +109,9 @@ _ENTITIES: dict[str, str] = {
 _SHARED = frozenset({"uom", "location_type"})
 
 
-def build_handlers(session: Session, *, scope, actor: str, permissions: set[str] | None = None):
+def build_handlers(session: Session, *, scope, actor: str, permissions: set[str] | None = None, context=None):
     granted = set(permissions or set())
-    actor_id = _actor_of(actor)
+    actor_id = context.principal.principal_id if context else _actor_of(actor)
 
     def _require(permission: str) -> None:
         if permission not in granted:
@@ -455,11 +455,13 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         _require("config.manage")
         _require("masterdata.write")
         _require_global("applying an initialisation template")
+        if not context or context.delegation or context.principal.principal_type.value != "user":
+            raise PermissionDenied("应用结构模板须由获授权的配置人员确认。")
         return {"action": "apply", **onboarding_service.apply_template(
             session, scope=scope, template_code=payload["template_code"],
             warehouse_id=int(payload["warehouse_id"]),
             expected_digest=str(payload["expected_digest"]),
-            area_codes=payload.get("area_codes"), actor=actor_id)}
+            area_codes=payload.get("area_codes"), actor=actor_id, context=context)}
 
     # ---------------------------------------------------------------- CAP-CFG-007 partners
     def partners(payload: dict) -> dict:

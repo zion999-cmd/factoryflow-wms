@@ -159,15 +159,26 @@ def preview_template(session: Session, *, scope, template_code: str, warehouse_i
         raise ValidationError(f"unknown template {template_code!r}",
                               details={"allowed": sorted(TEMPLATE_BY_CODE)})
     warehouse = _warehouse(session, scope, warehouse_id)
-    areas = [area for area in template.areas
-             if not area_codes or area.code in set(area_codes)]
+    if owner_id is not None:
+        # Template application is warehouse-wide. An owner filter never selects shared areas.
+        scope.assert_owner(owner_id)
+    if not warehouse.active:
+        raise ConflictError("仓库已停用，请核实后再应用模板。")
+    selected = set(area_codes) if area_codes is not None else {area.code for area in template.areas}
+    if area_codes is not None and (len(selected) != len(area_codes)
+                                  or selected - {a.code for a in template.areas}):
+        raise ValidationError("功能区含重复或不属于当前模板的编号，请重新选择。")
+    areas = [area for area in template.areas if area.code in selected]
     if not areas:
-        raise ValidationError("no area selected")
+        raise ValidationError("请至少选择一个功能区。")
     existing = {row.code: row for row in session.scalars(
         select(Zone).where(Zone.warehouse_id == warehouse.id)).all()}
     objects, conflicts = [], []
     for area in areas:
         current = existing.get(area.code)
+        if current is not None and not current.active:
+            conflicts.append({"area": area.code, "reason": "inactive_zone"})
+            continue
         if current is not None and (current.kind or "").lower() != area.kind:
             conflicts.append({"area": area.code, "reason": "code_exists_with_other_kind",
                               "existing_kind": current.kind, "requested_kind": area.kind})
@@ -176,7 +187,7 @@ def preview_template(session: Session, *, scope, template_code: str, warehouse_i
                         "name": area.name, "kind": area.kind, "description": area.description,
                         "action": "exists" if current is not None else "create"})
     inputs = {"template_code": template.code, "warehouse_id": warehouse.id,
-              "area_codes": [area.code for area in areas], "owner_id": owner_id}
+              "area_codes": [area.code for area in areas], "owner_id": None}
     return {"template": {"code": template.code, "name": template.name,
                          "version": _template_version(template)},
             "warehouse": {"id": warehouse.id, "code": warehouse.code, "name": warehouse.name},
@@ -192,7 +203,19 @@ def _template_version(template: Template) -> int:
 
 def apply_template(session: Session, *, scope, template_code: str, warehouse_id: int,
                    expected_digest: str, area_codes: list[str] | None,
-                   actor: str) -> dict:
+                   actor: str, context=None) -> dict:
+    from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock, acquire_scope_lock
+    from factoryflow.services.locked_access import require_current
+
+    session.flush()
+    if context:
+        acquire_admin_lock(session)
+    acquire_config_lock(session)
+    acquire_scope_lock(session, warehouse_id)
+    session.expire_all()
+    if context:
+        require_current(session, context, {"masterdata.write", "config.manage", "*.global"},
+                        warehouse_id, None)
     preview = preview_template(session, scope=scope, template_code=template_code,
                               warehouse_id=int(warehouse_id), area_codes=area_codes)
     if preview["conflicts"]:
@@ -240,21 +263,22 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
     warehouse = _warehouse(session, scope, warehouse_id)
     checks: list[dict] = []
 
-    zones = session.scalars(select(Zone).where(Zone.warehouse_id == warehouse.id)).all()
+    checks.append(_check("warehouse.active", "仓库启用", "pass" if warehouse.active else "blocker",
+                         "已启用" if warehouse.active else "仓库已停用",
+                         fix=None if warehouse.active else "核实仓库启用状态"))
+    zones = session.scalars(select(Zone).where(Zone.warehouse_id == warehouse.id, Zone.active.is_(True))).all()
     checks.append(_check(
         "warehouse.zones", "库区", "pass" if zones else "blocker",
         f"已配置 {len(zones)} 个库区" if zones else "仓库还没有库区",
         fix=None if zones else "使用初始化模板或主数据建立库区"))
 
     locations = session.scalars(select(Location).where(
-        Location.warehouse_id == warehouse.id)).all()
+        Location.warehouse_id == warehouse.id, Location.active.is_(True),
+        Location.zone_id.is_(None) | Location.zone_id.in_([z.id for z in zones]))).all()
     checks.append(_check(
         "warehouse.locations", "库位", "pass" if locations else "blocker",
         f"已绘制 {len(locations)} 个库位" if locations else "仓库还没有库位",
         fix=None if locations else "在仓库设计器中绘制库位"))
-
-    def _by_kind(kind: str) -> list[Location]:
-        return [row for row in locations if (row.kind or "").lower() == kind]
 
     receivable = [row for row in locations if (row.kind or "").lower() in ("dock", "staging")]
     checks.append(_check(
@@ -294,20 +318,18 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
     # The check answers for the caller's own scope: a warehouse-only account must not learn how
     # many owners or products exist elsewhere (review §3).
     if owner_id is not None:
-        if session.get(Owner, int(owner_id)) is None:
-            raise ValidationError(f"unknown owner {owner_id}")
         if not (scope.is_global or int(owner_id) in scope.owner_ids):
             raise PermissionDenied("owner outside the authorised scope")
-    if scope.is_global:
-        owner_stmt = select(Owner)
-        product_stmt = select(Product)
-    else:
-        allowed_owners = sorted(scope.owner_ids) or [-1]
-        owner_stmt = select(Owner).where(Owner.id.in_(allowed_owners))
-        product_stmt = select(Product).where(Product.owner_id.in_(allowed_owners))
-    owners = list(session.scalars(owner_stmt.order_by(Owner.code)).all())
+        if session.get(Owner, int(owner_id)) is None:
+            raise ValidationError("所选货主不存在。")
+    owner_stmt = select(Owner).where(Owner.active.is_(True))
+    if not scope.is_global:
+        owner_stmt = owner_stmt.where(Owner.id.in_(scope.owner_ids))
     if owner_id is not None:
-        owners = [row for row in owners if row.id == int(owner_id)]
+        owner_stmt = owner_stmt.where(Owner.id == int(owner_id))
+    owners = list(session.scalars(owner_stmt.order_by(Owner.code)).all())
+    owner_ids = [row.id for row in owners]
+    product_stmt = select(Product).where(Product.active.is_(True), Product.owner_id.in_(owner_ids))
     checks.append(_check(
         "masterdata.owner", "货主", "pass" if owners else "blocker",
         f"已建立 {len(owners)} 个货主" if owners else "还没有货主",
@@ -315,22 +337,20 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
 
     product_stmt = product_stmt.order_by(Product.sku)
     products = list(session.scalars(product_stmt).all())
-    if owner_id is not None:
-        products = [row for row in products if row.owner_id == int(owner_id)]
     checks.append(_check(
         "masterdata.product", "物料", "pass" if products else "blocker",
         f"已建立 {len(products)} 个物料" if products else "还没有物料",
         fix=None if products else "在主数据中建立物料或批量导入"))
 
-    missing_uom = [row.sku for row in products
-                   if session.scalar(select(Uom).where(Uom.code == row.uom)) is None]
+    units = set(session.scalars(select(Uom.code).where(Uom.active.is_(True))))
+    missing_uom = [row.sku for row in products if row.uom not in units]
     checks.append(_check(
         "masterdata.uom", "计量单位", "blocker" if missing_uom else "pass",
         ("缺少单位定义：" + "、".join(sorted(missing_uom)[:5])) if missing_uom
         else "物料单位都有定义",
         fix="补充计量单位" if missing_uom else None))
 
-    checks.extend(_staffing_checks(session))
+    checks.extend(_staffing_checks(session, warehouse.id, owner_ids))
 
     blockers = [item for item in checks if item["status"] == "blocker"]
     return {"warehouse": {"id": warehouse.id, "code": warehouse.code,
@@ -342,53 +362,40 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
                         "ready": not blockers}}
 
 
-#: The posts a warehouse needs before it can be called ready: who receives, who stores, and who
-#: maintains the configuration. Each is a permission held by an *active* principal through an
-#: *active* role - a role that exists but nobody holds authorises nothing.
-REQUIRED_POSTS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
-    ("post.receiving", "收货岗位", ("inbound.write", "inbound.receive"), "收货与到货登记"),
-    ("post.putaway", "上架岗位", ("task.execute",), "执行上架任务"),
-    ("post.configuration", "配置维护岗位", ("masterdata.write",), "维护库区、库位与主数据"),
-    ("post.approval", "独立审批岗位", ("approval.decide",), "处理需要审批的业务"),
+REQUIRED_POSTS = (
+    ("post.receiving", "收货岗位", ("inbound.read", "inbound.receive"), "收货员"),
+    ("post.dispatch", "上架派工", ("task.read","task.write"), "仓库主管"),
+    ("post.putaway", "上架岗位", ("task.read","task.execute","task.post"), "作业执行过账员"),
+    ("post.configuration", "配置维护岗位", ("masterdata.read","masterdata.write"), "主数据管理员"),
+    ("post.approval", "独立审批岗位", ("approval.read","approval.decide"), "独立审批人"),
 )
 
 
-def _staffing_checks(session: Session) -> list[dict]:
-    """Is anyone actually authorised to do the work this warehouse is being set up for?
+def _staffing_checks(session, warehouse_id, owner_ids):
+    """Count coverage, never disclose identities to master-data readers."""
+    from factoryflow.identity import AppPrincipal
+    from factoryflow.services.task_roster import candidates_per_owner
 
-    This is the difference between "the roles exist" and "a person can receive goods tomorrow".
-    The answer is computed from principals that are active and roles that are active; a template
-    nobody is assigned to does not count.
-    """
-    from factoryflow.identity import (
-        AppPrincipal,
-        AppPrincipalRole,
-        AppRole,
-        AppRolePermission,
-    )
-    from factoryflow.identity.permissions import known_permissions
-
-    known = set(known_permissions())
-    holders: dict[str, set[str]] = {}
-    rows = session.execute(
-        select(AppRolePermission.permission, AppPrincipal.code)
-        .join(AppRole, AppRole.id == AppRolePermission.role_id)
-        .join(AppPrincipalRole, AppPrincipalRole.role_id == AppRole.id)
-        .join(AppPrincipal, AppPrincipal.id == AppPrincipalRole.principal_id)
-        .where(AppRole.active.is_(True), AppPrincipal.status == "active")).all()
-    for permission, principal_code in rows:
-        if permission in known:
-            holders.setdefault(permission, set()).add(principal_code)
-
-    checks: list[dict] = []
-    for key, label, permissions, what in REQUIRED_POSTS:
-        covered = sorted({code for permission in permissions
-                          for code in holders.get(permission, set())})
+    checks = []
+    receivers = {}
+    for key, label, permissions, template in REQUIRED_POSTS:
+        people = {}
+        if owner_ids:
+            pairs = candidates_per_owner(warehouse_id, owner_ids, permissions).where(
+                AppPrincipal.delegator_code.is_(None), AppPrincipal.password_hash.is_not(None))
+            for owner, person in session.execute(pairs):
+                people.setdefault(owner,set()).add(person)
+        if key == "post.receiving":
+            receivers = people
+        if key == "post.approval":
+            people = {oid: ids for oid,ids in people.items()
+                      if receivers.get(oid) and len(ids | receivers[oid]) > 1}
+        ok = bool(owner_ids) and len(people) == len(owner_ids)
         checks.append(_check(
-            key, label, "pass" if covered else "blocker",
-            (f"{len(covered)} 个账号可执行{what}：" + "、".join(covered[:4])) if covered
-            else f"还没有账号被授权{what}",
-            fix=None if covered else "在系统管理中为相应岗位分配角色"))
+            key,label,"pass" if ok else "blocker",
+            f"本仓已覆盖 {len(people)}/{len(owner_ids)} 个启用货主",
+            fix=None if ok else f"核对{template}的人员、角色和本仓货主范围" +
+                ("，短收申请与审批须有不同人员" if key == "post.approval" else "")))
     return checks
 
 

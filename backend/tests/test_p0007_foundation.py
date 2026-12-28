@@ -53,6 +53,24 @@ def _scope(permissions: set[str], *, warehouses: set[int] | None = None,
                                            global_scope=global_scope))
 
 
+def _physical_handlers(db, warehouse, owner, *, global_scope=False):
+    """Physical changes reauthorise the real caller after acquiring the locks."""
+    from sqlalchemy.orm import sessionmaker
+    from factoryflow.identity import DatabaseCredentialVerifier
+    from factoryflow.capabilities.contracts import make_handlers
+    from test_p00051_capability_http_matrix import operator
+
+    rights = {"masterdata.write"}
+    if global_scope:
+        rights.add("*.global")
+    auth = operator(db, {"wh": warehouse, "ox": owner}, permissions=rights)
+    verifier = DatabaseCredentialVerifier(sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    ctx = verifier.verify(auth["Authorization"].removeprefix("Bearer "))
+    assert ctx.global_scope == global_scope
+    return make_handlers(db, scope=DataScope.from_context(ctx), permissions=ctx.permissions,
+                         principal=ctx.principal.principal_id, context=ctx)
+
+
 def _handlers(db, scope, permissions: set[str]):
     return build_handlers(db, scope=scope, actor="tester", permissions=permissions)
 
