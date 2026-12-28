@@ -148,7 +148,7 @@
 | CAP-PA-005 | Post putaway task (stock movement) | task.post | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-PA-006 | Query task and placement state | task.read | 查询 | 按授权只读 |
 | CAP-PROD-001 | 按仓库货主查询工单与展开物料需求 | production.read | 查询 | 按授权只读 |
-| CAP-PROD-002 | 登记、修订、取消草稿及下达工单需求 | production.write | 数字提案 | create, release, revise |
+| CAP-PROD-002 | 登记、修订、取消草稿及下达工单需求 | production.write | 数字提案 | create, release, revise，委托人逐计划确认，仍核本版审批 |
 | CAP-PROD-003 | 工单齐套与突发物料需求只读测算 | production.read, stock.read, inbound.read, outbound.read | 查询 | 按授权只读 |
 | CAP-PROD-004 | 按工单预占、补占及释放未执行占用 | production.write, stock.read | 人工 | 占用、冻结或解除保护须岗位复核 |
 | CAP-PROD-005 | 按工单备料、送达、交接、消耗与退料 | production.write, stock.read, task.execute, task.write, task.post | 数字提案 | 仅 prepare，不代送达、领用或消耗 |

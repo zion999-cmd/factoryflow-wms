@@ -15221,7 +15221,8 @@
       "production.create",
       "production.revise",
       "production.cancel",
-      "production.release"
+      "production.release",
+      "production.delegated"
     ],
     "documentation_ref": "help/capabilities/production.md",
     "contract_version": "1.0.0",
@@ -15846,7 +15847,8 @@
       "production.deliver",
       "production.handover",
       "production.consume",
-      "production.return"
+      "production.return",
+      "production.delegated"
     ],
     "documentation_ref": "help/capabilities/production.md",
     "contract_version": "1.0.0",

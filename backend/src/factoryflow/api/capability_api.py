@@ -311,6 +311,11 @@ def invoke_capability(
         }
 
     _command_scope = _resolve_command_scope(db, body.payload)
+    if capability_id in {"CAP-PROD-002", "CAP-PROD-005"}:
+        from factoryflow.domain.production import ProductionOrder
+        order_id = _payload_ref(body.payload, "order_id")
+        if order_id and (order := db.get(ProductionOrder, order_id)):
+            _command_scope = order.warehouse_id, order.owner_id
     if body.command_ref and replay is None:
         # Claim the reference *before* executing: the unique index decides who runs.
         try:

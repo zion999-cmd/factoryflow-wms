@@ -120,6 +120,18 @@ def eligible(contract, context):
     )
 
 
+def confirmed_delegator(context, key, payload):
+    """Only a worker-bound, reviewed digital step can name its responsible person."""
+    bound = _plan.get()
+    if not (is_agent(context) and context.delegation and bound and bound[0] is context):
+        return None
+    step = bound[1]
+    if (key in PROPOSALS and step.get("confirmed") and step["key"] == key
+            and step["payload"] == payload and allowed_action(key, payload)):
+        return context.delegation.delegator_id
+    return None
+
+
 def enforce_agent(contract, context, body):
     if not is_agent(context):
         return

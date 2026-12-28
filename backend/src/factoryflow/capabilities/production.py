@@ -104,7 +104,7 @@ def register(registry):
         side_effect_level=SideEffect.WRITE, completion_semantics=Completion.SYNC,
         preconditions=("下达工单、未结实物、原任务和授权的生产岗位",),
         idempotency="命令信封、仓库货主唯一实作凭据、工单版本", error_codes=("VALIDATION_ERROR", "CONFLICT"),
-        audit_events=tuple("production." + form["properties"]["action"]["const"] for form in forms),
+        audit_events=tuple("production." + form["properties"]["action"]["const"] for form in forms) + ("production.delegated",),
         documentation_ref="help/capabilities/production.md"))
     registry.register(CapabilityContract(
         capability_id="CAP-PROD-006", name="核对生产可备实物与任务交接记录",
@@ -148,7 +148,7 @@ def register(registry):
          ["rows", "total"], ()),
         ("CAP-PROD-002", "登记、修订、取消草稿及下达工单需求", "production.write", WRITE,
          ["id", "order_no", "state", "version", "lines"],
-         ("production.create", "production.revise", "production.cancel", "production.release")),
+         ("production.create", "production.revise", "production.cancel", "production.release", "production.delegated")),
     ):
         registry.register(CapabilityContract(
             capability_id=cid, name=name, description=name + "。工单意图不等于领用或消耗，下达须按本版审批。",
@@ -164,7 +164,32 @@ def register(registry):
 
 
 def handlers(session, scope, context):
-    def change(payload, service_method=service.change):
+    def change(payload, service_method=service.change, key=None):
+        if context and context.delegation and key:
+            from factoryflow.api.tool_policy import confirmed_delegator
+            from factoryflow.audit.service import record_audit
+            from factoryflow.services import document_review_service as review
+            from factoryflow.services.locked_access import require_current
+
+            person = confirmed_delegator(context, key, payload)
+            if not person:
+                raise PermissionDenied("仅限本人已确认的数字化工单步骤。")
+            if payload["action"] == "create":
+                wh, owner = payload["warehouse_id"], payload["owner_id"]
+                review._scope(scope, wh, owner)
+            else:
+                order = review._document(session, scope, "production", payload["order_id"])
+                wh, owner = order.warehouse_id, order.owner_id
+            review._lock(session, wh)
+            rights = execution.PERMISSIONS if key == "CAP-PROD-005" else ("production.write",)
+            require_current(session, context, set(rights), wh, owner)
+            result = service_method(session, scope, person, payload)
+            record_audit(session, action="production.delegated", actor_type="user", actor_id=person,
+                         entity_type="production_order", entity_id=payload.get("order_id") or result["id"],
+                         metadata={"agent": context.principal.principal_id, "action": payload["action"],
+                                   "delegation_id": context.delegation.delegation_id, "capability": key,
+                                   "version": result["version"], "warehouse_id": wh, "owner_id": owner})
+            return result
         if not context or context.delegation or context.principal.principal_type.value != "user":
             raise PermissionDenied("请由生产物料经办人登录后操作。")
         return service_method(session, scope, context.principal.principal_id, payload)
@@ -176,8 +201,9 @@ def handlers(session, scope, context):
             "CAP-PROD-010": lambda body: change(body, settle),
             "CAP-PROD-007": lambda body: change(body, notice.create),
             "CAP-PROD-008": lambda body: notice.view(session, scope, body),
-            "CAP-PROD-005": lambda body: change(body, execution.apply),
+            "CAP-PROD-005": lambda body: change(body, execution.apply, key="CAP-PROD-005"),
             "CAP-PROD-006": lambda body: execution.view(session, scope, body),
             "CAP-PROD-004": lambda body: change(body, production_reservation.apply),
             "CAP-PROD-003": lambda body: material_coverage.analyse(session, scope, body),
-            "CAP-PROD-001": lambda body: service.page(session, scope, body), "CAP-PROD-002": change}
+            "CAP-PROD-001": lambda body: service.page(session, scope, body),
+            "CAP-PROD-002": lambda body: change(body, key="CAP-PROD-002")}
