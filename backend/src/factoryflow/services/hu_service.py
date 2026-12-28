@@ -535,6 +535,13 @@ def _nesting_facts(session, hu, parent):
         member.location_id = place
 
 
+class NestingOwnerConflict(EquipmentError):
+    """Owner mixing is an equipment refusal, even for an empty child."""
+
+    def __init__(self) -> None:
+        super().__init__(internal="containers with different owners cannot be nested")
+
+
 def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str = "system") -> None:
     if hu.id == parent.id:
         raise ValidationError("a HU cannot contain itself")
@@ -545,7 +552,7 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
     session.refresh(hu)
     session.refresh(parent)
     if hu.owner_id != parent.owner_id:
-        raise ConflictError("请使用同一货主的容器。")
+        raise NestingOwnerConflict()
     _guard_staged_boxes(session, [hu.id, parent.id])
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")

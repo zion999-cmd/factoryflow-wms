@@ -470,7 +470,14 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
                               reason=payload.get("reason"))
         elif action == "nest":
             hu, parent = _hu(), _hu("parent_hu_id")
-            hu_service.nest(session, hu=hu, parent=parent, actor=actor())
+            try:
+                hu_service.nest(session, hu=hu, parent=parent, actor=actor())
+            except hu_service.NestingOwnerConflict:
+                # Both units passed scope checks. Keep the API's state conflict
+                # without disclosing either unit's stock or changing other 422s.
+                from factoryflow.errors import ConflictError
+
+                raise ConflictError("请使用同一货主的容器。") from None
         elif action == "unnest":
             hu_service.unnest(session, hu=_hu(), actor=actor())
         else:

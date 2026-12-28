@@ -100,3 +100,22 @@ b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除
 - forms1 为 44 过，196.63 秒，退出 0。另 5 个输入未从这组样本观测到。补用真实身份提交产品模板、工作簿和等价行预演，以及出库和工单的本人申请列表。补测初稿 forms2 将原始输入“是”误当作落库布尔值，forms3 将操作事件误当申请，forms4 未计列表额外的仓、货主和物料行，分别退出 1。核对实现后同时检查原始文本、相同摘要、正式确认前零产品、确认后批次开关为真，逐字段比较整份申请与详情及附加归属，另一个同岗账号看不到，未产生流水。
 - forms5 为 3 过，10.55 秒，退出 0。只汇总 forms1 和 forms5，以契约和从 1 起算的 oneOf 序号为键，必填字段及声明须一致。次数累加、写表取并集。20 支均有实测，共 146 次成功返回。18 支读取无观察写表，2 支生产通知有入库草稿、生产单据和审计，无库存余额写入。此项不声称覆盖所有字段枚举。
 - 早于最终业务修复的独立归档 siteci（410eef8474d9497eb94aec465470400ff142542d）make ci 退出 0，契约 83 过、后端 2674 过，13 个后端警告，4388.45 秒。该批仅作阶段对照。浏览器 release84（不含最后的货主搜索）83 过、1 失败，退出 1，35.0 分钟，路由在长名单中未找到目标货主。期初脚本在该轮运行期间更新，不把该轮作为最终结果。
+
+## 候选版本封存检查
+
+业务和交付介质取 ec87d1fff8e388151bd9d84d25c193720c26d6d5，Alembic 0076。4030a09 只增验收脚本和文档。以下结果以实际受测文件为准。
+
+- 镜像 sha256:0835579226cec6eb2ed8f0442770b55048018280a5c3e3c16a0250999ba18710 在禁网、只读、无额外能力的容器内遍历 /srv。以该目录为相对根，launch.py 对应 infra/launch.py。对照 Git 管理的应用、迁移、CLI、运行入口和最终浏览器静态包。286 文件，缺失、多余、内容不同均为 0，命令退出 0。按相对路径字典序，逐项拼接小写 SHA-256、两个空格、路径和 LF，UTF-8 文件清单再做 SHA-256 为 460e8e186eedd46f019ca8d7129566c94fb5d6bcf5f9084a70d6963674fe2790。此指纹只覆盖应用文件，不含基础系统和依赖。
+- 18762 站点复核 rolepilot。每个岗位独立 Chromium 会话，经本人登录页和 /v1/auth/me 核对身份、必要权限、实际 URL 和可见页面，再退出。advisor、reports 进入库存，dispatcher、sales、shipping 进入出库，picker、keeper 分别进入任务与现场，receiving、quality 进入入库和待检，planner 进入生产，opening、installer 进入初始化，approver 进入审批，admin、publisher 进入管理，reviewer 进入独立授权复核。三名管理及复核人员无审批决定、库存读及出库写权限。16 份会话退出成功，程序退出 0。本站未逐岗重复写入业务单据。
+- Playwright 使用 npm run e2e，零重试、单 worker。v1empty 使用单独空库运行 -c effects.config.ts e2e/ui-cleanliness.spec.ts e2e/web-console.spec.ts，11 过、1.8 分钟。v1manage 另库运行 -c management.config.ts，1 过、10.8 秒。v1touch 另库设置 FFWMS_FIELD_TEST=1 运行 e2e/field.spec.ts，手机/平板盘点接续、丢响应查证、上架确认与过账 3 过、50.3 秒。三组退出 0。触屏重测与主套件有交集，不重复计入用例总数。
+
+- 在另两套回归专库仍活跃时，以最终应用复测相同事前负载门槛。核实隔离的 factoryflow_test_v1_plantvolume1 无活动连接且 0076、52,000 余额、52,000 流水，createdb -T 复制为新的 factoryflow_test_v1_plantvolume8。两项应用 URL 指向新副本，复用只读账户清单，另设空样本目录，运行 python tests/p0008_pressure.py。批次 3c2c0feffb064ee6b7f9cda632f70d45，两个独立应用进程，12 会话。75.637 秒、15.865 请求/秒、0 异常、退出 0。960 次授权读取 p50/p95/p99/最长分别为 0.873/1.279/1.437/1.586 秒，240 次建单及取消为 0.298/0.605/0.755/0.900 秒。120 单全部核实人员及取消态。余额仍为 5,026,000，预占冻结为零、流水仍 52,000 行。
+
+- v1all 以同一份最终 Web 构建和累积专库运行 npm run e2e -- -c effects.config.ts --grep-invert 'ui-cleanliness\.spec|web-console\.spec'，84 项通过、32.3 分钟、退出 0。与上面独立空库 11 项合计 95 项，含发运、HU 操作、刷新后范围恢复和长名单路由。另有模型管理 1 项。按脚本、行号和用例名去重并校验脚本集合，覆盖 e2e 下 51 个 spec 与 management 的模型脚本，96 个独立场景，[含触屏复测的 99 条结果](browser-ec87d1f.csv)。Designer 文件耗时 6.6 分钟，Playwright 提示慢文件。
+- 上述浏览器验证先从 web 目录为每组分别配置独立 FFWMS_E2E_DB、专容器和实际登录信息，设 FFWMS_E2E_DATABASE_URL、FFWMS_DATABASE_URL、FFWMS_TEST_DATABASE_URL 为该组回环库。只在新建测试库运行 bash e2e/prepare-db.sh。应用目录由 FFWMS_E2E_ISOLATED=1、FFWMS_WEB_DIST 指向同一个已构建副本，证据输出 FFWMS_EVIDENCE 单独隔离。两个 effects.config.ts 批次分别指定全新 FFWMS_EFFECTS 观察文件，管理用例独立更换模型，不污染其他组。
+
+## D0052 拒绝语义接续
+
+截至本节父版本，上述 286 个文件和浏览器结果作为安装和交互基准。8d4c0bf 后端全量 huci 在 test_w4_1b_capability_review.py::test_hu007_nested_child_of_another_owner_is_refused 报错。另库 mixprobe 同名测试独立复现，1 失败、退出 1。原设备规则应拒绝跨货主混装。新增更早的锁内检查直接抛 ConflictError，阻止了嵌套，但领域调用不能按 EquipmentError 识别。
+
+保留原拒绝位置和授权、过账边界。领域专用 NestingOwnerConflict 继承 EquipmentError，内部原因仅陈述 different owners，不含货主标识、内容和数量。授权网关只将这一种已授权对象间的冲突转为原有中文 CONFLICT 409，其他设备错误及不可见对象仍走原通道。补验 HTTP 报错对象、失败后空父框、子容器未绑定和流水行数。mixfixed 以全新专库 pytest tests/test_w4_1b_capability_review.py tests/test_p0008_hu_position.py tests/test_p00052_hu_types_carriers.py tests/test_p00053_final_fixes.py，33 过、19.50 秒、退出 0。

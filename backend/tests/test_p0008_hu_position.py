@@ -75,7 +75,16 @@ def test_nest_proves_one_position_and_departs_without_stock_change(db, scene):  
     assert child.parent_hu_id is None and parent.status == "empty"
     assert child.location_id == parent.location_id == loc
     wrong = box("pallet", owner_id=scene["oy"].id)
-    assert call(c, u, CAP, nest(wrong)).status_code == 409
+    denied = call(c, u, CAP, nest(wrong))
+    assert denied.status_code == 409
+    assert denied.json()["error"] == {
+        "code": "CONFLICT",
+        "message": "请使用同一货主的容器。",
+        "retryable": False,
+    }
+    db.expire_all()
+    assert child.parent_hu_id is None and wrong.status == "empty"
+    assert db.scalar(select(func.count(StockLedger.id))) == before
     other = box("pallet")
     other.location_id = scene["bin2"].id
     db.commit()

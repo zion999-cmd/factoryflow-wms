@@ -1,0 +1,100 @@
+专库批次,序号,脚本,行号,场景,执行耗时,结果
+v1all,1,e2e/access.spec.ts,5,平台管理员提出敏感授权，独立复核后由原人执行,11.1s,通过
+v1all,2,e2e/access.spec.ts,41,新账号尚无业务范围时能核实身份、修改口令并退出,4.5s,通过
+v1all,3,e2e/assistant.spec.ts,5,助手会话跨页、最小化、跨设备与换人隔离,9.9s,通过
+v1all,4,e2e/assistant.spec.ts,66,手机核对有序计划，一次确认后能分步回读真实业务结果,5.1s,通过
+v1all,5,e2e/assistant.spec.ts,109,委托人只能确认所见计划，必须由原代理继续办理,5.3s,通过
+v1all,6,e2e/console-movements.spec.ts,28,F. 库内移库、补货规则与需求生成,26.7s,通过
+v1all,7,e2e/console-movements.spec.ts,174,G. 跨仓调拨：在途、部分接收与差异处置,36.7s,通过
+v1all,8,e2e/console-movements.spec.ts,240,H. 跨仓丢失、独立核销、分批找回与申请接续,58.3s,通过
+v1all,9,e2e/console-outbound.spec.ts,17,E. 出库异常：部分分配、短拣、部分发运与取消释放,49.6s,通过
+v1all,10,e2e/console-reports.spec.ts,17,L. 报表、流水追溯、完整筛选导出与对象联动,16.5s,通过
+v1all,11,e2e/console-strategy.spec.ts,18,K. 上架推荐、ABC、波次与布局优化,26.4s,通过
+v1all,12,e2e/console-tasks.spec.ts,19,J. 任务异常、人工接管、暂停恢复与停滞诊断,40.1s,通过
+v1all,13,e2e/console.spec.ts,211,A. 通过界面完成入库、收货、上架并核对库存,18.7s,通过
+v1all,14,e2e/console.spec.ts,305,D. 通过界面完成分配、预占、拣货、发运,31.3s,通过
+v1all,15,e2e/console.spec.ts,309,发运逐行复核、装车、卸车、重验后再次装车并发运,45.4s,通过
+v1all,16,e2e/console.spec.ts,525,H. 盘点：范围内冻结、实盘录入、取消并释放,13.5s,通过
+v1all,17,e2e/console.spec.ts,589,M. 只读账号、未授权能力与重复提交,5.8s,通过
+v1all,18,e2e/console.spec.ts,721,B. 部分收货、待检队列与部分放行,10.6s,通过
+v1all,19,e2e/console.spec.ts,774,I. 报废：申请 → 独立审批 → 回到单据执行 → 核销,16.5s,通过
+v1all,20,e2e/console.spec.ts,843,H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关闭,29.7s,通过
+v1all,21,e2e/console.spec.ts,972,C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装,34.2s,通过
+v1all,22,e2e/designer.spec.ts,123,A. 2400 库位可从界面搜索、定位、分页并维护最后 400 个,1.4m,通过
+v1all,23,e2e/designer.spec.ts,195,B. 画布绘制地堆 + 通道 + 双层堆叠（真实堆叠资源）,11.0s,通过
+v1all,24,e2e/designer.spec.ts,238,C. Excel 完整上传、预览与原子应用（含 >200 条）,2.2m,通过
+v1all,25,e2e/designer.spec.ts,308,D. CAD 浏览器校准、区域描绘、生成与应用,12.3s,通过
+v1all,26,e2e/designer.spec.ts,376,E. 多选、批量编辑、区域复制、草稿恢复与撤销/重做,1.8m,通过
+v1all,27,e2e/designer.spec.ts,481,F. 资源历史保护与合法配置撤回,9.4s,通过
+v1all,28,e2e/designer.spec.ts,543,G. Designer 库位进入真实业务与占用刷新,13.0s,通过
+v1all,29,e2e/designer.spec.ts,577,H. 只读/写权限、跨仓草稿拒绝与作用域切换,2.8s,通过
+v1all,30,e2e/designer.spec.ts,638,I. 选定区域的批量标签与解码验证,10.4s,通过
+v1all,31,e2e/designer.spec.ts,671,J. 产品交互整体可用,9.1s,通过
+v1all,32,e2e/field.spec.ts,4,手机键盘扫码、重扫、断线与平板接续盘点,10.6s,通过
+v1all,33,e2e/field.spec.ts,43,现场拣货拒绝错码，两次扫码只形成一次执行，已提交丢响应后查证,14.1s,通过
+v1all,34,e2e/field.spec.ts,96,现场上架扫描实际库位，确认、过账分别核对,10.9s,通过
+v1all,35,e2e/p0007-acceptance.spec.ts,44,P0007-C1 2400 库位：分页、搜索、跨页选择、回读与授权范围导出,1.4m,通过
+v1all,36,e2e/p0007-acceptance.spec.ts,163,P0007-C2/C3 空库到库存可查的完整链路（两个岗位协作）,47.0s,通过
+v1all,37,e2e/p0007-acceptance.spec.ts,334,P0007-C1B 受限账号导出：同前缀下只导出自己仓库的记录,11.8s,通过
+v1all,38,e2e/p0007-alerts.spec.ts,7,库存主管发布安全量规则，责任人核实补入后复查解除,24.4s,通过
+v1all,39,e2e/p0007-alerts.spec.ts,72,班组长按当日任务核查人员负荷，不能越权看库存,9.2s,通过
+v1all,40,e2e/p0007-arrival.spec.ts,9,原单预告后预约月台，实到未入账，分车核收后从预约追溯,17.8s,通过
+v1all,41,e2e/p0007-carriers.spec.ts,5,库存岗按容器追溯上架与解绑，不可见无仓载具池,9.1s,通过
+v1all,42,e2e/p0007-counting.spec.ts,12,盘点闭环：库区计划、分派认领、盲盘实盘、复核、独立审批、过账、关单与进度准确率,38.9s,通过
+v1all,43,e2e/p0007-counting.spec.ts,190,交接空库位后只显示本人的实盘并默认进入复盘,7.9s,通过
+v1all,44,e2e/p0007-depallet.spec.ts,50,整托部分拣货脱托，散件装箱封箱后绑定发运,27.2s,通过
+v1all,45,e2e/p0007-disposition.spec.ts,8,已发三件后仅终止未发余量，保留原发运和真实在手,18.1s,通过
+v1all,46,e2e/p0007-foundation.spec.ts,23,P0007-A 标准定义、业务伙伴与初始化向导,15.6s,通过
+v1all,47,e2e/p0007-foundation.spec.ts,106,P0007-B 240 库位的服务端分页、搜索与选择,19.7s,通过
+v1all,48,e2e/p0007-foundation.spec.ts,178,实施岗下载模板、预览并原子导入物料,10.9s,通过
+v1all,49,e2e/p0007-foundation.spec.ts,220,实施岗按筛选跨页查分类与伙伴，切换搜索回到第一页,12.0s,通过
+v1all,50,e2e/p0007-history.spec.ts,8,库存岗从仓级收发存下钻到上架两侧及原收货流水并导出,9.6s,通过
+v1all,51,e2e/p0007-history.spec.ts,66,受限库容岗只看可见占用，不能据此判定其他库位空闲,11.0s,通过
+v1all,52,e2e/p0007-incidents.spec.ts,11,异常登记、独立判定、审批恢复、核销、实物处置与结案,26.6s,通过
+v1all,53,e2e/p0007-incidents.spec.ts,11,损坏包装独立判定、同位换装与守恒,37.6s,通过
+v1all,54,e2e/p0007-inspection.spec.ts,8,比例抽检放行，余量全检后不合格隔离,13.2s,通过
+v1all,55,e2e/p0007-integration.spec.ts,33,实施岗发布伙伴映射，生产岗核清异步意图，通用对端离线恢复与结果复查,24.0s,通过
+v1all,56,e2e/p0007-integration.spec.ts,137,供应更正先到、分批接收、库存快照与现场设备到位独立核实,13.0s,通过
+v1all,57,e2e/p0007-integration.spec.ts,228,同仓双来源按实施关联办理同一生产需求,20.1s,通过
+v1all,58,e2e/p0007-lot-trace.spec.ts,8,按供应商批号定位当前实物、库存流转及收货原单,10.4s,通过
+v1all,59,e2e/p0007-metrics.spec.ts,8,入库专岗只看授权主题，保存、下钻、导出和打印使用同一范围,9.3s,通过
+v1all,60,e2e/p0007-picking.spec.ts,8,多行拣货先确认第二行，部分过账后继续首行，保留短拣说明,18.7s,通过
+v1all,61,e2e/p0007-printing.spec.ts,7,收货岗位扫码、打印、补打与审计，库存不动,12.0s,通过
+v1all,62,e2e/p0007-production.spec.ts,9,登记生产工单、核对缺口、下达后只读测算插单影响,36.2s,通过
+v1all,63,e2e/p0007-profile.spec.ts,8,物料保障岗同仓核对拣货任务、已占订单、工单缺口和期间实绩,16.3s,通过
+v1all,64,e2e/p0007-protection.spec.ts,8,库存保护按实物办理，部分与全部释放取实际切片,14.6s,通过
+v1all,65,e2e/p0007-putaway.spec.ts,8,部分放行后按质量逐行上架，实作不足的余额二次入位,22.4s,通过
+v1all,66,e2e/p0007-putback.spec.ts,8,已拣五件实发三件后两件退拣回原货位，独立终止余量,20.8s,通过
+v1all,67,e2e/p0007-receipt.spec.ts,9,首批留单，次批按累计余量收货，独立审批后重新进入原单办理短收,21.9s,通过
+v1all,68,e2e/p0007-replenishment.spec.ts,8,补货策略计算、下达、确认，退料取消和再移交,23.9s,通过
+v1all,69,e2e/p0007-reverse.spec.ts,10,客户分批退货与独立质检、供应商批准拣货发运和关闭,39.8s,通过
+v1all,70,e2e/p0007-review.spec.ts,9,业务审批从规则预览到本人签核与独立下发,27.5s,通过
+v1all,71,e2e/p0007-serial.spec.ts,5,在库按序列送检并核对单件位置与流水,11.3s,通过
+v1all,72,e2e/p0007-shelf-life.spec.ts,8,收货前登记批次，核对供应商、有效期和库存,17.3s,通过
+v1all,73,e2e/p0007-supply.spec.ts,7,物料保障岗比较突发客户和生产需求，不改变原工单或占用,11.2s,通过
+v1all,74,e2e/p0008-crossdock.spec.ts,6,实收十件，匹配出库六件，撤销后全部可继续上架,14.8s,通过
+v1all,75,e2e/p0008-duty.spec.ts,11,值守主管授权独立进程派工、重启后核实回执并暂停,29.4s,通过
+v1all,76,e2e/p0008-kit.spec.ts,6,两种组件独立批准后实作并原样撤销,34.0s,通过
+v1all,77,e2e/p0008-knowledge.spec.ts,4,管理岗核实发布，助手按现行版本查规则并保留出处,4.2s,通过
+v1all,78,e2e/p0008-opening.spec.ts,5,旧仓两表交叉核对，独立复核后建立真实期初和冻结,15.3s,通过
+v1all,79,e2e/p0008-readiness.spec.ts,5,新仓向导按货主覆盖岗位，不给读取岗展示人员账号或模板写权限,11.7s,通过
+v1all,80,e2e/p0008-replenishment.spec.ts,6,补货的组织者和现场移交员分别使用本人账号,16.8s,通过
+v1all,81,e2e/p0008-route.spec.ts,4,维护本仓工位和单向实测距离，按物料设置、核对和停用路由,15.0s,通过
+v1all,82,e2e/p0008-session.spec.ts,4,恢复请求中断不丢失会话，重试服务端核实，已退出则清除,2.1s,通过
+v1all,83,e2e/p0008-vas.spec.ts,6,计划员安排检查，现场扫码认领并核实，不改动库存流水,15.5s,通过
+v1all,84,e2e/p0008-waves.spec.ts,4,接班查找已下达波次，取消原派工再编组,14.9s,通过
+v1empty,1,e2e/ui-cleanliness.spec.ts,45,产品界面不出现开发过程痕迹,15.8s,通过
+v1empty,2,e2e/web-console.spec.ts,44,A. 登录、导航与阶段标注,2.8s,通过
+v1empty,3,e2e/web-console.spec.ts,64,B. 界面维护主数据（刷新与重新登录后仍在）,27.5s,通过
+v1empty,4,e2e/web-console.spec.ts,169,C. 真实库存驱动工作台指标,7.4s,通过
+v1empty,5,e2e/web-console.spec.ts,182,D. 审批闭环：申请 → 独立审批 → 执行 → 核销,7.2s,通过
+v1empty,6,e2e/web-console.spec.ts,224,E. 权限与作用域隔离：受限账号看不到、也调不动,3.5s,通过
+v1empty,7,e2e/web-console.spec.ts,291,F. 系统管理：角色、凭证、委托与主体,6.5s,通过
+v1empty,8,e2e/web-console.spec.ts,341,G. 已执行但响应丢失 → 查询恢复完成，不再次写入,4.5s,通过
+v1empty,9,e2e/web-console.spec.ts,397,I. 请求未到达 → 查询未找到 → 用同一次提交合法重试,4.1s,通过
+v1empty,10,e2e/web-console.spec.ts,456,J. 单位换算：新建 → 持久化 → 非法换算被拒,8.7s,通过
+v1empty,11,e2e/web-console.spec.ts,530,H. 作用域切换与跨仓/跨货主隔离,12.1s,通过
+v1manage,1,management/models.spec.ts,7,模型管理员检测、发布、复用历史与停用,6.0s,通过
+v1touch,1,e2e/field.spec.ts,4,手机键盘扫码、重扫、断线与平板接续盘点,17.9s,通过
+v1touch,2,e2e/field.spec.ts,43,现场拣货拒绝错码，两次扫码只形成一次执行，已提交丢响应后查证,15.8s,通过
+v1touch,3,e2e/field.spec.ts,96,现场上架扫描实际库位，确认、过账分别核对,12.1s,通过
