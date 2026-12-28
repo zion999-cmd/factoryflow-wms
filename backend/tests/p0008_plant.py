@@ -140,9 +140,9 @@ def endpoint(c):
 
 
 class Desk:
-    def __init__(self, db, c, site):
+    def __init__(self, db, c, site, *, rights=None):
         self.client = c
-        perms = {
+        perms = rights or {
             "production.write",
             "production.read",
             "task.write",

@@ -37,7 +37,10 @@ def ok(r):
 
 
 def setup(db, scene):
-    rule, start, end = _rule_with_stock(db, scene)
+    return duty_for(db, scene, *_rule_with_stock(db, scene))
+
+
+def duty_for(db, scene, rule, start, end):
     code, group = uniq("duty"), uniq("grp")
     a, pw = create_service_principal(db, code=code)
     create_role(

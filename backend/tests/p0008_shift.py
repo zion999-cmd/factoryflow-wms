@@ -97,7 +97,7 @@ if __name__ == "__main__":
     )
     engine = create_engine(database())
     with Session(engine) as db:
-        (wh,) = db.scalars(select(Warehouse))
+        (wh,) = db.scalars(select(Warehouse).where(Warehouse.code.not_like("W2-%")))
         (owner,) = db.scalars(select(Owner).where(Owner.code.like("OX%")))
         check(
             db,

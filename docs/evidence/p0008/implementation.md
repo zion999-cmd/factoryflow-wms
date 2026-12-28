@@ -201,3 +201,7 @@ make capabilities docs-check、npm run typecheck、lint、test（79）、build�
 ## 交班原始回执（父 c07d0ec）
 
 交班请求明确“无需分析”时，不能仅匹配到“分析”就要求全量分析证据。库存工具返回 offset 0 且原始条数等于 total 时告知模型原回执条数，仍限制模型摘要，禁止依据摘要外推总计。新增同句取回、否定后仍要总计且证据不足的反例。pytest tests/test_p00065_rework.py tests/test_p00065_runtime.py tests/test_p0008_production_plan.py 共 21 通过，退出 0。真实模型与交班记录见 [模拟工厂](factories.md)。
+
+## 综合仓接续（父 4afbb19）
+
+见 [工厂记录](factories.md)。pytest tests/test_p0008_duty.py tests/test_p0008_route.py tests/test_p0008_waves.py tests/test_p0008_replenishment.py tests/test_p0007_reverse.py tests/test_p0007_transfer_remainder.py tests/test_p0007_alerts.py 共 49 通过，退出 0。
