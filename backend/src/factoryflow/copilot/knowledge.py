@@ -164,13 +164,20 @@ def publish(db, ctx, data):
     return dict(version=version + 1, release=pack["release"])
 
 
+class SearchPage(dict):
+    """The gateway persists dependencies separately from the public JSON page."""
+
+    sources: list[str]
+
+
 def articles(ctx, pack):
     from factoryflow.api.capability_api import _registry
     from factoryflow.api.tool_policy import mode, is_agent, ACTIONS
     from factoryflow.identity.permissions import ROLE_TEMPLATES
     from factoryflow.security import ADMITTED_CAPABILITIES
 
-    yield from pack["articles"]
+    for item in pack["articles"]:
+        yield item, None, ()
     for role in ROLE_TEMPLATES:
         if set(role.permissions) <= ctx.permissions:
             yield dict(
@@ -182,7 +189,7 @@ def articles(ctx, pack):
                 + "。模板权限 "
                 + "、".join(role.permissions)
                 + "。具体范围以正式授权为准。",
-            )
+            ), "role:" + role.code, role.permissions
     for c in _registry().all():
         key = c.capability_id
         if (
@@ -221,7 +228,19 @@ def articles(ctx, pack):
             + policy
             + "。仍须核实参数、范围、业务状态及审批要求。"
             + ("动作 " + "、".join(dict.fromkeys(verbs)) if verbs else ""),
-        )
+        ), key, c.permissions
+
+
+def receipt_rights(ctx, sources):
+    from factoryflow.security import PermissionDenied
+
+    # All matches contribute to the total, including those outside this page.
+    if not sources:
+        return set()
+    visible = {k: rights for _, k, rights in articles(ctx, {"articles": []})}
+    if not set(sources) <= visible.keys():
+        raise PermissionDenied("知识回执涉及的岗位或能力已不可见。")
+    return {right for key in sources for right in visible[key]}
 
 
 def search(db, ctx, data):
@@ -242,17 +261,20 @@ def search(db, ctx, data):
         words.clear()
     words.add(query)
     matches = []
-    for item in articles(ctx, pack):
+    sources = set()
+    for item, key, _ in articles(ctx, pack):
         if data.get("category") and item["category"] != data["category"]:
             continue
         title = (item["title"] + " " + item["keywords"]).casefold()
         content = item["body"].casefold()
         score = sum(8 if w in title else 1 if w in content else 0 for w in words)
         if score:
+            if key:
+                sources.add(key)
             matches.append((score, {k: v for k, v in item.items() if k != "keywords"}))
     offset = data.get("offset", 0)
     matches.sort(key=lambda pair: -pair[0])
-    return dict(
+    page = SearchPage(
         version=row.version if row else 0,
         edition=pack["edition"],
         release=pack["release"],
@@ -260,6 +282,8 @@ def search(db, ctx, data):
         offset=offset,
         rows=[item for _, item in matches[offset : offset + 5]],
     )
+    page.sources = sorted(sources)
+    return page
 
 
 def reference_request(goal):

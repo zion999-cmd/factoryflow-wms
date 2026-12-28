@@ -28,7 +28,7 @@ COMMIT;
 SQL
 }
 test "$(docker exec "$C" psql -U factoryflow -d "$SOURCE" -Atc 'select current_database()')" = "$SOURCE"
-test "$(docker exec "$C" psql -U factoryflow -d "$SOURCE" -Atc 'select version_num from alembic_version')" = 0076
+test "$(docker exec "$C" psql -U factoryflow -d "$SOURCE" -Atc 'select version_num from alembic_version')" = 0077
 plant_snapshot8 "$SOURCE" "$C" > "$T/$DEST.before"
 docker exec "$C" pg_dump --no-owner --no-acl -U factoryflow -d "$SOURCE" -Fc > "$T/$DEST.dump"
 docker exec "$RECOVERY" createdb -U factoryflow "$DEST"

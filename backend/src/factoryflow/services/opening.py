@@ -464,9 +464,16 @@ def _resolve(db, scope, body):
     return entries, orders, digest
 
 
+def preview_rights(has_orders):
+    return set(READ) | ({"outbound.read"} if has_orders else set())
+
+
+def has_orders(body):
+    return any(row["order_no"] for row in body["rows"])
+
+
 def preview(db, scope, context, body):
-    if any(row["order_no"] for row in body["rows"]):
-        context.require_permissions({"outbound.read"})
+    context.require_permissions(preview_rights(has_orders(body)))
     entries, _, digest = _resolve(db, scope, body)
     return dict(count=len(entries), controls=body["controls"], digest=digest)
 
@@ -478,13 +485,36 @@ def verify(db, scope, body):
     return entries, orders
 
 
-def rights(body):
+def write_rights(orders, held):
     required = set(WRITE)
-    if any(r["order_no"] for r in body["rows"]):
+    if orders:
         required.update(("outbound.read", "outbound.allocate", "outbound.reserve"))
-    if any(r["freeze_ref"] for r in body["rows"]):
+    if held:
         required.add("count.write")
     return required
+
+
+def rights(body):
+    return write_rights(has_orders(body), any(r["freeze_ref"] for r in body["rows"]))
+
+
+def receipt_rights(key, result):
+    # _control verified all totals against non-negative lines. Each positive
+    # reserve/hold had to carry an order/freeze reference respectively.
+    controls = result.get("controls") if isinstance(result, dict) else None
+    if not isinstance(controls, list) or not controls or not all(
+        isinstance(r, dict) and all(isinstance(r.get(k), str) for k in MEASURES)
+        for r in controls
+    ):
+        raise PermissionDenied("原期初回执缺少控制数。")
+    try:
+        amounts = [_numbers(r) for r in controls]
+    except ValidationError as exc:
+        raise PermissionDenied("原期初控制数无法核实。") from exc
+    orders = any(reserved for _, _, reserved in amounts)
+    if key == PREVIEW:
+        return preview_rights(orders)
+    return write_rights(orders, any(held for _, held, _ in amounts))
 
 
 def _stage(db, entries, owner, actor, observed):

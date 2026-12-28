@@ -1,0 +1,132 @@
+"""Bind conditional reads to their original inputs without storing request bodies."""
+
+from factoryflow.security import PermissionDenied
+from factoryflow.security.authorization import DataScope
+
+
+def _proof(valid):
+    if not valid:
+        raise PermissionDenied("原命令授权依据不完整，请按当前权限重新核实。")
+
+
+def _schedule(record, ctx, n, payload):
+    from factoryflow.capabilities.schedules import receipt_actions
+    from factoryflow.services import duty
+
+    result = record.result
+    _proof(isinstance(result, dict) and isinstance(result.get("data"), dict))
+    action = result.get("action")
+    if payload is not None:
+        record.receipt_basis = {"kind": payload["kind"], "action": action}
+    basis = record.receipt_basis
+    data = result["data"]
+    # Prior write handlers returned the original scope and kind in their own
+    # receipt. Prior reads, especially empty polls, have no such guarantee.
+    if basis is None and n in (2, 4, 5):
+        basis = {"kind": data.get("kind"), "action": action}
+    _proof(isinstance(basis, dict) and set(basis) == {"action", "kind"})
+    kind = basis["kind"]
+    _proof(isinstance(kind, str) and kind in duty.KINDS)
+    _proof(isinstance(action, str) and action == basis["action"])
+    _proof(action in receipt_actions(n) and (n != 5 or kind == "cycle"))
+    wh, owner = record.warehouse_id, record.owner_id
+    _proof(type(wh) is int and wh > 0 and type(owner) is int and owner > 0)
+    required = duty.authorize(ctx, n, basis)
+    scope = DataScope.from_context(ctx)
+    scope.assert_warehouse(wh)
+    scope.assert_owner(owner)
+    if n in (2, 4, 5) or action == "preview":
+        _proof(
+            (data.get("warehouse_id"), data.get("owner_id"), data.get("kind"))
+            == (wh, owner, kind)
+        )
+    return required
+
+
+def authorize(db, record, ctx, contract, *, payload=None):
+    """Same policy after successful execution and before disclosing any cached result."""
+    key = record.capability_id
+    if not key.startswith("CAP-SCH-") and key not in {
+        "CAP-OPEN-001",
+        "CAP-OPEN-002",
+        "CAP-KB-001",
+        "CAP-AIM-004",
+    }:
+        return
+    _proof(record.principal_type == ctx.principal.principal_type.value)
+    required = set(contract.permissions)
+    legacy_notice = set()
+    if key.startswith("CAP-SCH-"):
+        required.update(_schedule(record, ctx, int(key[-1]), payload))
+    elif key in {"CAP-OPEN-001", "CAP-OPEN-002"}:
+        from factoryflow.services import opening
+
+        required.update(opening.receipt_rights(key, record.result))
+        if payload is not None:
+            expected = (
+                opening.preview_rights(opening.has_orders(payload))
+                if key == opening.PREVIEW
+                else opening.rights(payload)
+            )
+            _proof(required == expected)
+    elif key == "CAP-KB-001":
+        from factoryflow.copilot import knowledge
+
+        if payload is not None:
+            record.receipt_basis = {"sources": record.result.sources}
+        basis = record.receipt_basis
+        _proof(isinstance(basis, dict) and isinstance(basis.get("sources"), list))
+        _proof(all(isinstance(s, str) for s in basis["sources"]))
+        required.update(knowledge.receipt_rights(ctx, basis["sources"]))
+    elif key == "CAP-AIM-004":
+        from factoryflow.copilot import publication
+
+        notice = record.result
+        _proof(isinstance(notice, dict) and type(notice.get("available")) is bool)
+        if notice["available"]:
+            _proof(type(notice.get("remote")) is bool)
+        remote = notice.get("remote", False)
+        if payload is not None:
+            record.receipt_basis = {"remote": remote}
+        # A successful legacy notice itself records the disclosure boundary.
+        current = publication.notice_rights(ctx, remote)
+        if record.receipt_basis is None:
+            ctx.require_permissions(current)
+            # Early 0076 stored only copilot.use. Include the proven disclosure
+            # right in the post-wait check even when missing from the old list.
+            legacy_notice = current
+        else:
+            _proof(record.receipt_basis == {"remote": remote})
+            required.update(current)
+
+    ctx.require_permissions(required)
+    if payload is not None:
+        record.required_permissions = sorted(required)
+    else:
+        _proof(
+            isinstance(record.required_permissions, list)
+            and all(isinstance(p, str) for p in record.required_permissions)
+            and required <= set(record.required_permissions)
+        )
+        # A losing INSERT may have waited on the command key since authentication.
+        # Check the live session and both ends of a delegation, using the same
+        # permission and scope reader as business operations after lock waits.
+        from factoryflow.services.locked_access import require_grants
+
+        _proof(type(record.global_scope) is bool)
+        _proof(
+            isinstance(record.warehouse_ids, list)
+            and isinstance(record.owner_ids, list)
+        )
+        _proof(all(type(v) is int for v in record.warehouse_ids + record.owner_ids))
+        rights = set(record.required_permissions) | legacy_notice
+        if record.global_scope:
+            rights.add("*.global")
+        require_grants(
+            db,
+            ctx,
+            rights,
+            set(record.warehouse_ids),
+            set(record.owner_ids),
+            restricted_service=key in {"CAP-SCH-003", "CAP-SCH-004"},
+        )

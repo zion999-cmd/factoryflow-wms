@@ -13,6 +13,12 @@ from factoryflow.security import PermissionDenied, ScopeViolation
 
 
 def require_current(db, context, rights, wh, owner):
+    require_grants(db, context, rights, {wh}, {owner})
+
+
+def require_grants(
+    db, context, rights, warehouse_ids, owner_ids, *, restricted_service=False
+):
     # Re-check both ends of a delegated command after waiting, never widen the snapshot.
     code = context.principal.principal_id
     actors = [code]
@@ -29,8 +35,12 @@ def require_current(db, context, rights, wh, owner):
         actor = db.scalar(select(AppPrincipal).filter_by(code=name, status="active"))
         if not actor or not rights <= (current := principal_permissions(db, actor)):
             raise PermissionDenied("当前作业授权已变化。")
+        if restricted_service and "*.global" in current:
+            raise PermissionDenied("请使用明确限定范围的专用服务。")
         warehouses, owners = principal_scopes(db, actor)
-        if "*.global" not in current and (wh not in warehouses or owner not in owners):
+        if "*.global" not in current and (
+            not warehouse_ids <= warehouses or not owner_ids <= owners
+        ):
             raise ScopeViolation()
         if name == code and not db.scalar(
             select(UserSession.id)

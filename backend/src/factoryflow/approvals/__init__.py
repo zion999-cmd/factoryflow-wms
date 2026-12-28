@@ -76,6 +76,8 @@ class ApiCommand(Base):
     status: Mapped[str] = mapped_column(String(16), default="succeeded")
     #: Authority snapshot for re-authorising a replay without re-executing it.
     required_permissions: Mapped[list | None] = mapped_column(JSON)
+    # Server-derived inputs needed to verify conditional rights, never the request.
+    receipt_basis: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     warehouse_id: Mapped[int | None] = mapped_column(Integer)
     owner_id: Mapped[int | None] = mapped_column(Integer)
     principal_type: Mapped[str | None] = mapped_column(String(16))

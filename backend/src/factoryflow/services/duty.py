@@ -369,11 +369,16 @@ def tick(db, ctx, s, now):
     return outcome, dict(**evidence, missed=missed)
 
 
-def handle(db, scope, ctx, n, p):
+def authorize(ctx, n, p):
     gate(ctx, n)
-    wh, owner = p["warehouse_id"], p["owner_id"]
     need = rights(n, p)
     ctx.require_permissions(need)
+    return need
+
+
+def handle(db, scope, ctx, n, p):
+    wh, owner = p["warehouse_id"], p["owner_id"]
+    need = authorize(ctx, n, p)
     scope.assert_warehouse(wh)
     scope.assert_owner(owner)
     act = p.get("action", "poll" if n == 3 else "tick")

@@ -1,6 +1,6 @@
 # 独立安装与交付
 
-适用 V1 候选、PostgreSQL 16、Linux x86_64、0076。先在隔离环境验证。容器固定 Python 3.12 Debian 摘要，linux.lock 根据 backend/pyproject.toml、已测依赖版本约束与 PyPI wheel 校验值生成。升级依赖须重做许可、漏洞、回归与镜像核查。Web 同源提供，运行机不需要 Node。此处只包含本机单站部署和外接数据库的运行约定。生产 TLS、集群、异地灾备与企业密钥托管需按实际环境建设。
+适用 V1 候选、PostgreSQL 16、Linux x86_64、0077。先在隔离环境验证。容器固定 Python 3.12 Debian 摘要，linux.lock 根据 backend/pyproject.toml、已测依赖版本约束与 PyPI wheel 校验值生成。升级依赖须重做许可、漏洞、回归与镜像核查。Web 同源提供，运行机不需要 Node。此处只包含本机单站部署和外接数据库的运行约定。生产 TLS、集群、异地灾备与企业密钥托管需按实际环境建设。
 
 ## 准备介质
 

@@ -80,6 +80,13 @@ SPECS = [
 ]
 
 
+def receipt_actions(n):
+    schema = SPECS[n - 1][1]
+    if "oneOf" in schema:
+        return tuple(v["properties"]["action"]["const"] for v in schema["oneOf"])
+    return ({3: "poll", 4: "tick", 5: "open_count"}[n],)
+
+
 def register(registry):
     for n, (title, params, right, effect) in enumerate(SPECS, 1):
         write = n in (2, 4, 5)

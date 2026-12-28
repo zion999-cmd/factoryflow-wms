@@ -341,9 +341,14 @@ def active(db):
     raise ProviderError("连接登记已变化，请管理员重新检测并发布。")
 
 
-def notice(db, ctx, data):
+def notice_rights(ctx, remote):
     if ctx.delegation or ctx.principal.principal_type.value != "user":
         raise PermissionDenied("请由本人查看发送范围。")
+    return set(USE) | ({"copilot.remote"} if remote else set())
+
+
+def notice(db, ctx, data):
+    notice_rights(ctx, False)
     try:
         _, profile = active(db)
     except ProviderError as exc:
@@ -352,7 +357,7 @@ def notice(db, ctx, data):
         raise ConflictError("模型版本已变化，请刷新后重新核对。")
     if not profile["model"]:
         return dict(available=False, unconfigured=True, reason="尚未配置模型。")
-    if profile["remote"] and "copilot.remote" not in ctx.permissions:
+    if not notice_rights(ctx, profile["remote"]) <= ctx.permissions:
         return dict(available=False, reason="当前模型需远程发送授权。")
     return dict(
         available=True,

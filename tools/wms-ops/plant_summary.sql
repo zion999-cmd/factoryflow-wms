@@ -2,7 +2,7 @@
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT current_database() ~ '^factoryflow_test_v1_plant[a-z0-9]+_restored$'
-       AND (SELECT version_num FROM alembic_version)='0076' AS verified \gset
+       AND (SELECT version_num FROM alembic_version)='0077' AS verified \gset
 \if :verified
 COPY (
   SELECT replace(replace(current_database(),'factoryflow_test_v1_plant',''),'_restored','') AS run,

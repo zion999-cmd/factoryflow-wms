@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from factoryflow.api.deps import get_context
-from factoryflow.api import identity_review as iam
+from factoryflow.api import identity_review as iam, receipt_access
 from factoryflow.audit.security import audit_business, audit_refusal
 from factoryflow.audit.service import record_audit
 from factoryflow.approvals import (
@@ -407,16 +407,7 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
-            if capability_id in {"CAP-SCH-002", "CAP-SCH-004","CAP-SCH-005"}:
-                from factoryflow.services.duty import rights
-                record.required_permissions = sorted(rights(int(capability_id[-1]), body.payload))
-                record.warehouse_id = body.payload["warehouse_id"]
-                record.owner_id = body.payload["owner_id"]
-            if capability_id == "CAP-OPEN-002":
-                from factoryflow.services.opening import rights
-                record.required_permissions = sorted(rights(body.payload))
-                record.warehouse_id = body.payload["warehouse_id"]
-                record.owner_id = body.payload["owner_id"]
+            receipt_access.authorize(db, record, context, contract, payload=body.payload)
             if capability_id.startswith("CAP-IGW-"):
                 from factoryflow.services.integration_gateway import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
@@ -1466,11 +1457,9 @@ def _authorize_stored_command(
     if (record.delegation_id or None) != (delegation_id or None):
         # A re-issued delegation is a different authority, even for the same human.
         raise PermissionDenied("this command ran under a different delegation")
+    receipt_access.authorize(db, record, context, contract)
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
-    if capability_id.startswith("CAP-SCH-"):
-        from factoryflow.services.duty import gate
-        gate(context, int(capability_id[-1]))
     if capability_id in {"CAP-KB-002", "CAP-KB-003", "CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003"}:
         from factoryflow.copilot.publication import admin
         admin(context)
