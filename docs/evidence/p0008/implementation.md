@@ -148,3 +148,13 @@ afaf4f9 独立归档的 make ci 运行到 0064 回填测试失败，另库 op64 
 - 本机 Ollama qwen3.5:0.8b，显式运行 pytest tests/p0008_model_probe.py tests/p0008_local_model.py（aimlive）4 项通过，真实探测并发布、本人与无权岗位建仓目标、确认后核实单据回执及仓库。非商业服务证明。
 - web 下 npm run typecheck、lint、test（78 项）、build 通过。每套重新准备独立浏览器库，bash e2e/prepare-db.sh 后 npm run e2e -- --config=management.config.ts（回环协议对端，真实管理岗登录、改范围失效、再检测、发布、助手显示、停用、载入历史 1 过），另库 npm run e2e -- e2e/assistant.spec.ts e2e/access.spec.ts 4 过。上述分步运行，管理用例和模型实测早于最后补充的旧任务保护与未配置标识，最终回归仍需重跑。
 - 升级 aimup1。将本提交 tests/p0008_models_upgrade.py 复制至 7d5d48e 独立归档 backend/tests，旧代码及依赖路径下 pytest tests/p0008_models_upgrade.py 建立 0074 期初、人工冻结、已分配销售单和待确认双行计划。在当前 backend 下使用同一专库运行 .venv/bin/python tests/p0008_models_upgrade.py。升级前后逐行相等，线程、任务、库存余额、身份、流水、过账、审批、分配各 1，审计 21。按原用户重新登录确认旧计划产生两个采购单回执，重复确认 409，库存/冻结/预占为 12/2/4，流水不变。未授权老账号不会自动获得模型使用权。
+
+### afaf4f9 独立归档完整运行结束
+
+限定 afaf4f90282aa92b02890b6a8ac2dce592622d01。rdci，make ci 合同 83 过，后端 2575 过、1 败，pytest 退出 1，make 退出 2。唯一失败 test_p0007_binding_proof_backfill.py::test_migration_0064_backfills_what_it_can_and_reports_the_rest，后续 94efa0a 已按匹配版本修正夹具，见 D0043 前记录。以相同归档脚本 effect_coverage.py 联结该版注册表，[逐动作观察](effects-afaf4f9.csv) 185 个契约、349/435 个动作有真实身份成功返回，104/131 只读动作未观察到审计外写表。其余 27 读、59 写缺观察。此截面未含期初与助手治理，不是候选版通过证据。
+
+## D0045 公开产品知识
+
+基于 2c73b6b，数据库仍为 0075。后端独立 PostgreSQL，pytest tests/test_p0008_knowledge.py tests/test_p00065_rework.py 12 过。另一新库 pytest tests/test_p0008_knowledge.py tests/test_p00065_runtime.py tests/test_p00065_rework.py tests/test_p0008_copilot_access.py tests/test_p00051_http_contract.py tests/test_p0008_roles.py tests/test_p0008_models.py tests/test_p00065_agents.py 88 过，均退出 0。核实受控来源、发布前摘要变化、重放与旧版本拒绝、未配置服务时中文就地查阅、实时查询不降为查手册、授权筛选、分页和发布后文件丢失仍可查阅。模型无权发布。
+
+make capabilities docs-check、Web typecheck、lint、test（78 过）、build 退出 0。独立库 Chromium，npm run e2e -- e2e/p0008-knowledge.spec.ts e2e/assistant.spec.ts 首轮 3 过 1 败，末页按钮失焦时 Escape 未关闭，修复后重建并在新库重跑 4 过，退出 0。覆盖管理核实、本人查阅、多页、出处、手机计划、委托交还。仅核实软件限制，来源文字的适用性仍由实际发布岗负责。

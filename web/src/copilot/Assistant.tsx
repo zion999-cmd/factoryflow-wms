@@ -8,6 +8,7 @@ import { ArrowsAltOutlined, ShrinkOutlined, MinusOutlined, SendOutlined, PlusOut
 import { useSession } from '../app/session-context';
 import { request, readProgress } from '../api/http';
 import { currentPageContext } from './page-context';
+import { Handbook } from './Handbook';
 import './assistant.css';
 import { useCapabilityRead } from '../components/console/useCapabilityRead';
 
@@ -25,6 +26,7 @@ interface History { jobs:Job[]; more:boolean }
 interface Thread {id:string; title:string}
 const active = (j:Job) => ['running','unknown','waiting_confirmation','waiting_approval'].includes(j.state);
 const terms:Record<string,string> = {
+  'CAP-KB-001':'产品资料 · 仅供参考',source:'来源',category:'分类',body:'内容',title:'标题',edition:'适用版本',release:'修订号',
   'CAP-MD-012':'新增仓库基础资料','CAP-MD-013':'新增物料','CAP-IN-006':'创建入库单',
   'CAP-OUT-001':'创建出库单','CAP-OUT-002':'分配出库需求','CAP-WEB-014':'生成拣货任务',
   'CAP-RET-004':'申请报废（不直接过账）','CAP-CNT-001':'发起盘点并冻结范围',
@@ -147,8 +149,9 @@ export function Assistant(){
   const info=model.data;
   const [approved,accept]=useState('');
   const fingerprint=JSON.stringify([session?.principal_id,scopeGeneration,key,location.pathname,template,text,info?.consent]);
-  const ready=can('copilot.use')&&!model.loading&&!model.error&&!!info&&
-    (info.available?(!info.remote||approved===fingerprint):!!info.unconfigured);
+  const localGuide=!template&&text.trim().length<=160&&/^(请问)?(如何|怎么|怎样|什么是|为什么要|查手册|查规则|请解释|操作指南)/.test(text.trim());
+  const ready=can('copilot.use')&&(localGuide||(!model.loading&&!model.error&&!!info&&
+    (info.available?(!info.remote||approved===fingerprint):!!info.unconfigured)));
   const newest=jobs.at(-1);
   const current=jobs.find(active);
   const stream=current?.state==='running'?current.id:'';
@@ -213,7 +216,7 @@ export function Assistant(){
     accept('');
     void send(async()=>{
       const context=currentPageContext();
-      const page={remote_consent:info?.remote?info.consent:undefined,module:context?.module??location.pathname,warehouse_id:context?.warehouseId??scope.warehouseId,
+      const page={remote_consent:!localGuide&&info?.remote?info.consent:undefined,module:context?.module??location.pathname,warehouse_id:context?.warehouseId??scope.warehouseId,
         owner_id:context?.ownerId??scope.ownerId,kind:context?.subject?.kind,
         object_id:context?.subject?String(context.subject.id):undefined};
       const id=key||await create(text.trim().slice(0,24));
@@ -294,11 +297,11 @@ export function Assistant(){
         options={[{value:'',label:'自动识别业务目标'},{value:'build_factory',label:'制造工厂初始化'},
           {value:'create_documents',label:'采购与销售建单'},{value:'assign_pick',label:'组织拣货'},
           {value:'check_order_stock',label:'核对出库与库存'}]}/>
-      {!can('copilot.use')?<small>未授权使用模型，可核对已有回执。</small>:info?.available?
+      {!can('copilot.use')?<small>未授权使用模型，可核对已有回执。</small>:localGuide?<small>本地查阅产品资料，不发送到模型，不执行仓储操作。</small>:info?.available?
         <small>{info.connection} · {info.model} · {info.sharing==='goal'?'仅目标和工具定义':info.sharing==='current'?'目标、页面、工具与本任务回执摘要':'本任务与同范围历史摘要'}
           {info.remote&&<label><input type="checkbox" checked={approved===fingerprint} disabled={busy||!text.trim()} onChange={e=>accept(e.target.checked?fingerprint:'')}/>同意本次按上述范围远程发送</label>}</small>:
         <small>{model.error||info?.reason||'读取模型范围中'}</small>}
-      <small>页面仅供参考 · 请勿输入凭据或个人敏感信息</small>
+      <small>{can('copilot.use')&&<Handbook/>} 页面仅供参考 · 请勿输入凭据或个人敏感信息</small>
       <div><Input.TextArea disabled={busy} aria-label="输入业务目标" autoSize={{minRows:2,maxRows:5}} maxLength={2000} value={text}
         onChange={e=>setText(e.target.value)} placeholder="例如，查询当前仓库有哪些可用库存" />
         <Tooltip title="发送目标"><Button aria-label="发送目标" type="primary" disabled={!ready||!!current||!!error||busy||!text.trim()}

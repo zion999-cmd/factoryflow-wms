@@ -58,3 +58,6 @@ testpaths = ["tests"]
 timeout = 120
 timeout_method = "thread"
 addopts = "-q"
+
+[tool.setuptools.package-data]
+"factoryflow.copilot" = ["manual.json"]

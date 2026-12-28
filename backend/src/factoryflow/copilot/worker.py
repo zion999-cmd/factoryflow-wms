@@ -201,7 +201,10 @@ def drive(key, version, verify):
         with Session(get_engine(), expire_on_commit=False) as db:
             run = locked(db, key, version)
             ctx = fresh(db, verify, run)
-            if "offer" not in run.page:
+            manual=any(e["kind"]=="reference" for e in run.events)
+            if manual and (run.pending or {}).get("key")!="CAP-KB-001":
+                raise ProviderError("手册请求不能继续办理其他操作。")
+            if not manual and "offer" not in run.page:
                 # Old model jobs cannot be rebound silently. Explicit reviewed plans do not infer.
                 publication.runtime(db, ctx, run)
             if steps(run) and not run.pending:
@@ -283,6 +286,12 @@ def drive(key, version, verify):
                 )
                 count += 1
                 run.pending = None
+                if manual:
+                    run.transition("succeeded" if data["total"] else "failed")
+                    run.record("end",("找到参考资料" if data["total"] else "未找到资料，请尝试其他业务关键词")+"。没有查询实时数据或执行仓储动作。")
+                    audit(db,run,run.state)
+                    db.commit()
+                    return
                 db.commit()
                 continue
             if rounds >= limit("ROUNDS", 10, 48) or spent >= limit(

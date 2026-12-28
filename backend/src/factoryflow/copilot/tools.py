@@ -191,6 +191,7 @@ def business_template(goal):
 
 def prompt(ctx, run, history):
     index = catalog(ctx)
+    index.pop("CAP-KB-001",None)  # Local reference requests never go to inference.
     recipe = run.page.get("template") or business_template(run.goal)
     if (
         recipe
@@ -209,7 +210,7 @@ def prompt(ctx, run, history):
     hits = search(index, run.goal)
     for event in run.events:
         if event["kind"] == "catalog":
-            hits = event["keys"] + hits
+            hits = [k for k in event["keys"] if k in index] + hits
     tools = [
         function(
             "find_capabilities",

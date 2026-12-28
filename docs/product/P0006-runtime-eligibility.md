@@ -14,6 +14,9 @@
 | CAP-AIM-002 | 检测模型连接及工具兼容性 | admin.model, admin.identity | 人工 | 全局本人，固定探测 |
 | CAP-AIM-003 | 发布模型或停用推理 | admin.model, admin.identity | 人工 | 全局本人，启用须核对检测版本 |
 | CAP-AIM-004 | 核对本人模型与发送范围 | copilot.use | 人工 | 使用人核对，远程另需逐次授权 |
+| CAP-KB-001 | 检索产品规则、岗位与操作手册 | copilot.use | 查询 | 授权参考，不提供实时事实 |
+| CAP-KB-002 | 核实知识包与发布历史 | admin.knowledge, admin.identity | 人工 | 全局本人，核对来源与适用版本 |
+| CAP-KB-003 | 发布已核实的知识包 | admin.knowledge, admin.identity | 人工 | 全局本人，核对版本和知识包摘要 |
 | CAP-OPEN-001 | 期初预演 | stock.read, opening.post | 人工 | 完整旧账凭证与两份原始表 |
 | CAP-OPEN-002 | 期初建账 | stock.read, opening.post | 人工 | 独立审批后本人确认停写，冻结另需 count.write，销售另需 outbound.read、allocate、reserve |
 | CAP-OPEN-003 | 期初凭证与流水 | stock.read, opening.post | 查询 | 按本仓货主读取原始回执 |

@@ -275,6 +275,8 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
                  ("task.read","stock.read","masterdata.read","task.write")),
     RoleTemplate("vas-operator", "增值作业员", "认领与现场作业，含容器转换",
                  ("task.read","stock.read","masterdata.read","task.execute","task.post","hu.write")),
+    RoleTemplate("knowledge-manager","产品知识发布附加授权","与全局平台管理员组合，核实公开资料适用性后发布",
+                 ("admin.knowledge",)),
     RoleTemplate("model-manager", "模型发布附加授权", "与全局平台管理员组合使用，单独不授予系统和业务权限",
                  ("admin.model",)),
     RoleTemplate("model-user", "本地模型用户", "使用助手组织已获授权的业务", ("copilot.use",)),

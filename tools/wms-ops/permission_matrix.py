@@ -48,7 +48,7 @@ def variants(c):
 
 
 def qualifications(key, action):
-    if key in {"CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
+    if key in {"CAP-KB-002","CAP-KB-003","CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
         return {"本人管理": ("*.global",)}
     if key == "CAP-AIM-004":
         return {"远程发送需另行授权及确认": ("copilot.remote",)}

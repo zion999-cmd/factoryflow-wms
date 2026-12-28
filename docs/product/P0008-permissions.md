@@ -28,6 +28,7 @@
 |integration-operator 集成操作员|处理、重试与对账|指定仓及货主|integration.process integration.read masterdata.read|
 |inventory-controller 库存管理员|盘点计划、实盘与复核|指定仓及货主|count.read count.review count.write masterdata.read stock.read task.read|
 |kit-operator 组套作业员|申请转换、核实现场与追溯组合批次|指定仓及货主|approval.read kit.execute masterdata.read stock.read|
+|knowledge-manager 产品知识发布附加授权|与全局平台管理员组合，核实公开资料适用性后发布|指定仓及货主|admin.knowledge|
 |label-operator 标签打印员|打印与补打登记|指定仓及货主|masterdata.read task.print task.read|
 |masterdata-manager 主数据管理员|物料、包装、单位等主数据维护|指定仓及货主|masterdata.read masterdata.write stock.read|
 |model-manager 模型发布附加授权|与全局平台管理员组合使用，单独不授予系统和业务权限|指定仓及货主|admin.model|
@@ -263,6 +264,9 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-INV-015 Rebuild reserved (dry run)|直接|stock.read stock.reconcile|reservation-recovery stock-reconciler|W|draft|pages/inventory/InventoryPage|InventoryPage|本人|岗位|
 |CAP-INV-016 Rebuild reserved (authorised apply)|直接|stock.reconcile stock.reconcile.apply|reservation-recovery|W|high_risk run_id digest mismatch_count|pages/inventory/InventoryPage|InventoryPage|本人|岗位|
 |CAP-INV-017 按库存身份和实际来源查询保护及释放历史|直接|stock.read count.write|inventory-controller|WO|read|pages/inventory/ProtectionWorkbench|—|本人|查询|
+|CAP-KB-001 检索产品规则、岗位与操作手册|直接|copilot.use|model-remote model-user|对象/账号|read|copilot/Assistant copilot/Handbook|—|本人|查询|
+|CAP-KB-002 核实知识包与发布历史|直接|admin.knowledge admin.identity|需组合|对象/账号|read|pages/admin/Knowledge|—|本人|岗位|
+|CAP-KB-003 发布已核实的知识包|直接|admin.knowledge admin.identity|需组合|对象/账号|write|pages/admin/Knowledge|—|本人|岗位|
 |CAP-KIT-001 组拆套批次与流水追溯|直接|stock.read|auditor carrier-operator count-posting dispatch-recovery dock-planner incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/inventory/Kitting|—|本人|查询|
 |CAP-KIT-002 实际组套、拆套或完整撤销|assemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/inventory/Kitting|—|本人|岗位|
 |CAP-KIT-002 实际组套、拆套或完整撤销|disassemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/inventory/Kitting|—|本人|岗位|
@@ -728,6 +732,8 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IGW-004 verify|supply|inbound.read inbound.receive|
 |CAP-IGW-004 verify|snapshot|stock.read|
 |CAP-IGW-004 verify|device|task.read|
+|CAP-KB-002 直接|本人管理|*.global|
+|CAP-KB-003 直接|本人管理|*.global|
 |CAP-OPEN-001 直接|销售预占|outbound.read|
 |CAP-OPEN-002 直接|人工冻结|count.write|
 |CAP-OPEN-002 直接|销售预占|outbound.allocate outbound.read outbound.reserve|
@@ -738,4 +744,4 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OUT-014 work_groups|波次|task.read|
 |CAP-OUT-014 cancel|波次|outbound.cancel outbound.reserve task.write|
 
-共 47 个模板，66 项权限，208 个契约，453 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 48 个模板，67 项权限，211 个契约，456 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。

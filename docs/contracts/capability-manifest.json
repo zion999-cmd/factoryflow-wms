@@ -10039,6 +10039,245 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-KB-001",
+    "name": "检索产品规则、岗位与操作手册",
+    "description": "检索产品规则、岗位与操作手册。仅供参考，不提供实时业务事实。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "category": {
+          "enum": [
+            "产品规则",
+            "操作手册",
+            "通用知识",
+            "岗位模板",
+            "能力契约"
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "edition": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "edition",
+        "release",
+        "total",
+        "offset",
+        "rows"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "管理需全局范围本人操作。"
+    ],
+    "permissions": [
+      "copilot.use"
+    ],
+    "effects": [
+      "read:product_manual"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/knowledge.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-KB-002",
+    "name": "核实知识包与发布历史",
+    "description": "核实知识包与发布历史。仅供参考，不提供实时业务事实。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "package": {
+          "type": "object"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "digest",
+        "package",
+        "history"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "管理需全局范围本人操作。"
+    ],
+    "permissions": [
+      "admin.knowledge",
+      "admin.identity"
+    ],
+    "effects": [
+      "read:manual_preview"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/knowledge.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-KB-003",
+    "name": "发布已核实的知识包",
+    "description": "发布已核实的知识包。仅供参考，不提供实时业务事实。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        }
+      },
+      "required": [
+        "version",
+        "digest",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "release": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "release"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "管理需全局范围本人操作。"
+    ],
+    "permissions": [
+      "admin.knowledge",
+      "admin.identity"
+    ],
+    "effects": [
+      "write:manual_release"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "版本、摘要与命令号",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "knowledge.published"
+    ],
+    "documentation_ref": "help/capabilities/knowledge.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-KIT-001",
     "name": "组拆套批次与流水追溯",
     "description": "组拆套批次与流水追溯。按仓库、货主和原始组合批次核对。",

@@ -268,8 +268,8 @@ def invoke_capability(
             detail=f"reserved fields cannot be supplied: {sorted(reserved)}",
         )
 
-    if capability_id in {"CAP-AIM-002", "CAP-AIM-003"} and not (body.command_ref or "").strip():
-        raise HTTPException(status_code=422, detail="检测或发布模型必须提供命令号。")
+    if capability_id in {"CAP-KB-003", "CAP-AIM-002", "CAP-AIM-003"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="模型检测和发布操作必须提供命令号。")
     if capability_id in {"CAP-VAS-002", "CAP-VAS-003", "CAP-VAS-004", "CAP-OPEN-002", "CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="期初、增值作业、越库和组拆套必须提供命令号。")
     if capability_id in {"CAP-RES-015", "CAP-ANA-002"} and not (body.command_ref or "").strip():
@@ -1493,7 +1493,7 @@ def _authorize_stored_command(
         raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
-    if capability_id in {"CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003"}:
+    if capability_id in {"CAP-KB-002", "CAP-KB-003", "CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003"}:
         from factoryflow.copilot.publication import admin
         admin(context)
     if capability_id in {"CAP-IE-001", "CAP-IE-007"}:

@@ -41,7 +41,8 @@ import { AccessReviews } from './AccessReviews';
 import { request } from '../../api/http';
 
 import { ModelSettings } from './ModelSettings';
-type Tab = 'models' | 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
+import { Knowledge } from './Knowledge';
+type Tab = 'knowledge' | 'models' | 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
 
 /**
  * Platform administration: principals, roles, scopes, credentials, sessions and delegations.
@@ -276,6 +277,7 @@ export function AdminPage() {
             { label: '授权复核', value: 'reviews' },
             { label: '在线会话', value: 'sessions' },
             { label: '委托', value: 'delegations' },
+            ...(can('admin.knowledge') && session?.global_scope ? [{label:'产品知识',value:'knowledge' as const}] : []),
             ...(can('admin.model') && session?.global_scope ? [{ label:'助手模型', value:'models' as const }] : []),
           ]}
         />
@@ -405,6 +407,7 @@ export function AdminPage() {
         )}
       </Modal>
 
+      {tab==='knowledge' && can('admin.knowledge') && session?.global_scope && <Knowledge/>}
       {tab==='models' && can('admin.model') && session?.global_scope && <ModelSettings/>}
       {tab === 'sessions' && (
         <Table size="small" rowKey="session_id" loading={loading} dataSource={sessions}

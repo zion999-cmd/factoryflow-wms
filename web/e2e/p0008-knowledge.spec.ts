@@ -1,0 +1,32 @@
+import { test, expect } from '@playwright/test';
+import { login } from './support/console';
+
+test('管理岗核实发布，助手按现行版本查规则并保留出处',async({page})=>{
+  await login(page);
+  await page.goto('/app/admin');
+  await page.getByText('产品知识',{exact:true}).click();
+  await expect(page.getByText(/待审 V1-0075/)).toBeVisible();
+  await page.getByLabel('知识核实依据').fill('逐条复核公开规则');
+  const publish=page.getByRole('button',{name:'发布知识包'});
+  await expect(publish).toBeDisabled();
+  await page.getByText(/已逐项核实/).click();
+  await publish.click();
+  await expect(page.getByText('知识包已发布为第 1 版。')).toBeVisible();
+  await page.locator('.assistantEntry').click();
+  const panel=page.locator('.assistantBox');
+  await panel.getByText('查手册').click();
+  const drawer=page.getByRole('dialog',{name:'产品知识'});
+  await drawer.getByLabel('业务关键词').fill('库存');
+  await drawer.getByRole('button',{name:'检索资料'}).click();
+  await expect(drawer.getByText(/发布版 1/)).toBeVisible();
+  await drawer.getByRole('button',{name:'下一页'}).click();
+  await expect(drawer.getByRole('button',{name:'上一页'})).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(drawer).not.toBeVisible();
+  await panel.getByLabel('输入业务目标').fill('如何进行盲盘复盘');
+  await panel.getByLabel('发送目标').click();
+  await expect(panel.getByText(/没有查询实时数据/)).toBeVisible();
+  await expect(panel.getByText('盲盘与复盘').first()).toBeVisible();
+  await expect(panel.getByText('D0024').first()).toBeVisible();
+  await expect(panel.getByText('确认办理')).toHaveCount(0);
+});

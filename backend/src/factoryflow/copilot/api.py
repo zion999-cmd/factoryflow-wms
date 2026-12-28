@@ -169,7 +169,14 @@ def ask(
     db.add(job)
     db.flush()
     from . import publication
-    publication.bind(db,ctx,job)
+    from .knowledge import reference_request, READ
+    if not body.template and reference_request(job.goal):
+        from .worker import prepare
+        ctx.require_permissions({"copilot.use"})
+        job.record("reference","仅查阅本地产品资料，不办理业务。")
+        prepare(ctx,job,READ.replace("-","_"),{"query":job.goal},{READ.replace("-","_")})
+    else:
+        publication.bind(db,ctx,job)
     audit(db, job, "requested")
     db.commit()
     enqueue(request, background, job)
