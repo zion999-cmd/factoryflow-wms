@@ -147,6 +147,12 @@ export async function searchPick(page: Page, selector: import('@playwright/test'
   await option.click();
 }
 
+export async function selectOwner(page: Page, code: string) {
+  const owner = page.locator('.ffwms-scope-bar .ant-select').last();
+  await searchPick(page, owner, code);
+  await expect(owner).toContainText(code);
+}
+
 /** Make sure a table row is expanded. */
 export async function expandRow(page: Page, name: RegExp) {
   const row = page.getByRole('row', { name }).first();

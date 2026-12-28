@@ -9111,7 +9111,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities.product_handlers import build_handlers as _product_handlers
 
     handlers.update(_product_handlers(session, scope=scope, actor=_actor,
-                                     permissions=permissions))
+                                     permissions=permissions, context=context))
     # P0007 foundation configuration surface (definitions, master-data paging, partners,
     # templates, impact preview and import). Counted in its own denominator.
     from factoryflow.capabilities.config_handlers import build_handlers as _config_handlers

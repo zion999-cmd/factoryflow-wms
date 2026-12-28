@@ -481,6 +481,60 @@ def _guard_staged_boxes(session: Session, hu_ids: list[int]) -> None:
         raise ConflictError("容器有已装箱的出库货物，请先按原单撤装。")
 
 
+def _family(session, hu):
+    chain = _ancestors(session, hu)
+    root = chain[-1] if chain else hu
+    return [root, *descendants(session, root)]
+
+
+def _same_place(session, members, location_id=None):
+    """An in-place operation may place an unlocated empty unit, never move goods."""
+    known = {m.location_id for m in members if m.location_id is not None}
+    if location_id is not None:
+        known.add(location_id)
+    balances = _balance_rows_for_hus(session, [m.id for m in members])
+    known.update(b.location_id for b in balances)
+    if len(known) > 1:
+        raise ConflictError("容器与库存库位不一致，请先核实位置并完成移库。")
+    return next(iter(known), None)
+
+
+def _composition(session, hu):
+    """Refresh the handling state of open units after changing their contents."""
+    for member in [hu, *_ancestors(session, hu)]:
+        if member.status in ("empty", "loading"):
+            occupied = member.children or _balance_rows_for_hus(session, [member.id])
+            member.status = "loading" if occupied else "empty"
+    session.flush()
+
+
+def _nesting_facts(session, hu, parent):
+    from factoryflow.domain.counting import CountScope
+    from factoryflow.domain.transfer import TaskTransit
+
+    family = {m.id: m for m in [*_family(session, hu), *_family(session, parent)]}
+    if any((m.owner_id, m.warehouse_id) != (hu.owner_id, hu.warehouse_id)
+           for m in family.values()):
+        raise ConflictError("请使用同仓同货主的容器。")
+    if any(m.status not in ("empty", "loading") for m in family.values()):
+        raise ConflictError("请先核实容器状态。")
+    ids = list(family)
+    place = _same_place(session, family.values())
+    if place is not None and session.scalar(select(CountScope.id).filter_by(
+            state="active", location_id=place)):
+        raise ConflictError("库位正在盘点，不能调整嵌套。")
+    if _stack_position_of(session, hu.id) or session.scalar(select(TaskTransit.id).where(
+            TaskTransit.state == "PENDING",
+            TaskTransit.from_hu_id.in_(ids) | TaskTransit.to_hu_id.in_(ids))):
+        raise ConflictError("请先处理堆叠位置或在途任务。")
+    _guard_staged_boxes(session, ids)
+    assert_content_changeable(session, *family.values())
+    _guard_occupancy(session, hu_ids=ids, action="nest", relocate_reservations=False,
+                     allow_held=False, reason=None)
+    for member in family.values():
+        member.location_id = place
+
+
 def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str = "system") -> None:
     if hu.id == parent.id:
         raise ValidationError("a HU cannot contain itself")
@@ -490,6 +544,8 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
     session.flush()
     session.refresh(hu)
     session.refresh(parent)
+    if hu.owner_id != parent.owner_id:
+        raise ConflictError("请使用同一货主的容器。")
     _guard_staged_boxes(session, [hu.id, parent.id])
     if parent.status not in ("empty", "loading"):
         raise ConflictError(f"parent HU {parent.code} is {parent.status}, cannot accept children")
@@ -513,10 +569,15 @@ def nest(session: Session, *, hu: HandlingUnit, parent: HandlingUnit, actor: str
     assert_content_changeable(session, parent)
     equipment_service.assert_hu_type_active(session, parent)
     _assert_parent_chain_has_room(session, parent)
-    hu.parent_hu_id = parent.id
-    hu.location_id = parent.location_id
-    for child in descendants(session, hu):
-        child.location_id = parent.location_id
+    if hu.parent_hu_id is not None:
+        raise ConflictError("已嵌套，请先从原容器取出。")
+    _nesting_facts(session, hu, parent)
+    for ancestor in _ancestors(session, parent):
+        assert_nested_content_mixes(session, hu=ancestor, child=hu)
+    hu.parent = parent
+    session.flush()
+    _composition(session, parent)
+    equipment_service.check_loaded_hu(session, parent)
     session.add(
         HuRelation(kind="nest", from_hu_id=hu.id, to_hu_id=parent.id, actor=actor)
     )
@@ -544,11 +605,18 @@ def _assert_parent_chain_has_room(session: Session, parent: HandlingUnit) -> Non
 
 
 def unnest(session: Session, *, hu: HandlingUnit, actor: str = "system") -> None:
-    # Taking a child out changes what the parent carries.
-    if hu.parent is not None:
-        assert_content_changeable(session, hu.parent)
-    parent_id = hu.parent_hu_id
-    hu.parent_hu_id = None
+    locks.acquire_scope_lock(session, hu.warehouse_id)
+    session.flush()
+    session.refresh(hu)
+    parent = hu.parent
+    if parent is None:
+        raise ConflictError("该容器不在其他容器内。")
+    session.refresh(parent)
+    _nesting_facts(session, hu, parent)
+    parent_id = parent.id
+    hu.parent = None
+    session.flush()
+    _composition(session, parent)
     session.add(HuRelation(kind="unnest", from_hu_id=hu.id, to_hu_id=parent_id, actor=actor))
     session.flush()
 
@@ -688,6 +756,8 @@ def move(
         raise ValidationError(f"unknown location {to_location_id}")
     from factoryflow.services import resource_service, stack_service
 
+    if hu.parent_hu_id is not None:
+        raise ConflictError("请移动整托或先解除嵌套。")
     # A whole-pallet move must still fit physically, and a stacked target needs a free
     # position - otherwise the HU would stand on top of nothing.
     verdict = resource_service.evaluate(session, location=to_location, hu=hu)
@@ -824,6 +894,26 @@ def _stack_position_of(session: Session, hu_id: int):
         StackPosition.occupied_by_hu_id == hu_id))
 
 
+def _same_origin(session, identity_id, source, target, location_id):
+    identity = session.get(InventoryIdentity, identity_id)
+    if not identity or identity.hu_id != (source.id if source else None):
+        raise ConflictError("库存身份与本次实物来源不一致。")
+    location = session.get(Location, location_id) if location_id else None
+    for unit in (source, target):
+        if unit is not None:
+            if location is None or unit.warehouse_id != location.warehouse_id:
+                raise ConflictError("容器与实物库位必须属于同一仓库。")
+            if unit.owner_id != identity.owner_id:
+                raise ConflictError("库存与容器所属货主不一致。")
+            family = _family(session, unit)
+            place = _same_place(session, family, location_id)
+            if target is unit and len(family) > 1:
+                for member in family:
+                    member.location_id = place
+    if source and target and source.id == target.id:
+        raise ConflictError("请选择不同的目标容器。")
+
+
 def _identity_transition(
     session: Session,
     *,
@@ -921,12 +1011,13 @@ def load(
     )
     _guard_source_balance(session, location_id=location_id, identity_id=identity_id,
                           action="load")
+    _same_origin(session, identity_id, None, hu, location_id)
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:load", actor=actor, location_id=location_id,
         from_identity_id=identity_id, to_hu_id=hu.id, qty=qty, kind="load",
         reason=relation_reason(reason),
     )
-    hu.status = "loading" if hu.status == "empty" else hu.status
+    _composition(session, hu)
     # the container follows its content: leaving a stale position makes every later in-place
     # operation (split, merge, repack) post against the wrong place.
     sync_position(session, hu)
@@ -957,11 +1048,13 @@ def unload(
     )
     _guard_source_balance(session, location_id=hu.location_id, identity_id=identity_id,
                           action="unload")
+    _same_origin(session, identity_id, hu, None, hu.location_id)
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:unload", actor=actor,
         location_id=hu.location_id, from_identity_id=identity_id, to_hu_id=None,
         qty=qty, kind="unload",
     )
+    _composition(session, hu)
     session.add(HuRelation(kind="unload", from_hu_id=hu.id, identity_id=new_identity,
                            qty=qty, actor=actor, command_ref=command_ref))
     # Reducing a load must stay possible even if the location or stack is already over a
@@ -993,14 +1086,18 @@ def repack(
     )
 
     assert_mixing_allowed(session, hu=to_hu, identity_ids=[identity_id])
+    assert_ancestors_allow(session, hu=to_hu, identity_ids=[identity_id])
     _guard_source_balance(
         session, location_id=from_hu.location_id, identity_id=identity_id, action="repack"
     )
+    _same_origin(session, identity_id, from_hu, to_hu, from_hu.location_id)
     new_identity = _identity_transition(
         session, command_ref=f"{command_ref}:repack", actor=actor,
         location_id=from_hu.location_id, from_identity_id=identity_id,
         to_hu_id=to_hu.id, qty=qty, kind="repack", reason=reason,
     )
+    _composition(session, from_hu)
+    _composition(session, to_hu)
     session.add(HuRelation(kind="repack", from_hu_id=from_hu.id, to_hu_id=to_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref, reason=relation_reason(reason)))
@@ -1039,12 +1136,14 @@ def split(
     )
 
     assert_mixing_allowed(session, hu=new_hu, identity_ids=[identity_id])
+    assert_ancestors_allow(session, hu=new_hu, identity_ids=[identity_id])
     if location_id is not None:
         _guard_source_balance(
             session, location_id=location_id, identity_id=identity_id, action="split"
         )
     # the new container takes the position before its content is written, so every ledger line
     # names a real location
+    _same_origin(session, identity_id, hu, new_hu, location_id)
     new_hu.location_id = location_id
     hu.location_id = location_id
     new_identity = _identity_transition(
@@ -1052,6 +1151,8 @@ def split(
         location_id=location_id, from_identity_id=identity_id, to_hu_id=new_hu.id,
         qty=qty, kind="split",
     )
+    _composition(session, hu)
+    _composition(session, new_hu)
     session.add(HuRelation(kind="split", from_hu_id=hu.id, to_hu_id=new_hu.id,
                            identity_id=new_identity, qty=qty, actor=actor,
                            command_ref=command_ref))
@@ -1090,10 +1191,12 @@ def merge_hus(
     if moved:
         # Merging changes the target's content: its policy applies to every identity.
         assert_mixing_allowed(session, hu=target, identity_ids=moved)
+        assert_ancestors_allow(session, hu=target, identity_ids=moved)
     new_ids: list[int] = []
     index = 0
     for source in sources:
         for item in contents(session, source):
+            _same_origin(session, item["identity_id"], source, target, source.location_id)
             index += 1
             new_ids.append(
                 _identity_transition(
@@ -1102,12 +1205,14 @@ def merge_hus(
                     to_hu_id=target.id, qty=Decimal(item["qty"]), kind="merge",
                 )
             )
+        _composition(session, source)
         session.add(HuRelation(kind="merge", from_hu_id=source.id, to_hu_id=target.id,
                                actor=actor, command_ref=command_ref))
     session.flush()
 
     from factoryflow.services import equipment_service as _equipment
 
+    _composition(session, target)
     _equipment.check_loaded_hu(session, target)
     return new_ids
 

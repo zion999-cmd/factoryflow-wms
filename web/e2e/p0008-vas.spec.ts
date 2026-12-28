@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { reviewed } from './support/review';
-import { PASSWORD, switchUser, buildWarehouse, login, relogin, selectWarehouse,
+import { PASSWORD, switchUser, buildWarehouse, login, relogin, selectOwner, selectWarehouse,
   sql, submitOperation, token, stockOnShelf } from './support/console';
 
 test('计划员安排检查，现场扫码认领并核实，不改动库存流水', async ({ page }) => {
@@ -30,8 +30,7 @@ test('计划员安排检查，现场扫码认领并核实，不改动库存流�
   await switchUser(page,'vp'+suffix);
   await page.goto('/app/operations');
   await selectWarehouse(page, f.warehouseCode);
-  await page.locator('.ffwms-scope-bar .ant-select').last().click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'C3OWN' + suffix }).click();
+  await selectOwner(page, 'C3OWN' + suffix);
   await page.getByRole('tab', { name: '增值作业' }).click();
   await page.getByRole('row').filter({hasText:f.sku}).getByRole('button',{name:'加入作业'}).click();
   await page.getByRole('button',{name:'填写作业指令'}).click();

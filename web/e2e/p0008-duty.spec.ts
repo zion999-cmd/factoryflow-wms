@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { role, staff } from './support/staff';
 import { reviewed } from './support/review';
-import { switchUser, buildWarehouse, login, relogin, selectWarehouse,
+import { switchUser, buildWarehouse, login, relogin, selectOwner, selectWarehouse,
   sql, business, submitOperation, token, stockOnShelf } from './support/console';
 
 test('值守主管授权独立进程派工、重启后核实回执并暂停', async ({page})=>{
@@ -49,8 +49,7 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   await switchUser(page,manager);
   await page.goto('/app/strategy');
   await selectWarehouse(page,f.warehouseCode);
-  await page.locator('.ffwms-scope-bar .ant-select').last().click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'C3OWN'+suffix}).click();
+  await selectOwner(page, 'C3OWN' + suffix);
   await page.getByRole('tab',{name:'运营值守'}).click();
   const pane=page.getByRole('tabpanel',{name:'运营值守'});
   for(const choice of [f.sku,worker]){

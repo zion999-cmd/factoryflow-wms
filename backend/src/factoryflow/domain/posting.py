@@ -504,6 +504,20 @@ def _check_hu_locations(session):
     if split is not None:
         raise ConflictError("同一容器不能同时在多个库位，请整托移动或先拆分实物。")
 
+    # A transaction may move a whole subtree in several postings. Inspect the
+    # final edges only, including empty parents and siblings of changed units.
+    from factoryflow.domain.hu import HandlingUnit as HU
+    from sqlalchemy.orm import aliased
+
+    parent = aliased(HU)
+    conflict = session.scalar(
+        select(HU.id).join(parent, parent.id == HU.parent_hu_id)
+        .where(HU.id.in_(ids) | parent.id.in_(ids),
+               HU.location_id.is_distinct_from(parent.location_id))
+        .limit(1))
+    if conflict is not None:
+        raise ConflictError("嵌套容器位置不一致，请先拆出或整托搬运。")
+
 
 def _clear_hu_checks(session, transaction):
     if transaction.parent is None:

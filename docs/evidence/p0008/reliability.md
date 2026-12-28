@@ -55,3 +55,7 @@
 - backend 下 PYTHONPATH 包含 src、tests，独立 PostgreSQL，python -m pytest -p p0008_effect_probe --effects="$私有目录/actions7.csv" tests/test_p0008_action_receipts.py。13 passed，30.36 秒，退出 0。早期用例将单件串号默认值误作空值、未提供 ABC 活动即期望调位，均按真实证据修正。覆盖配置版本、客户退货收货前驳回、集成拒收、差异核实、堆叠、撤销任务、在途诊断、真实换装、设计器材料。外层命令重放验证不取代独立余额检查。
 - web 使用独立 FFWMS_E2E_DATABASE_URL 和 FFWMS_EFFECTS，npm run e2e -- -c effects.config.ts 追加可选用例。仅替换测试进程入口，限定回环专用库。仓级收发存增加期内建账后旧列号读成零，按表头明确核建账 0、流入 13、流出 0 和期末 13，p0007-history.spec.ts 2/2，退出 0。新仓向导原 uncheck 当场报复选框状态未改变，改实际点击文字并核实前后选中态，保留模板、SQL 与审计断言，p0008-readiness.spec.ts --repeat-each=3 在同一站分仓 3/3，退出 0。
 - 合并时保留首份列头，后续逐份追加数据行。tools/wms-ops/effect_coverage.py 依身份、契约和动作聚合。每批记录对应 SHA 和退出码，失败批次不充当最终通过依据。
+
+## 浏览器历史批次的边界
+
+b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除前述报表联动、Excel、历史列、新仓向导外，路由在累积货主的虚拟列表中只点击当前可见选项，现按码搜索并确认。ui-cleanliness 要求无仓提示，web-console 从零建立单位、第一仓和货主，累积数据下已有默认仓且首屏不一定包含新建货主。按原空库前提单独运行这两份，11/11 通过，退出 0。其余测试在另一连续库运行，不接管已有验收库。

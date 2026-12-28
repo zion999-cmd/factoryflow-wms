@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { role, staff } from './support/staff';
-import { APPROVER, buildWarehouse, login, relogin, selectWarehouse, sql, submitOperation, switchUser, token } from './support/console';
+import { APPROVER, buildWarehouse, login, relogin, selectOwner, selectWarehouse, sql, submitOperation, switchUser, token } from './support/console';
 
 test('旧仓两表交叉核对，独立复核后建立真实期初和冻结', async ({page,browser}) => {
   test.setTimeout(150_000);
@@ -15,8 +15,7 @@ test('旧仓两表交叉核对，独立复核后建立真实期初和冻结', as
   await switchUser(page,user);
   await page.goto('/app/config/onboarding');
   await selectWarehouse(page,f.warehouseCode);
-  await page.locator('.ffwms-scope-bar .ant-select').last().click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'C3OWN'+tag}).click();
+  await selectOwner(page, 'C3OWN' + tag);
   const file=async (label:string,values:string[])=>{
     const link=page.getByRole('link',{name:'下载'+label+'模板'});
     await expect(link).toBeVisible();
@@ -62,8 +61,7 @@ test('旧仓两表交叉核对，独立复核后建立真实期初和冻结', as
     await page.reload();
     await expect(page.getByText('建账前请选择一个仓库和一个货主。')).toBeVisible();
     await selectWarehouse(page,f.warehouseCode);
-    await page.locator('.ffwms-scope-bar .ant-select').last().click();
-    await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'C3OWN'+tag}).click();
+    await selectOwner(page, 'C3OWN' + tag);
     await expect(page.getByText(/期初已建账/)).toBeVisible();
     await expect(page.getByText('原始过账流水')).toBeVisible();
     expect(count()).toBe('1');

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { reviewed } from './support/review';
-import { APPROVER, PASSWORD, switchUser, buildWarehouse, business, login, relogin, selectWarehouse,
+import { APPROVER, PASSWORD, switchUser, buildWarehouse, business, login, relogin, selectOwner, selectWarehouse,
   sql, submitOperation, token, stockOnShelf, searchPick } from './support/console';
 
 test('两种组件独立批准后实作并原样撤销', async ({ page, browser }) => {
@@ -37,8 +37,7 @@ test('两种组件独立批准后实作并原样撤销', async ({ page, browser 
   await switchUser(page, who);
   await page.goto('/app/inventory');
   await selectWarehouse(page, f.warehouseCode);
-  await page.locator('.ffwms-scope-bar .ant-select').last().click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'C3OWN' + suffix }).click();
+  await selectOwner(page, 'C3OWN' + suffix);
   await page.getByRole('tab', { name: '组套与拆套' }).click();
   const draft = page.locator('.ant-card').filter({ has: page.getByText('组套申请', { exact: true }) }).last();
   await searchPick(page, draft.locator('.ant-select').nth(0), name);

@@ -99,7 +99,7 @@ def _authorize_hu(session: Session, scope, hu_id: int | None, *,
 
 
 def build_handlers(session: Session, *, scope, actor: Callable[[], str],
-                   permissions: frozenset[str] | set[str] | None = None,
+                   permissions: frozenset[str] | set[str] | None = None, context=None,
                    ) -> dict[str, Callable[[dict], dict]]:
     """Handlers bound to one session, one verified data scope and the caller's permissions.
 
@@ -404,6 +404,21 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         if action in ("load", "unload", "split", "merge", "repack", "nest", "unnest"):
             if not command_ref:
                 raise ValidationError("this operation needs a command_ref")
+        # Physical work can race another client changing the HU or nesting.
+        # Resolve all stock and container facts again inside the warehouse lock.
+        from factoryflow.services.document_review_service import _lock
+        subject = _hu("target_hu_id" if action == "merge" else "hu_id")
+        warehouse = subject.warehouse_id
+        _lock(session, warehouse)
+        subject = _hu("target_hu_id" if action == "merge" else "hu_id")
+        if subject.warehouse_id != warehouse:
+            raise ScopeViolation("容器所属仓库已变化。")
+        if context is not None:
+            from factoryflow.api.identity_review import locked_person
+            from factoryflow.services.document_review_service import _author
+
+            person = locked_person(session, context, ("hu.write",))
+            _author(session, person, "hu.write", warehouse, subject.owner_id)
         if payload.get("allow_held") and granted and "stock.reconcile" not in granted:
             # Relieving holds is a controlled operation: a plain HU writer must not be able to
             # bypass stock protection by passing a flag.

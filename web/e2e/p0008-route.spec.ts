@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { login, relogin, buildWarehouse, selectWarehouse, token, searchPick, submitOperation, sql } from './support/console';
+import { login, relogin, buildWarehouse, selectOwner, selectWarehouse, token, searchPick, submitOperation, sql } from './support/console';
 
 test('维护本仓工位和单向实测距离，按物料设置、核对和停用路由',async({page})=>{
   test.setTimeout(150000);
@@ -9,8 +9,7 @@ test('维护本仓工位和单向实测距离，按物料设置、核对和停�
   await relogin(page);
   await page.goto('/app/strategy');
   await selectWarehouse(page,f.warehouseCode);
-  await page.locator('.ffwms-scope-bar .ant-select').last().click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'C3OWN'+suffix}).click();
+  await selectOwner(page, 'C3OWN' + suffix);
   await page.getByRole('tab',{name:'库区路由与工位'}).click();
   const pane=page.getByRole('tabpanel',{name:'库区路由与工位'});
   const modal=page.locator('.ant-modal-content');

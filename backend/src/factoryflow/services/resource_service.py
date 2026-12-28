@@ -940,7 +940,16 @@ def check_loaded_hu(session: Session, hu: HandlingUnit, *,
     if outer.location_id is not None:
         location = session.get(Location, outer.location_id)
         if location is not None:
+            # An empty family already at this slot contributes zero units but
+            # still contributes the full tare. Never infer zero from mixed units.
+            empty = (location.capacity_uom is not None
+                     and not _hu._balance_rows_for_hus(
+                         session, _hu.content_codes(session, outer, include_nested=True))
+                     and not _hu.contents(session, outer, include_nested=True))
             verdict = evaluate(session, location=location, hu=outer,
+                               qty=ZERO if empty else None,
+                               uom=location.capacity_uom if empty else None,
+                               owner_id=outer.owner_id if empty else None,
                                exclude_hu_id=outer.id)
             blocking = [reason for reason in verdict["reasons"]
                         if reason not in ("weight_unknown", "volume_unknown")
