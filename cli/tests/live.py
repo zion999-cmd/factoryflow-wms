@@ -14,7 +14,7 @@ from mcp.client.stdio import stdio_client
 
 BIN = Path(sys.executable).parent
 host = os.environ["FFWMS_CLI_TEST_URL"]
-assert host in ("http://127.0.0.1:18365", "http://127.0.0.1:18366")
+assert host in ("http://127.0.0.1:18365", "http://127.0.0.1:18366", "http://127.0.0.1:18605")
 env = {k: os.environ[k] for k in ("HOME", "PATH")}
 env["FFWMS_URL"] = host
 
@@ -100,6 +100,14 @@ async def run():
             tools = {t.name: t for t in (await client.list_tools()).tools}
             assert md not in tools and tools["CAP-WEB-003"].outputSchema
             args = {"payload": {"warehouse_id": wh, "owner_id": owner}}
+            read = "CAP-RES-013"
+            assert read in tools and "CAP-RES-015" not in tools
+            cfg = dict(args["payload"], action="get_config")
+            before = cli("preview", read, data=cfg)["result"]
+            illegal = dict(cfg, action="set_config", weights={"distance":80})
+            assert cli("preview", read, data=illegal, code=3)["status"]=="rejected"
+            assert (await client.call_tool(read, {"payload":illegal})).isError
+            assert cli("preview", read, data=cfg)["result"]==before
             query = await client.call_tool("CAP-WEB-003", args)
             assert not query.isError, query.content[0].text[:200]
             assert query.structuredContent["result"] == invoke("CAP-WEB-003", **args["payload"])

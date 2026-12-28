@@ -5,15 +5,15 @@ import secrets
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from ffwms.client import Client
+from ffwms.client import Client, Failure
 from live import BIN, env, host, cli, ClientSession, StdioServerParameters, stdio_client
 
 
 async def exercise(warehouse, owner):
-    assert host=="http://127.0.0.1:18365"
+    assert host in ("http://127.0.0.1:18365","http://127.0.0.1:18605")
     os.environ.update(env)
-    admin, reviewer = Client(), Client()
-    for account, c in [("admin",admin),("approver",reviewer)]:
+    admin, reviewer, security = Client(), Client(), Client()
+    for account, c in [("admin",admin),("approver",reviewer),("e2e-reviewer",security)]:
         c.token=c.call("/auth/login",dict(code=account,password=os.environ["FFWMS_CLI_TEST_PASSWORD"]))["access_token"]
     scope=dict(warehouse_id=warehouse,owner_id=owner)
     def stock():
@@ -24,13 +24,31 @@ async def exercise(warehouse, owner):
     user, agent, role = "owner"+suffix, "delegate"+suffix, "scrap"+suffix
     pwd=secrets.token_urlsafe(18)
     admin.call("/admin/roles",dict(code=role,name=role,permissions=["stock.read","return.scrap"]))
+    def authorize(target,action,path,payload):
+        try:
+            admin.call(path,payload)
+        except Failure as exc:
+            assert exc.data.get("http")==409
+        else:
+            raise AssertionError("未独立复核敏感授权")
+        (request,)=[row for row in security.call("/admin/access-reviews",method="GET")["items"]
+                    if row["status"]=="requested" and row["change"]["target"]==target]
+        change=request["change"]
+        assert change["action"]==action
+        if action=="grant":
+            assert change["role"]==role
+        else:
+            assert change["delegator"]==user and change["target"]==agent
+        security.call("/admin/access-reviews/"+request["id"]+"/decide",
+                      dict(approve=True,note="核对专用报废申请人与委托范围"))
+        admin.call(path,payload)
     for name in (user,agent):
         extra=dict(kind="agent",delegator_code=user) if name==agent else {}
         admin.call("/admin/principals",dict(code=name,password=pwd if extra else secrets.token_urlsafe(22),**extra))
-        admin.call("/admin/principals/"+name+"/roles",dict(role_code=role))
         admin.call("/admin/principals/"+name+"/scopes",dict(warehouse_ids=[warehouse],owner_ids=[owner]))
+        authorize(name,"grant","/admin/principals/"+name+"/roles",dict(role_code=role))
     link=dict(agent_code=agent,delegator_code=user)
-    admin.call("/admin/delegations",dict(**link,purpose="授权申请验证"))
+    authorize(agent,"delegate","/admin/delegations",dict(**link,purpose="授权申请验证"))
     cli("connect",host)
     cli("auth","login","--user",agent,"--password-stdin",data=pwd)
     cap="CAP-RET-004"
@@ -59,7 +77,7 @@ async def exercise(warehouse, owner):
             assert admin.call("/admin/delegations",method="DELETE",query=link)["revoked"]
             assert (await session.call_tool(cap,args)).isError
             print("requested, approved independently, consumed once, replayed, revoked, stock unchanged")
-    for c in admin,reviewer:
+    for c in admin,reviewer,security:
         c.call("/auth/logout",{})
 
 

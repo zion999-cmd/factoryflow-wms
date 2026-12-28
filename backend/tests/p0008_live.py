@@ -21,13 +21,22 @@ def stop(p):
 
 
 @contextmanager
-def instances(folder):
-    database()
+def instances(folder, *, client_check=False):
+    if client_check:
+        import re
+        from sqlalchemy.engine import make_url
+
+        url = make_url(os.environ["FFWMS_DATABASE_URL"])
+        assert url.host == "127.0.0.1" and url.port == 55499 and not url.query
+        assert re.fullmatch("factoryflow_e2e_v1_cli[a-z0-9]+", url.database)
+        assert url.database == os.environ["FFWMS_E2E_DB"]
+    else:
+        database()
     with ExitStack() as stack:
         urls = []
-        for i in range(2):
+        for i in range(1 if client_check else 2):
             sock = stack.enter_context(socket.socket())
-            sock.bind(("127.0.0.1", 0))
+            sock.bind(("127.0.0.1", 18605 if client_check else 0))
             sock.listen()
             url = "http://127.0.0.1:" + str(sock.getsockname()[1])
             log = stack.enter_context((folder / f"api{i}.log").open("xb"))

@@ -59,3 +59,9 @@
 ## 浏览器历史批次的边界
 
 b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除前述报表联动、Excel、历史列、新仓向导外，路由在累积货主的虚拟列表中只点击当前可见选项，现按码搜索并确认。ui-cleanliness 要求无仓提示，web-console 从零建立单位、第一仓和货主，累积数据下已有默认仓且首屏不一定包含新建货主。按原空库前提单独运行这两份，11/11 通过，退出 0。其余测试在另一连续库运行，不接管已有验收库。
+
+## 8d4c0bf · 现场和委托联验（2026-12-28）
+
+- 隔离站 factoryflow_e2e_v1_clif2，PostgreSQL 16，端口 55499。专用 FFWMS_E2E_DB、FFWMS_E2E_DATABASE_URL、FFWMS_DATABASE_URL 与 FFWMS_TEST_DATABASE_URL 同指该库，FFWMS_E2E_PASSWORD 随机、FFWMS_CLI_TEST_PASSWORD 同值。FFWMS_WEB_DIST 指本轮构建，FFWMS_CLI_TEST_URL 为 http://127.0.0.1:18605，FFWMS_PLANT_PYTHON 是已安装 cli 与 mcp 依赖的独立解释器。仓库根运行 bash web/e2e/prepare-db.sh（仅新建专用回归库），PYTHONPATH 包含 backend/src、backend/tests，backend/.venv/bin/python backend/tests/p0008_client.py。脚本预占专用端口并传给自己的 uvicorn，结束回收，不接入用户站。
+- 首轮 clif1 退出 1。旧脚本只对申请人和代理角色分别复核，敏感委托仍被服务端拦截。补充由 e2e-reviewer 核对委托双方后，原管理人按原申请重提。没有放宽访问规则。clif2 整套退出 0。历史浏览器回归组合岗位只用于该临时库。
+- 4 项 CLI 单元、真实 CLI 建双仓计划确认与重取回执、命令冲突、跨入口审批、MCP stdio 协议 2025-11-25。受委托只读主体可见 25 工具，无 RES-015。CLI 预览与 MCP 均拒绝向 RES-013 提交 set_config，原配置前后相同。现场通过 Chromium 打开 Web 单据和手持页。合成出库单 OUT9BF5C3C 实收 10、拣 4 仍 10、发运后原批原托余 6。生产另料 10 供料后实耗 4、退余料后 6。CLI 和 MCP 查询两行相同。报废申请仅建申请不核销。真实独立审批后原命令消费一次、重复重放、撤销委托后再请被拒，库存未变。

@@ -4,7 +4,7 @@ import { chromium, expect } from '@playwright/test';
 
 const [warehouse, order, task, sku] = process.argv.slice(2);
 const baseURL = process.env.FFWMS_CLI_TEST_URL;
-if (!['http://127.0.0.1:18365','http://127.0.0.1:18366'].includes(baseURL)) throw new Error('仅限本机联验站');
+if (!['http://127.0.0.1:18365','http://127.0.0.1:18366','http://127.0.0.1:18605'].includes(baseURL)) throw new Error('仅限本机联验站');
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({baseURL});

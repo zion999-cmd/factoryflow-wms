@@ -26,7 +26,7 @@ async def external(scope):
 
 
 def run():
-    assert host in ("http://127.0.0.1:18365", "http://127.0.0.1:18366")
+    assert host in ("http://127.0.0.1:18365", "http://127.0.0.1:18366", "http://127.0.0.1:18605")
     cli("connect", host)
     cli("auth", "login", "--user", "admin", "--password-stdin", data=os.environ["FFWMS_CLI_TEST_PASSWORD"])
     md = "CAP-MD-012"
