@@ -107,3 +107,19 @@
 - 410eef8 产品恢复第三班后，原桶 184、旧冻 2。对独立副本运行 python tests/p0008_process_extra.py。第一次错误地在对外消息查内部物理原因，改为同时验证对外 EQUIPMENT_RULE_VIOLATION 和内部日志。第二次遗漏嵌套命令号，服务拒绝。第三次实作完成，独立库存不变量核对失败。只读查 handling_unit 左联 inventory_identity、stock_balance 证实子箱实存 2 在库位 2，子箱与父托位置均为空。另有换装目标在库位 3 实存 3，状态却是 empty。两个精简回归在原产品均失败，退出 1，整份换装分别错误保留 loading / empty。
 - D0052 后恢复副本首次接续通过，退出 0。损坏保护 184 后禁卸，自判 403、独立判定、实际恢复后只留旧批冻结 2。包材 2+3 件、中间品 8+12 kg 真实分批收货上架。超重、缺皮重、混批 422 无新增流水。8 拆出 3 换装后按原命令重取回执，另用移库单搬 3，原位 5，异批仍 12。托盘嵌套包材 2。恢复原响应缺失通过重新连接取结果模拟，未中断实体网络。所有正余额按身份库位与流水对平，原桶 184、占用 0。
 - 首轮相关回归 174 过、2 失败，退出 1。分别为混货主先报混装、空容器树已在有数量限制的库位却因未知计量被拒。现显式先核实同货主，在确无账面和流水余量时按库位单位判零，保留物理约束。tests/test_p0008_hu_position.py、test_p00053_final_fixes.py::test_full_nested_subtree_is_excluded_from_occupancy、test_p0008_action_receipts.py::test_actual_repack 共 5 过，19.92 秒，退出 0。并发用另一连接查询 pg_blocking_pids 和实际 advisory 等待，在持锁会话改变目标位后验证拒绝与无嵌套关系。另增加子箱单独跨位在提交前被拒且可回滚的检验。
+
+## 同版双入口及六次恢复 · 2026-12-28
+
+D0052 业务基线 8d4c0bf，数据库 0076。后续 4697141 仅涉及验收工具、测试及记录。补验 pytest tests/test_p0008_hu_position.py tests/test_p00053_final_fixes.py::test_full_nested_subtree_is_excluded_from_occupancy tests/test_p0008_action_receipts.py::test_actual_repack tests/test_p0008_vas.py tests/test_p00053_physical_limits.py tests/test_p0007_incident_repack.py 共 38 过，135.33 秒，退出 0。
+
+从根目录运行 bash tools/wms-ops/plant_acceptance.sh "$容器完整ID" "$新后缀" "$厂型" "$入口"。PostgreSQL 16 本机专用容器，两个数据库 URL 均指 factoryflow_test_v1_plant 加新后缀。须有独立 CLI 环境 FFWMS_PLANT_PYTHON，本机 Ollama qwen3.5:0.8b。只接受未使用的源库和恢复库。第一段 pytest 显式指定工厂文件，随后 PostgreSQL 逻辑备份、建新库和单事务恢复，对照源库备份前、备份后与目标三份清单，每套 131 张表、123 个序列相同。重启应用进程后原单接续，班内不重置。末班实际中文目标、额度与回执核对在 p0008_shift.py。原始回执、账号和备份只留本机私有验证环境。
+
+|工厂|内部 internal|外部 mcp|首段 pytest 分别用时|末班授权明细与回读页数|整链退出码|
+|---|---|---|---|---|---|
+|process|ha1|ha2|25.85、31.88 秒|20 行，分 3 页|0、0|
+|discrete|hb1|hb2|33.02、31.14 秒|4 行，1 页|0、0|
+|distribution|hc1|hc2|35.32、45.83 秒|4 行，1 页|0、0|
+
+- B5 另开独立权威需求，修订版先到 waiting，原版到后才从 2 改到 3，第三版合法撤销。原单不变，余额、占用、流水和任务未被草稿改变。恢复后仍核第三版取消。Z 从 8 交制造 6，反馈消耗 4 不二扣，2 件隔离实收，质检 1 合格、1 阻断，结单时在库 4。阻断件不可分配，登记调查、独立判损、审批、核销、实物处置结案后余 3，原工单 6/4/2 不改。
+- 对每个恢复库再执行 psql -Xq -v ON_ERROR_STOP=1 -f tools/wms-ops/plant_summary.sql。六次均退出 0。[原始汇总](plant-summary.csv) 的 stocked、reserved、protected 是正余额、非零预占和非零冻结的行数，units 是容器个数，consumed 是消费的审批记录，commands 仅指 api_command。全库身份和位置全外连接流水，六次 differences 均 0。综合仓两仓、两货主共 6 行，交班只查指定仓与货主 4 行。命令与审计留痕因入口而异，不能将审计条数视为业务次数。
+- 数字指令走实际内部计划或 MCP 受托确认。末班交接使用真实模型选择只读工具，外部客户端约束参数后独立查原件。业务编排由测试程序提供，现场和独立审批由分岗 HTTP 执行，非模型自主确认。浏览器手持操作、断线和撤权另测。未将各厂全部操作逐笔重录为 PDA 实物操作，也未实施客户设备联调。

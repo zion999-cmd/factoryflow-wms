@@ -389,7 +389,7 @@ def reverse(db, s, c, u):
     ok(c, u, DO, step(c, u, key, "close"))
 
 
-def loss(db, s, c, u, identity):
+def loss(db, s, c, u, identity, verify=None):
     from test_p0007_incidents import WRITE, DECIDE, SCRAP, step, detail
 
     data = dict(
@@ -411,13 +411,13 @@ def loss(db, s, c, u, identity):
         db, s, permissions={"incident.decide", "incident.read", "stock.read"}
     )
     row = ok(c, lead, DECIDE, step(row, "scrap"))
-    total(db, s, 85)
+    verify(0) if verify else total(db, s, 85)
     proof = detail(c, u, row)["scrap"]
     grant, _ = approve_via_http(db, c, s, u, SCRAP, proof)
     assert call(c, u, SCRAP, proof, approval=grant).status_code == 200
     actual = ok(c, u, WRITE, step(detail(c, u, row), "dispose"))
     assert ok(c, u, WRITE, step(actual, "close"))["state"] == "closed"
-    total(db, s, 84)
+    verify(1) if verify else total(db, s, 84)
 
 
 def count_short(db, s, c, u):

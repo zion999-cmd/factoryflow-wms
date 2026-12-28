@@ -152,6 +152,25 @@ def test_discrete(db, scene):
     send(mes, cancel)
     assert handle(mes, cancel)["state"] == "rejected"
     (job,) = orders(db, scene)
+    alt = channel(db, scene, c, u, "OPS")
+    from test_p0007_demand_authority import change as revise
+
+    msg = alt[4]
+    register(alt, entry(msg, demand="ALT-01"))
+    before = facts(db)
+    future = revise(alt)
+    send(alt, future)
+    assert handle(alt, future)["state"] == "waiting"
+    send(alt, msg)
+    assert handle(alt, msg)["state"] == "executed"
+    assert handle(alt, future, 2)["state"] == "executed"
+    original, second = orders(db, scene)
+    assert original.id == job.id and (second.version, second.lines[0].qty) == (2, 3)
+    stop = later(msg, 3, action="cancel", data=dict(reason="另单撤销"))
+    send(alt, stop)
+    assert handle(alt, stop)["state"] == "executed"
+    assert (orders(db, scene)[1].state, second.version) == ("cancelled", 3)
+    assert before == facts(db)
     desk = Desk(db, c, scene)
     r = run(c, u, scene, job)
     issued = desk.step(
@@ -242,7 +261,8 @@ def packed_dispatch(db, c, u, site, stage, q):
 def resume(db):
     (wh,) = db.scalars(select(Warehouse))
     (owner,) = db.scalars(select(Owner).where(Owner.code.like("OX%")))
-    (job,) = orders(db, {"wh": wh})
+    job, withdrawn = orders(db, {"wh": wh})
+    assert withdrawn.state == "cancelled" and withdrawn.version == 3
     place = db.get(Location, job.location_id)
     (origin,) = db.scalars(
         select(Location).where(Location.kind == "bulk", Location.id != place.id)
@@ -366,9 +386,22 @@ def resume(db):
             identity_id=pending.identity_id,
             location_id=pending.location_id,
             approve=True,
-            qty="2",
+            qty="1",
             command_ref=uniq("QA"),
             reason="余件合格",
+        ),
+    )
+    ok(
+        c,
+        u,
+        "CAP-RET-005",
+        dict(
+            identity_id=pending.identity_id,
+            location_id=pending.location_id,
+            approve=False,
+            qty="1",
+            command_ref=uniq("QA"),
+            reason="实物破裂，不可投线",
         ),
     )
     put(db, c, u, site, receipt)
@@ -376,7 +409,33 @@ def resume(db):
     amount(db, site, z, 4, 0)
     last = r.invoke(CHECK)["history"][-1]["lines"][0]
     assert [D(last[k]) for k in ("issued", "consumed", "returned")] == [6, 4, 2]
-    print("复工后 X4 占用2，Y1 保留串号，Z4，制造接管余量零", flush=True)
+    (blocked,) = db.scalars(
+        select(StockBalance)
+        .join(InventoryIdentity, InventoryIdentity.id == StockBalance.identity_id)
+        .where(
+            StockBalance.product_id == z.id,
+            InventoryIdentity.quality_status == "BLOCKED",
+            StockBalance.on_hand == 1,
+        )
+    )
+    assert (
+        available(
+            db, location_id=blocked.location_id, identity_id=blocked.identity_id
+        ).allocatable
+        == 0
+    )
+    from p0008_distribution import loss
+
+    loss(
+        db,
+        dict(site, bin=db.get(Location, blocked.location_id)),
+        c,
+        u,
+        blocked.identity_id,
+        verify=lambda diff: amount(db, site, z, 4 - diff, 0),
+    )
+    assert r.invoke(CHECK)["history"][-1]["lines"][0] == last
+    print("复工后 X4 占用2，Y1 保留串号，Z4 核损1 余3，制造接管余量零", flush=True)
 
 
 if __name__ == "__main__":

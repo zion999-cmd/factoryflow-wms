@@ -1,0 +1,7 @@
+run,warehouses,units,stocked,reserved,protected,movements,tasks,consumed,commands,audits,differences
+ha1,1,7,20,0,1,50,8,1,10,210,0
+ha2,1,7,20,0,1,50,8,1,9,228,0
+hb1,1,2,4,1,0,56,14,2,5,379,0
+hb2,1,2,4,1,0,56,14,2,4,395,0
+hc1,2,2,6,0,1,38,7,4,10,318,0
+hc2,2,2,6,0,1,38,7,4,9,326,0
