@@ -2,7 +2,19 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前阶段（P0006.4、P0006.5，DOING）
+## 当前审查（P0008，PROPOSED）
+
+2026-12-28，独立审查分支 p0008-product-gap，审查文档 ebbae81。以 p0006-pda-copilot
+的 71602b8 为产品截面，0072、187 项不变。[唯一产品主地图](product/FactoryFlow-product-map.md)、
+[对标](research/P0008-benchmark.md)、[逐项核查](evidence/p0008/interfaces.md)、
+[实测与边界](evidence/p0008/README.md)、[三厂验收设计](evidence/p0008/factories.md)、
+[待审方案](proposals/P0008.md)及[交接](handoffs/P0008.md)。
+
+审查已交付。CLI 上架策略预览会写配置，未整改。期初与存量切换、关键动作岗位验证、持续值守和生产可靠性建议在发布前核清。
+等待 ChatGPT 技术裁决及项目负责人审定，未授权 P0008 开发。P0007 保留既有验收边界。
+P0006.4、P0006.5 本轮定点技术复审已通过，仍待产品验收。
+
+## 产品基线（P0006.4、P0006.5，DOING）
 
 2026-12-28 登记。本轮定点整改已通过 ChatGPT 技术复审，等待项目负责人产品验收。
 技术验收基线 `dc0c4d6546965bf349210725062a380ddc92c30f`，分支 `p0006-pda-copilot`。
