@@ -41,7 +41,7 @@
 
 - 早期专项在本轮独立测试容器 55499 运行，前一轮相关回归 plantschrreg 173 过、213.48 秒、退出 0，不含随后新增的并发断言。初次两轮升级测试各以四条旧调度命令核对后接班，均退出 0。
 - 03:25:26 本机时间，并行初始化时原测试容器 /dev/shm 64 MiB 分配 32 MiB 失败，PostgreSQL 工作进程退出，实例自动恢复。plantschrup3 为 1 个设置错误、退出 1，plantschrfinal 为 54 过、120 个错误、退出 1。这两组不计作通过。恢复后查询 pg_is_in_recovery() 为假，本轮库前缀下连接及锁均为 0。
-- 最终另建本机 127.0.0.1:55671 的独立容器，使用同一镜像 sha256:a026aff735540e5492c2ac4a782edd7dffa9b3b816dbda710d63b7a84f2c9b82，PostgreSQL 16.16，512 MiB 共享内存。不同组串行使用不同新库。双 URL 均指定同一组 factoryflow_test_v1_plantschr 前缀的回环专库，PYTHONPATH 绑定该版本 backend/src、backend/tests 及 cli/src。每组原始日志单独落盘并记录命令退出码。
+- 最终另建本机 127.0.0.1:55671 的独立容器，使用同一镜像 sha256:a026aff735540e5492c2ac4a782edd7dffa9b3b816dbda710d63b7a84f2c9b82，PostgreSQL 16.16，512 MiB 共享内存。各组使用不同新库，两轮完整 CI 串行执行。双 URL 均指定同一组 factoryflow_test_v1_plantschr 前缀的回环专库，PYTHONPATH 绑定该版本 backend/src、backend/tests 及 cli/src。每组原始日志单独落盘并记录命令退出码。
 
 ## 0077 专项与升级结果
 
@@ -60,3 +60,25 @@
 - 首版 653e7d9 的完整 CI 在旧版库存身份、收货差异两处降级保护测试失败。plantschrdn 单独重现，2 失败，10.45 秒，退出 1。0077 无条件拒绝，导致无命令库无法到达原迁移的拒绝条件。改为在排他表锁内核实 api_command 为空才允许回退。既有任何命令都不允许回到旧读取行为，包含依据列全空的旧库。
 - plantschrdnfix，在 backend 执行 `.venv/bin/python -m pytest -vv --tb=short tests/test_domain_hardening.py::test_migration_downgrade_refuses_to_drop_identity_data tests/test_inbound_receiving.py::test_downgrade_refuses_to_drop_decided_variances tests/test_p00051_migration_upgrade.py`。保留两条原断言，加空库及旧库存升级共 4 过，38.62 秒，退出 0。
 - plantschrup5，复用以上双版本流程，旧程序 2 过，11.73 秒，组合退出 0。七条命令、130 张表、26 张非空表和派工、库存接续结果一致。新增两次尝试降级，分别在只有旧回执及已产生新依据后执行。均由 0077 明确拒绝，拒绝后核实版本及每条命令所有字段不变。
+
+## 主体、范围与执行结果
+
+- 人员 SCH-001 与服务 SCH-003，完整权限时同号重复返回原结果且 replayed 为真，GET 与首次结果一致。另一账号、只撤仓库范围、只撤货主范围分别验证两种读取均为 404。恢复原范围后可读，停用账号后两种读取均为 401。拒绝响应不带 result。
+- 委托 Agent 访问人员调度回执或另起调度查询均为 404。用允许委托的 KB-001 验证终止，旧会话 401，重签委托后旧会话仍为 401，新会话新查询 200，但旧委托回执和重放 403。
+- 空票据重放保持空结果，新取票才看到新版本。即使仍可取周期盘点票据，也不能在失去补货授权后读取原补货空票。风险巡检和周期盘点空列表分别撤 inbound.read、count.read 后，新查询、历史及同号重放均 403。补货服务在恢复授权后用原票据派工，随后无待派票据。
+
+## 完整回归
+
+使用独立 Git 归档、既有虚拟环境和专库，每次开跑前核实容器身份、端口及目标库尚未创建。执行 `PYTEST_ADDOPTS='-vv --tb=short' make ci`，保留未过滤日志及实际返回码。下列结果按产品提交分列，不能相加。
+
+- 653e7d96d230284f980ea41381a9c2f307654326，plantschrci。契约 83 过。后端 2703 过、3 失败、13 警告，2466.70 秒，pytest 退出 1，make 退出 2。除前述两项外，第三项 test_migration_0064_backfills_what_it_can_and_reports_the_rest 也因 0077 无条件拦截，未能回到 0063。修正后 plantschrbind 单独运行 `.venv/bin/python -m pytest -vv --tb=short tests/test_p0007_binding_proof_backfill.py::test_migration_0064_backfills_what_it_can_and_reports_the_rest`，1 过、9.77 秒，退出 0。三项原测试均未改动。
+- 47e53da5bf1560ea63d14e981924e4069904ab83，plantschrci2。新库执行完整 make ci 退出 0，编译、文档、契约目录及岗位矩阵检查通过，216 项契约。契约测试 83 过，0.78 秒，1 条 Starlette 测试客户端弃用警告。后端 2706 过，2260.60 秒，13 条警告，其中 12 条为 TestAdmissionClient 辅助类收集提示，另 1 条为 health 路由的重复 Operation ID。无失败。原三项降级用例及新增 16 项回执测试均在完整回归通过。
+- 定向 174 项与浏览器 3 项对应 653e7d9 的应用实现。47e53da 后端变化仅为 0077 降级保护及专用升级验证脚本，应用和 Web 实现不变。未复跑全站浏览器、三厂持续运营或真实云端模型调用。0076 的现场证据仍归原版本。
+- 测试结束后在临时实例排除检查会话，业务连接及锁均为 0。核实实例 ID、端口、库清单和自动回收配置后停止本次新建的 55671 实例，保留本地日志。未接入试用库或原验收库。日志含本地环境信息，不随仓库分发。
+
+|本地日志|SHA-256|
+|---|---|
+|plantschrci2.log|cf6c7d098f0bc4e34235249f479735eddad0b498c574169e079b541ff093a6aa|
+|plantschrreg77.log|1630db1899acf668bfc451a292ff9af4120b459ba499c9ff2303d42994afff8e|
+|plantschrup5.log|85ddb283af275689cc54df67657e84f653e282d7ff0ae30f3d1617f3cd2fdc1b|
+|schrweb.log|4e35c3843e05c6d9f5030a132afac1a282e59be179f9d9bbd54b5e797e614674|
