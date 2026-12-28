@@ -8,6 +8,7 @@
  */
 import { Alert, Button, Card, Checkbox, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { Opening } from './Opening';
 import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
 import { useSession } from '../../app/session-context';
@@ -260,6 +261,7 @@ function WarehouseSetup() {
             onClick={() => void check.reload()}>重新检查</Button>
         </Space>
       </Card>
+    <Opening />
     </Page>
   );
 }

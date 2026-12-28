@@ -274,6 +274,8 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
                  ("task.read","stock.read","masterdata.read","task.write")),
     RoleTemplate("vas-operator", "增值作业员", "认领与现场作业，含容器转换",
                  ("task.read","stock.read","masterdata.read","task.execute","task.post","hu.write")),
+    RoleTemplate("opening-operator", "期初建账员", "核对旧账与凭证，申请并执行经独立批准的仓货主切换",
+                 ("opening.post","stock.read","masterdata.read","approval.read")),
     RoleTemplate("kit-operator", "组套作业员", "申请转换、核实现场与追溯组合批次",
                  ("kit.execute","stock.read","masterdata.read","approval.read")),
     RoleTemplate("dock-planner", "越库计划员", "核对实收及供需绑定，解除另需出库余量处理权",

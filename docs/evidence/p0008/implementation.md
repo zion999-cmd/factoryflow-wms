@@ -128,3 +128,13 @@ rdweb1 类型检查发现遗留刷新函数引用，退出 2，改用查询自�
 ## 旧版脱托回填测试的版本适配
 
 afaf4f9 独立归档的 make ci 运行到 0064 回填测试失败，另库 op64 单跑 tests/test_p0007_binding_proof_backfill.py::test_migration_0064_backfills_what_it_can_and_reports_the_rest 退出 1。现行分配 ORM 写 0073 才有的 dock_demand_id，0063 不存在该列。失败发生在构建数据时。只调整独立临时库夹具，在 head 走现行真实拣货，使用正式降级回 0063，额外断言实际版本、越库列不存在和三份待证绑定。继续按原测试升级 0064 核实唯一、缺失、歧义及日志，不改已交付迁移。op64b 在 backend 运行 .venv/bin/python -m pytest -vv --tb=short tests/test_p0007_binding_proof_backfill.py，6 通过，32.07 秒，退出 0。该次专项在含 D0043 工作副本执行。原快照全量另记，不以单测替代。
+
+## D0043 老厂库存与责任切换
+
+以 afaf4f9 至 94efa0a 上的本批差异实施，独立 PostgreSQL 16，逐轮新数据库，迁移 0074 未改。backend 运行 .venv/bin/python -m pytest -vv --tb=short tests/test_p0008_opening.py，组合回归在同一命令追加下列文件。各次有重叠，不累加。
+
+- op1 首例通过。op2 5 通过 2 失败（误把分配行 reserved 当作订单状态，契约层拒绝 400 与领域 422 混淆）。补查订单 allocated、分配行 reserved、真实预占组、取消和余额。op3 8 通过 1 失败，撤销冻结附加权限实际 403，基础权限和范围仍在，不是 404。两轮退出 1。op4 加 tests/test_p00051_approval_authorization.py tests/test_p00051_approvals.py tests/test_p00051_http_outbound.py tests/test_p0008_access.py tests/test_p00065_rework.py tests/test_p00051_capability_matrix.py tests/test_p0008_readiness.py，660 通过，317.40 秒，退出 0。在后续时点及容器修正前执行。
+- op5 单跑 -k unknown_history，建账前外部零申报实得 matched，1 失败退出 1。改为未知，跨期单列建账，期初、周转与未知库龄不编造。op6 加 tests/test_p0007_stock_history.py tests/test_p0007_integration.py，24 通过 1 失败。op7 单跑 -k hu_serial 同样退出 1。Posting Core 加锁刷新导致提前设置的装载状态丢失，改在统一过账已同步库位后核实位置再置 loading。op8 同 op6 命令，25 通过，81.60 秒，退出 0。op9 扩展重量和容器配置失效，12 通过，21.83 秒。op10 最终加 tests/test_p0008_readiness.py tests/test_p0007_stock_history.py，26 通过，39.30 秒，均退出 0。
+- 实测旧账控制数、序列与隔离、200 KG 原桶冻结 0.125 KG 后可用 199.875 KG、原单预占 4 后合法取消、错位分配与过重事务回滚、重复凭证和撤权。两个不同已批准快照争用同一仓货主，用 pg_blocking_pids 核实等待，200/409，仅一份流水，失败者审批未核销。原卷不写模拟收货时间。
+- web 依次 npm run typecheck、lint、test、build。opweb1 列索引类型退出 2，opweb2 不规则空白和浏览器全局变量检查退出 1，修正后 opweb3、opweb4 各退出 0，各 78 项，保留分块体积提示。opui1 Chromium 初跑退出 1，数据库显示已核销并过账 1 次，页面刷新默认全部货主，单货主回执需重新选择。opui2 用 npm run e2e -- e2e/p0008-opening.spec.ts e2e/p0008-readiness.spec.ts e2e/console-reports.spec.ts，3 通过，40.7 秒，退出 0。真实分域人员使用页面模板，旧账 11 与明细 10 被拒，修正后独立账号审查，审批时无流水，提交后即时和重载后均见回执，SQL 实存/冻结/预占为 10/2/0。此轮无销售预占浏览器操作。销售预占另由 HTTP 与数据库验证。
+- 运行 tools/wms-ops/permission_matrix.py 及 make capabilities docs-check，首次 C27 帮助版本缺失退出 1，补充后退出 0。204 契约，44 模板，63 权限。此为专项证据，三厂长周期、部署介质、最大批量及全动作核验另行进行。

@@ -48,6 +48,12 @@ def variants(c):
 
 
 def qualifications(key, action):
+    if key == "CAP-OPEN-001":
+        return {"销售预占": ("outbound.read",)}
+    if key == "CAP-OPEN-002":
+        from factoryflow.services.opening import rights
+        return {k: rights(dict(rows=[dict(order_no=order,freeze_ref=freeze)]))
+                for k,order,freeze in (("人工冻结","","F"),("销售预占","O",""))}
     if key == "CAP-IE-001":
         from factoryflow.services.replenishment_guard import rights
         return {"补货": rights(action)}
@@ -151,7 +157,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
                     )
                 for rights, kinds in groups.items():
                     if rights:
-                        extra.append(f"|{key} {action}|{', '.join(kinds)}|{rights}|")
+                        extra.append(f"|{key} {action or '直接'}|{', '.join(kinds)}|{rights}|")
             cells = [
                 key + " " + c.name,
                 action or "直接",

@@ -268,8 +268,8 @@ def invoke_capability(
             detail=f"reserved fields cannot be supplied: {sorted(reserved)}",
         )
 
-    if capability_id in {"CAP-VAS-002", "CAP-VAS-003", "CAP-VAS-004", "CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
-        raise HTTPException(status_code=422, detail="增值作业、越库和组拆套必须提供命令号。")
+    if capability_id in {"CAP-VAS-002", "CAP-VAS-003", "CAP-VAS-004", "CAP-OPEN-002", "CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="期初、增值作业、越库和组拆套必须提供命令号。")
     if capability_id in {"CAP-RES-015", "CAP-ANA-002"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="修改仓储策略必须提供命令号。")
 
@@ -397,6 +397,11 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
+            if capability_id == "CAP-OPEN-002":
+                from factoryflow.services.opening import rights
+                record.required_permissions = sorted(rights(body.payload))
+                record.warehouse_id = body.payload["warehouse_id"]
+                record.owner_id = body.payload["owner_id"]
             if capability_id.startswith("CAP-IGW-"):
                 from factoryflow.services.integration_gateway import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
@@ -1177,11 +1182,15 @@ def prepare_approval(body, context, db):
             status_code=422,
             detail="scope is resolved by the server; send the business payload instead",
         )
-    if body.capability_id == "CAP-KIT-002":
+    if body.capability_id in {"CAP-KIT-002", "CAP-OPEN-002"}:
         if "observed" in body.payload:
             raise HTTPException(422, "审批申请不接受执行凭据")
         iam.locked_person(db, context, contract.permissions)
     _validate_payload_against_contract(contract, body.payload)
+    if body.capability_id == "CAP-OPEN-002":
+        from factoryflow.services.opening import rights
+        if not rights(body.payload).issubset(context.permissions):
+            raise HTTPException(403, "请核对预占及冻结所需岗位权限。")
     row = request_approval(
         db,
         capability_id=body.capability_id,

@@ -10,6 +10,9 @@
 | CAP-VAS-002 | 下达或取消增值任务 | task.read, stock.read, task.write | 人工 | 按实物计划组织 |
 | CAP-VAS-003 | 认领、报告异常或登记贴标检查 | task.read, stock.read, task.execute | 人工 | 本人核实，换装认领另查过账与容器权限 |
 | CAP-VAS-004 | 同位换装或简单组合 | task.read, stock.read, task.execute, task.post, hu.write | 人工 | 实际转换，仅限认领人 |
+| CAP-OPEN-001 | 期初预演 | stock.read, opening.post | 人工 | 完整旧账凭证与两份原始表 |
+| CAP-OPEN-002 | 期初建账 | stock.read, opening.post | 人工 | 独立审批后本人确认停写，冻结另需 count.write，销售另需 outbound.read、allocate、reserve |
+| CAP-OPEN-003 | 期初凭证与流水 | stock.read, opening.post | 查询 | 按本仓货主读取原始回执 |
 | CAP-KIT-001 | 组合批次追溯 | stock.read | 查询 | 授权成套及组件批次 |
 | CAP-KIT-002 | 组拆套转换 | stock.read, kit.execute | 人工 | 现场实作，另需独立审批 |
 | CAP-XD-001 | 按实收查询可匹配出库需求 | inbound.read, outbound.read, stock.read | 查询 | 按收货份额和授权核对 |

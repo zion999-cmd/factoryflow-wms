@@ -208,7 +208,8 @@ def compare(db, route, data):
             LEFT JOIN lot b ON i.lot_id=b.id AND b.product_id=i.product_id
             WHERE e.at<=:as_of GROUP BY 1,2,3,4,5
         )
-        SELECT r.ref, p.known, coalesce(a.qty,0) AS actual FROM requested r
+        SELECT r.ref, p.known AND (opened_at IS NULL OR :as_of>=opened_at) AS known,
+               coalesce(a.qty,0) AS actual FROM requested r CROSS JOIN cutover
         LEFT JOIN proven p ON p.product_id=r.product
         LEFT JOIN position a ON a.product_id=r.product AND a.uom=r.unit AND a.quality_status=r.quality
              AND a.lot IS NOT DISTINCT FROM r.lot AND a.transit=r.transit

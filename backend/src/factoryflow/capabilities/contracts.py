@@ -895,10 +895,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    from factoryflow.capabilities import strategy, crossdock, kitting, vas
+    from factoryflow.capabilities import strategy, crossdock, kitting, vas, opening
     strategy.register(registry)
     crossdock.register(registry)
     kitting.register(registry)
+    opening.register(registry)
     vas.register(registry)
     from factoryflow.capabilities import replenishment
     replenishment.register(registry)
@@ -6333,7 +6334,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             session, warehouse_id=warehouse_id, from_ref=payload["from_ref"],
             to_ref=payload["to_ref"])}
 
-    from factoryflow.capabilities import strategy, crossdock, kitting, vas
+    from factoryflow.capabilities import strategy, crossdock, kitting, vas, opening
 
     def resource_admin(payload: dict) -> dict:
         """Aisles, racks, levels, workstations and a location's physical limits."""
@@ -9034,6 +9035,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,
         **vas.handlers(session, scope, context),
+        **opening.handlers(session, scope, context),
         **kitting.handlers(session, scope, context),
         **crossdock.handlers(session, scope, context),
         **strategy.handlers(session, scope, context, _authorize_hu),

@@ -12,11 +12,13 @@ import { StatusTag } from '../../components/StatusTag';
 import { EmptyState } from '../../components/EmptyState';
 import { JsonBlock } from '../../components/JsonBlock';
 
+import { OpeningFacts } from '../config/Opening';
 import { KitFacts } from '../inventory/Kitting';
 
 type View = 'pending' | 'mine' | 'all';
 
 function operation(row: ApprovalSummary) {
+  if (row.capability_id === 'CAP-OPEN-002') return '期初建账';
   if (row.capability_id === 'CAP-KIT-002') return '组拆套转换';
   if (row.capability_id === 'CAP-MV-002') return '移库或调拨补偿';
   if (row.capability_id === 'CAP-TASK-005') {
@@ -211,6 +213,8 @@ export function ApprovalListPage() {
                   && <Alert type="warning" showIcon message="原申请与任务仓库或当前在途实绩不符。请撤销或驳回，核实后重新申请。" />}
               </> : detail.capability_id === 'CAP-IN-012' && detail.subject
                 ? <ShortEvidence facts={detail.subject as unknown as Evidence} />
+                : detail.capability_id === 'CAP-OPEN-002' && detail.subject
+                ? <OpeningFacts facts={detail.subject} />
                 : detail.capability_id === 'CAP-KIT-002' && detail.subject
                 ? <KitFacts facts={detail.subject} />
                 : <JsonBlock value={detail.subject ?? {}} />}
@@ -228,7 +232,9 @@ export function ApprovalListPage() {
                 </Space>
               </Space>
             )}
-            {detail.task_review
+            {detail.capability_id === 'CAP-OPEN-002'
+              ? <Link to="/config/onboarding">返回初始化向导核实期初</Link>
+              : detail.task_review
               ? <Link to={detail.capability_id === 'CAP-MV-002' ? '/operations' : '/tasks?search=' + encodeURIComponent(detail.task_review.task_no ?? '')}>返回原作业核实</Link>
               : <Link to="/approvals/execute">去执行高风险业务（冻结/报废）</Link>}
           </Space>

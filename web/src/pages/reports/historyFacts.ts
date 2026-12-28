@@ -5,7 +5,7 @@ export type Result = { view: View; total: number; rows: Fact[]; since: string; u
 const labels: Record<string, string> = {
   zone: '库区', on_hand: '在手', held: '冻结', reserved: '预占', expires: '到期日', remaining: '剩余天数',
   lot_blocked: '批次锁定', quality: '质量', transit: '在途', carrier: '载具', carrier_status: '载具状态', parent_hu: '上层容器',
-  sku: '物料', name: '名称', uom: '单位', opening: '期初', incoming: '流入', outgoing: '流出', closing: '期末',
+  sku: '物料', name: '名称', uom: '单位', opening: '期初', initial: '期内建账', incoming: '流入', outgoing: '流出', closing: '期末',
   category: '物料分类', activity_class: '流出量 ABC', activity_state: '活动情况',
   turns: '期间周转次数', age_new: '不足 30 天', age_middle: '30 至不足 90 天', age_old: '90 天及以上',
   location: '库位', lot: '批次', serial: '序列号', hu: '装载单元', known: '存量核对',
@@ -13,14 +13,14 @@ const labels: Record<string, string> = {
   period: '期间起日（UTC）', consumed: '实际消耗', wms: '仓管线边消耗', mes: '制造回传消耗', events: '消耗笔数',
 };
 export const movement: Record<string, string> = {
-  receipt: '收货', putaway: '上架', transfer: '移库或调拨到货', transfer_out: '调出', transfer_in: '调回',
+  opening: '期初建账', kit_assemble: '组套', kit_disassemble: '拆套', kit_reverse: '组套撤销', receipt: '收货', putaway: '上架', transfer: '移库或调拨到货', transfer_out: '调出', transfer_in: '调回',
   transfer_compensate: '调拨补偿', receipt_over_accepted: '接收超量', pick: '拣货', pick_reverse: '退拣',
   quality: '质量转换', quality_release: '质量放行', loss_recovery: '损失恢复', loss_write_off: '损失核销',
   move: '移位', shipment: '发运', count_adjustment: '盘点调整', production_consume: '线边消耗',
   production_handover: '制造接管', production_return: '生产退料', production_deliver: '生产送料',
   return_receipt: '退货收货', supplier_return: '退供', scrap: '报废', repack: '换装',
 };
-const quantity = ['opening', 'incoming', 'outgoing', 'closing'];
+const quantity = ['opening', 'initial', 'incoming', 'outgoing', 'closing'];
 const identity = ['location', 'lot', 'serial', 'hu'];
 const views: Record<View, string[]> = {
   sku: [...quantity, 'turns', 'age_new', 'age_middle', 'age_old', 'known', 'category', 'activity_class', 'activity_state'],

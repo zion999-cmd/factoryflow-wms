@@ -9,7 +9,11 @@ from factoryflow.errors import ConflictError, ValidationError
 def _fact_ctes(ledger_filter, balance_filter):
     # 仅由下方两个固定查询模板调用，外部值一律使用绑定参数。
     return f"""
-entries AS (
+cutover AS (
+    SELECT min(l.at) AS opened_at FROM posting_command pc JOIN stock_ledger l ON l.command_id=pc.id
+    WHERE pc.command_ref='opening:' || CAST(:warehouse_id AS text) || ':' || CAST(:owner_id AS text)
+      AND l.warehouse_id=:warehouse_id AND l.owner_id=:owner_id AND l.movement_type='opening'
+), entries AS (
     SELECT l.id, l.at, l.product_id, l.uom, l.location_id, coalesce(l.identity_id,-1) AS identity_id, l.qty_change AS qty,
            l.command_id, l.movement_type, l.task_ref,
            (i.id IS NOT NULL AND l.command_id IS NOT NULL) AS proven
@@ -51,22 +55,25 @@ _SKU = """
 , good AS (
     SELECT product_id,uom,bool_and(known) AS known FROM verified GROUP BY product_id,uom
 ), net AS (
-    SELECT product_id,uom,at,coalesce(command_id,-id) AS ref,sum(qty) AS qty
+    SELECT product_id,uom,at,coalesce(command_id,-id) AS ref,sum(qty) AS qty,
+           bool_and(movement_type='opening') AS initial_load
     FROM entries WHERE at<:until GROUP BY product_id,uom,at,coalesce(command_id,-id)
 ), totals AS (
     SELECT product_id,uom,
        coalesce(sum(qty) FILTER (WHERE at<:since),0) AS opening,
-       coalesce(sum(qty) FILTER (WHERE at>=:since AND qty>0),0) AS incoming,
+       coalesce(sum(qty) FILTER (WHERE at>=:since AND initial_load),0) AS initial,
+       coalesce(sum(qty) FILTER (WHERE at>=:since AND qty>0 AND NOT initial_load),0) AS incoming,
        coalesce(-sum(qty) FILTER (WHERE at>=:since AND qty<0),0) AS outgoing,
        sum(qty) AS closing
     FROM net GROUP BY product_id,uom
 ), layers AS (
-    SELECT product_id,uom,at,
+    SELECT product_id,uom,at,initial_load,
       greatest(0,least(qty,closing + qty - sum(qty) OVER (
           PARTITION BY product_id,uom ORDER BY at DESC, ref DESC ROWS UNBOUNDED PRECEDING))) AS left_qty
     FROM net JOIN totals USING(product_id,uom) WHERE qty>0
 ), age AS (
     SELECT product_id,uom,
+       bool_or(initial_load AND left_qty>0) AS uncertain_age,
        coalesce(sum(left_qty) FILTER (WHERE at>:until-interval '720 hours'),0) AS age_new,
        coalesce(sum(left_qty) FILTER (WHERE at<=:until-interval '720 hours'
                                         AND at>:until-interval '2160 hours'),0) AS age_middle,
@@ -74,14 +81,15 @@ _SKU = """
     FROM layers GROUP BY product_id,uom
 ), report AS (
     SELECT product_id,uom,known,
-       CASE WHEN known THEN coalesce(opening,0) END AS opening,
+       CASE WHEN known AND (opened_at IS NULL OR opened_at<:since) THEN coalesce(opening,0) END AS opening,
+       coalesce(initial,0) AS initial,
        coalesce(incoming,0) AS incoming, coalesce(outgoing,0) AS outgoing,
        CASE WHEN known THEN coalesce(closing,0) END AS closing,
-       CASE WHEN known THEN round(2*outgoing/nullif(opening+closing,0),4) END AS turns,
-       CASE WHEN known THEN coalesce(age_new,0) END AS age_new,
-       CASE WHEN known THEN coalesce(age_middle,0) END AS age_middle,
-       CASE WHEN known THEN coalesce(age_old,0) END AS age_old
-    FROM good LEFT JOIN totals USING(product_id,uom) LEFT JOIN age USING(product_id,uom)
+       CASE WHEN known AND (opened_at IS NULL OR opened_at<:since) THEN round(2*outgoing/nullif(opening+closing,0),4) END AS turns,
+       CASE WHEN known AND NOT coalesce(uncertain_age,false) THEN coalesce(age_new,0) END AS age_new,
+       CASE WHEN known AND NOT coalesce(uncertain_age,false) THEN coalesce(age_middle,0) END AS age_middle,
+       CASE WHEN known AND NOT coalesce(uncertain_age,false) THEN coalesce(age_old,0) END AS age_old
+    FROM good LEFT JOIN totals USING(product_id,uom) LEFT JOIN age USING(product_id,uom) CROSS JOIN cutover
     WHERE closing IS NOT NULL OR NOT known
 )
 """
@@ -89,13 +97,15 @@ _SKU = """
 _POSITION = """
 , report AS (
     SELECT product_id,uom,location_id,identity_id,known,
-        CASE WHEN known THEN coalesce(sum(qty) FILTER (WHERE at<:since),0) END AS opening,
-        coalesce(sum(qty) FILTER (WHERE at>=:since AND qty>0),0) AS incoming,
+        CASE WHEN known AND (opened_at IS NULL OR opened_at<:since) THEN coalesce(sum(qty) FILTER (WHERE at<:since),0) END AS opening,
+        coalesce(sum(qty) FILTER (WHERE at>=:since AND movement_type='opening'),0) AS initial,
+        coalesce(sum(qty) FILTER (WHERE at>=:since AND qty>0 AND movement_type<>'opening'),0) AS incoming,
         coalesce(-sum(qty) FILTER (WHERE at>=:since AND qty<0),0) AS outgoing,
         CASE WHEN known THEN sum(qty) END AS closing
     FROM verified v LEFT JOIN entries e USING(product_id,uom,location_id,identity_id)
+    CROSS JOIN cutover
     WHERE at<:until OR at IS NULL
-    GROUP BY product_id,uom,location_id,identity_id,known
+    GROUP BY product_id,uom,location_id,identity_id,known,opened_at
 )
 """
 
