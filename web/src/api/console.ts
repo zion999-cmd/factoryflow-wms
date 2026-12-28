@@ -62,7 +62,7 @@ export interface DocumentLine {
   notice_no?: string;
   planned_qty?: string;
   suggested_receipt?: string;
-  putaway?: { pending: string; claimed: string; done: string } | null;
+  putaway?: { pending: string; claimed: string; done: string; crossdocked?: string } | null;
   unstocked_qty?: string;
   cumulative_qty?: string;
   rejected_qty?: string;
@@ -98,6 +98,7 @@ export interface DocumentLine {
 }
 
 export interface AllocationRow {
+  crossdock?: boolean;
   id: number;
   identity_id: number;
   location_id: number;

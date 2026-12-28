@@ -27,7 +27,7 @@ def register(registry):
             output_schema={"type": "object", "required": list(output), "properties": output},
             preconditions=("有权查看并取消整单", "无在办拣货、待发实物和未结草稿"),
             permissions=("outbound.read", "outbound.cancel"),
-            effects=("write:stock", "write:outbound_order") if write else ("read:outbound",),
+            effects=("write:stock", "write:outbound_order", "write:putaway_demand") if write else ("read:outbound",),
             side_effect_level=SideEffect.WRITE if write else SideEffect.READ,
             idempotency="命令信封和处置预览摘要" if write else "只读",
             completion_semantics=Completion.SYNC, error_codes=("VALIDATION_ERROR", "CONFLICT"),

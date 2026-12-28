@@ -838,7 +838,12 @@ def _validate_location_rules(
                 f"{PICK_DESTINATION_KINDS}"
             )
     else:
-        if kind not in STORAGE_KINDS:
+        if kind == "dock" and line.task_id is None and line.outbound_allocation_id:
+            # Only the original reverse move, never a putaway to an arbitrary dock.
+            from factoryflow.domain.outbound import OutboundAllocation
+            from factoryflow.services.crossdock import require_origin
+            require_origin(session, session.get(OutboundAllocation, line.outbound_allocation_id), target)
+        elif kind not in STORAGE_KINDS:
             raise PlacementError(
                 f"location {target.code} is a {kind!r} location; putaway goes to "
                 f"{STORAGE_KINDS}"

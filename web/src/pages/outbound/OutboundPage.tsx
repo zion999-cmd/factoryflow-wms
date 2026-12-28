@@ -258,6 +258,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
   const { scope, can } = useSession();
   const live = !['shipped', 'closed', 'cancelled'].includes(row.state);
   const canAllocate = live && row.lines.some(line => Number(line.unallocated_qty) > 0);
+  const dockReturn = row.lines.some(line => line.allocations?.some(a =>
+    a.crossdock && Number(a.picked_qty) > Number(a.shipped_qty)));
   const needsReservation = row.lines.some(line => line.allocations?.some(a => a.state === 'allocated'));
   const canReserve = live && needsReservation && can('outbound.reserve');
   const canPick = live && !needsReservation && can('task.write') &&
@@ -337,7 +339,8 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
           />
         )}
         {canShip && <ShipmentPanel row={row} onChanged={onChanged} />}
-        {can('outbound.cancel') && !['shipped', 'partially_shipped', 'closed', 'cancelled'].includes(row.state) &&
+        {live && dockReturn && can('outbound.cancel') && <Tag color="orange">越库实物请先退拣回原月台，再办理取消或余量处置</Tag>}
+        {!dockReturn && can('outbound.cancel') && !['shipped', 'partially_shipped', 'closed', 'cancelled'].includes(row.state) &&
           !row.shipments.some(shipment => shipment.state === 'draft') && (
           <OperationForm
             capabilityId="CAP-OUT-008"
@@ -428,7 +431,17 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
                   pagination={false}
                   dataSource={line.allocations}
                   columns={[
-                    { title: '分配', dataIndex: 'id', width: 80 },
+                    { title: '来源', width: 155, render: (_, a) => a.crossdock ? <Space wrap>
+                      <Tag color="blue">收货越库</Tag>
+                      {live && a.state === 'reserved' && !Number(a.picked_qty) && can('outbound.cancel') &&
+                        can('stock.read') && can('inbound.read') &&
+                        <OperationForm capabilityId="CAP-XD-003" buttonLabel="解除越库" title="解除越库预占"
+                          base={{ order_id: row.id, warehouse_id: row.warehouse_id, owner_id: row.owner_id,
+                            allocation_id: a.id }} onDone={onChanged} clearOnClose
+                          description={row.order_no + ' 将释放 ' + a.qty + ' ' + line.uom + ' 并恢复待上架。请先核对实物和拣货任务。'}
+                          fields={[{ name: 'reason', label: '解除依据', render: () => <Input maxLength={120} />,
+                            rules: [{ required: true }] }]} />}
+                    </Space> : '常规分配' },
                     { title: '库位', dataIndex: 'location_id', width: 100 },
                     { title: '身份', dataIndex: 'identity_id', width: 100 },
                     { title: 'HU', dataIndex: 'hu_id', width: 90,

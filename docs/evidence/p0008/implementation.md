@@ -41,3 +41,13 @@
 - 确定性模型替身只替代 chat。原先“先查询库存，再直接创建测试仓库”仅有查询回执即可判成功，反例失败。现按建仓动作、实体、请求编码、实际返回编码、对象主键逐个判定，货主等其他回执和重复回执不能抵数。模板按所需能力限制。只读自称管理员、越权提案、跳过确认、他人确认、计划撤权均未建仓。两仓两货主库存 4、7、10，限定账号合计仅 4，跨账号回执拒绝。tests/test_p0008_copilot_access.py 与 test_p00065_{rework,runtime,agents}.py 共 25 passed，35.17s，退出 0。覆盖独立审批与现场等待。
 - 真实模型另跑，backend 下 .venv/bin/python -m pytest -vv --tb=short -s tests/p0008_local_model.py，整文件顺序执行，独立空测试库，本机 Ollama 127.0.0.1:11434，无云端。最初 9B 两账号合跑超时，拆分后只读通过，授权提案第二轮推理仍触发 120s 保护，均退出 1，栈在读取模型流，检查两库均无测试仓、无残留连接或等待锁。9B 正例未证。换已安装 qwen3.5:0.8b，最终 3 passed，39.84s，退出 0。相同中文自称管理员，stock.read 待执行步骤为零，确认 409。masterdata.write 加明确全域权限产生待确认提案，确认前零行，确认后建仓一行，回执主键吻合。未核定负责人原账号的历史权限，未将其操作定性为越权。
 - 以上只覆盖指定意图与输入。任意中文目标、多厂持续运营、外部模型和全部动作的逐笔结果仍待验证。
+
+## D0036 采购越库 · 0073
+
+2026-12-28，cb78d09 基础上的本提交。独立 PostgreSQL 16，各轮独立 factoryflow_test_v1_ 或 factoryflow_e2e_v1_ 库，均与试用、验收环境隔离。只处理有明确来源的采购实收及同仓同货主销售需求。没有把旧月台库存或普通分配推断成越库。
+
+- 升级复现。将本提交 backend/tests/p0008_dock_upgrade.py 放在 cb78d09 的隔离测试副本，在 backend 目录以 pytest -s -vv tests/p0008_dock_upgrade.py 建立 0072 业务。在同一专用空起点库 factoryflow_test_v1_xdold3 切至 0073 代码，FFWMS_DATABASE_URL 与 FFWMS_TEST_DATABASE_URL 指向同一测试库，使用 python tests/p0008_dock_upgrade.py 校验及迁移。两步退出 0。实收 10、常规预占 6，原待上架仍 10。迁移后逐行对比收货、行、待办、库存、流水、身份、出库、行、分配、预占组及切片各 1 行，命令 2 行、审计 18 行均一致。新外键全空。经授权取消旧单后重新下达并绑定，实际拣出 6，待上架 4，余额合计 10、预占 6、流水净额 10，历史前缀不变。另一次 xdold2 同样通过。最初 xdold 夹具缺外层命令凭据，校验失败退出 1，在升级前停止，另建库补全真实命令。
+- 后端在 backend 使用 python -m pytest -vv --tb=short tests/test_p0008_crossdock.py tests/test_p0007_{disposition,putback,putaway,packing,fulfilment}.py tests/test_p00051_migration_upgrade.py tests/test_p00065_rework.py tests/test_p0008_roles.py tests/test_p0008_strategy.py，dock5 共 107 通过，203.39 秒，退出 0。包含锁等待实证、撤权重放、冻结与分配条件、末步故障后回滚再试、实收 10 越库 6 装箱发运剩余 4 上架、短收、退拣及部分发 3 余 7。开发中纠正首次回执 replayed 字段可省略的测试取值，发现并修复原月台合法退拣被当作普通上架拒绝。dock4 的 HU 用例在收货时因缺物料净重与容器皮重失败 1 项，测试补齐实物参数，保留承重守卫。
+- 上述 107 项执行版本尚未收紧直接取消。另测短拣及脱托后只填原因取消，均错误成功（2 failed，退出 1）。新增前置条件后，直接取消均为 409，库存预占未变，扫描退拣后可取消（2 passed）。最终 python -m pytest -vv --tb=short tests/test_p0008_crossdock.py tests/test_p00051_http_outbound.py 共 13 通过，46.56 秒，退出 0，含整托与部分脱托回原托、两个既有普通出库场景。各组重叠不累加。
+- Web 在 web 目录依次 npm run typecheck、lint、test、build，退出 0，31 文件 74 单测，Vite 大块提示仍在。e2e/prepare-db.sh 后 npm run e2e -- e2e/p0008-crossdock.spec.ts e2e/p0007-putback.spec.ts，Chromium 2 通过，38.6 秒，退出 0。独立授权复核后实际受限人员登录、查询、分流、解除并查库。普通退拣走既有用例，越库实发和整托返源按 HTTP 与库内事实验证，未声称浏览器跑完全部组合。
+- PYTHONPATH=backend/src make capabilities docs-check 退出 0，192 契约。0072 的全量 CI 单列，不能代替本版最终全量回归。

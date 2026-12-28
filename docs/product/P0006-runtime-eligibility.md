@@ -1,4 +1,4 @@
-# P0006.5 运行时逐项资格（0072）
+# P0006.5 运行时逐项资格（0073）
 
 按 D0033 与实际注册表核对。此表覆盖内部助手和委托代理。权限列为必要条件，代理权限与范围取交集。具体业务授权、整单范围、原契约校验和审批仍生效。人工类不注册为模型工具。新能力默认拒绝。
 
@@ -6,6 +6,9 @@
 
 | 能力 | 业务 | 必要权限 | 运行方式 | 边界或原因 |
 |---|---|---|---|---|
+| CAP-XD-001 | 按实收查询可匹配出库需求 | inbound.read, outbound.read, stock.read | 查询 | 按收货份额和授权核对 |
+| CAP-XD-002 | 绑定越库与预占 | inbound.read, outbound.read, stock.read, outbound.allocate, outbound.reserve | 人工 | 按实收和订单核对占用 |
+| CAP-XD-003 | 解除越库预占 | inbound.read, outbound.read, stock.read, outbound.cancel | 人工 | 核实任务、实物及未发数量 |
 | CAP-ALR-001 | 查询岗位风险与预警 | alert.read | 查询 | 按授权只读 |
 | CAP-ALR-002 | 发布预警规则与重新分派 | alert.read, alert.configure | 人工 | 责任分派、通知或解除告警须岗位核实 |
 | CAP-ALR-003 | 检查已发布规则并通知责任人 | alert.read, alert.scan | 人工 | 责任分派、通知或解除告警须岗位核实 |

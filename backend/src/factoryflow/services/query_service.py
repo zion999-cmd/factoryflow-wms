@@ -428,10 +428,31 @@ def _putaway_progress(session, scope, ids):
     posted = (select(TaskLine.putaway_demand_id.label("source"), func.sum(TaskLine.posted_qty).label("qty"))
               .where(TaskLine.state == "posted", TaskLine.putaway_demand_id.in_(
                   stmt.with_only_columns(PutawayDemand.id))).group_by(TaskLine.putaway_demand_id).subquery())
-    rows = stmt.add_columns(posted.c.qty).outerjoin(posted, posted.c.source == PutawayDemand.id)
-    for demand, qty in session.execute(rows):
+    # Only the current allocation or an irrevocably shipped remainder contributes.
+    from sqlalchemy import case
+    a = OutboundAllocation
+    moved = case((a.state == "released", a.shipped_qty), else_=a.picked_qty)
+    dock = (select(a.dock_demand_id.label("source"), func.sum(moved).label("qty"))
+            .join(OutboundLine, a.order_line_id == OutboundLine.id)
+            .join(OutboundOrder, OutboundOrder.id == OutboundLine.order_id)
+            .where(a.dock_demand_id.in_(stmt.with_only_columns(PutawayDemand.id)),
+                   or_(a.state != "released", a.shipped_qty > 0)))
+    if not scope.is_global:
+        dock = dock.where(*scope.predicates(OutboundOrder))
+    dock = dock.group_by(a.dock_demand_id).subquery()
+    rows = (stmt.add_columns(posted.c.qty, dock.c.qty)
+            .outerjoin(posted, posted.c.source == PutawayDemand.id)
+            .outerjoin(dock, dock.c.source == PutawayDemand.id))
+    for demand, qty, routed in session.execute(rows):
         values = totals.setdefault(demand.receipt_line_id, dict(pending=0, claimed=0, done=0))
-        if demand.state == "done" and qty != demand.qty:
+        if routed is not None:
+            if qty is not None or not 0 <= routed <= demand.qty or demand.state != (
+                    "done" if routed == demand.qty else "claimed"):
+                values["unknown"] = True
+                continue
+            values["crossdocked"] = values.get("crossdocked", 0) + routed
+            values["claimed"] += demand.qty - routed
+        elif demand.state == "done" and qty != demand.qty:
             values["unknown"] = True
         elif demand.state in ("pending", "claimed", "done"):
             values[demand.state] += demand.qty
@@ -649,6 +670,7 @@ def outbound_documents(
                 "state": line.state,
                 "allocations": [{
                     "id": alloc.id,
+                    "crossdock": alloc.dock_demand_id is not None,
                     "identity_id": alloc.identity_id,
                     "location_id": alloc.location_id,
                     "hu_id": alloc.hu_id,

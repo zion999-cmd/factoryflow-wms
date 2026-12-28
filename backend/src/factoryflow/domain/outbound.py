@@ -195,6 +195,8 @@ class OutboundAllocation(Base):
             name="ck_outbound_allocation_state",
         ),
         Index("ix_outbound_allocation_line", "order_line_id"),
+        Index("ux_dock_active", "dock_demand_id", unique=True, postgresql_where=text(
+            "dock_demand_id IS NOT NULL AND state <> 'released'")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -209,6 +211,7 @@ class OutboundAllocation(Base):
     qty: Mapped[Decimal] = mapped_column(Numeric(20, 4))
     uom: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(24), default="allocated", index=True)
+    dock_demand_id: Mapped[int | None] = mapped_column(ForeignKey("putaway_demand.id"))
     #: The reservation that materialised this plan (step ③).
     reservation_group_id: Mapped[int | None] = mapped_column(
         ForeignKey("reservation_group.id")

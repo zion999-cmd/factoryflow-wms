@@ -889,8 +889,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    from factoryflow.capabilities import strategy
+    from factoryflow.capabilities import strategy, crossdock
     strategy.register(registry)
+    crossdock.register(registry)
 
     registry.register(
         CapabilityContract(
@@ -2636,7 +2637,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "the staging destination is a staging location",
             ),
             permissions=("task.execute", "task.post"),
-            effects=("write:stock", "write:staging_binding", "write:warehouse_task"),
+            effects=("write:stock", "write:staging_binding", "write:warehouse_task", "write:putaway_demand"),
             side_effect_level=SideEffect.WRITE,
             idempotency="per line via the posting command ref (a re-scan does not re-pick)",
             completion_semantics=Completion.SYNC,
@@ -2727,7 +2728,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             },
             preconditions=("nothing has been shipped",),
             permissions=("outbound.cancel",),
-            effects=("write:stock", "write:outbound_order"),
+            effects=("write:stock", "write:outbound_order", "write:putaway_demand"),
             side_effect_level=SideEffect.WRITE,
             idempotency="cancelling a cancelled order returns it unchanged",
             completion_semantics=Completion.SYNC,
@@ -6271,7 +6272,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             session, warehouse_id=warehouse_id, from_ref=payload["from_ref"],
             to_ref=payload["to_ref"])}
 
-    from factoryflow.capabilities import strategy
+    from factoryflow.capabilities import strategy, crossdock
 
     def resource_admin(payload: dict) -> dict:
         """Aisles, racks, levels, workstations and a location's physical limits."""
@@ -8966,6 +8967,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-OUT-014": wave_admin,
         "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,
+        **crossdock.handlers(session, scope, context),
         **strategy.handlers(session, scope, context, _authorize_hu),
         "CAP-RES-008": resource_admin,
         "CAP-RES-009": location_query,

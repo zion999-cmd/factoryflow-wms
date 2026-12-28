@@ -188,6 +188,9 @@ def dispose(session, scope, actor, payload, *, apply):
                 piece.state == "open" and piece.remaining > 0 for piece in group.allocations))
             released.append(group.id)
         a.state = "released"
+        if a.dock_demand_id:
+            from factoryflow.services.crossdock import reconcile_demand
+            reconcile_demand(session, a, actor)
     if action == "stop":
         for line in order.lines:
             line.waived_qty = line.qty - line.shipped_qty

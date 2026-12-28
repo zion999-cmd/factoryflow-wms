@@ -53,7 +53,11 @@ def _plan(session, order, bindings):
         # A whole container staged as itself must still be standing at the stage alone. Pieces
         # that came off a container go back onto it, so the operator scans that container; it
         # stays at the original place by definition and is checked there before the move.
-        hu = session.get(HandlingUnit, b.hu_id or a.hu_id)
+        if target.kind == "dock":
+            from factoryflow.services.crossdock import require_origin
+            require_origin(session, a, target)
+        hu_id = b.hu_id or a.hu_id
+        hu = session.get(HandlingUnit, hu_id) if hu_id else None
         if same_container and hu and (
                 hu.location_id != source.id or hu.parent_hu_id
                 or list(hu_service.descendants(session, hu))):
@@ -73,7 +77,7 @@ def _plan(session, order, bindings):
         records.append(dict(item, binding=b.id, identity=b.identity_id, allocation=a.id, group=a.reservation_group_id,
                             original_qty=str(b.qty), shipped=str(b.shipped_qty), posting_ref=ref))
         # 使用现场行承载物理校验的输入，不插入虚构的上架任务。
-        move = TaskLine(line_no=number, identity_id=identity.id, from_location_id=source.id,
+        move = TaskLine(outbound_allocation_id=a.id, line_no=number, identity_id=identity.id, from_location_id=source.id,
                         actual_to_location_id=target.id, hu_id=b.hu_id, qty=b.remaining,
                         confirmed_qty=b.remaining, uom=b.uom)
         moves.append((move, identity, target, b, a, line, ref, split_off))
@@ -158,6 +162,9 @@ def _execute(session, order, moves, actor, reason, groups):
                                     to_location_id=target.id, qty=move.qty, group_id=a.reservation_group_id)
         a.picked_qty -= move.qty
         a.state = "reserved"
+        if a.dock_demand_id:
+            from factoryflow.services.crossdock import reconcile_demand
+            reconcile_demand(session, a, actor)
         line.picked_qty -= move.qty
         line.state = "partially_shipped" if line.shipped_qty else (
             "allocated" if line.allocated_qty == line.qty else "partially_allocated")

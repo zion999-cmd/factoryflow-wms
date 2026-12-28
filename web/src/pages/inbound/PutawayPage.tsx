@@ -7,6 +7,7 @@
  * that is the state in which a stock error is usually introduced.
  */
 import { TaskExecutor, accountPayload } from '../operations/TaskExecutor';
+import { Crossdock } from './Crossdock';
 import { PickConfirmation } from '../outbound/PickConfirmation';
 import { shortReasons } from '../outbound/pickEvidence';
 import { Alert, Button, Card, Input, InputNumber, Select, Space, Table, Tag, Typography } from 'antd';
@@ -122,6 +123,10 @@ function PutawayWork() {
         />
         {!queue.loading && !stale && selected.length > 0 && (
           <RecommendationPanel demands={selected} />
+        )}
+        {!queue.loading && !stale && selected.length === 1 && selected[0] && (
+          <Crossdock key={selected[0].id} demand={selected[0]}
+            refresh={() => { setIds([]); void queue.reload(); }} />
         )}
       </Card>
 

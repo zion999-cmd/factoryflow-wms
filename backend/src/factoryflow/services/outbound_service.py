@@ -295,6 +295,7 @@ def allocate_order(
     lines: Iterable[int] | None = None,
     serial_pins: Iterable[tuple[int, str]] | None = None,
     wave_zones=(),
+    dock=None,
     actor: str = "system",
     scope=None,
 ) -> dict[str, Any]:
@@ -315,6 +316,12 @@ def allocate_order(
     line_filter = sorted(set(lines)) if lines is not None else None
     pins = [(int(line_no), str(serial)) for line_no, serial in (serial_pins or ())]
     digest = _allocation_digest(order.id, line_filter, pins)
+    if dock is not None:
+        import hashlib
+        source, amount = dock
+        if not scope or not line_filter or len(line_filter) != 1 or pins or wave_zones:
+            raise ValidationError("越库须明确一行出库需求及实收来源。")
+        digest = hashlib.sha256(f"{digest}|dock:{source.id}:{amount}".encode()).hexdigest()
     command = session.scalar(
         select(OutboundAllocationCommand).where(
             OutboundAllocationCommand.command_ref == command_ref
@@ -422,20 +429,28 @@ def allocate_order(
             need -= Decimal(1)
             line.allocated_qty = _dec(line.allocated_qty) + Decimal(1)
 
-        candidates = inventory_service.candidates(
-            session,
-            warehouse_id=order.warehouse_id,
-            product_id=line.product_id,
-            qty=need + sum(planned.values(), Decimal(0)),
-            owner_id=order.owner_id,
-            lot_code=line.lot_code, demand=line, wave_zones=wave_zones,
-        )
+        if dock is not None:
+            from factoryflow.services.crossdock import candidate
+            candidates = [candidate(session, scope, order, line, source, amount)]
+        else:
+            candidates = inventory_service.candidates(
+                session,
+                warehouse_id=order.warehouse_id,
+                product_id=line.product_id,
+                qty=need + sum(planned.values(), Decimal(0)),
+                owner_id=order.owner_id,
+                lot_code=line.lot_code, demand=line, wave_zones=wave_zones,
+            )
         for candidate in candidates:
             if need <= 0:
                 break
             key = (candidate.location_id, candidate.identity_id)
             left = candidate.allocatable - planned.get(key, Decimal(0))
             take = min(left, need)
+            if dock is not None:
+                if take < amount:
+                    raise ConflictError("可分配量或订单余量不足，请重新核实。")
+                take = amount
             if take <= 0:
                 continue
             identity = session.get(InventoryIdentity, candidate.identity_id)
@@ -444,6 +459,7 @@ def allocate_order(
                     order_line_id=line.id,
                     identity_id=candidate.identity_id,
                     location_id=candidate.location_id,
+                    dock_demand_id=source.id if dock is not None else None,
                     hu_id=identity.hu_id if identity else None,
                     qty=take,
                     uom=line.uom,
@@ -1216,6 +1232,9 @@ def post_pick_task(
         session.add(binding)
         if allocation is not None:
             allocation.picked_qty = _dec(allocation.picked_qty) + qty
+            if allocation.dock_demand_id:
+                from factoryflow.services.crossdock import reconcile_demand
+                reconcile_demand(session, allocation, actor)
             allocation.state = "picked" if _dec(allocation.picked_qty) >= _dec(allocation.qty) else "reserved"
             out_line = session.get(OutboundLine, allocation.order_line_id)
             out_line.picked_qty = _dec(out_line.picked_qty) + qty
@@ -2003,6 +2022,17 @@ def cancel_outbound_order(
     if scope is not None and session.scalar(select(Shipment.id).where(
             Shipment.outbound_order_id == order.id, Shipment.state == "draft")):
         raise ConflictError("请先撤销发运草稿，再取消出库单。")
+    if session.scalar(select(OutboundAllocation.id).join(OutboundLine).where(
+            OutboundLine.order_id == order.id,
+            OutboundAllocation.dock_demand_id.is_not(None),
+            OutboundAllocation.picked_qty > OutboundAllocation.shipped_qty)):
+        raise ConflictError("已拣越库实物须先核实并退拣回原月台，才能取消。")
+    if session.scalar(select(TaskLine.id).join(WarehouseTask).join(
+            OutboundAllocation, OutboundAllocation.id == TaskLine.outbound_allocation_id
+        ).join(OutboundLine, OutboundLine.id == OutboundAllocation.order_line_id).where(
+            OutboundLine.order_id == order.id, OutboundAllocation.dock_demand_id.is_not(None),
+            WarehouseTask.state.in_(TASK_OPEN), TaskLine.state.not_in(("posted", "cancelled")))):
+        raise ConflictError("请先核实并结束在办越库拣货，避免重复上架。")
     released_groups: list[int] = []
     returned: list[dict[str, Any]] = []
 
@@ -2087,6 +2117,9 @@ def cancel_outbound_order(
                 )
                 released_groups.append(group.id)
         allocation.state = "released"
+        if allocation.dock_demand_id:
+            from factoryflow.services.crossdock import reconcile_demand
+            reconcile_demand(session, allocation, actor)
 
     for line in order.lines:
         if line.state != "shipped":
