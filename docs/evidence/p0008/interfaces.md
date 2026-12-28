@@ -1,5 +1,7 @@
 # P0008 · 产品地图附表　业务原语、契约与动作核查
 
+> 本表锁定审查时点 71602b8（0072，187 项）。本轮新增与变更以[现行岗位动作表](../../product/P0008-permissions.md)、[契约](../../contracts/capability-manifest.json)及[副作用与运行检查](reliability.md)为准。下列路径使用当前文件，追溯旧行号请在审查提交打开。
+
 [返回唯一主地图](../../product/FactoryFlow-product-map.md) · [场景与运行证据](README.md) · [资格原文](../../product/P0006-runtime-eligibility.md)
 
 基线 71602b8。此表作主地图的证据索引，不另行定义状态。先按业务名称查对应组，再按契约查实现。

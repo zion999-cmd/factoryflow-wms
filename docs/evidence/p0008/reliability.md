@@ -85,3 +85,18 @@ b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除
 - 独立个人体验站选 18762，数据库专用回环端口 55518。安装恢复仅对已核实空卷执行。初版含中文工作树的进程匹配失败，修正为 UTF-8 读实际进程，复测重复启动、停机、备份、重启、核验与巡检均退出 0。该站为本机虚拟环境和容器专库组合，不依赖上述应用镜像运行。其备份在独立恢复容器还原，16 人、55 个实际角色（含实施组合）、16 次授权复核消费、10 库位、1 次期初审批消费、1 笔库存流水、80 件、0 预占、0 冻结，库存不变量零违反。实际岗位登录 reports、advisor、dispatcher、admin、publisher。Ollama qwen3.5:0.8b 用中文目标查原始库存，限定仓货主后仅 MAT01 80 件。独立 Chromium 在最终静态包登录 advisor，核对 RAW、FACTORY、标准件 80 件和“开仓交班核对”会话，退出接口 200。站点保留，试用活动会增加审计和改变业务数据。
 
 - 同版双进程争用再验。numrace 非 plant 前缀被专库护栏拒绝，退出 1。改用 factoryflow_test_v1_plantnumrace，20 过。收紧重复单号回执检查后，plantfinalrace 因预期对象漏列 retryable=false，18 过、1 失败，退出 1。补齐该字段并保留并发唯一冲突与业务已有单号两种精确 409 结构。factoryflow_test_v1_plantrelease 运行 python -m pytest -vv --tb=short tests/p0008_races.py -x -s，20 过、90.73 秒、退出 0。十轮同一业务编号不同数量，每轮两个实例仅一张单，明细数量等于胜方，请求重放沿用原命令和审计，无库存流水。另十轮每轮均核同一上架、报废批准与库存预占。
+
+## 归并动作下的不同输入 · ec87d1f
+
+[按分支观察](variants-ec87d1f.csv)补充按动作计数。同一契约的多种输入形式可能都没有 action。9 个这样的契约有 20 个互斥输入分支，折叠后会少 11 行。独立用 jsonschema Draft 2020-12 逐次匹配成功请求的 oneOf 位置，核实恰好命中一支。仅采集有调用上下文的返回，统计 SQLAlchemy 写表，不保存参数或票据。与动作表有重叠，不能重复累加。
+
+从 backend 目录运行，PYTHONPATH 含 src、tests。每组两项数据库 URL 指向同一组全新 PostgreSQL 专库，每组输出到不同不存在的文件。下列命令用 Bash 展开。
+
+```bash
+.venv/bin/python -m pytest -vv --tb=short -p p0008_shape_probe --shapes="$T/forms1.csv" tests/test_p0007_{master_import,document_review,production,printing,production_reservation,production_notice,reverse,combined,supply}.py -x
+.venv/bin/python -m pytest -vv --tb=short -p p0008_shape_probe --shapes="$T/forms5.csv" tests/p0008_variant_receipts.py -x
+```
+
+- forms1 为 44 过，196.63 秒，退出 0。另 5 个输入未从这组样本观测到。补用真实身份提交产品模板、工作簿和等价行预演，以及出库和工单的本人申请列表。补测初稿 forms2 将原始输入“是”误当作落库布尔值，forms3 将操作事件误当申请，forms4 未计列表额外的仓、货主和物料行，分别退出 1。核对实现后同时检查原始文本、相同摘要、正式确认前零产品、确认后批次开关为真，逐字段比较整份申请与详情及附加归属，另一个同岗账号看不到，未产生流水。
+- forms5 为 3 过，10.55 秒，退出 0。只汇总 forms1 和 forms5，以契约和从 1 起算的 oneOf 序号为键，必填字段及声明须一致。次数累加、写表取并集。20 支均有实测，共 146 次成功返回。18 支读取无观察写表，2 支生产通知有入库草稿、生产单据和审计，无库存余额写入。此项不声称覆盖所有字段枚举。
+- 早于最终业务修复的独立归档 siteci（410eef8474d9497eb94aec465470400ff142542d）make ci 退出 0，契约 83 过、后端 2674 过，13 个后端警告，4388.45 秒。该批仅作阶段对照。浏览器 release84（不含最后的货主搜索）83 过、1 失败，退出 1，35.0 分钟，路由在长名单中未找到目标货主。期初脚本在该轮运行期间更新，不把该轮作为最终结果。

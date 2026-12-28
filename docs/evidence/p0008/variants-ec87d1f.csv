@@ -1,0 +1,21 @@
+能力,oneOf序号,声明,必填字段,有身份的成功返回次数,观察写表
+CAP-CFG-008,1,read,rows,1,
+CAP-CFG-008,2,read,workbook,1,
+CAP-CFG-008,3,read,template,1,
+CAP-DOC-007,1,read,document_id,18,
+CAP-DOC-007,2,read,view,3,
+CAP-DOC-008,1,read,document_id,5,
+CAP-DOC-008,2,read,view,2,
+CAP-DOC-010,1,read,document_id,8,
+CAP-DOC-010,2,read,view,2,
+CAP-OPS-001,1,read,warehouse_id kind object_id,11,
+CAP-OPS-001,2,read,warehouse_id kind,10,
+CAP-PROD-003,1,read,order_id version,9,
+CAP-PROD-003,2,read,warehouse_id owner_id required_at lines,3,
+CAP-PROD-007,1,write,order_id version reference kind item,4,audit_event inbound_line inbound_order production_notice production_order
+CAP-PROD-007,2,write,order_id version reference kind task_id qty,3,audit_event inbound_line inbound_order production_notice production_order
+CAP-RET-007,1,read,order_id,27,
+CAP-RET-007,2,read,document_id,18,
+CAP-RET-007,3,read,kind warehouse_id owner_id,4,
+CAP-RPT-004,1,read,warehouse_id owner_id required_at lines kind,5,
+CAP-RPT-004,2,read,warehouse_id owner_id required_at lines kind finished,11,
