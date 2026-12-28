@@ -124,3 +124,7 @@ web 目录依次 npm run typecheck、npm run lint、npm run test、npm run build
 最终 rd6 在 backend 用 .venv/bin/python -m pytest -vv --tb=short tests/test_p0008_readiness.py tests/test_p0007_foundation.py tests/test_p0007_review_guards.py tests/test_p0007_task_roster.py tests/test_p0007_config_fields.py tests/test_p0008_route.py tests/test_p0008_access.py，89 通过，42.30 秒，退出 0。含真实登录、部分区、重复与冲突、审计人及通过 pg_blocking_pids 证明等待后返回 409，只建一组区和一个事件。
 
 rdweb1 类型检查发现遗留刷新函数引用，退出 2，改用查询自身重载。rdweb2、rdweb3 在 web 依次 npm run typecheck、lint、test、build 均退出 0，76 项单测，构建仍有分块体积提示。rdui1、rdui2 分别 npm run e2e -- e2e/p0008-readiness.spec.ts e2e/p0007-foundation.spec.ts，Chromium 各 5 通过，退出 0。末轮增加取消勾选发运暂存区后核对实际区与事件主体。两轮结果不累加。基础检查不能证明正式上线。
+
+## 旧版脱托回填测试的版本适配
+
+afaf4f9 独立归档的 make ci 运行到 0064 回填测试失败，另库 op64 单跑 tests/test_p0007_binding_proof_backfill.py::test_migration_0064_backfills_what_it_can_and_reports_the_rest 退出 1。现行分配 ORM 写 0073 才有的 dock_demand_id，0063 不存在该列。失败发生在构建数据时。只调整独立临时库夹具，在 head 走现行真实拣货，使用正式降级回 0063，额外断言实际版本、越库列不存在和三份待证绑定。继续按原测试升级 0064 核实唯一、缺失、歧义及日志，不改已交付迁移。op64b 在 backend 运行 .venv/bin/python -m pytest -vv --tb=short tests/test_p0007_binding_proof_backfill.py，6 通过，32.07 秒，退出 0。该次专项在含 D0043 工作副本执行。原快照全量另记，不以单测替代。

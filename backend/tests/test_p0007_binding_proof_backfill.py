@@ -215,9 +215,9 @@ def test_backfill_also_proves_a_released_depalletised_binding(db, scene):
 
 # ---------------------------------------------------------- the migration itself, on a real upgrade
 
-def _migrate(url: str, revision: str) -> subprocess.CompletedProcess:
+def _migrate(url: str, revision: str, *, direction="upgrade") -> subprocess.CompletedProcess:
     env = {**os.environ, "FFWMS_DATABASE_URL": url}
-    result = subprocess.run([ALEMBIC, "upgrade", revision], cwd=BACKEND, env=env,
+    result = subprocess.run([ALEMBIC, direction, revision], cwd=BACKEND, env=env,
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-2000:]
     return result
@@ -283,7 +283,9 @@ def _historical_scene(session: Session, suffix: str) -> tuple[int, int, int, int
 
 def test_migration_0064_backfills_what_it_can_and_reports_the_rest(temp_databases):
     _name, url = temp_databases("bindbackfill")
-    _migrate(url, "0063")
+    # 现行 ORM 自 0073 起包含越库列，不能直接对 0063 库写入。
+    # 只在本测试专用库用当前模型建立普通拣货，再经正式迁移还原旧结构。
+    _migrate(url, "head")
     engine = create_engine(url)
     try:
         with Session(engine) as session:
@@ -309,6 +311,13 @@ def test_migration_0064_backfills_what_it_can_and_reports_the_rest(temp_database
                 "FROM stock_ledger WHERE command_id = :old"), {"new": duplicate, "old": cmd_m})
             session.commit()
 
+        _migrate(url, "0063", direction="downgrade")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0063"
+            assert not conn.scalar(text("""SELECT EXISTS(SELECT FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name='outbound_allocation'
+                AND column_name='dock_demand_id')"""))
+            assert conn.scalar(text("SELECT count(*) FROM staging_binding WHERE pick_command_id IS NULL")) == 3
         result = _migrate(url, "0064")
         output = result.stdout + result.stderr
         assert f"[0064] 回填脱托证明: staging_binding {proven_id} <- pick_command {proven_cmd}" \
