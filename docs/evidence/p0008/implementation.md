@@ -51,3 +51,17 @@
 - 上述 107 项执行版本尚未收紧直接取消。另测短拣及脱托后只填原因取消，均错误成功（2 failed，退出 1）。新增前置条件后，直接取消均为 409，库存预占未变，扫描退拣后可取消（2 passed）。最终 python -m pytest -vv --tb=short tests/test_p0008_crossdock.py tests/test_p00051_http_outbound.py 共 13 通过，46.56 秒，退出 0，含整托与部分脱托回原托、两个既有普通出库场景。各组重叠不累加。
 - Web 在 web 目录依次 npm run typecheck、lint、test、build，退出 0，31 文件 74 单测，Vite 大块提示仍在。e2e/prepare-db.sh 后 npm run e2e -- e2e/p0008-crossdock.spec.ts e2e/p0007-putback.spec.ts，Chromium 2 通过，38.6 秒，退出 0。独立授权复核后实际受限人员登录、查询、分流、解除并查库。普通退拣走既有用例，越库实发和整托返源按 HTTP 与库内事实验证，未声称浏览器跑完全部组合。
 - PYTHONPATH=backend/src make capabilities docs-check 退出 0，192 契约。0072 的全量 CI 单列，不能代替本版最终全量回归。
+
+## 0072 权限治理全量回归与副作用实测
+
+2026-12-28，cb78d094fad97fa7ec2dbe0b7ec6e2794f00e23f，Python 3.12.12，PostgreSQL 16 专库 factoryflow_test_v1_phase1a。独立工作树仅增未自动收集的探针及手动升级脚本，0073 工作在隔离副本中进行。已核实退出 0，Lint、文档、189 契约和矩阵校验通过，RCS 协议 83 passed / 1 warning，后端 2474 passed / 20 warnings，2066.96 秒。含测试辅助类收集警告及退拣查询空 HU 警告，后者在 D0036 处理。此结果只属于 0072。
+
+在同一修订使用本提交的 p0008_effect_probe.py 与 effect_coverage.py。指定测试库与私有可写的全新输出路径 EFFECT 后执行：
+
+```sh
+export PYTHONPATH="$PWD/backend/src:$PWD/backend/tests:$PWD/cli/src"
+PYTEST="backend/.venv/bin/python -m pytest -vv --tb=short -p p0008_effect_probe --effects=$EFFECT" make ci
+backend/.venv/bin/python tools/wms-ops/effect_coverage.py "$EFFECT" effects.csv
+```
+
+[动作明细](effects-cb78d09.csv) 展开 425 个顶层分支，按同号同动作去重为 414 项。OUT-005 省略动作按原处理器归发运。有身份的成功调用覆盖 171/189 契约、324/414 动作。其中只读 95/123，高风险 10/10，草稿 2/2，写入 217/279。未观测到只读成功返回期间的业务写表。尚缺 28 个读、62 个写动作。探针按调用上下文记录简单写语句目标，不记录实参和 SQL，不证明提交，不覆盖每个子类型、原生复杂 SQL 或网关外行为。保留所有零行供后续补核，不能推定未测状态。
