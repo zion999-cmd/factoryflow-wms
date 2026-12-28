@@ -108,6 +108,7 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-SCH-001": ("read:duty_schedule",),
     "CAP-SCH-002": ("write:duty_schedule",),
     "CAP-SCH-003": ("read:duty_ticket",),
+    "CAP-SCH-005": ("write:count_plan","write:stock_held","write:duty_record"),
     "CAP-SCH-004": ("write:duty_record",),
     "CAP-KB-001": ("read:product_manual",),
     "CAP-KB-002": ("read:manual_preview",),

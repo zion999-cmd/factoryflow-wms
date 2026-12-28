@@ -184,3 +184,10 @@ regaim2 独立库，pytest tests/test_p0008_approval_inbox.py tests/test_p00051_
 2026-12-28，父提交 339bed4。专用 PostgreSQL 库，pytest tests/test_p0008_patrol.py tests/test_p0007_alerts.py tests/test_p0007_integration.py tests/test_p0008_roles.py tests/test_p0008_duty.py 共 78 通过。相同短缺两轮检查，匹配各 1，新增 1/0，责任人未变。服务直调 ALR-003 被拒，合法票据的识别和两次扫描审计记录为 service。真实集成修订先到，进入 waiting，巡检发现且未建立工单。原单补到、岗位重试后同一工单修订至第 2 版，需求 4，未产生库存流水。下一轮命中 0，问题仍在，责任人登记处理并复查后才解除。四类主题沿用同一检查逻辑，本次值守消息实例是生产需求。
 
 make capabilities docs-check、npm run typecheck、lint、test（79）、build、npm run e2e -- e2e/p0008-duty.spec.ts e2e/p0007-alerts.spec.ts（3）及以上后端均退出 0。独立进程经 HTTP 执行 risk.short，新建 1 条，浏览器核对新增量和数据库责任记录。保留构建大块提示。
+
+## D0050 · ABC 周期、短拣与主管确认
+
+2026-12-28，父提交 d03dc30。真实 PostgreSQL 16。首轮 3 项通过，扩展后 19 过 1 失败。混货主例已拒绝，ScopeViolation 按 security/__init__.py 隐藏对象，返回 404，纠正新例对 403 的误判并保留无范围和无冻结断言。
+
+- pytest tests/test_p0008_cycle.py tests/test_p0008_duty.py tests/test_p0008_patrol.py tests/test_p0007_counting_closure.py tests/test_p0008_strategy.py tests/test_p0008_roles.py tests/test_p00065_rework.py tests/test_p00051_capability_matrix.py -k 'not test_p00051_capability_matrix or SCH or registry_equals'，111 通过。发布、补跑、接管、登记、短拣、分级、旧摘要失效、跨货主拒绝、混合批次及 HU 实盘、关单接续。两次同事实检查沿用建议，旧票 409，开盘冻 20，三项逐项核实关闭后冻量 0。真实发运分级 A 5 天，人工 C 30 天，旧建议拒绝。实际短拣触发，不用未满足订单量替代。
+- make capabilities docs-check，npm run typecheck、lint、test（79 通过）、build，npm run e2e -- e2e/p0008-duty.spec.ts e2e/p0007-counting.spec.ts（3 通过），均退出 0。真实账号签发排程，进程巡检，建议时冻结量 0，主管开盘后 10。原浏览器分派、盲盘、审批、过账和交班回归通过。保留构建大块提示。长期多实例、跨班连续运行仍须在综合阶段验证。

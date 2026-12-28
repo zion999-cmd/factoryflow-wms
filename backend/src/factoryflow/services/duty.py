@@ -14,10 +14,12 @@ from factoryflow.domain.models import Location, Product
 from factoryflow.errors import AppError, ConflictError
 from factoryflow.identity import AppPrincipal, principal_permissions, principal_scopes
 from factoryflow.security import PermissionDenied, ScopeViolation, SecurityError
+from factoryflow.services import cycle_advice
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 from factoryflow.services.locked_access import require_current
 
 KINDS = {"replenish": {"stock.read", "task.read", "task.write"}}
+KINDS["cycle"] = {"stock.read", "count.read", "outbound.read"}
 KINDS.update(
     {
         "risk." + topic: alert_service.required(dict(action="scan", kind=topic))
@@ -33,6 +35,7 @@ def rights(n, p):
         2: "schedule.manage",
         3: "schedule.run",
         4: "schedule.run",
+        5: "count.write",
     }[n]
     extra = (
         {"schedule.read", "strategy.manage"}
@@ -41,15 +44,17 @@ def rights(n, p):
     )
     if extra and p["kind"].startswith("risk."):
         extra = {"schedule.read", "alert.configure"}
+    if p["kind"] == "cycle" and (extra or n == 5):
+        extra = {"schedule.read", "schedule.manage", "count.write"}
     return KINDS[p["kind"]] | {base} | extra
 
 
 def gate(ctx, n):
     if ctx.delegation or ctx.principal.principal_type.value != (
-        "service" if n > 2 else "user"
+        "service" if n in (3, 4) else "user"
     ):
         raise PermissionDenied("仅允许指定值守服务或本人管理岗位操作。")
-    if n > 2 and "*.global" in ctx.permissions:
+    if n in (3, 4) and "*.global" in ctx.permissions:
         raise PermissionDenied("请使用明确限定范围的专用服务。")
 
 
@@ -74,6 +79,8 @@ def within(p):
 
 
 def sources(p):
+    if p["kind"] == "cycle":
+        return cycle_advice.locations(p)
     if p["kind"].startswith("risk."):
         return (
             select(AlertRule)
@@ -84,6 +91,8 @@ def sources(p):
 
 
 def source(db, row):
+    if isinstance(row, Location):
+        return dict(source_id=row.id, label=row.code)
     if isinstance(row, AlertRule):
         sku = (
             production_service.product_for(
@@ -137,6 +146,11 @@ def source(db, row):
 
 
 def policy(db, p):
+    options = {}
+    if p["kind"] == "cycle":
+        options["cycle"] = cycle_advice.settings(p)
+    elif "cycle" in p:
+        raise ConflictError("非盘点排程不接受盘点周期。")
     if p["kind"].startswith("risk.") and p["dispatch"]:
         raise ConflictError("风险巡检只通知责任人，不能派工作业。")
     row = db.scalar(sources(p).filter_by(id=p["source_id"]))
@@ -157,6 +171,7 @@ def policy(db, p):
         minutes=p["minutes"],
         dispatch=p["dispatch"],
         source=source(db, row),
+        **options,
     )
 
 
@@ -256,7 +271,18 @@ def read(db, p, q):
                 evidence=r.evidence,
             ),
         )
-    return page(db, q.order_by(Schedule.due_at, Schedule.id), p, view)
+
+    def overview(row):
+        data = view(row)
+        if row.kind == "cycle":
+            last = db.scalar(
+                select(Record).filter_by(schedule_id=row.id, version=row.version)
+            )
+            if last and last.outcome in ("suggested", "checked", "opened"):
+                data["inspection"] = last.evidence
+        return data
+
+    return page(db, q.order_by(Schedule.due_at, Schedule.id), p, overview)
 
 
 def verify(db, s):
@@ -274,6 +300,8 @@ def verify(db, s):
 
 
 def execute(db, ctx, s):
+    if s.kind == "cycle":
+        return cycle_advice.check(db, s)
     from factoryflow.api.capability_api import _registry
     from factoryflow.capabilities.client import CapabilityClient
 
@@ -350,7 +378,9 @@ def handle(db, scope, ctx, n, p):
     scope.assert_owner(owner)
     act = p.get("action", "poll" if n == 3 else "tick")
     q = select(Schedule).filter_by(**within(p))
-    if n in (2, 4):
+    if n == 5:
+        act = "open_count"
+    if n in (2, 4, 5):
         acquire_admin_lock(db)
         acquire_scope_lock(db, wh)
         db.flush()
@@ -362,7 +392,7 @@ def handle(db, scope, ctx, n, p):
     a = person(
         db,
         db.scalar(select(AppPrincipal).filter_by(code=actor)),
-        "service" if n > 2 else "user",
+        "service" if n in (3, 4) else "user",
         need,
         wh,
         owner,
@@ -413,6 +443,9 @@ def handle(db, scope, ctx, n, p):
         due = s.due_at
         if n == 4:
             outcome, evidence = tick(db, ctx, s, now)
+        elif n == 5:
+            verify(db, s)
+            outcome, evidence = cycle_advice.open_plan(db, ctx, s, p)
         else:
             if act == "pause":
                 s.state = "paused"

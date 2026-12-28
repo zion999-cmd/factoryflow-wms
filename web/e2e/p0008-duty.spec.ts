@@ -30,7 +30,7 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
     owner_id:f.ownerId,product_id:f.productId,from_location_id:f.rack.id,to_location_id:dest,
     min_level:'2',target_level:'6',uom:'EA'});
   const manager='mgr'+suffix,worker='duty'+suffix;
-  const base=['task.read','stock.read','task.write','alert.read','alert.scan'];
+  const base=['task.read','stock.read','task.write','alert.read','alert.scan','outbound.read','count.read'];
   const person='desk'+suffix;
   await role(page,auth,person,person,['stock.read','alert.read','alert.handle']);
   await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
@@ -40,7 +40,7 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   const policy={...scope,product_id:f.productId,version:0,threshold:'15',severity:'high',recipient,enabled:true};
   const preview=await business(page,auth,'CAP-ALR-001',{...policy,action:'preview'});
   await business(page,auth,'CAP-ALR-002',{...policy,action:'publish',digest:preview.digest,note:'夜班预警'});
-  await role(page,auth,manager,manager,[...base,'masterdata.read','schedule.read','schedule.manage','strategy.manage','alert.configure']);
+  await role(page,auth,manager,manager,[...base,'masterdata.read','schedule.read','schedule.manage','strategy.manage','alert.configure','count.write']);
   await staff(page,auth,manager,manager,{warehouses:[f.warehouseId],owners:[f.ownerId]});
   await role(page,auth,worker,worker,[...base,'schedule.run']);
   const {secret}=await admin('service-principals',{code:worker,kind:'service',display_name:'夜班服务'});
@@ -99,5 +99,26 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   await pane.locator('.ant-table-row-expand-icon').first().click();
   await expect(pane.getByText(/已巡检.*匹配 1，新增 1/)).toBeVisible();
   expect(sql('select count(*) from business_alert a join alert_rule r on r.id=a.rule_id where r.warehouse_id='+f.warehouseId)).toBe('1');
+  await pane.locator('.ant-select').first().click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'周期与短拣盘点'}).click();
+  await expect(pane.getByText('周期与事件盘点规则')).toBeVisible();
+  for(const choice of [f.rack.code,worker]){
+    await pane.locator('.ant-card .ant-select').nth(choice===worker?1:0).click();
+    await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:choice}).first().click();
+  }
+  await pane.getByText('发布值守').click();
+  await page.locator('.ant-modal-content input').fill('周期巡检');
+  await submitOperation(page,/发布值守：已完成/);
+  expect(JSON.parse(run('cycle')).outcome).toBe('suggested');
+  const frozen=()=>Number(sql('select sum(held) from stock_balance where location_id='+f.rack.id));
+  expect(frozen()).toBe(0);
+  await pane.getByText('刷新排程').click();
+  await pane.getByText('核实并开盘').click();
+  const modal=page.locator('.ant-modal-content');
+  await modal.getByLabel('盘点单号').fill('CYCLE-'+suffix);
+  await modal.getByLabel('操作依据').fill('夜班核实');
+  await submitOperation(page,/确认整位盘点：已完成/);
+  await expect(pane.getByText(new RegExp('已开盘.*CYCLE-'+suffix))).toBeVisible();
+  expect(frozen()).toBe(10);
   } finally {unlinkSync(file);rmdirSync(home);}
 });

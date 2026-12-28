@@ -260,7 +260,7 @@ def invoke_capability(
     contract = _contract(capability_id, context)
     require_admission(capability_id)
     enforce_agent(contract, context, body)
-    if capability_id in {"CAP-SCH-002", "CAP-SCH-004"} and not (body.command_ref or "").strip():
+    if capability_id in {"CAP-SCH-002", "CAP-SCH-004","CAP-SCH-005"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="排程操作必须提供命令号。")
 
     reserved = RESERVED & set(body.payload)
@@ -401,7 +401,7 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
-            if capability_id in {"CAP-SCH-002", "CAP-SCH-004"}:
+            if capability_id in {"CAP-SCH-002", "CAP-SCH-004","CAP-SCH-005"}:
                 from factoryflow.services.duty import rights
                 record.required_permissions = sorted(rights(int(capability_id[-1]), body.payload))
                 record.warehouse_id = body.payload["warehouse_id"]

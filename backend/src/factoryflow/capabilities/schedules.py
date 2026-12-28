@@ -17,6 +17,10 @@ POLICY = dict(
     minutes={**ID, "maximum": 10080},
     dispatch={"type": "boolean"},
 )
+DAY = {**ID, "maximum": 3660}
+OPTIONS = dict(
+    cycle=shape(dict(A=DAY, B=DAY, C=DAY, UNCLASSIFIED=DAY, short={"type": "boolean"}))
+)
 TICKET = dict(schedule_id=ID, version=ID)
 
 
@@ -36,7 +40,7 @@ SPECS = [
             action("history", dict(schedule_id=ID), PAGE),
             action("sources", optional=PAGE),
             action("workers", optional=PAGE),
-            action("preview", POLICY),
+            action("preview", POLICY, OPTIONS),
         ),
         "schedule.read",
         "read:duty_schedule",
@@ -44,7 +48,7 @@ SPECS = [
     (
         "发布、暂停或补跑值守",
         variants(
-            action("publish", dict(**POLICY, digest=HASH, reason=WHY)),
+            action("publish", dict(**POLICY, digest=HASH, reason=WHY), OPTIONS),
             action("pause", dict(**TICKET, reason=WHY)),
             action("resume", dict(**TICKET, reason=WHY)),
         ),
@@ -58,12 +62,27 @@ SPECS = [
         "schedule.run",
         "write:duty_record",
     ),
+    (
+        "确认整位盘点建议并冻结",
+        shape(
+            dict(
+                SCOPE,
+                kind={"const": "cycle"},
+                **TICKET,
+                digest=HASH,
+                plan_no={**WHY, "maxLength": 64},
+                reason=WHY,
+            )
+        ),
+        "count.write",
+        "write:count_plan",
+    ),
 ]
 
 
 def register(registry):
     for n, (title, params, right, effect) in enumerate(SPECS, 1):
-        write = n in (2, 4)
+        write = n in (2, 4, 5)
         registry.register(
             CapabilityContract(
                 capability_id=f"CAP-SCH-{n:03}",
@@ -74,11 +93,15 @@ def register(registry):
                 output_schema=shape(
                     {"action": {"type": "string"}, "data": {"type": "object"}}
                 ),
-                permissions=(right,),
-                effects=(effect,),
+                permissions=tuple(sorted(duty.rights(5, {"kind": "cycle"})))
+                if n == 5
+                else (right,),
+                effects=(effect, "write:stock_held", "write:duty_record")
+                if n == 5
+                else (effect,),
                 side_effect_level=SideEffect.WRITE if write else SideEffect.READ,
                 completion_semantics=Completion.SYNC,
-                preconditions=("专用限域服务。" if n > 2 else "本人岗位操作。",),
+                preconditions=("专用限域服务。" if n in (3, 4) else "本人岗位操作。",),
                 idempotency="命令号与值守版本" if write else "只读",
                 error_codes=("CONFLICT", "VALIDATION_ERROR", "PERMISSION_DENIED"),
                 audit_events=("duty.recorded",) if write else (),
@@ -90,5 +113,5 @@ def register(registry):
 def handlers(db, scope, context):
     return {
         f"CAP-SCH-{n:03}": lambda p, n=n: duty.handle(db, scope, context, n, p)
-        for n in range(1, 5)
+        for n in range(1, 6)
     }

@@ -43,7 +43,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--warehouse", type=int, required=True)
     p.add_argument("--owner", type=int, required=True)
-    p.add_argument("--kind", help="replenish 或 risk.预警主题", required=True)
+    p.add_argument("--kind", help="replenish、cycle 或 risk.预警主题", required=True)
     p.add_argument("--once", action="store_true")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--idle", type=int, default=15)

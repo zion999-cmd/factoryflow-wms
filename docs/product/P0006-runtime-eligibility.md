@@ -20,6 +20,7 @@
 | CAP-SCH-001 | 查看值守排程与发布影响 | schedule.read | 人工 | 本人主管按来源授权 |
 | CAP-SCH-002 | 发布、暂停或补跑值守 | schedule.manage | 人工 | 责任签发需本人 |
 | CAP-SCH-003 | 领取到期值守票据 | schedule.run | 人工 | 限值守服务 |
+| CAP-SCH-005 | 确认整位盘点建议并冻结 | count.read, count.write, outbound.read, schedule.manage, schedule.read, stock.read | 人工 | 由盘点主管本人确认 |
 | CAP-SCH-004 | 按票据执行到期值守 | schedule.run | 人工 | 限值守服务，禁止现场执行 |
 | CAP-OPEN-001 | 期初预演 | stock.read, opening.post | 人工 | 完整旧账凭证与两份原始表 |
 | CAP-OPEN-002 | 期初建账 | stock.read, opening.post | 人工 | 独立审批后本人确认停写，冻结另需 count.write，销售另需 outbound.read、allocate、reserve |

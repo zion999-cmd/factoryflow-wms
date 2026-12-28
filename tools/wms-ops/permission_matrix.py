@@ -55,7 +55,7 @@ def qualifications(key, action):
         from factoryflow.services.duty import rights, KINDS
         n=int(key[-1])
         return {("限定服务" if n>2 else "本人")+kind: rights(n,dict(action=action,kind=kind))
-                for kind in KINDS}
+                for kind in KINDS if n!=5 or kind=="cycle"}
     if key in {"CAP-KB-002","CAP-KB-003","CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
         return {"本人管理": ("*.global",)}
     if key == "CAP-AIM-004":

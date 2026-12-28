@@ -26,7 +26,7 @@ from test_p0007_review_concurrency import _start, _pid_of
 
 def send(c, a, n, p, ref=None):
     body = dict(payload=p)
-    if n in (2, 4):
+    if n in (2, 4, 5):
         body["command_ref"] = ref or uniq("duty")
     return c.post(f"/v1/capabilities/CAP-SCH-{n:03}", headers=a, json=body)
 
