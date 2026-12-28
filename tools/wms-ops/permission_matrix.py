@@ -48,6 +48,9 @@ def variants(c):
 
 
 def qualifications(key, action):
+    if key == "CAP-OUT-014":
+        from factoryflow.services.wave_access import required
+        return {"波次": required(action)}
     if key.startswith("CAP-IGW-"):
         return {
             k: integration_gateway.required(dict(action=action, kind=k))

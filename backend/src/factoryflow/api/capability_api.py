@@ -400,6 +400,9 @@ def invoke_capability(
             if capability_id.startswith("CAP-IGW-"):
                 from factoryflow.services.integration_gateway import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
+            if capability_id == "CAP-OUT-014":
+                from factoryflow.services.wave_access import required
+                record.required_permissions = sorted(required(body.payload["action"]))
             if capability_id.startswith("CAP-ALR-"):
                 from factoryflow.services.alert_service import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
@@ -1424,6 +1427,12 @@ def _resolve_command_scope(db: Session, payload: dict[str, Any]) -> tuple[int | 
     warehouse_id = _payload_ref(payload, "warehouse_id")
     owner_id = _payload_ref(payload, "owner_id")
 
+    wave_id = _payload_ref(payload, "wave_id")
+    if wave_id is not None and db is not None:
+        from factoryflow.domain.masterdata import Wave
+        wave = db.get(Wave, wave_id)
+        if wave:
+            warehouse_id, owner_id = wave.warehouse_id, wave.owner_id
     location_id = _payload_ref(payload, "location_id")
     if location_id is not None and db is not None:
         location = db.get(Location, location_id)
@@ -1467,6 +1476,15 @@ def _authorize_stored_command(
         raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
+    if capability_id == "CAP-OUT-014":
+        from factoryflow.services.wave_access import required
+        action = (record.result or {}).get("action")
+        if not action or record.warehouse_id is None or record.owner_id is None:
+            raise ScopeViolation("原波次回执缺少范围证明，请按波次号核实。")
+        context.require_permissions(required(action))
+        scope = DataScope.from_context(context)
+        scope.assert_warehouse(record.warehouse_id)
+        scope.assert_owner(record.owner_id)
     if capability_id == "CAP-IGW-001":
         from factoryflow.services.integration_gateway import authorize_replay
         authorize_replay(db, context, record)

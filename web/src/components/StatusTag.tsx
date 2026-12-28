@@ -18,7 +18,7 @@ const COLOURS: Record<string, string> = {
  */
 const LABELS: Record<string, string> = {
   // documents and tasks
-  draft: '草稿', created: '已创建', assigned: '已分派', rejected: '已驳回',
+  draft: '草稿', planned: '已计划', created: '已创建', assigned: '已分派', rejected: '已驳回',
   dispatched: '已下发', scheduled: '已排程', receiving: '收货中', received: '已收货',
   in_progress: '进行中', paused: '已暂停', exception: '异常', confirmed: '已确认',
   posted: '已过账', closed: '已关闭', cancelled: '已取消', abandoned: '已作废',

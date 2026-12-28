@@ -16,6 +16,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSession } from '../../app/session-context';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { WavePanel } from './Waves';
 import { RoutePanel } from './RoutePanel';
 import { FactsTable } from '../../components/console/FactsTable';
 
@@ -34,7 +35,7 @@ export function StrategyPage() {
           { key: 'slotting', label: '上架策略', children: <SlottingPanel key={scopeGeneration} /> },
           { key: 'routes', label: '库区路由与工位', children: <RoutePanel key={scopeGeneration}/> },
           { key: 'abc', label: 'ABC 与周转', children: <AbcPanel key={scopeGeneration} /> },
-          { key: 'wave', label: '波次与分区拣选', children: <WavePanel /> },
+          { key: 'wave', label: '波次与分区拣选', children: <WavePanel key={scopeGeneration} /> },
           { key: 'layout', label: '布局优化', children: <LayoutPanel /> },
         ]}
       />
@@ -252,129 +253,6 @@ function AbcPanel() {
   );
 }
 
-function WavePanel() {
-  const { scope } = useSession();
-  const [waveNo, setWaveNo] = useState('');
-  const [waveOwnerId, setWaveOwnerId] = useState<number | null>(null);
-  // Wave-scoped actions address the wave by id; the id comes from the create response.
-  const [waveId, setWaveId] = useState<number | null>(null);
-  // A wave is addressed by id, so the follow-up reads and actions need the id the create returned.
-  const zones = useCapabilityRead<Record<string, unknown>>(
-    'CAP-OUT-014', waveId ? { action: 'zone_tasks', wave_id: waveId } : null);
-  const progress = useCapabilityRead<Record<string, unknown>>(
-    'CAP-OUT-014', waveId ? { action: 'progress', wave_id: waveId } : null);
-  return (
-    <Space direction="vertical" style={{ width: '100%' }} size={12}>
-      <Card size="small" title="波次生成与分区拣选"
-        extra={(
-          <OperationForm
-            capabilityId="CAP-OUT-014"
-            title="创建波次"
-            buttonLabel="创建波次"
-            buttonProps={{ size: 'small', type: 'primary' }}
-            base={{ action: 'create', warehouse_id: scope.warehouseId ?? undefined }}
-            description="波次是组织方式：它把需求单编组并生成分区任务，不会改动库存。"
-
-            fields={[
-              { name: 'wave_no', label: '波次号', rules: [{ required: true, message: '需要波次号' }] },
-              { name: 'owner_id', label: '货主', initialValue: scope.ownerId ?? undefined,
-                rules: [{ required: true, message: '需要货主' }],
-                render: () => <ObjectPicker kind="owner" /> },
-            ]}
-            payload={(values) => {
-              // remember who owns this wave: the follow-up actions must name the same owner
-              setWaveOwnerId(Number(values.owner_id));
-              return { action: 'create',
-                warehouse_id: scope.warehouseId ?? undefined,
-                owner_id: Number(values.owner_id), wave_no: String(values.wave_no) };
-            }}
-            onDone={(result) => {
-              const created = result as { wave?: { id?: number; wave_no?: string } };
-              if (created?.wave?.id) setWaveId(created.wave.id);
-              if (created?.wave?.wave_no) setWaveNo(created.wave.wave_no);
-            }}
-          />
-        )}>
-        <Space wrap>
-          <Input size="small" placeholder="波次号" value={waveNo}
-            onChange={(event) => setWaveNo(event.target.value)} style={{ width: 180 }} />
-          {waveId ? <Tag color="blue">{`当前波次 ${waveNo} · id=${waveId}`}</Tag>
-            : <Tag>尚未创建波次</Tag>}
-          <OperationForm
-            capabilityId="CAP-OUT-014"
-            title="自动分组"
-            buttonLabel="自动分组"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'auto_group',
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined }}
-            payload={(values) => ({ action: 'auto_group',
-              // 自动分组本身就是建波次：要的是新波次号，不是已经在手的那个号
-              wave_no: String(values.wave_no),
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: waveOwnerId ?? scope.ownerId ?? undefined })}
-            description="自动分组只在同仓同货主且未发货的需求单内进行，有数量上限；它会用新波次号建波次。"
-            fields={[{ name: 'wave_no', label: '新波次号',
-              rules: [{ required: true, message: '需要新波次号' }] }]}
-            onDone={() => void progress.reload()}
-          />
-          <OperationForm
-            capabilityId="CAP-OUT-014"
-            title="加入需求单"
-            buttonLabel="加入需求单"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'add_orders' }}
-            payload={(values) => ({ action: 'add_orders', wave_id: waveId,
-              order_ids: values.order_id ? [Number(values.order_id)] : [] })}
-            description="波次释放前必须有需求单：这里只建立编组关系，不动库存。"
-            fields={[{ name: 'order_id', label: '需求单',
-              rules: [{ required: true, message: '选择要编入的需求单' }],
-              render: () => <ObjectPicker kind="outbound" warehouseId={scope.warehouseId} ownerId={scope.ownerId} /> }]}
-            onDone={() => void progress.reload()}
-          />
-          <OperationForm
-            capabilityId="CAP-OUT-014"
-            title="生成分区任务"
-            buttonLabel="生成分区任务"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'generate_zone_tasks',
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined }}
-            payload={(values) => ({ action: 'generate_zone_tasks', wave_id: waveId,
-              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
-              // the wave's own owner, not the console scope: they are not necessarily the same
-              owner_id: waveOwnerId ?? scope.ownerId ?? undefined, ...values })}
-            fields={[]}
-            onDone={() => void zones.reload()}
-          />
-          <OperationForm
-            capabilityId="CAP-OUT-014"
-            title="释放波次"
-            buttonLabel="释放"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'release',
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: scope.ownerId ?? undefined }}
-            payload={(values) => ({ action: 'release', wave_id: waveId,
-              wave_no: waveNo || undefined, warehouse_id: scope.warehouseId ?? undefined,
-              // the wave's own owner, not the console scope: they are not necessarily the same
-              owner_id: waveOwnerId ?? scope.ownerId ?? undefined,
-              // 释放会把货预占到暂存位：没有暂存位就没有可执行的释放
-              staging_location_id: Number(values.staging_location_id) })}
-            fields={[{ name: 'staging_location_id', label: '暂存库位',
-              rules: [{ required: true, message: '需要暂存库位' }],
-              render: () => <ObjectPicker kind="location" /> }]}
-            onDone={() => void progress.reload()}
-          />
-        </Space>
-        {progress.error && <Alert type="warning" showIcon message={progress.error} />}
-        {progress.data && <WaveProgress data={progress.data} />}
-        {zones.error && <Alert type="warning" showIcon message={zones.error} />}
-      </Card>
-    </Space>
-  );
-}
-
 function LayoutPanel() {
   const { scope } = useSession();
   // 优化按货主进行：货主决定"谁的货该挪到哪里"，因此面板必须先确定一个货主
@@ -445,47 +323,6 @@ function LayoutPanel() {
           ]}
         />
       </Card>
-    </Space>
-  );
-}
-
-/** Wave progress as rows: a JSON blob is not an operations screen. */
-function WaveProgress({ data }: { data: Record<string, unknown> }) {
-  const orders = (data.orders as { order_no?: string; state?: string }[] | undefined) ?? [];
-  const zones = (data.zones as { zone?: string; tasks?: number; done?: number }[] | undefined) ?? [];
-  const summary = [
-    ['波次', String(data.wave_no ?? '—')],
-    ['状态', String(data.state ?? '—')],
-    ['需求单', String(data.order_count ?? orders.length)],
-    ['已释放', data.released_at ? String(data.released_at).slice(0, 19) : '—'],
-  ];
-  return (
-    <Space direction="vertical" style={{ width: '100%' }} size={8}>
-      <Space wrap size={16}>
-        {summary.map(([label, value]) => (
-          <Typography.Text key={label}>
-            <Typography.Text type="secondary">{label}：</Typography.Text>{value}
-          </Typography.Text>
-        ))}
-      </Space>
-      {orders.length > 0 && (
-        <Table size="small" rowKey={(row) => String(row.order_no)}
-          pagination={false} dataSource={orders}
-          columns={[
-            { title: '需求单', dataIndex: 'order_no', width: 180 },
-            { title: '状态', dataIndex: 'state', width: 130,
-              render: (value?: string) => <StatusTag state={value} /> },
-          ]} />
-      )}
-      {zones.length > 0 && (
-        <Table size="small" rowKey={(row) => String(row.zone)} pagination={false}
-          dataSource={zones}
-          columns={[
-            { title: '分区', dataIndex: 'zone', width: 140 },
-            { title: '任务数', dataIndex: 'tasks', width: 100 },
-            { title: '已完成', dataIndex: 'done', width: 100 },
-          ]} />
-      )}
     </Space>
   );
 }

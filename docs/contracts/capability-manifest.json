@@ -11902,7 +11902,7 @@
   {
     "capability_id": "CAP-OUT-014",
     "name": "Wave planning and zone picking",
-    "description": "Group existing outbound orders into a wave, preview it, release it through the existing allocation/reservation/pick-task flow, order the work by zone, and cancel or close it without rewriting executed stock facts.",
+    "description": "Group existing outbound orders into a wave, preview it, release it through the existing allocation/reservation/pick-task flow, order the work by zone, and cancel or close it without rewriting executed stock facts. 下达另需 outbound.allocate、outbound.reserve、task.write，分区派工需 task.write，取消另需 outbound.cancel、outbound.reserve、task.write。任务查询另需 task.read。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -11999,10 +11999,13 @@
       "orders belong to the wave's warehouse and owner"
     ],
     "permissions": [
-      "outbound.write"
+      "outbound.write",
+      "outbound.read"
     ],
     "effects": [
-      "write:outbound"
+      "write:outbound",
+      "write:task",
+      "write:reservation"
     ],
     "side_effect_level": "write",
     "idempotency": "by wave number; release reuses order state",
@@ -12016,10 +12019,12 @@
       "wave.orders_added",
       "wave.released",
       "wave.cancelled",
-      "wave.closed"
+      "wave.closed",
+      "wave.order_removed",
+      "wave.zone_tasks_created"
     ],
     "documentation_ref": "help/capabilities/cap-out-014-waves.md",
-    "contract_version": "1.0.0",
+    "contract_version": "2.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []
   },
@@ -13054,6 +13059,86 @@
       "outbound.putback"
     ],
     "documentation_ref": "help/capabilities/outbound-putback.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-OUT-022",
+    "name": "波次接续与拣选实绩",
+    "description": "搜索授权波次，指定波次核实成员履历、当前订单、派工及实际过账进度。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wave_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "open_only": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        }
+      }
+    },
+    "preconditions": [
+      "在授权仓库和货主内。"
+    ],
+    "permissions": [
+      "outbound.read",
+      "task.read"
+    ],
+    "effects": [
+      "read:outbound",
+      "read:task"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "SCOPE_VIOLATION"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/cap-out-014-waves.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
     "approval_scope_fields": []

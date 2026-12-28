@@ -965,12 +965,46 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
 
     registry.register(
         CapabilityContract(
+            capability_id="CAP-OUT-022",
+            name="波次接续与拣选实绩",
+            description="搜索授权波次，指定波次核实成员履历、当前订单、派工及实际过账进度。",
+            input_schema={
+                "type":"object","required":["warehouse_id"],"additionalProperties":False,
+                "properties":{
+                    "warehouse_id":{"type":"integer","minimum":1},
+                    "owner_id":{"type":"integer","minimum":1},
+                    "wave_id":{"type":"integer","minimum":1},
+                    "search":{"type":"string","maxLength":64},
+                    "open_only":{"type":"boolean"},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},
+                    "offset":{"type":"integer","minimum":0},
+                },
+            },
+            output_schema={"type":"object","required":["rows","total"],
+                           "properties":{"rows":{"type":"array"},"total":{"type":"integer"}}},
+            preconditions=("在授权仓库和货主内。",),
+            permissions=("outbound.read","task.read"),
+            effects=("read:outbound","read:task"),
+            side_effect_level=SideEffect.READ,
+            idempotency="只读",
+            completion_semantics=Completion.SYNC,
+            error_codes=("VALIDATION_ERROR","SCOPE_VIOLATION"),
+            audit_events=(),
+            documentation_ref="help/capabilities/cap-out-014-waves.md",
+        )
+    )
+
+    registry.register(
+        CapabilityContract(
             capability_id="CAP-OUT-014",
             name="Wave planning and zone picking",
+            contract_version="2.0.0",
             description=(
                 "Group existing outbound orders into a wave, preview it, release it through the "
                 "existing allocation/reservation/pick-task flow, order the work by zone, and "
-                "cancel or close it without rewriting executed stock facts."
+                "cancel or close it without rewriting executed stock facts. "
+                "下达另需 outbound.allocate、outbound.reserve、task.write，分区派工需 task.write，"
+                "取消另需 outbound.cancel、outbound.reserve、task.write。任务查询另需 task.read。"
             ),
             input_schema={
                 "type": "object",
@@ -1006,14 +1040,14 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                "tasks": {"type": "array"}},
             },
             preconditions=("orders belong to the wave's warehouse and owner",),
-            permissions=("outbound.write",),
-            effects=("write:outbound",),
+            permissions=("outbound.write", "outbound.read"),
+            effects=("write:outbound", "write:task", "write:reservation"),
             side_effect_level=SideEffect.WRITE,
             idempotency="by wave number; release reuses order state",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT"),
             audit_events=("wave.created", "wave.orders_added", "wave.released",
-                          "wave.cancelled", "wave.closed"),
+                          "wave.cancelled", "wave.closed", "wave.order_removed", "wave.zone_tasks_created"),
             documentation_ref="help/capabilities/cap-out-014-waves.md",
         )
     )
@@ -6061,10 +6095,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         return {"action": action, "task": {"task_id": task.id, "task_no": task.task_no,
                                           "state": task.state, "params": task.params}}
 
+    def wave_page(payload: dict) -> dict:
+        from factoryflow.services import wave_service
+        return wave_service.page(session, _require_scope(), payload)
+
     def wave_admin(payload: dict) -> dict:
         """Waves over existing orders, reusing the single-order release flow."""
-        from factoryflow.services import wave_service
+        from factoryflow.services import wave_access, wave_service
 
+        wave_access.check(session, _require_scope(), context, payload)
         action = payload["action"]
         if action == "create":
             wave = wave_service.create_wave(
@@ -6114,13 +6153,15 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         if action == "remove_order":
             wave = wave_service.remove_order(session, wave_id=wave.id,
                                              order_id=payload["order_id"])
+            audit_business(session, action="wave.order_removed", entity="wave",
+                           entity_id=wave.wave_no, actor=_actor(), metadata={"order_id": payload["order_id"]})
             return {"action": action, "wave": {"id": wave.id, "state": wave.state}}
         if action == "preview":
             return {"action": action, "preview": wave_service.preview(session,
                                                                       wave_id=wave.id)}
         if action == "release":
             released = wave_service.release(
-                session, wave_id=wave.id,
+                session, wave_id=wave.id, scope=_require_scope(),
                 staging_location_id=payload["staging_location_id"], actor=_actor())
             audit_business(session, action="wave.released", entity="wave",
                            entity_id=wave.wave_no, actor=_actor(),
@@ -8982,6 +9023,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-AUD-004": compensation_trace,
         "CAP-INV-012": mismatch_admin,
         "CAP-OUT-014": wave_admin,
+        "CAP-OUT-022": wave_page,
         "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,
         **vas.handlers(session, scope, context),

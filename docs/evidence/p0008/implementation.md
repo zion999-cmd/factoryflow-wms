@@ -96,3 +96,14 @@ route4 增加近效优先、真实锁等待与同码工位后执行 `tests/test_
 web 目录依次 npm run typecheck、npm run lint、npm run test、npm run build 退出 0，31 文件 74 项，保留包体警告。PYTHONPATH=backend/src 执行 permission_matrix.py 和 make capabilities docs-check，198 契约，442 顶层分支，退出 0。
 
 浏览器专库先 bash e2e/prepare-db.sh，再 npm run e2e -- e2e/p0008-route.spec.ts e2e/console-strategy.spec.ts。routeui1 原策略通过，新增用例选择第二个相同库区选项时点击超时，1 failed / 1 passed，退出 1。检查 Playwright 记录后改为等上一列表关闭、核实实际选中编码，保留所有业务断言。测试进程已退出，两端口未监听，原专库其他连接数 0。routeui2 新库单跑新增用例 1 passed，13.4 秒。routeui3 新库同跑 2 passed，28.3 秒，均退出 0。实核 13.500 米及停用后版本 2。跨账号范围拒绝以 PostgreSQL 专项为准。
+
+## 2026-12-28 · D0040 波次接班与撤销
+
+基于 f6e88b6 的本节同提交代码。独立 PostgreSQL 16，迁移 0074。pytest 均从 backend 运行 .venv/bin/python -m pytest -vv --tb=short，独立库 factoryflow_test_v1_ 加下列运行名。
+
+- wv1 在修改前新增 4 项波次测试，4 failed，退出 1。取消后预占已归零但行分配仍为 5。已取消仍可编组、异货主可读履历、仅出库读写可直接下达，均实际返回 200。wv2 加 P0005.4 全组 48 passed，退出 0。
+- wv3 扩大到账户与回执，17 通过，1 失败，退出 1。本人仍在范围内但失去 task.write，既有命令回读规则返回 403，修正新增用例误写的 404。异货主仍按 404 断言。wv4 扩大回归 141 通过，1 失败，退出 1。确认后申请分区不应报冲突，恢复返回空任务列表且原确认保留。未更改原回归断言。
+- 业务断言包括订单 5 件下达、取消、再次编组预占 5 件，2 单合区后同时解除 9 件，64 字符波次、搜索与分页，取消中途注入异常并重试，独立派工不随草稿撤销。并发使用 pg_blocking_pids 证明锁等待，两个不同命令下达同波仅一次成功。旧任务形态以去掉新增标记模拟，分别核实有无原派工回执，未做新迁移。
+- web 下 npm run typecheck、npm run lint、npm run test（74 通过）、npm run build 两轮组合退出 0，有构建分块体积提示。独立 Chromium 库 waveui1、waveui2 执行 npm run e2e -- e2e/p0008-waves.spec.ts e2e/console-strategy.spec.ts，均 2 通过，退出 0。页面创建及释放沿用旧用例。新用例通过业务 API 建单和释放、页面刷新查找派工、取消和重组，SQL 核对行分配 3 → 0。组合岗位账号，未宣称浏览器独立岗位全覆盖。
+- permission_matrix.py 和 make capabilities docs-check。首次补写操作说明后漏标新查询版本，文档检查失败，补入 1.0.0 后通过，组合退出 0。
+- wv5 按最终代码执行 `tests/test_p0008_waves.py tests/test_p00054*.py tests/test_p00065*.py tests/test_p00051_command_and_races.py tests/test_p00051_http_contract.py tests/test_p00051_http_outbound.py tests/test_capability_admission.py tests/test_p0008_roles.py`，142 passed，1 条已有 health OpenAPI 重复操作名警告，104.69 秒，退出 0。

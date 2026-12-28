@@ -118,7 +118,8 @@
 | CAP-OUT-008 | Cancel outbound order | outbound.cancel | 人工 | 占用、冻结或解除保护须岗位复核 |
 | CAP-OUT-009 | Query outbound order and bindings | outbound.read | 查询 | 按授权只读 |
 | CAP-OUT-012 | Packing unit lifecycle | outbound.write | 人工 | 现场确认、实际过账或实物处置 |
-| CAP-OUT-014 | Wave planning and zone picking | outbound.write | 数字提案 | add_orders, create, preview, remove_order |
+| CAP-OUT-022 | 波次接续与拣选实绩 | outbound.read, task.read | 查询 | 授权范围内波次与任务 |
+| CAP-OUT-014 | Wave planning and zone picking | outbound.write, outbound.read | 数字提案 | add_orders, create, preview, remove_order |
 | CAP-OUT-015 | 订单行履约与占用分析 | outbound.read | 查询 | 按授权只读 |
 | CAP-OUT-016 | 登记或解除订单未发原因 | outbound.write | 数字提案 | 确认计划后执行 |
 | CAP-OUT-017 | 核对出库剩余处置影响 | outbound.read, outbound.cancel | 查询 | 按授权只读 |

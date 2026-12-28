@@ -309,19 +309,19 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OUT-012 Packing unit lifecycle|link_shipment|outbound.write|outbound-planner|对象/账号|write|pages/outbound/PackingUnits|—|本人|岗位|
 |CAP-OUT-012 Packing unit lifecycle|cancel|outbound.write|outbound-planner|对象/账号|write|pages/outbound/PackingUnits|—|本人|岗位|
 |CAP-OUT-012 Packing unit lifecycle|describe|outbound.write|outbound-planner|对象/账号|write|pages/outbound/PackingUnits|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|create|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|提案|
-|CAP-OUT-014 Wave planning and zone picking|auto_group|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|add_orders|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|提案|
-|CAP-OUT-014 Wave planning and zone picking|remove_order|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|提案|
-|CAP-OUT-014 Wave planning and zone picking|preview|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|提案|
-|CAP-OUT-014 Wave planning and zone picking|release|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|progress|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|zone_tasks|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|generate_zone_tasks|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|work_groups|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|history|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|cancel|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
-|CAP-OUT-014 Wave planning and zone picking|close|outbound.write|outbound-planner|WO|write|pages/strategy/StrategyPage|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|create|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|提案|
+|CAP-OUT-014 Wave planning and zone picking|auto_group|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|add_orders|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|提案|
+|CAP-OUT-014 Wave planning and zone picking|remove_order|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|提案|
+|CAP-OUT-014 Wave planning and zone picking|preview|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|提案|
+|CAP-OUT-014 Wave planning and zone picking|release|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|progress|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|zone_tasks|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|generate_zone_tasks|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|work_groups|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|history|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|cancel|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
+|CAP-OUT-014 Wave planning and zone picking|close|outbound.write outbound.read|outbound-planner|WO|write|pages/strategy/Waves|—|本人|岗位|
 |CAP-OUT-015 订单行履约与占用分析|直接|outbound.read|auditor dispatch-recovery dock-planner outbound-planner shipping-clerk supply-analyst warehouse-supervisor|WO|read|pages/outbound/Fulfilment|—|本人|查询|
 |CAP-OUT-016 登记或解除订单未发原因|直接|outbound.write|outbound-planner|对象/账号|write|pages/outbound/Fulfilment|—|本人|提案|
 |CAP-OUT-017 核对出库剩余处置影响|stop|outbound.read outbound.cancel|dispatch-recovery|对象/账号|read|pages/outbound/Disposition|—|本人|查询|
@@ -335,6 +335,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OUT-019 发运实物复核与装卸交接|unload|outbound.read outbound.ship|shipping-clerk|对象/账号|write|pages/outbound/DispatchOperations|—|本人|岗位|
 |CAP-OUT-020 核对退拣实物和原货位|直接|outbound.read outbound.cancel task.execute task.post|需组合|对象/账号|read|pages/outbound/Putback|—|本人|查询|
 |CAP-OUT-021 退拣回原货位并保留原单预占|直接|outbound.read outbound.cancel task.execute task.post|需组合|对象/账号|write|pages/outbound/Putback|—|本人|岗位|
+|CAP-OUT-022 波次接续与拣选实绩|直接|outbound.read task.read|auditor dock-planner outbound-planner shipping-clerk supply-analyst warehouse-supervisor|WO|read|pages/strategy/Waves|—|本人|查询|
 |CAP-PA-004 Create putaway task from demand|直接|task.write|dock-planner outbound-planner vas-planner warehouse-supervisor|W|write|pages/inbound/PutawayPage|PutawayPage|本人|提案|
 |CAP-PA-005 Post putaway task (stock movement)|直接|task.post|movement-posting vas-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
 |CAP-PA-006 Query task and placement state|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|W|read|components/console/useCapabilityRead|—|本人|查询|
@@ -704,5 +705,11 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IGW-004 verify|supply|inbound.read inbound.receive|
 |CAP-IGW-004 verify|snapshot|stock.read|
 |CAP-IGW-004 verify|device|task.read|
+|CAP-OUT-014 release|波次|outbound.allocate outbound.reserve task.write|
+|CAP-OUT-014 progress|波次|task.read|
+|CAP-OUT-014 zone_tasks|波次|task.read|
+|CAP-OUT-014 generate_zone_tasks|波次|task.write|
+|CAP-OUT-014 work_groups|波次|task.read|
+|CAP-OUT-014 cancel|波次|outbound.cancel outbound.reserve task.write|
 
-共 43 个模板，62 项权限，198 个契约，442 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 43 个模板，62 项权限，199 个契约，443 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
