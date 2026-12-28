@@ -62,6 +62,8 @@ D0052 流程厂扩展发现并修正嵌套位置丢失和换装空载状态错�
 
 三厂双入口 8d4c0bf 完成六次连续运营、备份恢复与原单接续，真实模型查交班回执。见 docs/evidence/p0008/factories.md 和 plant-summary.csv。全库库存流水差异均零。继续核验容器岗位反馈、部署、完整 CI 及浏览器，未作发布裁决。
 
+综合仓续班越库、组拆套、贴标已通过。D0052 岗位回归修正 Web 容器状态、货位及父码刷新，详见 docs/evidence/p0008/reliability.md。等待同版完整回归结果。
+
 ## 历史审查（P0008，PROPOSED）
 
 2026-12-28，独立审查分支 p0008-product-gap，审查文档 ebbae81。以 p0006-pda-copilot

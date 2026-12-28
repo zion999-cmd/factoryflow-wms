@@ -212,36 +212,24 @@ function StockWorkbench() {
   );
 }
 
-export function HuWorkbench() {
-  const { can, scope, token } = useSession();
-  const [huCode, setHuCode] = useState('');
-  const [selected, setSelected] = useState<number | null>(null);
-  // `CAP-HU-007` returns the container's **contents** (`items`); its own facts come from the
-  // picker row, so the panel never invents a header the server did not send.
-  const [huRow, setHuRow] = useState<{ id: number; code: string; status?: string;
-    location_id?: number | null; hu_type_code?: string; parent_hu_id?: number | null } | null>(null);
-  const { data, error, reload } = useCapabilityRead<{
-    items?: { identity_id: number; product_id: number; qty: string; uom: string;
-      quality_status: string; lot_code: string | null }[];
-  }>('CAP-HU-007', selected ? { hu_code: huCode, include_nested: true } : null);
+type ContainerHeader = {
+  id: number; code: string; status: string; location_id?: number | null;
+  hu_type_code?: string; parent_hu_id?: number | null;
+};
 
-  useEffect(() => {
-    if (!selected || !huCode) return;
-    void (async () => {
-      const { invokeRead } = await import('../../api/commands');
-      const envelope = await invokeRead<{ rows: typeof huRow[] }>(token, 'CAP-WEB-008',
-        { kind: 'hu', search: huCode, limit: 5 }).catch(() => null);
-      const found = envelope?.result.rows?.find((row) => row?.code === huCode) ?? null;
-      setHuRow(found);
-    })();
-  }, [selected, huCode, token]);
+export function HuWorkbench() {
+  const { can, scope, scopeGeneration } = useSession();
+  const [huCode, setHuCode] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
 
   return (
     <Card size="small" title="容器（HU）内容与位置">
       <Space wrap style={{ marginBottom: 8 }}>
         <Input id="hu-code" size="small" placeholder="HU 编码" style={{ width: 200 }}
-          value={huCode} onChange={(event) => setHuCode(event.target.value)} />
-        <Button size="small" type="primary" onClick={() => setSelected(Date.now())}>
+          value={huCode} onChange={(event) => { setHuCode(event.target.value); setSelected(null); }} />
+        <Button size="small" type="primary" disabled={!huCode.trim()} onClick={() => {setSelected(huCode.trim()); refresh();}}>
           查询内容
         </Button>
         {can('hu.write') && (
@@ -259,20 +247,64 @@ export function HuWorkbench() {
             ]}
             payload={(values) => ({ action: 'create', ...values,
               warehouse_id: scope.warehouseId ?? undefined })}
-            onDone={() => void reload()}
+            onDone={refresh}
           />
         )}
       </Space>
-      {error && <Alert type="warning" showIcon message={error} />}
-      {data && (
-        <>
+      {selected && <ContainerDetail key={JSON.stringify([scopeGeneration, selected, revision])}
+        code={selected} refresh={refresh} />}
+    </Card>
+  );
+}
+
+// A new selection, scope or settled action replaces both reads and discards late replies.
+function ContainerDetail({code, refresh}: {code: string; refresh: () => void}) {
+  const { token, scope, can } = useSession();
+  const [header, setHeader] = useState<ContainerHeader | null>(null);
+  const [problem, setProblem] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    async function lookup() {
+      const { invokeRead } = await import('../../api/commands');
+      for (let offset = 0; !cancelled; offset += 100) {
+        const { result } = await invokeRead<{rows: ContainerHeader[]}>(token, 'CAP-WEB-008',
+          {kind: 'hu', search: code, warehouse_id: scope.warehouseId ?? undefined,
+            owner_id: scope.ownerId ?? undefined, limit: 100, offset});
+        if (cancelled) return;
+        const found = result.rows.find(row => row.code === code);
+        if (found) { setHeader(found); return; }
+        if (result.rows.length < 100) {
+          setProblem('当前范围内未找到该容器，请核对仓库、货主和完整编码。');
+          return;
+        }
+      }
+    }
+    void lookup().catch(() => {
+      if (!cancelled) setProblem('读取容器失败，请核对权限并重新查询。');
+    });
+    return () => { cancelled = true; };
+  }, [token, code, scope.warehouseId, scope.ownerId]);
+
+  const { data, error } = useCapabilityRead<{
+    items?: { identity_id: number; product_id: number; qty: string; uom: string;
+      quality_status: string; lot_code: string | null }[];
+  }>('CAP-HU-007', header ? { hu_code: code, include_nested: true } : null);
+  type Rows = {rows: {id: number; code: string}[]};
+  const {data: position} = useCapabilityRead<Rows>('CAP-WEB-008', header?.location_id
+    ? {kind:'location', warehouse_id: scope.warehouseId ?? undefined, object_id:header.location_id} : null);
+  const {data: parent} = useCapabilityRead<Rows>('CAP-WEB-008', header?.parent_hu_id
+    ? {kind:'hu', object_id:header.parent_hu_id} : null);
+
+  if (error || problem) return <Alert type="warning" showIcon message={error || problem} />;
+  if (!header || !data) return <Typography.Text>正在核对容器与内容…</Typography.Text>;
+  return <>
           <Space wrap style={{ marginBottom: 8 }}>
-            <Tag color="blue">{huRow?.code ?? huCode}</Tag>
-            {huRow?.status && <StatusTag state={huRow.status} />}
-            <Typography.Text type="secondary">类型 {huRow?.hu_type_code ?? '—'}</Typography.Text>
-            <Typography.Text type="secondary">库位 {huRow?.location_id ?? '—'}</Typography.Text>
-            {huRow?.parent_hu_id && (
-              <Typography.Text type="secondary">上级容器 {huRow.parent_hu_id}</Typography.Text>
+            <Tag color="blue">{code}</Tag>
+            <StatusTag state={header.status} />
+            <Typography.Text type="secondary">类型 {header.hu_type_code ?? '—'}</Typography.Text>
+            <Typography.Text type="secondary">库位 {header.location_id ? position?.rows[0]?.code ?? '待核实' : '未定位'}</Typography.Text>
+            {header.parent_hu_id && (
+              <Typography.Text type="secondary">上级容器 {parent?.rows[0]?.code ?? '待核实'}</Typography.Text>
             )}
             <Typography.Text type="secondary">内容行 {data.items?.length ?? 0}</Typography.Text>
           </Space>
@@ -292,13 +324,8 @@ export function HuWorkbench() {
                 render: (value: string | null) => value ?? '—' },
             ]}
           />
-          {can('hu.write') && <HuOperations huCode={huRow?.code ?? huCode}
-            huId={huRow?.id ?? 0}
-            onChanged={() => void reload()} />}
-        </>
-      )}
-    </Card>
-  );
+          {can('hu.write') && <HuOperations huCode={code} huId={header.id} onChanged={refresh} />}
+        </>;
 }
 
 /** Container types come from master data: only an active type can receive load. */

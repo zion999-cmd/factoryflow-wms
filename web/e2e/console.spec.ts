@@ -497,7 +497,9 @@ async function outboundJourney(page: Page, checked: boolean) {
   }
   await page.getByRole('button', { name: `发运 C3SHP${suffix}` }).click();
   await page.locator('.ant-modal-content').getByRole('button', { name: /提\s*交/ }).click();
-  await expect(page.getByText(/发运 .*：已完成/)).toBeVisible({ timeout: 20_000 });
+  // Match this shipment's receipt, never a stale success message from an earlier step.
+  await expect(page.getByText(`发运 C3SHP${suffix}：已完成`, { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(shipModalBase.getByText('已发运', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
   // Shipping is the only step that reduces on-hand stock: 10 received − 4 shipped = 6 left.
   const after = await client.call(auth, 'CAP-WEB-003', { warehouse_id: warehouseId,
@@ -1017,6 +1019,7 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   await page.locator('#hu-code').fill(huA);
   await page.getByRole('button', { name: /查\s*询内容/ }).click();
   await page.getByRole('button', { name: '物理属性' }).click();
+  await page.getByLabel('长（cm）', {exact:true}).fill('45');
   await submitOperation(page, /容器物理属性.*：已完成/);
 
   // load 4 units of loose stock into A
@@ -1030,6 +1033,8 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
   expect(sql(`select coalesce(sum(qty),0) from hu_relation where to_hu_id=(
     select id from handling_unit where code='${huA}') and kind='load'`)).toBe('4.0000');
 
+  await expect(page.getByText('装载中', {exact:true})).toBeVisible();
+  await expect(page.getByText('库位 ' + fixture.rack.code, {exact:true})).toBeVisible();
   // nesting is a master-data rule: a container type must declare it may hold a pallet
   await page.getByRole('button', { name: '容器类型' }).first().click();
   await submitOperation(page, /容器类型可容纳内容.*：已完成/);
@@ -1047,12 +1052,22 @@ test('C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装',
     .filter({ hasText: 'stillage' }).first().click();
   await submitOperation(page, /创建容器.*：已完成/);
 
+  // The parent also has to fit the actual rack. Prove denial before entering its measurements.
+  await page.getByRole('button', { name: /^嵌\s*套$/ }).click();
+  await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huB);
+  await page.locator('.ant-modal-content').getByRole('button', {name:/提\s*交/}).click();
+  await expect(page.getByText('操作被拒绝')).toBeVisible();
+  expect(sql(`select parent_hu_id is null from handling_unit where code='${huA}'`)).toBe('t');
+  await closeOverlays(page);
+  await business(page, auth, 'CAP-RES-010', {action:'set_hu_physical',hu_code:huB,
+    length_cm:'60',width_cm:'60',height_cm:'40',tare_weight_kg:'10'});
   // nest A under B, then un-nest (parent link must clear)
   await page.getByRole('button', { name: /^嵌\s*套$/ }).click();
   await searchPick(page, page.locator('.ant-modal-content .ant-select-selector').first(), huB);
   await submitOperation(page, /嵌套.*：已完成/);
   expect(sql(`select parent_hu_id is not null from handling_unit where code='${huA}'`))
     .toBe('t');
+  await expect(page.getByText('上级容器 ' + huB, {exact:true})).toBeVisible();
   await page.getByRole('button', { name: '解除嵌套' }).click();
   await submitOperation(page, /解除嵌套.*：已完成/);
   expect(sql(`select parent_hu_id is null from handling_unit where code='${huA}'`)).toBe('t');

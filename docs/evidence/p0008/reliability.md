@@ -65,3 +65,10 @@ b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除
 - 隔离站 factoryflow_e2e_v1_clif2，PostgreSQL 16，端口 55499。专用 FFWMS_E2E_DB、FFWMS_E2E_DATABASE_URL、FFWMS_DATABASE_URL 与 FFWMS_TEST_DATABASE_URL 同指该库，FFWMS_E2E_PASSWORD 随机、FFWMS_CLI_TEST_PASSWORD 同值。FFWMS_WEB_DIST 指本轮构建，FFWMS_CLI_TEST_URL 为 http://127.0.0.1:18605，FFWMS_PLANT_PYTHON 是已安装 cli 与 mcp 依赖的独立解释器。仓库根运行 bash web/e2e/prepare-db.sh（仅新建专用回归库），PYTHONPATH 包含 backend/src、backend/tests，backend/.venv/bin/python backend/tests/p0008_client.py。脚本预占专用端口并传给自己的 uvicorn，结束回收，不接入用户站。
 - 首轮 clif1 退出 1。旧脚本只对申请人和代理角色分别复核，敏感委托仍被服务端拦截。补充由 e2e-reviewer 核对委托双方后，原管理人按原申请重提。没有放宽访问规则。clif2 整套退出 0。历史浏览器回归组合岗位只用于该临时库。
 - 4 项 CLI 单元、真实 CLI 建双仓计划确认与重取回执、命令冲突、跨入口审批、MCP stdio 协议 2025-11-25。受委托只读主体可见 25 工具，无 RES-015。CLI 预览与 MCP 均拒绝向 RES-013 提交 set_config，原配置前后相同。现场通过 Chromium 打开 Web 单据和手持页。合成出库单 OUT9BF5C3C 实收 10、拣 4 仍 10、发运后原批原托余 6。生产另料 10 供料后实耗 4、退余料后 6。CLI 和 MCP 查询两行相同。报废申请仅建申请不核销。真实独立审批后原命令消费一次、重复重放、撤销委托后再请被拒，库存未变。
+
+## 浏览器追查 · 8d4c0bf 服务
+
+- 410eef8 旧批次执行中测试辅助函数更新，期初未找到 selectOwner、路由旧查找方式在长名单未选到货主。空库两份也与累积测试混跑。总计 83 通过、4 失败、8 未运行，退出 1。8d4c0bf 专库 ui-cleanliness 与 web-console 11 过，1.9 分钟。独立 management.config.ts 模型管理 1 过，18.6 秒。均退出 0。
+- huall1 的 console D 检查剩余 6 时读到 10。Playwright 跟踪中正式发运请求开始于 372267.27 毫秒，372305.82 毫秒即查询余额，截图中单据已发运。改等本张发运号的完整成功回执、单据已发运，再验库存、包装与分配明细。huconsole 出库通过，8 过、1 失败，退出 1。
+- huconsole 失败的是 HU 实体嵌套。现场页装载后仍显示空箱未定位，独立 PostgreSQL 实查 loading、实际库位与余额 4 一致。详情改为按仓与货主分页精确匹配，输入、范围、成功回执变化均重新取得头部与内容，按稳定标识回读库位和父容器编码。另在原失败库内调用 nest 并强制回滚，确认父框尺寸、重量未知，护栏正确。补录长 80 厘米试件仍因超过 60 厘米货位拒绝，hudetail1 退出 1。保留未知实物拒绝及无关联断言，用 45 厘米子托、60 厘米父框和 10 千克皮重恢复合法作业。hudetail2 在全新库核对装载状态、货位、父码、拆离、拆分、合并及余额，1 过，39.5 秒，退出 0。
+- 本轮 HU 界面版本 npm run typecheck、npm run lint、npm run test、npm run build 顺序执行，退出 0，35 文件 80 项通过。静态包仍有大分块提示。
