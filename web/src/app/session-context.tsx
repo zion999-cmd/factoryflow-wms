@@ -3,6 +3,7 @@ import { Button, Result } from 'antd';
 import { ApiError } from '../api/errors';
 import { login as apiLogin, logout as apiLogout, whoami } from '../api/client';
 import type { ScopeOwner, ScopeWarehouse, SessionInfo } from '../api/types';
+import { rememberScope, restoredScope } from '../auth/active-scope';
 import { getToken, setToken } from '../auth/session';
 import { can, canAll, canAny } from '../auth/permissions';
 
@@ -43,29 +44,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [scopeGeneration, setScopeGeneration] = useState(0);
 
   const setScope = useCallback((next: ActiveScope) => {
+    rememberScope(session, next);
     setScopeState(next);
     // A response that arrives after the switch describes the old scope and must not paint.
     setScopeGeneration((value) => value + 1);
-  }, []);
+  }, [session]);
 
   const applySession = useCallback((info: SessionInfo | null) => {
     setSession(info);
-    if (!info) {
-      setScopeState({ warehouseId: null, ownerId: null });
-      return;
-    }
-    // Default the scope to the first authorised warehouse/owner; the switch is a *filter*
-    // over the server scope, never a widening of it.
-    setScopeState((current) => ({
-      warehouseId:
-        current.warehouseId && info.warehouse_ids.includes(current.warehouseId)
-          ? current.warehouseId
-          : info.warehouses[0]?.id ?? null,
-      // Default to *all* authorised owners: picking the first one silently hides the rest
-      // of the warehouse's stock, which is worse than showing everything the user may see.
-      ownerId:
-        current.ownerId && info.owner_ids.includes(current.ownerId) ? current.ownerId : null,
-    }));
+    const next = info ? restoredScope(info) : { warehouseId: null, ownerId: null };
+    rememberScope(info, next);
+    setScopeState(next);
+    setScopeGeneration(value => value + 1);
   }, []);
 
   // A reload must not trust what the browser stored: re-verify the token with the server

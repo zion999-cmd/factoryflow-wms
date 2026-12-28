@@ -31,7 +31,8 @@ if config.config_file_name is not None:
 # database without mutating global settings.
 _url = config.get_main_option("sqlalchemy.url")
 if not _url:
-    config.set_main_option("sqlalchemy.url", settings.database_url)
+    # ConfigParser consumes percent escapes. Preserve URL-encoded credentials.
+    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

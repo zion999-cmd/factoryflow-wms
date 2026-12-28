@@ -145,12 +145,13 @@ def whoami(
     from factoryflow.domain.masterdata import Owner
     from factoryflow.domain.models import Warehouse
 
-    # The independent reviewer has no business data scope. Authenticate the
-    # identity without constructing a business DataScope or listing master data.
-    if (context.permissions == {iam.REVIEW} and not context.delegation
-            and context.principal.principal_type.value == "user"):
+    # New personnel can authenticate and rotate credentials before the first
+    # warehouse exists. This response conveys no business DataScope.
+    if (not context.delegation and context.principal.principal_type.value == "user"
+            and (context.permissions == {iam.REVIEW} or
+                 (not context.global_scope and not context.warehouse_ids and not context.owner_ids))):
         return {"principal_id": context.principal.principal_id, "principal_type": "user",
-                "session_id": context.session_id, "permissions": [iam.REVIEW],
+                "session_id": context.session_id, "permissions": sorted(context.permissions),
                 "global_scope": False, "warehouse_ids": [], "owner_ids": [],
                 "warehouses": [], "owners": [], "delegated_by": None}
 

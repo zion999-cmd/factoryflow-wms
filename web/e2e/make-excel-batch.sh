@@ -7,6 +7,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:-postgresql+psycopg://factoryflow:factoryflow@localhost:5433/factoryflow_e2e}"
+mkdir -p "${ROOT}/tmp"
 cd "${ROOT}/backend"
 WAREHOUSE="${1:-DSN-WH}"
 shift || true

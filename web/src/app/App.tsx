@@ -1,6 +1,6 @@
 import { Assistant } from '../copilot/Assistant';
 import { FieldApp } from '../field/FieldApp';
-import { ConfigProvider, Result } from 'antd';
+import { Button, ConfigProvider, Result } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { useSession } from './session-context';
@@ -38,7 +38,9 @@ function RequireSession({ children }: { children: React.ReactNode }) {
 }
 
 export function App() {
-  const { session, restoring } = useSession();
+  const { session, restoring, signOut } = useSession();
+  const awaitingScope = session && !session.global_scope && !session.warehouse_ids.length &&
+    !session.owner_ids.length && !session.permissions.some(p => ['admin.identity','admin.authorize'].includes(p));
 
   return (
     <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#1677ff', borderRadius: 6 } }}>
@@ -46,6 +48,21 @@ export function App() {
         <Result status="info" title="正在恢复会话…" subTitle="正在校验已保存的登录凭证。" />
       ) : !session ? (
         <LoginPage />
+      ) : awaitingScope ? (
+        <BrowserRouter basename="/app">
+          <Routes>
+            <Route path="/account/password" element={<><Link to="/">返回账号状态</Link><PasswordPage /></>} />
+            <Route path="*" element={
+              <Result status="info" title="账号已登录，等待分配业务范围"
+                subTitle={`${session.principal_id} 尚无可用的仓库和货主。请联系管理员核对岗位及数据范围，授权后刷新或重新登录。`}
+                extra={[
+                  <Button type="primary" key="reload" onClick={() => window.location.reload()}>刷新授权</Button>,
+                  <Link key="password" to="/account/password">修改密码</Link>,
+                  <Button key="logout" onClick={() => void signOut()}>退出登录</Button>,
+                ]} />
+            } />
+          </Routes>
+        </BrowserRouter>
       ) : (
         <BrowserRouter basename="/app">
           <Routes><Route path="/pda/*" element={<FieldApp/>}/><Route path="*" element={<AppLayout>

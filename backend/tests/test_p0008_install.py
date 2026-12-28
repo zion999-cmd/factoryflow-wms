@@ -23,7 +23,14 @@ OPS = BACKEND.parent / "tools" / "wms-ops"
 
 def test_installer_and_parallel_cutover(temp_databases):
     _, url = temp_databases("install")
-    env = {**os.environ, "FFWMS_DATABASE_URL": url, "FFWMS_TEST_DATABASE_URL": url}
+    # Percent-encode an equivalent unreserved character in the actual test DB name.
+    # This exercises ConfigParser interpolation without putting a password in output.
+    from sqlalchemy.engine import make_url
+    target = make_url(url).database
+    assert target.startswith("factoryflow_test_")
+    encoded = url.replace("/" + target, "/%66" + target[1:])
+    assert encoded != url and make_url(encoded).database == target
+    env = {**os.environ, "FFWMS_DATABASE_URL": encoded, "FFWMS_TEST_DATABASE_URL": url}
     for key in ("", "APPROVER_", "REVIEWER_"):
         env["FFWMS_BOOTSTRAP_" + key + "PASSWORD"] = secrets.token_hex(18)
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],

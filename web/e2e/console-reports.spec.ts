@@ -91,6 +91,11 @@ test('L. 报表、流水追溯、完整筛选导出与对象联动', async ({ pa
   const deepLink = await page.getByRole('link', { name: '查看相关任务' }).count();
   expect(deepLink).toBe(0); // no order open yet - the link lives on the document drawer
   await page.goto('/app/tasks?search=PUT-');
+  await expect(page.locator('.ffwms-scope-bar')).toContainText(fixture.warehouseCode);
+  const put = sql(`select task_no from warehouse_task where warehouse_id=${fixture.warehouseId}
+    and kind='putaway' order by id limit 1`);
+  expect(put).toMatch(/^PUT-/);
+  await expect(page.getByRole('cell', { name: put, exact: true }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: '任务中心' })).toBeVisible();
   await expect(page.getByRole('row', { name: /PUT-/ }).first()).toBeVisible({ timeout: 30_000 });
 

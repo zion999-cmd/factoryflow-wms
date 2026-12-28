@@ -186,3 +186,38 @@ def test_failing_grant_does_not_consume_review(db, jobs, monkeypatch):
     assert db.scalar(select(ApprovalRequest.status).where(ApprovalRequest.approval_id == key)) == "approved"
     assert apply().status_code == 200
     assert db.scalar(select(ApprovalRequest.status).where(ApprovalRequest.approval_id == key)) == "consumed"
+
+
+def test_unscoped_approver_can_manage_profile_but_has_no_business_data(db,scene):
+    from factoryflow.identity import set_scopes
+    from test_p00051_lifecycle_api import client_for
+
+    client=client_for(db)
+    code=uniq("first")
+    create_principal(db,code=code,password=PASSWORD)
+    rights={"approval.read","approval.decide","masterdata.read"}
+    create_role(db,code=code,permissions=rights)
+    grant_role(db,code=code,role_code=code)
+    db.commit()
+    user=headers_of(db,code)
+    def profile():
+        reply=client.get("/v1/auth/me", headers=user)
+        assert reply.status_code==200
+        data=reply.json()
+        assert data["principal_id"]==code and set(data["permissions"])==rights
+        assert not data["global_scope"]
+        return data
+    def empty():
+        data=profile()
+        assert all(data[k]==[] for k in ("warehouses","owners","warehouse_ids","owner_ids"))
+        assert client.get("/v1/approvals",headers=user).status_code==404
+        denied=client.post("/v1/capabilities/CAP-CFG-003",headers=user,json={"payload":{"action":"list","entity":"warehouse"}})
+        assert denied.status_code==404
+    empty()
+    set_scopes(db,code=code,warehouse_ids={scene["wh"].id},owner_ids={scene["owner"].id})
+    db.commit()
+    assert profile()["warehouse_ids"]==[scene["wh"].id]
+    assert client.get("/v1/approvals",headers=user).status_code==200
+    set_scopes(db,code=code,warehouse_ids=set(),owner_ids=set())
+    db.commit()
+    empty()

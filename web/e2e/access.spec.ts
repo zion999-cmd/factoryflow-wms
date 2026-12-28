@@ -37,3 +37,31 @@ test('平台管理员提出敏感授权，独立复核后由原人执行', async
   await page.getByText('授权复核',{exact:true}).click();
   await expect(row).toContainText('已执行');
 });
+
+test('新账号尚无业务范围时能核实身份、修改口令并退出', async ({ page }) => {
+  await login(page,'e2e-issuer');
+  const who='pending'+Date.now();
+  const response=await page.request.post('/v1/admin/principals',{
+    headers:{authorization:'Bearer '+await token(page)},data:{code:who,kind:'user',password:PASSWORD}});
+  expect(response.status()).toBe(200);
+  await page.locator('.ant-layout-header .ant-dropdown-trigger').first().click();
+  await page.getByText(/退\s*出\s*登\s*录/).first().click();
+  async function enter(password:string) {
+    await page.goto('/app/approvals');
+    await page.getByLabel('账号').fill(who);
+    await page.getByLabel('密码').fill(password);
+    await page.getByRole('button',{name:/登\s*录/}).click();
+    await expect(page.getByText('账号已登录，等待分配业务范围')).toBeVisible();
+    await expect(page.locator('.ffwms-scope-bar')).toHaveCount(0);
+  }
+  await expect(page.getByLabel('账号')).toBeVisible();
+  await enter(PASSWORD);
+  await page.getByRole('link',{name:'修改密码'}).click();
+  await page.getByLabel('当前密码').fill(PASSWORD);
+  await page.getByLabel(/新密码/).fill(PASSWORD+'A');
+  await page.getByRole('button',{name:/保\s*存/}).click();
+  await expect(page.getByLabel('账号')).toBeVisible();
+  await enter(PASSWORD+'A');
+  await page.getByRole('button',{name:'退出登录'}).click();
+  await expect(page.getByLabel('账号')).toBeVisible();
+});

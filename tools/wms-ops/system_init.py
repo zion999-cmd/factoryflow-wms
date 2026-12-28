@@ -122,12 +122,17 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     for key in INSTALL:
         parser.add_argument("--" + key, default=os.getenv("FFWMS_BOOTSTRAP_" + key.upper(), key))
-    parser.add_argument("--operator", default=getpass.getuser())
+    parser.add_argument("--operator")
     parser.add_argument("--skip-seed", action="store_true", help="仅安装标准角色与初始人员")
     parser.add_argument("--preview", action="store_true", help="只读输出差异与摘要，含授权信息，请妥善保管")
     parser.add_argument("--parallel", action="store_true", help="在存量库中并行建立三名新人员及新角色")
     parser.add_argument("--confirm", help="并行建立岗位时提供预览摘要")
     args = parser.parse_args(argv)
+    if args.operator is None:
+        try:
+            args.operator = getpass.getuser()
+        except (KeyError, OSError):
+            parser.error("运行环境没有人员标识，请指定 --operator")
     if not args.operator.strip() or len(args.operator) > 64:
         parser.error("请提供实施人员标识")
     if not os.getenv("FFWMS_DATABASE_URL"):

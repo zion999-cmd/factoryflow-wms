@@ -11,6 +11,7 @@
 - 备份与升级在隔离库执行。静止切换期间确认零写入，RPO 为已封存截点零笔丢失，不保证截点后新业务。大库基线静止备份到异实例恢复、恢复后事实核对与服务就绪合计 ≤ 15 分钟。核对每表、序列、库存账实、预占、冻结、任务、审批及审计。另从 0072 带数据升级至候选版本，恢复后用原单与新命令继续。不得只比行数。
 - 记录硬件、系统、镜像、版本、并行干扰和运行命令。压力测试独占负载库，记录共用主机负载。超时为故障诊断，按退出码和持久事实判定。未受控的现场网络、设备、商业系统和真实长期可用性另列。
 
+
 ## 2026-12-28 · 5a9c02f 产品，0076
 
 隔离宿主 macOS 14.7.6、i9-9880H 2.30 GHz、16 逻辑核、64 GiB。Docker 8 核、2083364864 字节内存，主库 postgres:16 Debian 16.16，恢复库 postgres:16-alpine 16.16，回环独立端口。Python 3.12.12。负载库无其他业务请求，同机另有 325dc0c 归档 CI 与值守长跑，未扣除其影响。下述均为真实 HTTP 和数据库，不包含客户网络与终端时间。
@@ -29,3 +30,12 @@
 
 - 停测后从仓库根运行 bash tools/wms-ops/plant_restore.sh 源容器完整ID 源测试库 新测试库 恢复容器完整ID。只用本次独立容器。按 C 排序的逐表行内容校验、计数及序列值和调用标志在源端两次及目标端完全相同（131 表、123 序列）。静态恢复 12 秒。再切换双 URL 到恢复实例 factoryflow_test_v1_plantrecovered1，保留人员目录，换新 FFWMS_SAMPLE，在 backend 运行 python tests/p0008_recovered.py。两实例均能实际登录、按范围查库存并重放原命令，跨实例新建及取消第 121 单，逐库存键全连接核对数量、单位及流水。总耗时 21 秒，退出 0。
 - 0072 → 0076。git archive 71602b8 解出 backend，仅带入 tests/p0008_dock_upgrade.py。双 URL 指向同一新 factoryflow_test_v1_xdoldv1，在旧版 backend 设置本地 src、tests 并执行 python -m pytest -v -s tests/p0008_dock_upgrade.py。然后在候选 backend 使用新版路径执行 python tests/p0008_dock_upgrade.py 0076。退出 0。旧实收与应上架 10、已预占 6，127 张原表（34 张非空）逐行相等，含 18 审计、2 命令、原库存身份和流水，新关联为空，未生成后台任务。真实撤原单后按凭据越库 6，待上架 4，实存与流水净额 10，预占 6。
+
+
+## 独立部署及运行岗位
+
+2026-12-28，b70eb5f 后本节所在提交的产品文件。按 [安装指引](../../../infra/README.md) 在同一台 Mac 的 Linux Docker 内清洁安装。宿主构建使用现有 Node 22.22.0 锁定依赖。镜像 Python 3.12.16、46 个锁定依赖、pip check、197 个后端源码文件及 76 迁移。容器内无需挂源码或开发虚拟环境，独立网络、空卷、普通数据库账号、仅回环 18763。非物理空机或第三方实施签收。
+
+- 首次构建遗漏子目录，入口导入自检阻止出包，修正忽略文件。第一轮安装在容器无该 UID 的 passwd 记录时，解析显式操作人之前调用 getuser 失败。改成未指定时才取默认值。还修正启动初期连接断开重试和安装自检的空请求体退出方法。原安装恢复后 admin 与 reviewer 通过，approver 登录成功但 /auth/me 返回 404。新建未分仓人员现可读本人资料和改密，业务 DataScope 仍拒绝，授权与撤权按当前会话重判。
+- 合成 URL 中 %40 令旧 Alembic ConfigParser 抛出 ValueError 并包含 URL。改为转义插值符，实际库名等价编码测试直达 0076。pytest tests/test_p0008_install.py tests/test_p0008_access.py tests/test_p00051_lifecycle_api.py 在 PostgreSQL 通过 14，退出 0。run3 从新卷安装，site.py init、verify、stop、backup、start、verify 均退出 0。三人经 HTTP 登录核对身份、对应权限及无发运权限并退出。
+- 原 Web 全页跳转丢失当前仓库，报表转任务时实际落在另一仓，找不到本仓 PUT 单。现仅在当前标签页、本账号及本会话保留选择，按服务端重新可见的仓及货主实体还原。跨会话、撤权、存储不可用不信任缓存。旧浏览器批次另有设计器 Excel 依赖缺失临时目录，已补目录初始化，串行未执行的场景必须重跑。整改后 typecheck、eslint、Vitest 80、build 退出 0，保留大文件警告。Chromium 在独立库 scu1 跑 access、assistant、console-reports 共 6 过，退出 0，含改密重登、实际仓与准确上架单号。全量浏览器另记。
