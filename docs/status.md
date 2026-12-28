@@ -52,6 +52,8 @@ D0051 双班真实委托建单与备料缺陷已修复，生产及入口定向 7
 
 部署 [隔离镜像与岗位交接](../infra/README.md)已在新卷安装至 0076、停备启与三人登录核对，修正转义连接、无范围人员登录和整页重载丢仓。Handoff 中安装入口从仓库根查看 infra/README.md。详见 docs/evidence/p0008/reliability.md。修正版 Chromium 6 过，全套、动作与长跑继续，非最终验收。
 
+值守 双应用、双值守进程实跑 30 分 54 秒，31 次扫描，错班补跑、撤权接管与新装站 10 人分岗建账对账见 docs/evidence/p0008/reliability.md。325dc0c 全量曾有 1 个失败，已修夹具，410eef8 全量正在重验。继续补动作观测、三厂及最终站。
+
 ## 历史审查（P0008，PROPOSED）
 
 2026-12-28，独立审查分支 p0008-product-gap，审查文档 ebbae81。以 p0006-pda-copilot

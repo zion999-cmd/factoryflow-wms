@@ -39,3 +39,13 @@
 - 首次构建遗漏子目录，入口导入自检阻止出包，修正忽略文件。第一轮安装在容器无该 UID 的 passwd 记录时，解析显式操作人之前调用 getuser 失败。改成未指定时才取默认值。还修正启动初期连接断开重试和安装自检的空请求体退出方法。原安装恢复后 admin 与 reviewer 通过，approver 登录成功但 /auth/me 返回 404。新建未分仓人员现可读本人资料和改密，业务 DataScope 仍拒绝，授权与撤权按当前会话重判。
 - 合成 URL 中 %40 令旧 Alembic ConfigParser 抛出 ValueError 并包含 URL。改为转义插值符，实际库名等价编码测试直达 0076。pytest tests/test_p0008_install.py tests/test_p0008_access.py tests/test_p00051_lifecycle_api.py 在 PostgreSQL 通过 14，退出 0。run3 从新卷安装，site.py init、verify、stop、backup、start、verify 均退出 0。三人经 HTTP 登录核对身份、对应权限及无发运权限并退出。
 - 原 Web 全页跳转丢失当前仓库，报表转任务时实际落在另一仓，找不到本仓 PUT 单。现仅在当前标签页、本账号及本会话保留选择，按服务端重新可见的仓及货主实体还原。跨会话、撤权、存储不可用不信任缓存。旧浏览器批次另有设计器 Excel 依赖缺失临时目录，已补目录初始化，串行未执行的场景必须重跑。整改后 typecheck、eslint、Vitest 80、build 退出 0，保留大文件警告。Chromium 在独立库 scu1 跑 access、assistant、console-reports 共 6 过，退出 0，含改密重登、实际仓与准确上架单号。全量浏览器另记。
+
+## 安装交接和真实到期
+
+- 410eef8 试装站。空站启动后在根目录执行 backend/.venv/bin/python backend/tests/p0008_install_flow.py "$专用演练站目录" --synthetic-only，退出 0。仅新建的合成站可用，脚本核对站标、镜像、容器、端口并拒绝覆盖已有岗位文件。用正式登录、岗位、IAM 独立复核、主数据、期初预览、业务独立审批和确认接口建立仓与物料，重复确认。独立只读事务核对 0076、10 主体、55 角色、10 库位、已执行 7 次岗位复核与 1 次建账审批、1 条 CAP-OPEN-002 命令、1 条 opening 流水 +80、1 行在手 80 预占 0 冻结 0、110 条审计。验证用脚本不进入镜像，禁止向交付库灌入演练数据。
+- 双进程长跑在 5a9c02f 工作期间启动，启动后未重载模块。沿用多实例测试环境，独立 factoryflow_test_v1_plantwatch3。umask 077，FFWMS_REHEARSAL 指向新私有目录，backend 下先 python -m pytest -q tests/p0008_watch.py 再 python tests/p0008_watch.py。前两次在编排的参数解析和依赖导入失败，修正后新库实测退出 0。两台 Uvicorn、两个真实 duty_worker，首班后滚动重启一个，第三班后全停，按数据库时间跨过下一到期再启动。轮询只用于观测，按持久记录和单调时钟判定。
+- 2026-12-28 07:02:49.178585 至 07:33:43.739043 UTC。独立按 duty_record.outcome 分组，31 次 scanned、31 个不同版本，正常班最大延迟 6.813041 秒。第 5 版迟到 64.151 秒，missed 1，重启后在 120 秒内补跑。每轮命中同一风险，仅首轮创建一条，无库存流水。撤销服务角色后独立主管暂停。duty_schedule 为 risk.short / paused / v33 / failures 0，发布与暂停记录各 1。另由撤权反例验证旧身份不能派工。短程可重复工程基准，未声称数月连续稳定。
+
+## 首轮全量观测
+
+325dc0c800466d3dacba192261d76b5ec809fa11 的独立归档，使用 pytest 插件 p0008_effect_probe 和 --effects 记录有身份的网关成功返回及 SQL 写表，make ci 退出 2。编译、文档、能力校验及契约 83 通过，后端 2669 过、1 失败、13 警告，2590.21 秒。test_p0008_readiness.py 的短收就绪检查期望 blocker，实际 pass。见此前记录的审批人夹具污染整改。原始动作统计见 [基线表](effects-325dc0c.csv)，200/216 项、370/456 个不同顶层动作，尚缺读 27 写 59。返回次数包含重放，不等于落库次数。
