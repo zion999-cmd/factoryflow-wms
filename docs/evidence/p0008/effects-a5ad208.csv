@@ -1,0 +1,457 @@
+能力,顶层动作,声明,有身份的成功返回次数,观察到的写表（空白不证明无写入）
+CAP-AIM-001,-,read,27,
+CAP-AIM-002,-,write,8,audit_event
+CAP-AIM-003,-,write,8,assistant_publication audit_event
+CAP-AIM-004,-,read,12,
+CAP-ALR-001,history,read,4,
+CAP-ALR-001,inbox,read,17,
+CAP-ALR-001,live,read,43,
+CAP-ALR-001,people,read,20,
+CAP-ALR-001,preview,read,9,
+CAP-ALR-001,queue,read,13,
+CAP-ALR-002,assign,write,1,alert_event audit_event business_alert
+CAP-ALR-002,publish,write,9,alert_event alert_rule audit_event
+CAP-ALR-003,scan,write,15,alert_event audit_event business_alert
+CAP-ALR-004,handle,write,5,alert_event audit_event business_alert
+CAP-ALR-004,verify,write,5,alert_event audit_event business_alert
+CAP-ANA-001,class_of,read,1,
+CAP-ANA-001,list,read,4,
+CAP-ANA-002,compute,write,5,abc_class audit_event
+CAP-ANA-002,set_manual_class,write,2,abc_class audit_event
+CAP-AUD-003,document_history,read,2,
+CAP-AUD-003,identity_history,read,1,
+CAP-AUD-003,task_history,read,2,
+CAP-AUD-004,command_pair,read,3,
+CAP-AUD-004,task_compensations,read,1,
+CAP-CFG-001,describe,read,3,
+CAP-CFG-001,list_groups,read,5,
+CAP-CFG-001,list_items,read,10,
+CAP-CFG-002,create,write,28,audit_event definition_group definition_item
+CAP-CFG-002,disable,write,2,audit_event definition_item
+CAP-CFG-002,enable,write,1,audit_event definition_item
+CAP-CFG-002,update,write,1,audit_event definition_item
+CAP-CFG-003,by_ids,read,2,
+CAP-CFG-003,describe,read,2,
+CAP-CFG-003,list,read,83,
+CAP-CFG-004,-,read,4,
+CAP-CFG-005,check,read,32,
+CAP-CFG-005,list_templates,read,18,
+CAP-CFG-005,preview,read,6,
+CAP-CFG-006,-,write,4,audit_event zone
+CAP-CFG-007,attach_owner,write,1,audit_event partner partner_owner
+CAP-CFG-007,create,write,28,audit_event partner partner_owner partner_role
+CAP-CFG-007,detach_owner,write,1,audit_event partner partner_owner
+CAP-CFG-007,disable,write,1,audit_event partner
+CAP-CFG-007,enable,write,1,audit_event partner
+CAP-CFG-007,update,write,1,audit_event partner
+CAP-CFG-008,-,read,4,
+CAP-CFG-009,-,write,2,audit_event product
+CAP-CNT-001,-,write,65,audit_event count_item count_plan count_scope stock_balance stock_hold stock_hold_allocation
+CAP-CNT-002,-,write,75,audit_event count_adjustment count_item count_result count_variance
+CAP-CNT-003,-,write,47,audit_event count_variance
+CAP-CNT-008,-,read,6,
+CAP-CNT-009,-,high_risk,11,audit_event count_adjustment count_variance
+CAP-CNT-010,-,write,14,audit_event count_adjustment count_variance handling_unit posting_command stock_balance stock_hold stock_hold_allocation stock_ledger
+CAP-CNT-011,-,write,40,audit_event count_adjustment count_plan count_scope stock_balance stock_hold stock_hold_allocation
+CAP-CNT-012,-,read,25,
+CAP-CNT-013,-,read,7,
+CAP-CNT-014,-,write,6,audit_event count_plan
+CAP-CNT-015,-,write,3,audit_event count_plan
+CAP-DOC-001,-,read,9,
+CAP-DOC-002,remind,write,1,audit_event review_action
+CAP-DOC-002,submit,write,14,audit_event document_review review_action
+CAP-DOC-002,withdraw,write,2,audit_event document_review review_action
+CAP-DOC-003,remind,write,1,audit_event review_action
+CAP-DOC-003,submit,write,5,audit_event document_review review_action
+CAP-DOC-003,withdraw,write,1,audit_event document_review review_action
+CAP-DOC-004,approve,write,15,audit_event document_review review_action
+CAP-DOC-004,reject,write,2,audit_event document_review review_action
+CAP-DOC-005,preview,read,20,
+CAP-DOC-005,read,read,16,
+CAP-DOC-006,-,write,19,audit_event document_review review_action review_rule
+CAP-DOC-007,-,read,35,
+CAP-DOC-008,-,read,37,
+CAP-DOC-009,remind,write,1,audit_event review_action
+CAP-DOC-009,submit,write,5,audit_event document_review review_action
+CAP-DOC-009,withdraw,write,2,audit_event document_review review_action
+CAP-DOC-010,-,read,22,
+CAP-DSN-001,-,read,60,
+CAP-DSN-002,-,read,85,
+CAP-DSN-003,-,write,82,aisle audit_event location rack stack_position storage_stack zone
+CAP-DSN-004,get,read,2,
+CAP-DSN-004,list,read,6,
+CAP-DSN-004,list_backgrounds,read,2,
+CAP-DSN-005,export,write,1,audit_event
+CAP-DSN-005,import_apply,write,1,audit_event location
+CAP-DSN-005,import_preview,write,3,
+CAP-DSN-005,template,write,1,
+CAP-DSN-006,-,read,2,
+CAP-DSN-007,-,read,5,
+CAP-DSN-008,-,read,3,
+CAP-DSN-009,discard,write,2,design_draft
+CAP-DSN-009,save,write,2,audit_event design_draft
+CAP-DSN-009,save_background,write,1,design_background
+CAP-DSN-009,withdraw,write,2,audit_event location
+CAP-HU-007,-,read,15,
+CAP-HU-008,create,write,16,audit_event hu_type
+CAP-HU-008,disable,write,4,audit_event hu_type
+CAP-HU-008,enable,write,1,audit_event hu_type
+CAP-HU-008,list,write,7,
+CAP-HU-008,update,write,1,audit_event hu_type
+CAP-HU-009,bind,write,7,audit_event carrier handling_unit
+CAP-HU-009,list,write,1,
+CAP-HU-009,recover,write,3,audit_event carrier
+CAP-HU-009,register,write,9,audit_event carrier
+CAP-HU-009,retire,write,2,audit_event carrier
+CAP-HU-009,unbind,write,3,audit_event carrier handling_unit
+CAP-HU-009,update,write,1,audit_event carrier
+CAP-IE-001,cancel_put_back,write,2,audit_event task_execution task_line warehouse_task
+CAP-IE-001,cancel_task,write,1,audit_event task_execution task_line warehouse_task
+CAP-IE-001,confirm_task,write,4,audit_event posting_command stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-IE-001,create_rule,write,4,audit_event replenishment_rule
+CAP-IE-001,create_task,write,20,audit_event strategy_run task_line warehouse_task
+CAP-IE-001,evaluate,write,22,audit_event strategy_run
+CAP-IE-001,list_rules,write,4,
+CAP-IE-001,list_tasks,write,2,
+CAP-IE-001,return_to_reserve,write,3,audit_event task_line warehouse_task
+CAP-IE-001,set_rule_enabled,write,2,replenishment_rule
+CAP-IE-002,freeze,write,14,audit_event stock_balance stock_hold stock_hold_allocation
+CAP-IE-002,list,write,4,
+CAP-IE-002,release,write,9,audit_event stock_balance stock_hold stock_hold_allocation
+CAP-IE-003,convert,write,18,approval_request audit_event inventory_identity lot posting_command putaway_demand quality_transition serial stock_balance stock_ledger task_line
+CAP-IE-003,get_rules,write,1,
+CAP-IE-003,history,write,2,
+CAP-IE-003,set_rule,write,1,audit_event strategy_config
+CAP-IE-005,close,write,4,audit_event transfer_line transfer_order transfer_variance
+CAP-IE-005,declare_short,write,11,audit_event task_transit transfer_variance
+CAP-IE-005,receive,write,19,audit_event task_execution task_line task_transit warehouse_task
+CAP-IE-005,return_remaining,write,4,audit_event posting_command stock_balance stock_ledger task_execution task_line task_transit transfer_line transfer_order transfer_variance warehouse_task
+CAP-IE-005,variances,write,1,
+CAP-IE-006,list_rules,read,18,
+CAP-IE-006,list_tasks,read,16,
+CAP-IE-007,-,write,6,audit_event posting_command stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-IGW-001,accept,write,53,audit_event integration_inbox
+CAP-IGW-001,ack,write,20,audit_event integration_outbox
+CAP-IGW-001,compare,write,7,audit_event integration_check integration_inbox integration_outbox
+CAP-IGW-001,poll,write,19,audit_event integration_outbox
+CAP-IGW-002,detail,read,26,
+CAP-IGW-002,messages,read,12,
+CAP-IGW-002,preview,read,47,
+CAP-IGW-002,releases,read,4,
+CAP-IGW-002,routes,read,9,
+CAP-IGW-002,services,read,5,
+CAP-IGW-002,templates,read,6,
+CAP-IGW-003,publish,write,43,audit_event integration_demand_link integration_release integration_route
+CAP-IGW-004,process,write,49,audit_event integration_inbox integration_outbox
+CAP-IGW-004,refresh,write,4,audit_event integration_inbox integration_outbox
+CAP-IGW-004,reject,write,1,audit_event integration_inbox integration_outbox
+CAP-IGW-004,resolve,write,1,audit_event integration_inbox integration_outbox
+CAP-IGW-004,verify,write,2,audit_event integration_check integration_inbox integration_outbox
+CAP-IN-005,-,read,8,
+CAP-IN-006,-,write,428,audit_event inbound_line inbound_order
+CAP-IN-007,-,write,406,audit_event receipt receipt_line
+CAP-IN-008,-,write,417,audit_event handling_unit inbound_line inbound_order inventory_identity lot posting_command putaway_demand receipt receipt_confirmation receipt_hu_allocation receipt_line receipt_variance serial stock_balance stock_ledger
+CAP-IN-009,-,read,18,
+CAP-IN-010,-,write,6,audit_event receipt_variance
+CAP-IN-011,-,high_risk,6,audit_event inbound_line posting_command putaway_demand receipt_hu_allocation receipt_line receipt_variance serial stock_balance stock_ledger
+CAP-IN-012,-,high_risk,3,audit_event inbound_line inbound_order receipt receipt_line receipt_variance
+CAP-IN-013,-,read,11,
+CAP-IN-014,arrive,write,7,arrival_notice audit_event receipt receipt_line
+CAP-IN-014,cancel,write,3,arrival_notice audit_event
+CAP-IN-014,create,write,14,arrival_notice arrival_plan_line audit_event
+CAP-IN-014,revise,write,8,arrival_notice arrival_plan_line audit_event
+CAP-IN-015,-,read,15,
+CAP-INC-001,-,read,66,
+CAP-INC-002,close,write,10,audit_event incident_action stock_incident
+CAP-INC-002,dispose,write,3,audit_event incident_action stock_incident
+CAP-INC-002,investigate,write,25,audit_event incident_action stock_incident
+CAP-INC-002,recover,write,1,audit_event incident_action stock_balance stock_hold stock_hold_allocation stock_incident
+CAP-INC-002,report,write,31,audit_event incident_action stock_balance stock_hold stock_hold_allocation stock_incident
+CAP-INC-002,take,write,1,audit_event incident_action stock_incident
+CAP-INC-003,reject,write,1,audit_event incident_action stock_incident
+CAP-INC-003,repack,write,19,audit_event incident_action stock_incident
+CAP-INC-003,restore,write,1,audit_event incident_action stock_incident
+CAP-INC-003,scrap,write,5,audit_event incident_action stock_incident
+CAP-INC-004,-,write,15,audit_event handling_unit hu_relation incident_action incident_repack inventory_identity lot posting_command serial stock_balance stock_hold stock_hold_allocation stock_incident stock_ledger
+CAP-INV-001,command,read,1,
+CAP-INV-001,ledger,read,5,
+CAP-INV-001,lot_trace,read,33,
+CAP-INV-001,task_chain,read,1,
+CAP-INV-008,list,read,1,
+CAP-INV-008,verify,read,1,
+CAP-INV-011,detail,read,1,
+CAP-INV-011,diagnose,read,1,
+CAP-INV-011,list,read,3,
+CAP-INV-012,detect,write,5,audit_event position_mismatch
+CAP-INV-012,list,write,2,
+CAP-INV-012,protect,write,3,audit_event stock_balance stock_hold stock_hold_allocation
+CAP-INV-012,reject,write,1,audit_event position_mismatch
+CAP-INV-012,resolve,write,2,audit_event position_mismatch
+CAP-INV-012,unprotect,write,3,audit_event stock_balance stock_hold stock_hold_allocation
+CAP-INV-012,verify,write,1,audit_event position_mismatch
+CAP-INV-014,-,read,14,
+CAP-INV-015,-,draft,26,reservation_rebuild_run
+CAP-INV-016,-,high_risk,9,reservation_rebuild_run stock_balance
+CAP-INV-017,-,read,14,
+CAP-KB-001,-,read,12,
+CAP-KB-002,-,read,6,
+CAP-KB-003,-,write,2,assistant_publication audit_event
+CAP-KIT-001,-,read,11,
+CAP-KIT-002,assemble,high_risk,9,audit_event inventory_identity lot posting_command stock_balance stock_ledger
+CAP-KIT-002,disassemble,high_risk,2,audit_event posting_command stock_balance stock_ledger
+CAP-KIT-002,reverse,high_risk,4,audit_event posting_command stock_balance stock_ledger
+CAP-MD-001,-,read,17,
+CAP-MD-006,list,write,1,
+CAP-MD-006,set_policy,write,22,audit_event product
+CAP-MD-006,trace,write,8,
+CAP-MD-008,-,draft,3,zone
+CAP-MD-009,convert,write,2,audit_event
+CAP-MD-009,create,write,3,audit_event packaging_spec
+CAP-MD-009,enable,write,2,audit_event packaging_spec
+CAP-MD-009,list,write,5,
+CAP-MD-009,retire,write,3,audit_event packaging_spec
+CAP-MD-010,create,write,2,audit_event uom_conversion
+CAP-MD-010,list,write,6,
+CAP-MD-011,create_lot,write,30,audit_event lot
+CAP-MD-011,create_serial,write,1,audit_event serial
+CAP-MD-011,list_lots,write,1,
+CAP-MD-012,create,write,174,audit_event location owner site uom warehouse zone
+CAP-MD-012,disable,write,2,audit_event owner zone
+CAP-MD-012,enable,write,2,audit_event owner zone
+CAP-MD-012,list,write,213,
+CAP-MD-012,update,write,2,audit_event owner zone
+CAP-MD-013,create,write,103,audit_event product
+CAP-MD-013,disable,write,1,audit_event product
+CAP-MD-013,list,write,30,
+CAP-MD-013,set_flags,write,1,audit_event product
+CAP-MD-013,update,write,1,audit_event product
+CAP-MV-001,-,write,26,audit_event handling_unit posting_command reservation_allocation serial stock_balance stock_ledger task_execution task_line transfer_line transfer_order warehouse_task
+CAP-MV-002,-,high_risk,9,audit_event posting_command stock_balance stock_ledger task_execution task_line task_transit transfer_line warehouse_task
+CAP-MV-003,-,write,45,audit_event task_line transfer_line transfer_order warehouse_task
+CAP-OPEN-001,-,read,13,
+CAP-OPEN-002,-,high_risk,8,audit_event handling_unit inventory_identity lot outbound_allocation outbound_allocation_command outbound_line outbound_order posting_command reservation_allocation reservation_command reservation_group serial stock_balance stock_hold stock_hold_allocation stock_ledger
+CAP-OPEN-003,-,read,9,
+CAP-OPS-001,-,read,29,
+CAP-OPS-002,-,write,5,audit_event
+CAP-OPS-003,-,read,30,
+CAP-OUT-001,-,write,198,audit_event outbound_line outbound_order
+CAP-OUT-002,-,write,140,audit_event document_review outbound_allocation outbound_allocation_command outbound_line outbound_order review_action
+CAP-OUT-003,-,write,125,audit_event outbound_allocation reservation_allocation reservation_command reservation_group stock_balance
+CAP-OUT-004,-,write,244,audit_event handling_unit inventory_identity lot outbound_allocation outbound_line outbound_order posting_command putaway_demand reservation_allocation serial staging_binding stock_balance stock_ledger task_evidence task_execution task_line warehouse_task
+CAP-OUT-005,cancel_draft,write,4,audit_event packing_unit shipment shipment_line
+CAP-OUT-005,ship,write,66,audit_event carrier handling_unit outbound_allocation outbound_line outbound_order packing_unit posting_command reservation_allocation reservation_group serial shipment shipment_line staging_binding stock_balance stock_ledger
+CAP-OUT-008,-,write,14,audit_event document_review outbound_allocation outbound_line outbound_order posting_command putaway_demand reservation_allocation reservation_command reservation_group review_action staging_binding stock_balance stock_ledger
+CAP-OUT-009,-,read,30,
+CAP-OUT-012,cancel,write,2,audit_event packing_unit
+CAP-OUT-012,cancel_repack_task,write,2,audit_event task_execution task_line warehouse_task
+CAP-OUT-012,confirm_repack_task,write,1,audit_event handling_unit hu_relation inventory_identity packing_unit posting_command stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-OUT-012,create_repack_task,write,5,audit_event task_line warehouse_task
+CAP-OUT-012,describe,write,18,
+CAP-OUT-012,link_shipment,write,26,audit_event packing_unit
+CAP-OUT-012,open,write,47,audit_event packing_unit
+CAP-OUT-012,pack_staged,write,30,audit_event handling_unit hu_relation inventory_identity posting_command reservation_allocation staging_binding staging_pack_event stock_balance stock_ledger
+CAP-OUT-012,reopen,write,3,audit_event packing_unit
+CAP-OUT-012,repack,write,1,audit_event handling_unit hu_relation inventory_identity packing_unit posting_command stock_balance stock_ledger
+CAP-OUT-012,seal,write,32,audit_event packing_unit
+CAP-OUT-012,unpack,write,1,audit_event handling_unit hu_relation inventory_identity packing_unit posting_command stock_balance stock_ledger
+CAP-OUT-012,unpack_staged,write,5,audit_event handling_unit hu_relation posting_command reservation_allocation staging_binding staging_pack_event stock_balance stock_ledger
+CAP-OUT-014,add_orders,write,22,audit_event wave_order
+CAP-OUT-014,auto_group,write,6,audit_event wave wave_order
+CAP-OUT-014,cancel,write,11,audit_event outbound_allocation outbound_line outbound_order reservation_allocation reservation_command reservation_group stock_balance task_execution task_line warehouse_task wave
+CAP-OUT-014,close,write,1,audit_event wave
+CAP-OUT-014,create,write,22,audit_event wave
+CAP-OUT-014,generate_zone_tasks,write,3,audit_event task_line warehouse_task
+CAP-OUT-014,history,write,1,
+CAP-OUT-014,preview,write,1,
+CAP-OUT-014,progress,write,3,
+CAP-OUT-014,release,write,20,audit_event outbound_allocation outbound_allocation_command outbound_line outbound_order reservation_allocation reservation_command reservation_group stock_balance task_line warehouse_task wave
+CAP-OUT-014,remove_order,write,1,audit_event wave_order
+CAP-OUT-014,work_groups,write,1,
+CAP-OUT-014,zone_tasks,write,2,
+CAP-OUT-015,-,read,27,
+CAP-OUT-016,-,write,5,audit_event fulfilment_note
+CAP-OUT-017,discard_plan,read,1,
+CAP-OUT-017,reopen,read,1,
+CAP-OUT-017,stop,read,9,
+CAP-OUT-018,discard_plan,write,1,audit_event outbound_allocation outbound_disposition outbound_line outbound_order
+CAP-OUT-018,reopen,write,1,audit_event outbound_disposition outbound_line outbound_order
+CAP-OUT-018,stop,write,8,audit_event outbound_allocation outbound_disposition outbound_line outbound_order putaway_demand reservation_allocation reservation_command reservation_group stock_balance
+CAP-OUT-019,load,write,7,audit_event shipment_check
+CAP-OUT-019,unload,write,3,audit_event shipment_check
+CAP-OUT-019,verify,write,9,audit_event shipment_check
+CAP-OUT-020,-,read,18,
+CAP-OUT-021,-,write,15,audit_event handling_unit hu_relation outbound_allocation outbound_disposition outbound_line outbound_order posting_command putaway_demand reservation_allocation staging_binding stock_balance stock_ledger
+CAP-OUT-022,-,read,29,
+CAP-PA-004,-,write,335,audit_event putaway_demand task_line warehouse_task
+CAP-PA-005,-,write,321,audit_event handling_unit hu_relation posting_command putaway_demand serial stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-PA-006,-,read,15,
+CAP-PROD-001,-,read,35,
+CAP-PROD-002,cancel,write,3,audit_event production_order
+CAP-PROD-002,create,write,60,audit_event production_line production_order
+CAP-PROD-002,release,write,42,audit_event document_review production_order review_action
+CAP-PROD-002,revise,write,5,audit_event document_review production_line production_order review_action
+CAP-PROD-003,-,read,29,
+CAP-PROD-004,release_claims,write,4,audit_event production_order reservation_allocation reservation_command reservation_group stock_balance
+CAP-PROD-004,reserve,write,36,audit_event production_order reservation_allocation reservation_command reservation_group stock_balance
+CAP-PROD-005,consume,write,20,audit_event posting_command production_event production_order reservation_allocation reservation_group serial stock_balance stock_ledger
+CAP-PROD-005,deliver,write,21,audit_event handling_unit hu_relation posting_command production_event production_order reservation_allocation serial stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-PROD-005,handover,write,20,audit_event posting_command production_event production_order reservation_allocation reservation_group serial stock_balance stock_ledger
+CAP-PROD-005,prepare,write,24,audit_event production_event production_order task_execution task_line warehouse_task
+CAP-PROD-005,return,write,6,audit_event inventory_identity posting_command production_event production_order reservation_allocation stock_balance stock_ledger
+CAP-PROD-005,withdraw,write,2,audit_event production_event production_order task_execution task_line warehouse_task
+CAP-PROD-006,-,read,47,
+CAP-PROD-007,-,write,10,audit_event inbound_line inbound_order production_notice production_order
+CAP-PROD-008,-,read,16,
+CAP-PROD-009,-,read,30,
+CAP-PROD-010,cancel,write,1,audit_event production_disposition production_order reservation_allocation reservation_command reservation_group stock_balance
+CAP-PROD-010,close,write,3,audit_event production_disposition production_order reservation_allocation reservation_command reservation_group stock_balance
+CAP-PROD-010,stop,write,4,audit_event production_disposition production_order
+CAP-RES-008,add_restriction,write,1,audit_event location_restriction
+CAP-RES-008,create_aisle,write,2,aisle audit_event
+CAP-RES-008,create_rack,write,2,audit_event rack
+CAP-RES-008,create_workstation,write,3,audit_event workstation workstation_location
+CAP-RES-008,list,write,1,
+CAP-RES-008,place_location,write,2,audit_event location
+CAP-RES-008,set_active,write,2,audit_event workstation
+CAP-RES-008,set_physical,write,2,audit_event location
+CAP-RES-009,availability,read,3,
+CAP-RES-009,candidates,read,2,
+CAP-RES-009,evaluate,read,1,
+CAP-RES-010,create_stack,write,1,audit_event stack_position storage_stack
+CAP-RES-010,place,write,4,audit_event stack_position
+CAP-RES-010,positions,write,2,
+CAP-RES-010,release,write,1,audit_event stack_position
+CAP-RES-010,set_hu_physical,write,4,audit_event handling_unit
+CAP-RES-010,set_position,write,1,stack_position
+CAP-RES-011,cancel_removal_task,write,1,audit_event task_execution task_line warehouse_task
+CAP-RES-011,confirm_removal_task,write,2,audit_event handling_unit hu_relation posting_command stack_position stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-RES-011,create_removal_task,write,3,audit_event task_line warehouse_task
+CAP-RES-011,plan,write,3,
+CAP-RES-011,reachability,write,3,
+CAP-RES-012,activate_layout,write,1,audit_event warehouse_layout
+CAP-RES-012,batch_coordinates,write,1,audit_event location
+CAP-RES-012,create_layout,write,2,audit_event warehouse_layout
+CAP-RES-012,distance,write,2,
+CAP-RES-012,euclidean,write,1,
+CAP-RES-012,model,write,1,
+CAP-RES-012,set_coordinates,write,1,audit_event location
+CAP-RES-012,set_distance,write,4,audit_event location_distance
+CAP-RES-012,set_origin,write,1,audit_event warehouse
+CAP-RES-012,set_zone_space,write,1,audit_event zone
+CAP-RES-013,get_config,read,6,
+CAP-RES-013,recommend,read,7,
+CAP-RES-013,route,read,4,
+CAP-RES-013,stations,read,8,
+CAP-RES-014,analyze,write,3,audit_event strategy_run
+CAP-RES-014,apply,write,3,audit_event strategy_run task_line warehouse_task
+CAP-RES-014,cancel_task,write,1,audit_event task_execution task_line warehouse_task
+CAP-RES-014,confirm_task,write,1,audit_event posting_command stock_balance stock_ledger task_execution task_line warehouse_task
+CAP-RES-014,list_tasks,write,2,
+CAP-RES-014,plan,write,3,audit_event strategy_run
+CAP-RES-015,set_config,write,10,audit_event strategy_config
+CAP-RES-015,set_route,write,7,audit_event strategy_config
+CAP-RET-001,-,write,19,audit_event return_line return_order
+CAP-RET-002,-,high_risk,6,audit_event posting_command reverse_document reverse_line stock_balance stock_ledger
+CAP-RET-003,-,write,21,audit_event inventory_identity posting_command return_line return_order return_receipt reverse_step serial stock_balance stock_ledger
+CAP-RET-004,-,high_risk,20,audit_event incident_action posting_command reverse_document reverse_line reverse_step stock_balance stock_hold stock_hold_allocation stock_incident stock_ledger
+CAP-RET-005,-,write,17,audit_event inventory_identity lot posting_command putaway_demand quality_transition reverse_step serial stock_balance stock_ledger
+CAP-RET-006,-,read,5,
+CAP-RET-007,-,read,72,
+CAP-RET-008,cancel,write,1,audit_event return_line return_order reverse_step
+CAP-RET-008,close,write,3,audit_event return_line return_order reverse_step
+CAP-RET-008,reject,write,2,audit_event return_line return_order reverse_step
+CAP-RET-009,cancel,write,1,audit_event reservation_allocation reservation_command reservation_group reverse_document reverse_line reverse_step stock_balance
+CAP-RET-009,close,write,3,audit_event reverse_step
+CAP-RET-009,pick,write,5,audit_event reverse_step
+CAP-RET-009,reserve,write,5,audit_event reservation_allocation reservation_command reservation_group reverse_step stock_balance
+CAP-RET-009,ship,write,8,audit_event posting_command reservation_allocation reservation_group reverse_document reverse_line reverse_step stock_balance stock_ledger
+CAP-RET-009,unpick,write,1,audit_event reverse_step
+CAP-RET-010,block,write,3,audit_event inventory_identity posting_command quality_transition reverse_step stock_balance stock_ledger
+CAP-RET-010,fail,write,3,audit_event reverse_step
+CAP-RET-010,pass,write,5,audit_event reverse_step
+CAP-RET-010,release,write,5,audit_event posting_command quality_transition reverse_step stock_balance stock_ledger
+CAP-RET-010,rework,write,1,audit_event reverse_step
+CAP-RPT-001,-,read,250,
+CAP-RPT-002,-,read,21,
+CAP-RPT-003,-,read,12,
+CAP-RPT-004,-,read,24,
+CAP-RPT-005,-,read,16,
+CAP-RPT-006,-,read,2,
+CAP-RPT-007,-,read,4,
+CAP-RPT-008,-,read,3,
+CAP-RPT-009,-,read,3,
+CAP-RPT-010,-,read,3,
+CAP-RPT-011,-,read,7,
+CAP-RPT-012,-,read,2,
+CAP-RPT-013,-,read,2,
+CAP-RPT-014,-,read,5,
+CAP-RPT-015,-,read,12,
+CAP-RPT-016,-,read,6,
+CAP-RPT-017,-,read,1,
+CAP-RPT-018,-,read,1,
+CAP-RPT-019,-,read,1,
+CAP-RPT-020,-,read,11,
+CAP-RPT-021,-,read,3,
+CAP-RPT-022,-,read,11,
+CAP-SCH-001,history,read,4,
+CAP-SCH-001,list,read,12,
+CAP-SCH-001,preview,read,19,
+CAP-SCH-001,sources,read,14,
+CAP-SCH-001,workers,read,12,
+CAP-SCH-002,pause,write,2,audit_event duty_record duty_schedule
+CAP-SCH-002,publish,write,17,audit_event duty_record duty_schedule
+CAP-SCH-002,resume,write,1,audit_event duty_record duty_schedule
+CAP-SCH-003,-,read,42,
+CAP-SCH-004,-,write,30,audit_event duty_record duty_schedule
+CAP-SCH-005,-,write,3,audit_event duty_record duty_schedule
+CAP-TASK-002,document,read,1,
+CAP-TASK-002,evidence,read,1,
+CAP-TASK-002,takeovers,read,1,
+CAP-TASK-002,task,read,1,
+CAP-TASK-004,exception,write,2,audit_event task_execution warehouse_task
+CAP-TASK-004,pause,write,2,audit_event task_execution warehouse_task
+CAP-TASK-004,recover,write,1,audit_event stock_balance stock_hold stock_hold_allocation task_line task_transit warehouse_task
+CAP-TASK-004,resume,write,2,audit_event task_execution warehouse_task
+CAP-TASK-004,takeover,write,3,audit_event task_execution warehouse_task
+CAP-TASK-005,mark_lost,high_risk,5,audit_event stock_balance stock_hold stock_hold_allocation task_line task_transit warehouse_task
+CAP-TASK-005,restore_loss,high_risk,6,audit_event posting_command serial stock_balance stock_ledger
+CAP-TASK-005,write_off_loss,high_risk,8,audit_event posting_command serial stock_balance stock_hold stock_hold_allocation stock_ledger task_line task_transit warehouse_task
+CAP-TASK-008,-,write,384,audit_event task_execution warehouse_task
+CAP-TASK-009,-,write,17,audit_event posting_command putaway_demand reservation_allocation stock_balance stock_ledger task_execution task_line task_transit transfer_line transfer_order warehouse_task
+CAP-TASK-010,-,write,335,audit_event task_evidence task_execution task_line task_transit warehouse_task
+CAP-TASK-011,-,write,44,audit_event handling_unit posting_command reservation_allocation serial stock_balance stock_ledger task_execution task_line task_transit warehouse_task
+CAP-TASK-012,-,read,4,
+CAP-VAS-001,-,read,10,
+CAP-VAS-002,book,write,12,audit_event task_line warehouse_task
+CAP-VAS-002,cancel,write,1,audit_event task_execution task_line warehouse_task
+CAP-VAS-003,claim,write,12,audit_event task_execution task_line warehouse_task
+CAP-VAS-003,finish,write,4,audit_event task_evidence task_execution task_line warehouse_task
+CAP-VAS-003,problem,write,1,audit_event task_execution warehouse_task
+CAP-VAS-004,pack,write,7,audit_event handling_unit hu_relation inventory_identity posting_command stock_balance stock_ledger task_evidence task_execution task_line warehouse_task
+CAP-WEB-001,-,read,128,
+CAP-WEB-002,-,read,78,
+CAP-WEB-003,-,read,121,
+CAP-WEB-004,-,read,121,
+CAP-WEB-005,-,read,47,
+CAP-WEB-006,-,read,24,
+CAP-WEB-007,-,read,49,
+CAP-WEB-008,-,read,768,
+CAP-WEB-009,-,read,45,
+CAP-WEB-010,-,write,45,audit_event shipment shipment_line
+CAP-WEB-011,-,write,10,audit_event inbound_order receipt
+CAP-WEB-012,-,write,1,audit_event outbound_order
+CAP-WEB-013,-,write,14,audit_event document_review inbound_order review_action
+CAP-WEB-014,-,write,36,audit_event outbound_line outbound_order task_line warehouse_task
+CAP-WEB-015,-,write,6,audit_event transfer_line transfer_order
+CAP-WEB-016,create,write,49,handling_unit
+CAP-WEB-016,load,write,5,handling_unit hu_relation inventory_identity posting_command stock_balance stock_ledger
+CAP-WEB-016,merge,write,1,handling_unit hu_relation posting_command stock_balance stock_ledger
+CAP-WEB-016,nest,write,2,handling_unit hu_relation
+CAP-WEB-016,repack,write,2,handling_unit hu_relation inventory_identity posting_command stock_balance stock_ledger
+CAP-WEB-016,split,write,1,handling_unit hu_relation inventory_identity posting_command stock_balance stock_ledger
+CAP-WEB-016,unload,write,1,hu_relation posting_command stock_balance stock_ledger
+CAP-WEB-016,unnest,write,2,handling_unit hu_relation
+CAP-WEB-017,-,write,138,location
+CAP-XD-001,-,read,2,
+CAP-XD-002,-,write,11,audit_event outbound_allocation outbound_allocation_command outbound_line outbound_order putaway_demand reservation_allocation reservation_command reservation_group stock_balance
+CAP-XD-003,-,write,3,audit_event outbound_allocation outbound_line outbound_order putaway_demand reservation_allocation reservation_command reservation_group stock_balance

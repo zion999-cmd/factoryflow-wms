@@ -148,3 +148,24 @@ b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除
 ### 前端和触屏
 
 Node 22.22.0，web 目录内 npm run typecheck、npm run lint、npm run test、npm run build -- --outDir 独立新目录，随后 diff -qr 对比本次浏览器使用的静态包，整组退出 0。35 文件 80 项通过，保留 Vite 大分块提示。按上文零重试口径，zempty 空库 11 过、1.4 分钟，zmanage 模型管理 1 过、8.1 秒，ztouch 手机及平板 3 过、35.3 秒，三组均退出 0。
+
+zall 按 v1all 的独立专库和脚本选择方式运行，84 项通过，24.1 分钟，退出 0。与上面的 zempty、zmanage 合并，按脚本、行和标题去重核对 51 份 e2e 脚本与 1 份 management 脚本，96 个独立场景全部通过，另含 3 项触屏复测。见[逐项 99 条结果](browser-a5ad208.csv)。使用 Chromium，工业实机及客户现场仍需另验。
+
+### 最终完整回归与读写核对
+
+zci，2026-12-28。git archive a5ad208 解出独立目录，使用本轮已安装的 Python、rcs-mock 和 Web 依赖。两项数据库 URL 指向 factoryflow_test_v1_zci，已验证为 127.0.0.1:55499 的本轮 PostgreSQL，PYTHONPATH 使用归档里的 backend/src、backend/tests、cli/src。T 为本轮独立目录，采集文件须原先不存在。根目录运行
+
+```sh
+make ci PYTEST="backend/.venv/bin/python -m pytest -vv --tb=short -p p0008_effect_probe --effects=$T/zci.csv"
+```
+
+- 退出 **0**。契约 83 过，1.18 秒，1 个 Starlette 客户端弃用提示。后端 2,690 过，2452.32 秒，含上次失败的 test_hu007_nested_child_of_another_owner_is_refused。13 个警告中，12 个是辅助类 TestAdmissionClient 有构造器的收集提示。另一个是历史 /health 在 api/health.py 和 api/routes.py 同名注册，两处均返回相同存活结果，OpenAPI 快照验证通过。生产判就绪用 /health/ready，不能仅看 /health。
+- 在 zci、zall、zempty 分别退出 0 后，按此顺序将三份抓取 CSV 仅保留一次表头合并为 zchecked.csv。PYTHONPATH=backend/src backend/.venv/bin/python tools/wms-ops/effect_coverage.py "$T/zchecked.csv" "$T/zchecked-effects.csv" 退出 0。[动作表](effects-a5ad208.csv)有 216 个契约、456 个不同的契约及动作组合，均出现带身份的成功返回，共 10,066 次。read 143、write 297、draft 2、high_risk 14。未合入无关批次或触屏重复组。
+- 143 个读组合累计 3,447 次返回，探针未观察到写表。RES-013 的四个动作合计 25 次，ANA-001 两个动作 5 次。正式 RES-015、ANA-002 分别观察到策略、ABC 与审计。32 个按契约声明为写的动作没有观察到写表，涉及混合契约下的列表、查询、模板、预览和路径计算等，不能据此降低整项资格。无显式动作的分支按上文独立记录。
+- 本表按成功调用期间当前上下文中的 SQL 归集，重放、重复场景和最后回滚的测试事务也可能产生成功返回。无法覆盖其他连接、外设和全部外部 I/O。实际提交、拒绝无副作用、库存净额及实物责任须结合对应专项、审批回执和三厂末班核对，不据此推断各入口各岗位的全部排列均已执行。
+
+### 交付核实
+
+个人站 Web /app/ 返回 200，/health/ready 返回 ready、database ok，infra/site.py monitor 退出 0。按站点专属标识核对后只读复核 0076，16 个账号、10 个库位，80 件期初一笔、预占及冻结均 0。期初命令一次，期初审批消费一次，IAM-REVIEW 消费 16 次。四个 .command 文件均有执行权限并通过 zsh -n。此处是个人体验起点，不用于验收重置。临时安装站已停止。为保留复审原始数据，本轮两个隔离测试容器（回环 55499、55509）仍保留，使用自动移除模式，停止前须核实留存要求。它们不参与个人站运行。
+
+最后文档更新后重新运行岗位矩阵生成、make capabilities docs-check，未产生矩阵漂移。运行资格表逐项计数为查询 85、数字提案 35、独立审批 2、人工 94。与产品地图、Proposal、交接和操作指南相关的仓内链接已核对。

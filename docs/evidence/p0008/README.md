@@ -4,6 +4,8 @@
 - [缺陷复现与分项整改](implementation.md)记录每一阶段的实测版本、源文件、命令和失败过程。期初、身份保护及对话接续另可与[三厂的真实末班数据](factories.md)和[分厂汇总](plant-summary.csv)交叉核对。
 - [安装、负载、恢复和最终回归](reliability.md)区分阶段样本与候选版本。原始口令、会话、数据库备份和浏览器跟踪只在专用环境保存，仓库只留可核实的合成汇总和复现方法。
 
+**a5ad208 候选复验**　[动作写表](effects-a5ad208.csv) · [浏览器](browser-a5ad208.csv) · [三厂接续](plant-summary-a5ad208.csv)。版本、命令、失败复现及覆盖边界均见上述专题。
+
 ## 71602b8 产品审查证据
 
 [主地图](../../product/FactoryFlow-product-map.md) · [逐项接口附表](interfaces.md) · [三厂设计](factories.md)。2026-12-28。证据锚点为产品基线，后续仅文档。以下命令是隔离验证记录；禁止在任何现有验收、试用或客户库运行 pytest 初始化。
