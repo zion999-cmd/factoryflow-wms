@@ -294,14 +294,21 @@ def candidates(
         keys = keys.where(StockBalance.identity_id.in_(select(InventoryIdentity.id).where(
             InventoryIdentity.owner_id == owner_id)))
     age = continuous_entry(keys)
+    from factoryflow.services import warehouse_route
+    preferred = warehouse_route.preference(
+        session, warehouse_id, owner_id, product_id, "pick_zone") if demand is not None else None
     wave_order = []
-    if wave_zones:
+    if wave_zones or preferred:
         from factoryflow.domain.masterdata import Site
         from factoryflow.domain.models import Warehouse
         zone = session.scalar(select(Site.timezone).join(Warehouse, Warehouse.site_id == Site.id)
                               .where(Warehouse.id == warehouse_id)) or "Asia/Shanghai"
-        wave_order = [func.date(func.timezone(zone, age.c.entered_at)).asc().nulls_last(),
-                      Location.zone_id.in_(wave_zones).asc().nulls_last()]
+        wave_order = [func.date(func.timezone(zone, age.c.entered_at)).asc().nulls_last()]
+        if wave_zones:
+            wave_order.append(Location.zone_id.in_(wave_zones).asc().nulls_last())
+        if preferred:
+            # Preserve the FIFO order among all non-matches, including unzoned locations.
+            wave_order.append(func.coalesce(Location.zone_id == preferred.id, False).desc())
     stmt = (
         select(StockBalance, Location)
         .outerjoin(age, age.c.key == StockBalance.id)

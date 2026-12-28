@@ -16,6 +16,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSession } from '../../app/session-context';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { RoutePanel } from './RoutePanel';
 import { FactsTable } from '../../components/console/FactsTable';
 
 export function StrategyPage() {
@@ -31,6 +32,7 @@ export function StrategyPage() {
       <Tabs
         items={[
           { key: 'slotting', label: '上架策略', children: <SlottingPanel key={scopeGeneration} /> },
+          { key: 'routes', label: '库区路由与工位', children: <RoutePanel key={scopeGeneration}/> },
           { key: 'abc', label: 'ABC 与周转', children: <AbcPanel key={scopeGeneration} /> },
           { key: 'wave', label: '波次与分区拣选', children: <WavePanel /> },
           { key: 'layout', label: '布局优化', children: <LayoutPanel /> },
@@ -145,8 +147,9 @@ function SlottingPanel() {
             { title: '评分依据',
               render: (_: unknown, row: Candi) => (
                 <span style={{ fontSize: 12 }}>
+                  {row.explanation?.filter(s => /^(上架优先区|备选区)/.test(s)).map(s => <div key={s}>{s}</div>)}
                   {Object.entries(row.breakdown ?? {})
-                    .map(([key, value]) => `${key}: ${String(value)}`).join('；') || '—'}
+                    .map(([key, value]) => `${weightLabels[key] ?? key} ${String(value)}`).join('；') || '—'}
                 </span>
               ) },
           ]}
@@ -179,6 +182,7 @@ interface Candi {
   code?: string;
   location_code?: string;
   score?: number | string;
+  explanation?: string[];
   breakdown?: Record<string, unknown>;
   pick_sequence?: number | null;
 }
@@ -188,7 +192,7 @@ interface Rejected {
   reasons?: string[];
 }
 
-type ClassRow = { id: number; sku: string; period: string[]; manual_class: string | null };
+type ClassRow = { params: {a_threshold:number;b_threshold:number}; id: number; sku: string; period: string[]; manual_class: string | null };
 function AbcPanel() {
   const { scope, owners, canAll } = useSession();
   const [selected, setSelected] = useState<number | null>(null);
@@ -208,6 +212,7 @@ function AbcPanel() {
           capabilityId="CAP-ANA-002" title="计算 ABC 分类" buttonLabel="计算"
           description="以实际发运或已过账拣货为准，无历史的物料不自动分级。重算保留人工分级。"
           base={{ action: 'compute', ...area }}
+          payload={({a_threshold,b_threshold,...v}) => ({...v,params:{a_threshold,b_threshold}})}
           fields={[
             { name: 'period_start', label: '期间开始', rules: [{ required: true }],
               render: () => <Input placeholder="年-月-日" /> },
@@ -216,6 +221,8 @@ function AbcPanel() {
             { name: 'basis', label: '依据', initialValue: 'shipped_qty',
               render: () => <Select options={[{ value: 'shipped_qty', label: '出库数量' },
                 { value: 'pick_frequency', label: '拣货次数' }]} /> },
+            { name:'a_threshold', label:'A 类累计占比上界', initialValue:0.8, render:()=> <InputNumber min={0.001} max={0.999} step={0.01}/> },
+            { name:'b_threshold', label:'B 类累计占比上界（须大于 A）', initialValue:0.95, render:()=> <InputNumber min={0.001} max={1} step={0.01}/> },
           ]} onDone={() => void result.reload()} />}
       </Space>
       {result.error && <Alert type="warning" showIcon message={result.error} />}
@@ -227,6 +234,7 @@ function AbcPanel() {
           { title: '指标值', dataIndex: 'metric_value' },
           { title: '占比', dataIndex: 'share' },
           { title: '累计占比', dataIndex: 'cumulative_share' },
+          { title:'分界 A / B', render:(_,r) => r.params ? r.params.a_threshold+' / '+r.params.b_threshold : '未记录' },
           { title: '自动分类', dataIndex: 'auto_class', render: v => <Tag>{v}</Tag> },
           { title: '人工分类', render: (_, row) => <Space>
             {row.manual_class === 'UNCLASSIFIED' ? '未分级' : row.manual_class ?? '跟随自动'}

@@ -86,3 +86,13 @@ backend/.venv/bin/python tools/wms-ops/effect_coverage.py "$EFFECT" effects.csv
 - vas4 扩大回归在长标签改动前执行 `python -m pytest -vv --tb=short tests/test_p0008_vas.py tests/test_p0008_roles.py tests/test_p00065_rework.py tests/test_p00051_migration_upgrade.py tests/test_p00052_hu_types_carriers.py tests/test_p00052_task_and_ship_gate.py tests/test_p0007_task_roster.py tests/test_putaway_tasks.py tests/test_task_capabilities.py tests/test_w4_2b_task_authorization.py tests/test_p0007_incident_repack.py tests/test_p0008_kitting.py -p p0008_effect_probe --effects=专用新文件`，161 passed，2 条 TestAdmissionClient 收集警告，187.22 秒，退出 0。补充长标签及撤权后 vas5 同命令限 tests/test_p0008_vas.py，10 passed，50.81 秒，退出 0。探针覆盖七个动作，查询 4 次无业务写，计划、认领、异常、取消和检查贴标均未写库存，换装 7 次包含容器关系、统一过账、库存流水和任务证据。
 - 换装提交前真实 pg_blocking_pids 证明取消等待，前者 200 后者 409。两行组合末行故障整单回滚，原命令重试仅两笔过账。原容器 6 移出 1 后 5 与 1 同位、总量 20 不变。弱权限不能认领换装，用检查代换装被拒。长中文标准码超过 200 字符，完整原文与复扫实物编码均核实，撤岗后重放 404。PYTHONPATH=backend/src 运行 permission_matrix.py 和 make capabilities docs-check 退出 0。查询 81、数字提案 35、独立审批 2、人工 80，合计 198 契约和 439 顶层分支。
 - 长标签改动后以相同触屏参数单跑 e2e/p0008-vas.spec.ts，vasui3 通过 1 项，18.6 秒，退出 0。贴标长码与换装、组合的实绩核对为 HTTP 与数据库验证。
+
+## 0074 路由与工位 · D0039
+
+2026-12-28，在 cb6d17e 上实施本次变更，无迁移。隔离 PG16，backend 下使用 `python -m pytest -vv --tb=short`。route1 对原实现运行 tests/test_p0008_route.py 前三项，库位坐标、库区空间、建货架的仓库不一致时均返回 200，断言要求整项拒绝，3 failed，退出 1。补入子对象归属及锁内重判，route2 含三项与原资源、评分等 44 passed，30.82 秒，退出 0。路由及工位首轮 route3 共 6 项通过，11.82 秒，退出 0。
+
+route4 增加近效优先、真实锁等待与同码工位后执行 `tests/test_p0008_route.py tests/test_p00053_resources.py tests/test_p00053_business_paths.py tests/test_p00054_space_abc_slotting.py tests/test_p0008_strategy.py tests/test_p0007_slotting_scale.py tests/test_p00054_acceptance.py tests/test_p0007_shelf_life.py tests/test_p00051_http_outbound.py tests/test_p00065_rework.py tests/test_p0008_roles.py tests/test_p00054_ops.py tests/test_p0008_crossdock.py -p p0008_effect_probe --effects=专用新文件`，138 passed，116.57 秒，退出 0。核实三处均拒绝且未改原数据。同仓两区实收上架 8 与 5，任务建议命中配置区，销售 7 实际占用 5+2。另一单近效 15 天优先于偏好区 50 天，实占 8+0。优先区停用时无论有无评分都不会推荐非法位置。事务锁等待以 pg_blocking_pids 判断，旧路由版本拒绝。工位测距由未知到 6.750 米，拒绝覆盖冲突，重读后修改为 7.100 米，停用拒绝继续测距。探针记录路由查询一次、工位查询四次，无业务写；路由变更五次只改审计和策略表。工位建立、启停、距离变更均有审计。
+
+web 目录依次 npm run typecheck、npm run lint、npm run test、npm run build 退出 0，31 文件 74 项，保留包体警告。PYTHONPATH=backend/src 执行 permission_matrix.py 和 make capabilities docs-check，198 契约，442 顶层分支，退出 0。
+
+浏览器专库先 bash e2e/prepare-db.sh，再 npm run e2e -- e2e/p0008-route.spec.ts e2e/console-strategy.spec.ts。routeui1 原策略通过，新增用例选择第二个相同库区选项时点击超时，1 failed / 1 passed，退出 1。检查 Playwright 记录后改为等上一列表关闭、核实实际选中编码，保留所有业务断言。测试进程已退出，两端口未监听，原专库其他连接数 0。routeui2 新库单跑新增用例 1 passed，13.4 秒。routeui3 新库同跑 2 passed，28.3 秒，均退出 0。实核 13.500 米及停用后版本 2。跨账号范围拒绝以 PostgreSQL 专项为准。

@@ -14,7 +14,7 @@ from factoryflow.domain.models import (
 from factoryflow.errors import ConflictError, ValidationError
 from factoryflow.identity import AppPrincipal, principal_permissions, principal_scopes
 from factoryflow.security import PermissionDenied, ScopeViolation
-from factoryflow.services import abc_service as abc, slotting_service as slot
+from factoryflow.services import abc_service as abc, slotting_service as slot, warehouse_route
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 
 ID = {"type": "integer", "minimum": 1, "maximum": 2147483647}
@@ -65,7 +65,13 @@ def register(registry):
         "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
         ["product_id"])
     recommend["anyOf"] = [{"required": ["qty", "uom"]}, {"required": ["hu_code"]}]
-    add("CAP-RES-013", "查询上架策略及推荐合法库位", [get, recommend], {
+    route = _action("route", {"product_id": ID}, ["product_id"])
+    stations = _action("stations", {
+        "location_id": ID, "search": {"type": "string", "maxLength": 32},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}})
+    add("CAP-RES-013", "查询上架策略、路由、工位及推荐合法库位", [get, recommend, route, stations], {
+        "route": {"type": "object"}, **listing, "total": {"type": "integer"},
         **strategy, "recommended": {"type": ["object", "null"]}, "candidates": {"type": "array"}})
     update = _action("set_config", {
         "expected_version": {"type": "integer", "minimum": 0},
@@ -74,7 +80,12 @@ def register(registry):
                                    for k in slot.DEFAULT_WEIGHTS}},
         "enabled": {"type": "boolean"}}, ["expected_version"])
     update["anyOf"] = [{"required": ["enabled"]}, {"required": ["weights"]}]
-    add("CAP-RES-015", "按版本修改上架评分策略", [update], strategy, ("slotting.config_set",))
+    set_route = _action("set_route", {
+        "product_id": ID, "putaway_zone": ID, "pick_zone": ID, "enabled": {"type": "boolean"},
+        "expected_version": {"type": "integer", "minimum": 0}},
+        ["product_id", "enabled", "expected_version"])
+    add("CAP-RES-015", "按版本修改上架评分和库区路由", [update, set_route],
+        {**strategy, "route": {"type": "object"}}, ("slotting.config_set", "warehouse.route_changed"))
     add("CAP-ANA-001", "查询 ABC 分类与周转依据", [
         _action("list", {"basis": BASIS}),
         _action("class_of", {"product_id": ID}, ["product_id"])],
@@ -128,6 +139,10 @@ def handlers(session, scope, context, authorize_hu):
 
     def slotting(data):
         ids = check(data)
+        if data["action"] == "route":
+            return {"action": "route", "route": warehouse_route.view(session, ids, data["product_id"])}
+        if data["action"] == "stations":
+            return {"action": "stations", **warehouse_route.stations(session, ids["warehouse_id"], data)}
         if data["action"] == "get_config":
             return {"action": data["action"], "strategy": slot.config_of(session, **ids), **ids}
         product = data["product_id"]
@@ -160,6 +175,9 @@ def handlers(session, scope, context, authorize_hu):
 
     def configure(data):
         ids = check(data, True)
+        if data["action"] == "set_route":
+            return {"action": "set_route", "route": warehouse_route.configure(
+                session, ids, context.principal.principal_id, data)}
         before = slot.config_of(session, **ids)
         if (before["version"] or 0) != data["expected_version"]:
             raise ConflictError("上架策略已变化，请重新读取后提交。")

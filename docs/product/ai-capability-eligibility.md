@@ -71,8 +71,8 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | `CAP-XD-003` | — | 越库解除 | write | inbound.read, outbound.read, stock.read, outbound.cancel | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 人员核实实物 | `tests/test_p0008_crossdock.py` |
 | `CAP-ANA-001` | — | ABC classification and turnover | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅查询，写入另列 | `tests/test_p00054_space_abc_slotting.py` |
 | `CAP-ANA-002` | — | ABC 分类计算与人工覆盖 | write | stock.read, strategy.manage | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 授权人员本人提交 | `tests/test_p0008_strategy.py` |
-| `CAP-RES-013` | CAP-RES-002 | Putaway recommendation with scoring | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读推荐且不改库存；改策略另列 | `tests/test_p00054_space_abc_slotting.py` |
-| `CAP-RES-015` | — | 上架策略配置 | write | stock.read, strategy.manage | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 授权人员本人提交 | `tests/test_p0008_strategy.py` |
+| `CAP-RES-013` | CAP-RES-002 | 上架评分、工位及路由 | read | stock.read | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读推荐且不改库存；改策略另列 | `tests/test_p00054_space_abc_slotting.py` |
+| `CAP-RES-015` | — | 上架策略与路由配置 | write | stock.read, strategy.manage | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 授权人员本人提交 | `tests/test_p0008_strategy.py` |
 | `CAP-IE-001` | CAP-IE-001 | Replenishment and put-back | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | P0005.4 实现：创建/执行搬运任务，无『不落库』提案路径 | `tests/test_p00054_rework.py` |
 | `CAP-OUT-014` | CAP-OUT-001 | Wave planning and zone picking | write | outbound.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 释放波次会分配与预占库存，无提案路径 | `tests/test_p00054_waves.py` |
 | `CAP-RES-014` | CAP-IE-004 | Layout optimisation and relocation | write | task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 生成并执行移库任务，无提案路径 | `tests/test_p00054_optimization.py` |

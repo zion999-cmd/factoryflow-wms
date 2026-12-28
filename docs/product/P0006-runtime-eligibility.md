@@ -144,9 +144,9 @@
 | CAP-RES-010 | Physical stacking configuration and occupancy | hu.write | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RES-011 | Accessibility and removal tasks | task.write | 数字提案 | create_removal_task, plan |
 | CAP-RES-012 | Warehouse space model and distances | masterdata.write | 人工 | 设计资源、图纸或文件需人工核验 |
-| CAP-RES-013 | 查询上架策略及推荐合法库位 | stock.read | 查询 | get_config, recommend |
+| CAP-RES-013 | 查询上架策略、路由、工位及推荐合法库位 | stock.read | 查询 | get_config, recommend, route, stations |
 | CAP-RES-014 | Layout optimisation and relocation planning | task.write | 人工 | 设计资源、图纸或文件需人工核验 |
-| CAP-RES-015 | 按版本修改上架评分策略 | stock.read, strategy.manage | 人工 | 配置变更须本人核实 |
+| CAP-RES-015 | 按版本修改上架评分和库区路由 | stock.read, strategy.manage | 人工 | 配置变更须本人核实 |
 | CAP-RET-001 | Create customer return (against a shipment) | return.write | 数字提案 | 确认计划后执行 |
 | CAP-RET-002 | Create and post a supplier return | return.supplier | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RET-003 | Receive a customer return into quarantine | return.receive | 人工 | 现场确认、实际过账或实物处置 |

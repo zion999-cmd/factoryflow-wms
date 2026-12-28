@@ -15296,6 +15296,40 @@
         "distance_m": {
           "type": "string"
         },
+        "expected_distance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "known",
+            "kind",
+            "distance_m",
+            "source"
+          ],
+          "properties": {
+            "known": {
+              "type": "boolean"
+            },
+            "kind": {
+              "enum": [
+                "unknown",
+                "geometric",
+                "travel"
+              ]
+            },
+            "distance_m": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
         "distance_kind": {
           "type": "string",
           "enum": [
@@ -15361,8 +15395,8 @@
   },
   {
     "capability_id": "CAP-RES-013",
-    "name": "查询上架策略及推荐合法库位",
-    "description": "查询上架策略及推荐合法库位，按仓库与货主核实权限。",
+    "name": "查询上架策略、路由、工位及推荐合法库位",
+    "description": "查询上架策略、路由、工位及推荐合法库位，按仓库与货主核实权限。",
     "input_schema": {
       "type": "object",
       "oneOf": [
@@ -15460,6 +15494,79 @@
               ]
             }
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "product_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "route"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "stations"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "location_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
         }
       ]
     },
@@ -15471,6 +15578,15 @@
       "properties": {
         "action": {
           "type": "string"
+        },
+        "route": {
+          "type": "object"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
         },
         "strategy": {
           "type": "object"
@@ -15603,8 +15719,8 @@
   },
   {
     "capability_id": "CAP-RES-015",
-    "name": "按版本修改上架评分策略",
-    "description": "按版本修改上架评分策略，按仓库与货主核实权限。",
+    "name": "按版本修改上架评分和库区路由",
+    "description": "按版本修改上架评分和库区路由，按仓库与货主核实权限。",
     "input_schema": {
       "type": "object",
       "oneOf": [
@@ -15698,6 +15814,55 @@
               ]
             }
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "product_id",
+            "enabled",
+            "expected_version"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "set_route"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "putaway_zone": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "pick_zone": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "expected_version": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       ]
     },
@@ -15711,6 +15876,9 @@
           "type": "string"
         },
         "strategy": {
+          "type": "object"
+        },
+        "route": {
           "type": "object"
         }
       }
@@ -15734,7 +15902,8 @@
       "PERMISSION_DENIED"
     ],
     "audit_events": [
-      "slotting.config_set"
+      "slotting.config_set",
+      "warehouse.route_changed"
     ],
     "documentation_ref": "help/capabilities/cap-res-013-slotting.md",
     "contract_version": "1.0.0",

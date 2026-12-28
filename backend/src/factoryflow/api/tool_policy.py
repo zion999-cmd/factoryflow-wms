@@ -55,7 +55,7 @@ ACTIONS = {
         "PROD-002": "create revise release",
         "PROD-005": "prepare",
         "RES-011": "plan create_removal_task",
-        "RES-013": "recommend get_config",
+        "RES-013": "recommend get_config route stations",
         "ANA-001": "list class_of",
     }.items()
 }

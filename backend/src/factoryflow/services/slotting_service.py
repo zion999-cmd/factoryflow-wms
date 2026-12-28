@@ -115,6 +115,22 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                 "rejected": rejected, "strategy": cfg, "recommended": None,
                 "reason": "no_legal_candidate"}
 
+    from factoryflow.services import hu_service, warehouse_route
+    preferred = warehouse_route.preference(session, warehouse_id, owner_id, product_id, "putaway_zone")
+    if preferred and hu is not None:
+        products = {r["product_id"] for r in hu_service.contents(session, hu, include_nested=True)}
+        if products != {product_id}:
+            preferred = None
+
+    def route(rows):
+        if preferred:
+            def matched(r):
+                return inputs[r["location_id"]][0].zone_id == preferred.id
+
+            rows.sort(key=lambda r: not matched(r))
+            for row in rows:
+                row["explanation"].insert(0, ("上架优先区 " if matched(row) else "备选区，未命中 ") + preferred.code)
+
     if not cfg["enabled"]:
         # Deterministic fallback: the rules the business used before scoring existed.
         ordered = sorted(legal, key=lambda item: (item["code"],))
@@ -124,13 +140,14 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                      "remaining": item.get("remaining"),
                      "explanation": ["strategy disabled: deterministic ordering"],
                      "facts": item.get("facts", {})} for item in ordered]
+        route(sessions)
         best = sessions[0]
         return {"product_id": product_id, "klass": abc["class"], "strategy": cfg,
                 "candidates": sessions[:limit], "total_legal": len(sessions),
                 "rejected": rejected,
                 "recommended": {"location_id": best["location_id"], "code": best["code"],
                                 "score": 0.0,
-                                "explanation": ["strategy disabled: deterministic ordering"]},
+                                "explanation": best["explanation"]},
                 "reason": None}
 
     distances = _workstation_distances(session, warehouse_id)
@@ -140,6 +157,7 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                      weights=weights)
               for item in legal]
     scored.sort(key=lambda item: (-item["score"], item["pick_sequence"], item["code"]))
+    route(scored)
     best = scored[0]
     return {"product_id": product_id, "klass": abc["class"],
             "strategy": {"enabled": cfg["enabled"], "version": cfg["version"],
@@ -149,7 +167,7 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
             "recommended": {"location_id": best["location_id"], "code": best["code"],
                             "score": best["score"],
                             "explanation": best["explanation"]},
-            "rejected": [], "reason": None}
+            "reason": None}
 
 
 def _score(session: Session, *, verdict: dict, product_id: int, context, distance,

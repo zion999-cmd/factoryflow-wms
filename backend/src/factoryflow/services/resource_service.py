@@ -241,7 +241,7 @@ def create_workstation(session: Session, *, warehouse_id: int, code: str, kind: 
 
 
 def set_active(session: Session, *, entity: str, code: str, active: bool,
-               warehouse_id: int | None = None) -> Any:
+               warehouse_id: int | None = None, aisle_id: int | None = None) -> Any:
     """Retire or re-enable a resource. Never deletes: history keeps its reference."""
     model = {"aisle": Aisle, "rack": Rack, "workstation": Workstation}.get(entity)
     if model is None:
@@ -249,9 +249,14 @@ def set_active(session: Session, *, entity: str, code: str, active: bool,
     stmt = select(model).where(model.code == code)
     if entity in ("aisle", "workstation") and warehouse_id is not None:
         stmt = stmt.where(model.warehouse_id == warehouse_id)
-    row = session.scalar(stmt)
-    if row is None:
-        raise ValidationError(f"unknown {entity} {code!r}")
+    if entity == "rack":
+        stmt = stmt.join(Aisle).where(Aisle.warehouse_id == warehouse_id)
+        if aisle_id is not None:
+            stmt = stmt.where(Aisle.id == aisle_id)
+    rows = session.scalars(stmt.limit(2)).all()
+    if len(rows) != 1:
+        raise ValidationError("无法唯一确定资源，请核对仓库、通道和编码。")
+    row = rows[0]
     row.active = active
     session.flush()
     return row

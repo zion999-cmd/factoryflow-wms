@@ -862,6 +862,12 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                 "enum": ["location", "workstation", "zone"]},
                     "to_ref": {"type": "string", "maxLength": 64},
                     "distance_m": {"type": "string"},
+                    "expected_distance": {"type": "object", "additionalProperties": False,
+                        "required": ["known", "kind", "distance_m", "source"],
+                        "properties": {"known": {"type": "boolean"},
+                            "kind": {"enum": ["unknown", "geometric", "travel"]},
+                            "distance_m": {"type": ["string", "null"]},
+                            "source": {"type": ["string", "null"]}}},
                     "distance_kind": {"type": "string",
                                       "enum": ["travel", "geometric"]},
                     "source": {"type": "string", "maxLength": 64},
@@ -6198,6 +6204,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         """Warehouse space model: coordinates, layout versions and typed distances."""
         from factoryflow.services import space_service
 
+        from factoryflow.services import resource_access
+        resource_access.check(session, _require_scope(), context, payload)
         action = payload["action"]
         warehouse_id = payload.get("warehouse_id")
         if action == "model":
@@ -6263,7 +6271,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 source=payload.get("source"))
             _audit_resource("distance.configured", "location_distance",
                             f"{row.from_ref}->{row.to_ref}",
-                            {"kind": row.distance_kind})
+                            {"kind": row.distance_kind, "warehouse_id": warehouse_id,
+                             "previous": payload.get("expected_distance"),
+                             "metres": str(row.distance_m), "source": row.source})
             return {"action": action, "distance": {
                 "from": row.from_ref, "to": row.to_ref,
                 "distance_m": str(row.distance_m), "kind": row.distance_kind}}
@@ -6284,6 +6294,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         from factoryflow.domain.models import Location
         from factoryflow.services import resource_service, stack_service
 
+        from factoryflow.services import resource_access
+        resource_access.check(session, _require_scope(), context, payload)
         action = payload["action"]
         if action == "list":
             rows = session.scalars(select(Location).where(
@@ -6351,8 +6363,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             return {"action": action, "id": row.id}
         row = resource_service.set_active(
             session, entity=payload["entity"], code=payload["code"],
-            active=bool(payload.get("active", False)),
-            warehouse_id=payload.get("warehouse_id"))
+            active=payload["active"], aisle_id=payload.get("aisle_id"),
+            warehouse_id=payload["warehouse_id"])
         _audit_resource("resource.disabled" if not row.active else "resource.enabled",
                         payload["entity"], row.code, {})
         return {"action": action, "id": row.id, "code": row.code,
