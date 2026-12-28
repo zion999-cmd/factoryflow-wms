@@ -13,6 +13,9 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError(
-        "退回 0076 会丢失回执授权依据并恢复旧的读取行为。请恢复停写备份。"
-    )
+    # Even pre-upgrade commands with NULL basis would be readable by the
+    # old gateway without the new checks. Serialize the check with inserts.
+    op.execute("LOCK TABLE api_command IN ACCESS EXCLUSIVE MODE")
+    if op.get_bind().scalar(sa.text("SELECT EXISTS(SELECT FROM api_command)")):
+        raise RuntimeError("已有命令回执，不能退回旧版授权行为。请核对停写备份。")
+    op.drop_column("api_command", "receipt_basis")

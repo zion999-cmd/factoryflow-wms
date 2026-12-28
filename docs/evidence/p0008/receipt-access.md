@@ -53,3 +53,10 @@
 
 - plantschrup4，git archive 207a7e3 backend，只有 p0008_receipt_upgrade.py 和 test_p0008_receipt_access.py 两个测试文件从本版复制到旧版 tests。旧版目录内执行 python -m pytest -vv --tb=short tests/p0008_receipt_upgrade.py。2 过，10.42 秒。然后在本版 backend 目录绑定同一库，执行 python tests/p0008_receipt_upgrade.py，组合退出 0。新进程不运行清库夹具。
 - 0076 的七条命令与在办排程来自正式接口。除版本表及新增列，130 张表逐行相同，其中 26 张非空，所有旧行依据列为 NULL。主管列表、影响预演、服务取票和旧知识检索未保存完整依据，原用户重新登录仍不能取回或重放。两种旧期初预演分开验证，原快照缺出库读权且控制数有预占的拒绝，无预占且原权限充足的仍可查。发布单原事实充分，旧命令可读且重放标志为真。用新命令领取相同到期版本，续派一次后无到期任务。值守记录两条、仓储任务一条，原命令、余额、流水及身份不变。
+
+## 迁移保护与浏览器复验
+
+- 独立 Chromium 库 factoryflow_e2e_v1_schrweb，web 目录执行 `bash e2e/prepare-db.sh && npm run e2e -- e2e/p0008-duty.spec.ts e2e/p0008-opening.spec.ts e2e/p0008-knowledge.spec.ts`。3 过，47.3 秒，退出 0。覆盖值守派工、重启与暂停、期初建账及冻结、知识发布与检索。使用既有前端产物，未改动 Web。撤权与并发的判据来自 HTTP 和数据库。
+- 首版 653e7d9 的完整 CI 在旧版库存身份、收货差异两处降级保护测试失败。plantschrdn 单独重现，2 失败，10.45 秒，退出 1。0077 无条件拒绝，导致无命令库无法到达原迁移的拒绝条件。改为在排他表锁内核实 api_command 为空才允许回退。既有任何命令都不允许回到旧读取行为，包含依据列全空的旧库。
+- plantschrdnfix，在 backend 执行 `.venv/bin/python -m pytest -vv --tb=short tests/test_domain_hardening.py::test_migration_downgrade_refuses_to_drop_identity_data tests/test_inbound_receiving.py::test_downgrade_refuses_to_drop_decided_variances tests/test_p00051_migration_upgrade.py`。保留两条原断言，加空库及旧库存升级共 4 过，38.62 秒，退出 0。
+- plantschrup5，复用以上双版本流程，旧程序 2 过，11.73 秒，组合退出 0。七条命令、130 张表、26 张非空表和派工、库存接续结果一致。新增两次尝试降级，分别在只有旧回执及已产生新依据后执行。均由 0077 明确拒绝，拒绝后核实版本及每条命令所有字段不变。

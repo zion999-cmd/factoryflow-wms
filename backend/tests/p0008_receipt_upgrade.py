@@ -74,6 +74,22 @@ def snapshot(conn):
     return facts
 
 
+def check_downgrade_refused(cfg, engine):
+    commands = text("SELECT to_jsonb(c)::text FROM api_command c ORDER BY id")
+    with engine.connect() as conn:
+        original = list(conn.scalars(commands))
+        assert original
+    try:
+        command.downgrade(cfg, "0076")
+    except RuntimeError as exc:
+        assert "已有命令回执" in str(exc)
+    else:
+        raise AssertionError("有历史命令时不允许回到旧读取行为")
+    with engine.connect() as conn:
+        assert conn.scalar(text("select version_num from alembic_version")) == "0077"
+        assert list(conn.scalars(commands)) == original
+
+
 def verify():
     url = target()
     engine = create_engine(url)
@@ -94,6 +110,7 @@ def verify():
             == 0
         )
         print("原表一致", len(before), "有事实", sum(bool(v) for v in before.values()))
+    check_downgrade_refused(cfg, engine)
     with Session(engine) as db:
         c = http(db)
         old = {row.command_ref: row for row in db.scalars(select(ApiCommand))}
@@ -148,6 +165,10 @@ def verify():
         print(
             "三组旧调度读、旧知识及含预占预演拒绝，无预占预演可读、发布可重放、排程续派一次、库存不变"
         )
+    with engine.connect() as conn:
+        assert conn.scalar(text("select count(*) from api_command where receipt_basis is not null")) > 0
+    check_downgrade_refused(cfg, engine)
+    print("仅旧回执、接续产生新依据后均拒绝降级，版本及全部命令字段不变")
 
 
 if __name__ == "__main__":
