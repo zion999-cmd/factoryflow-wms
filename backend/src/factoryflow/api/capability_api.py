@@ -268,8 +268,8 @@ def invoke_capability(
             detail=f"reserved fields cannot be supplied: {sorted(reserved)}",
         )
 
-    if capability_id in {"CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
-        raise HTTPException(status_code=422, detail="越库操作必须提供命令号。")
+    if capability_id in {"CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="越库和组拆套必须提供命令号。")
     if capability_id in {"CAP-RES-015", "CAP-ANA-002"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="修改仓储策略必须提供命令号。")
 
@@ -1168,6 +1168,10 @@ def prepare_approval(body, context, db):
             status_code=422,
             detail="scope is resolved by the server; send the business payload instead",
         )
+    if body.capability_id == "CAP-KIT-002":
+        if "observed" in body.payload:
+            raise HTTPException(422, "审批申请不接受执行凭据")
+        iam.locked_person(db, context, contract.permissions)
     _validate_payload_against_contract(contract, body.payload)
     row = request_approval(
         db,

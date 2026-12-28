@@ -286,6 +286,7 @@ export async function loadOutbound(
 
 // ------------------------------------------------------------------ stock
 export interface StockRow {
+  product_version?: number;
   supplier_lot: string | null;
   manufactured_on: string | null;
   expiry_date: string | null;
@@ -583,6 +584,7 @@ export type PickerKind =
   | 'outbound' | 'receiving_dock' | 'zone';
 
 export interface PickerRow {
+  product_version?: number;
   id: number;
   code: string;
   label: string;

@@ -18,6 +18,7 @@ from factoryflow.errors import ValidationError
 
 #: Capabilities that take an approval and the business objects they bind.
 HIGH_RISK = {
+    "CAP-KIT-002": "kit",
     "CAP-IN-012": "receipt_short",
     "CAP-IN-011": "receipt_variance",
     "CAP-CNT-009": "count_variance",
@@ -62,6 +63,12 @@ def approval_objects(
     kind = HIGH_RISK.get(capability_id)
     if kind is None:
         raise ValidationError(f"{capability_id} does not take approvals")
+
+    if kind == "kit":
+        from factoryflow.services import kitting
+
+        kitting.inspect(session, scope, payload)
+        return {payload["warehouse_id"]}, {payload["owner_id"]}
 
     if kind == "quality_transition":
         # The subject is the stock identity and the location it sits at: the approval must

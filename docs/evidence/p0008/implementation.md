@@ -65,3 +65,12 @@ backend/.venv/bin/python tools/wms-ops/effect_coverage.py "$EFFECT" effects.csv
 ```
 
 [动作明细](effects-cb78d09.csv) 展开 425 个顶层分支，按同号同动作去重为 414 项。OUT-005 省略动作按原处理器归发运。有身份的成功调用覆盖 171/189 契约、324/414 动作。其中只读 95/123，高风险 10/10，草稿 2/2，写入 217/279。未观测到只读成功返回期间的业务写表。尚缺 28 个读、62 个写动作。探针按调用上下文记录简单写语句目标，不记录实参和 SQL，不证明提交，不覆盖每个子类型、原生复杂 SQL 或网关外行为。保留所有零行供后续补核，不能推定未测状态。
+
+## 0073 组合批转换 · D0037
+
+2026-12-28，985512a 上的本提交。无新迁移。隔离 PG16 在 backend 下使用 python -m pytest -vv --tb=short tests/test_p0008_kitting.py -p p0008_effect_probe --effects=专用新文件，kit6 共 9 项通过，29.80 秒，退出 0。四个独立动作均观察到有身份成功返回，读 4 次未见写表。组套 8 次涉及 audit_event、inventory_identity、lot、posting_command、stock_balance、stock_ledger。拆套 2 次、完整撤销 3 次涉及审计、过账、余额、流水。证明以数据库断言为准。
+
+- 实收上架两种各 10，申请用 6 和 3 组成 3。批准后仍 10/10/0，实作后 4/7/3，完整撤销 10/10/0 且指向原过账，缺损 1 则 9/10/0。真实组件批次传递效期，缺损 2 回原身份后为 8，组件批次查到两笔凭据。强制检验的套件不能直接拆回。拒绝跨货主与伪造原组合。
+- 并发使用两份独立批准，首事务已写流水并暂停，观察 pg_blocking_pids 证明另一连接等待，再放行。一次 200、一次 409，后者审批未消费。末步审计人为失败时全事务无新批次或流水，原审批及同命令可重试。原主数据版本变动拒旧审批，重新核对后可继续。回原位现有 11、容量 18、合并需回 9，拒绝且保留原状。
+- 首次 kit2 失败 1 项，将更换依据误判为 403，按既有网关规范精确核对 400 和 APPROVAL_INVALID，随后 64 项通过。kit4 与单跑 kitcap 发现容量拒绝的业务码在响应体，测试错误读取响应头，已核对 HTTP 422 及 error.code 为 PLACEMENT_VIOLATION，kit5 共 8 项和 kit6 共 9 项通过。大组结果另记。
+- Web 类型、Lint、74 项单测及 build 退出 0，保留大块警告。e2e/prepare-db.sh 后 npm run e2e -- e2e/p0008-kit.spec.ts e2e/p0008-crossdock.spec.ts，独立 Chromium 专库 kitui2，2 passed，35.6 秒，退出 0。受限人员及另一审批人独立上下文，页面选两物料各取 4 组成 2，查库 10/10/0 → 6/6/2 → 10/10/0，审批未产生实绩。损耗按 HTTP 测试。初次文档校验捕获旧 192 计数，补齐后 PYTHONPATH=backend/src make capabilities docs-check 退出 0，194 契约、41 模板、62 权限、432 顶层分支。

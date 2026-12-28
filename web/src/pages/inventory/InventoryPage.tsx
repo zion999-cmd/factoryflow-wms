@@ -35,6 +35,8 @@ import { loadStock, type StockRow } from '../../api/console';
 
 const QUALITY = ['AVAILABLE', 'QUARANTINE', 'BLOCKED', 'SCRAP'];
 
+import { Kitting } from './Kitting';
+
 export function InventoryPage() {
   const [tab, setTab] = useState('stock');
   const { scope } = useSession();
@@ -51,6 +53,7 @@ export function InventoryPage() {
         onChange={setTab}
         items={[
           { key: 'stock', label: '库存查询', children: <StockWorkbench /> },
+          { key: 'kitting', label: '组套与拆套', children: <Kitting /> },
           { key: 'serial', label: '序列追溯', children: <SerialTrace /> },
           { key: 'lot', label: '批次追溯', children: <LotTrace /> },
           { key: 'hu', label: '容器与载具', children: <HuWorkbench /> },

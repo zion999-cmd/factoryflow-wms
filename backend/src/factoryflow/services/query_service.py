@@ -871,6 +871,7 @@ def stock_query(
                           if location and location.zone_id in zones else None),
             "warehouse_id": balance.warehouse_id,
             "product_id": balance.product_id,
+            "product_version": product.version if product else None,
             "sku": product.sku if product else None,
             "product_name": product.name if product else None,
             "owner_id": identity.owner_id if identity else None,
@@ -1634,7 +1635,7 @@ def picker_options(
                                   Product.name.ilike(pattern, escape="\\")))
         rows = [{"id": row.id, "code": row.sku, "label": row.name, "uom": row.uom,
                  "owner_id": row.owner_id, "batch_tracked": row.batch_tracked,
-                 "serial_policy": row.serial_policy,
+                 "product_version": row.version, "serial_policy": row.serial_policy,
                  "inspection_required": row.inspection_required}
                 for row in candidates(stmt, Product, Product.sku)]
         return {"kind": kind, "rows": rows}

@@ -270,6 +270,8 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
     RoleTemplate("supply-analyst", "供需分析员", "跨单据核对物料保障",
                  ("masterdata.read", "task.read", "production.read", "inbound.read",
                   "outbound.read", "stock.read")),
+    RoleTemplate("kit-operator", "组套作业员", "申请转换、核实现场与追溯组合批次",
+                 ("kit.execute","stock.read","masterdata.read","approval.read")),
     RoleTemplate("dock-planner", "越库计划员", "核对实收及供需绑定，解除另需出库余量处理权",
                  ("masterdata.read", "stock.read", "inbound.read", "outbound.read",
                   "outbound.allocate", "outbound.reserve", "task.read", "task.write")),

@@ -6,6 +6,8 @@
 
 | 能力 | 业务 | 必要权限 | 运行方式 | 边界或原因 |
 |---|---|---|---|---|
+| CAP-KIT-001 | 组合批次追溯 | stock.read | 查询 | 授权成套及组件批次 |
+| CAP-KIT-002 | 组拆套转换 | stock.read, kit.execute | 人工 | 现场实作，另需独立审批 |
 | CAP-XD-001 | 按实收查询可匹配出库需求 | inbound.read, outbound.read, stock.read | 查询 | 按收货份额和授权核对 |
 | CAP-XD-002 | 绑定越库与预占 | inbound.read, outbound.read, stock.read, outbound.allocate, outbound.reserve | 人工 | 按实收和订单核对占用 |
 | CAP-XD-003 | 解除越库预占 | inbound.read, outbound.read, stock.read, outbound.cancel | 人工 | 核实任务、实物及未发数量 |

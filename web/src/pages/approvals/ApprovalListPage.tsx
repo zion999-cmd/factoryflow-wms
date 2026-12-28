@@ -12,9 +12,12 @@ import { StatusTag } from '../../components/StatusTag';
 import { EmptyState } from '../../components/EmptyState';
 import { JsonBlock } from '../../components/JsonBlock';
 
+import { KitFacts } from '../inventory/Kitting';
+
 type View = 'pending' | 'mine' | 'all';
 
 function operation(row: ApprovalSummary) {
+  if (row.capability_id === 'CAP-KIT-002') return '组拆套转换';
   if (row.capability_id === 'CAP-MV-002') return '移库或调拨补偿';
   if (row.capability_id === 'CAP-TASK-005') {
     switch (row.task_review?.action) {
@@ -208,6 +211,8 @@ export function ApprovalListPage() {
                   && <Alert type="warning" showIcon message="原申请与任务仓库或当前在途实绩不符。请撤销或驳回，核实后重新申请。" />}
               </> : detail.capability_id === 'CAP-IN-012' && detail.subject
                 ? <ShortEvidence facts={detail.subject as unknown as Evidence} />
+                : detail.capability_id === 'CAP-KIT-002' && detail.subject
+                ? <KitFacts facts={detail.subject} />
                 : <JsonBlock value={detail.subject ?? {}} />}
             </div>
             {['requested', 'approved'].includes(detail.status) && canDecide && (

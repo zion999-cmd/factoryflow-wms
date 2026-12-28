@@ -9517,6 +9517,329 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-KIT-001",
+    "name": "组拆套批次与流水追溯",
+    "description": "组拆套批次与流水追溯。按仓库、货主和原始组合批次核对。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "lot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "total"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "按仓库与货主授权，转换须先审批并另行核实现场。"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:stock"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/kitting.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-KIT-002",
+    "name": "实际组套、拆套或完整撤销",
+    "description": "实际组套、拆套或完整撤销。按仓库、货主和原始组合批次核对。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "assemble",
+            "disassemble",
+            "reverse"
+          ]
+        },
+        "kit": {
+          "type": "object",
+          "properties": {
+            "location_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "location": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "sku": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "uom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "lot": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "source": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "location_id",
+            "location",
+            "sku",
+            "uom",
+            "lot",
+            "qty",
+            "version",
+            "product_id"
+          ],
+          "additionalProperties": false
+        },
+        "components": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "location_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "location": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "sku": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "uom": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "lot": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "qty": {
+                "type": "string",
+                "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "identity_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "loss": {
+                "type": "string",
+                "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+              }
+            },
+            "required": [
+              "location_id",
+              "location",
+              "sku",
+              "uom",
+              "lot",
+              "qty",
+              "version",
+              "identity_id",
+              "loss"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "basis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "observed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "action",
+        "kit",
+        "components",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "posting_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "qty": {
+          "type": "string",
+          "pattern": "^[0-9]{1,16}(\\.[0-9]{1,4})?$"
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "action",
+        "sku",
+        "lot",
+        "posting_id",
+        "qty",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "按仓库与货主授权，转换须先审批并另行核实现场。"
+    ],
+    "permissions": [
+      "stock.read",
+      "kit.execute"
+    ],
+    "effects": [
+      "write:stock"
+    ],
+    "side_effect_level": "high_risk",
+    "idempotency": "审批核销、业务批次与命令号",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "VALIDATION_ERROR",
+      "CONFLICT",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "kit.posted"
+    ],
+    "documentation_ref": "help/capabilities/kitting.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": [
+      "action",
+      "warehouse_id",
+      "owner_id",
+      "kit",
+      "components",
+      "basis"
+    ]
+  },
+  {
     "capability_id": "CAP-MD-001",
     "name": "Query product stock",
     "description": "Return the on-hand/reserved/held quantities of one product, split by location and inventory identity. Read-only; never mutates stock.",
