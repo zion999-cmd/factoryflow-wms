@@ -108,7 +108,9 @@ _TRANSITIONS: dict[str, tuple[str, ...]] = {
 def _transition(task: WarehouseTask, target: str) -> None:
     if target == task.state:
         return
-    if target not in _TRANSITIONS.get(task.state, ()):
+    # Only VAS can be cancelled here after a floor exception without transit recovery.
+    cancel_vas = task.kind == "vas" and task.state == "exception" and target == "cancelled"
+    if not cancel_vas and target not in _TRANSITIONS.get(task.state, ()):
         raise TaskStateError(
             f"task {task.task_no} cannot move {task.state!r} → {target!r}"
         )

@@ -17,6 +17,7 @@ import { PutawayPage, TaskOperations } from '../pages/inbound/PutawayPage';
 import { InspectionPage } from '../pages/inbound/InspectionPage';
 import { ProductionPage } from '../pages/production/ProductionPage';
 import { IncidentsPage } from '../pages/inventory/IncidentsPage';
+import { Vas } from '../pages/operations/Vas';
 import { OperationsPage } from '../pages/operations/OperationsPage';
 import { OutboundPage } from '../pages/outbound/OutboundPage';
 import { CountingPage } from '../pages/counting/CountingPage';
@@ -70,12 +71,14 @@ export function FieldApp() {
             <h1>今天的作业</h1>
             <div className="fieldMenu">
               {can('task.read') && <Link to="tasks">我的任务</Link>}
+              {can('task.read') && can('stock.read') && <Link to="vas">增值作业</Link>}
               {can('stock.read') && <Link to="stock">扫描查库存</Link>}
               {can('stock.read') && <Link to="balances">库存明细 · 异常登记</Link>}
               {allowed.map(([key, label]) => <Link key={key} to={key}>{label}</Link>)}
             </div>
           </>}/>
           {can('task.read') && <Route path="tasks" element={<Queue/>}/>}
+          {can('task.read') && can('stock.read') && <Route path="vas" element={<Station name="vas"><Vas/></Station>}/>}
           {can('stock.read') && <Route path="stock" element={<FindStock/>}/>}
           {can('stock.read') && <Route path="balances" element={<InventoryPage/>}/>}
           {allowed.map(([key, , Component]) => <Route key={key} path={key} element={<Station name={key}><Component/></Station>}/>)}
@@ -88,6 +91,7 @@ export function FieldApp() {
 const guidance:Record<string,[string,string]> = {
   inbound:['入库单号','先核对原单与到货批次，再按实收数量逐行登记。短收须单独申请。'],
   outbound:['出库单号','核对暂存实物，装入正确容器后封箱。复核、装车和发运分别确认。'],
+  vas:['增值作业号','核对指令后本人认领。实物不符请报告现场异常。'],
   operations:['移库或调拨单号','核对起点、实扫终点。跨仓到达只确认实际签收量。'],
   counting:['盘点计划号','进入计划后按库位清点，初盘和复盘分别留证。'],
   reverse:['客户退货单号','核对原发运和可退余量。收货先隔离，质检人员另行判定。'],
@@ -213,8 +217,9 @@ function Queue() {
           <Tag color="blue">{stateLabel(task.state)}</Tag> {kindLabel(task.kind)}
           <h2>{task.task_no}</h2>
           <p>{task.assigned_to || '待分派'} · 已确认 {task.confirmed_lines}/{task.line_count} 行</p>
+          {task.kind === 'vas' ? <Link to={'/pda/vas?search='+encodeURIComponent(task.task_no)}>核对增值作业</Link> : <>
           {task.lines.map(line => <FieldLine key={line.line_no} task={task} line={line} reload={tasks.reload}/>)}
-          <TaskOperations task={task} onChanged={tasks.reload}/>
+          <TaskOperations task={task} onChanged={tasks.reload}/></>}
         </article>)}
         <Pagination simple hideOnSinglePage current={offset/10+1} total={tasks.data.total} pageSize={10}
           onChange={v => setOffset((v-1)*10)}/>

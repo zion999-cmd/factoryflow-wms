@@ -293,7 +293,7 @@ def test_policy_inventory_and_action_boundaries():
 
     registry = {c.capability_id: c for c in _registry().all()}
     counts = Counter(mode(c) for c in registry.values())
-    assert counts == dict(query=80, proposal=35, approval=2, human=77)
+    assert counts == dict(query=81, proposal=35, approval=2, human=80)
     for k, c in registry.items():
         if mode(c) != "human":
             assert k in ADMITTED_CAPABILITIES

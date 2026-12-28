@@ -1,4 +1,4 @@
-# P0006.5 运行时逐项资格（0073）
+# P0006.5 运行时逐项资格（0074）
 
 按 D0033 与实际注册表核对。此表覆盖内部助手和委托代理。权限列为必要条件，代理权限与范围取交集。具体业务授权、整单范围、原契约校验和审批仍生效。人工类不注册为模型工具。新能力默认拒绝。
 
@@ -6,6 +6,10 @@
 
 | 能力 | 业务 | 必要权限 | 运行方式 | 边界或原因 |
 |---|---|---|---|---|
+| CAP-VAS-001 | 增值作业与实绩 | task.read, stock.read | 查询 | 授权任务与现场证据 |
+| CAP-VAS-002 | 下达或取消增值任务 | task.read, stock.read, task.write | 人工 | 按实物计划组织 |
+| CAP-VAS-003 | 认领、报告异常或登记贴标检查 | task.read, stock.read, task.execute | 人工 | 本人核实，换装认领另查过账与容器权限 |
+| CAP-VAS-004 | 同位换装或简单组合 | task.read, stock.read, task.execute, task.post, hu.write | 人工 | 实际转换，仅限认领人 |
 | CAP-KIT-001 | 组合批次追溯 | stock.read | 查询 | 授权成套及组件批次 |
 | CAP-KIT-002 | 组拆套转换 | stock.read, kit.execute | 人工 | 现场实作，另需独立审批 |
 | CAP-XD-001 | 按实收查询可匹配出库需求 | inbound.read, outbound.read, stock.read | 查询 | 按收货份额和授权核对 |

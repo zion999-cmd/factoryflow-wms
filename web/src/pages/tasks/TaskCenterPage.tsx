@@ -9,7 +9,7 @@ import { MovementApproval } from '../tasks/MovementApproval';
  */
 import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
 import { StatusTag, kindLabel, stateLabel } from '../../components/StatusTag';
@@ -19,7 +19,7 @@ import { loadTasks, type TaskRow } from '../../api/console';
 import { useSession } from '../../app/session-context';
 import { TaskLines, TaskOperations } from '../inbound/PutawayPage';
 
-const KINDS = ['production', 'putaway', 'pick', 'move', 'transfer', 'replenishment', 'removal', 'repack'];
+const KINDS = ['production', 'putaway', 'pick', 'move', 'transfer', 'replenishment', 'removal', 'repack', 'vas'];
 // `task_service._TRANSITIONS` plus the pause/exception side states: the screen filters by the
 // service's own vocabulary instead of inventing one.
 const STATES = ['created', 'assigned', 'in_progress', 'paused', 'exception', 'confirmed',
@@ -135,7 +135,7 @@ export function TaskCenterPage() {
           columns={[
             { title: '任务号', dataIndex: 'task_no', width: 180 },
             { title: '类型', dataIndex: 'kind', width: 100,
-              render: (kind: string) => kind === 'production' ? kindLabel(kind) : kind },
+              render: (kind: string) => kind === 'production' || kind === 'vas' ? kindLabel(kind) : kind },
             { title: '状态', dataIndex: 'state', width: 110,
               render: (value: string) => <StatusTag state={value} /> },
             { title: '优先级', dataIndex: 'priority', width: 80 },
@@ -145,7 +145,7 @@ export function TaskCenterPage() {
               render: (value: string | null) => value ?? '—' },
             { title: '来源', width: 150,
               render: (_: unknown, row) =>
-                row.kind === 'production' ? '生产工单' : `${row.source_type ?? '—'}${row.source_id ? ` #${row.source_id}` : ''}` },
+                row.kind === 'vas' ? '增值作业' : row.kind === 'production' ? '生产工单' : `${row.source_type ?? '—'}${row.source_id ? ` #${row.source_id}` : ''}` },
             { title: '行 / 已确认 / 已过账', width: 170,
               render: (_: unknown, row) =>
                 `${row.line_count} / ${row.confirmed_lines} / ${row.posted_lines}` },
@@ -158,7 +158,7 @@ export function TaskCenterPage() {
               <Space direction="vertical" style={{ width: '100%' }}>
                 <TaskFacts row={row} />
                 <TaskLines row={row} />
-                {row.kind === 'production'
+                {row.kind === 'vas' ? <Link to={'/operations?tab=vas&search='+encodeURIComponent(row.task_no)}>核对增值作业</Link> : row.kind === 'production'
                   ? <Alert type="info" message="请到生产物流原工单核对备料任务、交接及消耗。" />
                   : <>
                 <TaskOperations task={row} onChanged={() => void query.reload()} />

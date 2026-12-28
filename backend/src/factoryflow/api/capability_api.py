@@ -268,8 +268,8 @@ def invoke_capability(
             detail=f"reserved fields cannot be supplied: {sorted(reserved)}",
         )
 
-    if capability_id in {"CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
-        raise HTTPException(status_code=422, detail="越库和组拆套必须提供命令号。")
+    if capability_id in {"CAP-VAS-002", "CAP-VAS-003", "CAP-VAS-004", "CAP-KIT-002", "CAP-XD-002", "CAP-XD-003"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="增值作业、越库和组拆套必须提供命令号。")
     if capability_id in {"CAP-RES-015", "CAP-ANA-002"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="修改仓储策略必须提供命令号。")
 

@@ -1,3 +1,4 @@
+import { Vas } from './Vas';
 import { MovementApproval } from '../tasks/MovementApproval';
 import { useSearchParams } from 'react-router-dom';
 /**
@@ -26,7 +27,8 @@ import { ReplenishmentWorkbench } from './ReplenishmentWorkbench';
 import { TaskLines, TaskOperations } from '../inbound/PutawayPage';
 
 export function OperationsPage() {
-  const { scope } = useSession();
+  const { scope, can } = useSession();
+  const [params] = useSearchParams();
   usePageBusinessContext({ module: 'operations', warehouseId: scope.warehouseId,
     ownerId: scope.ownerId });
   return (
@@ -35,10 +37,11 @@ export function OperationsPage() {
       breadcrumb={['仓储作业', '库内作业']}
       description="移库、补货与跨仓调拨都通过任务执行；开始位移后库存进入在途保护，到达确认与过账是两步。"
     >
-      <Tabs
+      <Tabs key={params.get('tab')} defaultActiveKey={params.get('tab') === 'vas' && can('stock.read') ? 'vas' : 'move'}
         items={[
           { key: 'move', label: '移库与调拨', children: <MovementWorkbench /> },
           { key: 'replenish', label: '补货与退料', children: <ReplenishmentWorkbench /> },
+          ...(can('stock.read') ? [{key: 'vas', label: '增值作业', children: <Vas/>}] : []),
           { key: 'printing', label: '标签与单据', children: <PrintWorkbench /> },
           { key: 'stacking', label: '堆叠与可达性', children: <StackingWorkbench /> },
         ]}

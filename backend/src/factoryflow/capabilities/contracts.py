@@ -889,10 +889,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    from factoryflow.capabilities import strategy, crossdock, kitting
+    from factoryflow.capabilities import strategy, crossdock, kitting, vas
     strategy.register(registry)
     crossdock.register(registry)
     kitting.register(registry)
+    vas.register(registry)
 
     registry.register(
         CapabilityContract(
@@ -5185,6 +5186,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         from factoryflow.security.authorization import authorize_task
 
         authorize_task(session, _require_scope(), task)
+        if task.kind == "vas" and not reading:
+            from factoryflow.errors import ConflictError
+            raise ConflictError("请从增值作业核实实物与操作凭据。")
         if task.kind == "production" and not reading:
             from factoryflow.errors import ConflictError
             raise ConflictError("生产备料须从原工单处理，不能通过通用任务变更。")
@@ -6273,7 +6277,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             session, warehouse_id=warehouse_id, from_ref=payload["from_ref"],
             to_ref=payload["to_ref"])}
 
-    from factoryflow.capabilities import strategy, crossdock, kitting
+    from factoryflow.capabilities import strategy, crossdock, kitting, vas
 
     def resource_admin(payload: dict) -> dict:
         """Aisles, racks, levels, workstations and a location's physical limits."""
@@ -8968,6 +8972,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-OUT-014": wave_admin,
         "CAP-RES-014": optimization_admin,
         "CAP-RES-012": space_admin,
+        **vas.handlers(session, scope, context),
         **kitting.handlers(session, scope, context),
         **crossdock.handlers(session, scope, context),
         **strategy.handlers(session, scope, context, _authorize_hu),
