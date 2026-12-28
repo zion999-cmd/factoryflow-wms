@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from factoryflow.domain.errors import ConflictError, ValidationError
 from factoryflow.domain.masterdata import AbcClass
-from factoryflow.domain.models import InventoryIdentity, StockLedger
-from factoryflow.domain.task import TaskLine
+from factoryflow.domain.models import InventoryIdentity, StockLedger, Product
+from factoryflow.domain.task import TaskLine, WarehouseTask
 
 BASES = ("shipped_qty", "pick_frequency")
 CLASSES = ("A", "B", "C", "UNCLASSIFIED")
@@ -57,14 +57,18 @@ def compute(session: Session, *, warehouse_id: int, owner_id: int,
                if basis == "shipped_qty" else
                _pick_frequency(session, warehouse_id=warehouse_id, owner_id=owner_id,
                                start=start, end=end))
+    existing_by_product = {}
     if replace:
         existing = session.scalars(select(AbcClass).where(
             AbcClass.warehouse_id == warehouse_id, AbcClass.owner_id == owner_id,
             AbcClass.period_start == start, AbcClass.period_end == end,
             AbcClass.basis == basis)).all()
+        existing_by_product = {row.product_id: row for row in existing}
         for row in existing:
-            session.delete(row)
-        session.flush()
+            if row.product_id not in metrics:
+                if row.manual_class is not None:
+                    raise ConflictError("原人工分级的历史依据已变化，请先核实。")
+                session.delete(row)
 
     total = sum(metrics.values(), Decimal(0))
     results: list[dict[str, Any]] = []
@@ -82,12 +86,12 @@ def compute(session: Session, *, warehouse_id: int, owner_id: int,
             klass = "B"
         else:
             klass = "C"
-        row = AbcClass(warehouse_id=warehouse_id, owner_id=owner_id,
-                       product_id=product_id, period_start=start, period_end=end,
-                       basis=basis, params=settings, metric_value=value,
-                       share=share.quantize(Decimal("0.000001")),
-                       cumulative_share=cumulative.quantize(Decimal("0.000001")),
-                       auto_class=klass)
+        row = existing_by_product.get(product_id) or AbcClass(
+            warehouse_id=warehouse_id, owner_id=owner_id, product_id=product_id,
+            period_start=start, period_end=end, basis=basis)
+        row.params, row.metric_value, row.auto_class = settings, value, klass
+        row.share = share.quantize(Decimal("0.000001"))
+        row.cumulative_share = cumulative.quantize(Decimal("0.000001"))
         session.add(row)
         session.flush()
         results.append(_view(row))
@@ -101,6 +105,7 @@ def _shipped_qty(session: Session, *, warehouse_id: int, owner_id: int,
         select(InventoryIdentity.product_id, func.sum(-StockLedger.qty_change))
         .join(InventoryIdentity, InventoryIdentity.id == StockLedger.identity_id)
         .where(StockLedger.movement_type == "shipment",
+               StockLedger.warehouse_id == warehouse_id,
                StockLedger.owner_id == owner_id,
                StockLedger.qty_change < 0,
                func.date(StockLedger.at) >= start,
@@ -113,20 +118,18 @@ def _shipped_qty(session: Session, *, warehouse_id: int, owner_id: int,
 def _pick_frequency(session: Session, *, warehouse_id: int, owner_id: int,
                     start: date, end: date) -> dict[int, Decimal]:
     rows = session.execute(
-        select(TaskLine.product_id, func.count(TaskLine.id)).where(
+        select(TaskLine.product_id, func.count(TaskLine.id))
+        .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
+        .join(InventoryIdentity, InventoryIdentity.id == TaskLine.identity_id)
+        .where(
+            WarehouseTask.kind == "pick", WarehouseTask.warehouse_id == warehouse_id,
+            InventoryIdentity.owner_id == owner_id,
             TaskLine.state == "posted", TaskLine.confirmed_at.is_not(None),
             func.date(TaskLine.confirmed_at) >= start,
             func.date(TaskLine.confirmed_at) <= end,
         ).group_by(TaskLine.product_id)
     ).all()
-    # TaskLine has no owner column: the frequency is per product, then filtered by the
-    # products this owner actually holds stock for.
-    count_by_product = {product_id: Decimal(count) for product_id, count in rows}
-    owner_products = set(session.scalars(
-        select(InventoryIdentity.product_id).where(
-            InventoryIdentity.owner_id == owner_id).distinct()).all())
-    return {product_id: value for product_id, value in count_by_product.items()
-            if product_id in owner_products}
+    return {product_id: Decimal(count) for product_id, count in rows}
 
 
 def set_manual_class(session: Session, *, abc_id: int, manual_class: str | None,
@@ -150,7 +153,9 @@ def list_classes(session: Session, *, warehouse_id: int, owner_id: int | None = 
         stmt = stmt.where(AbcClass.basis == basis)
     rows = session.scalars(stmt.order_by(AbcClass.cumulative_share,
                                         AbcClass.product_id)).all()
-    return [_view(row) for row in rows]
+    skus = dict(session.execute(select(Product.id, Product.sku).where(
+        Product.id.in_({row.product_id for row in rows}))).all())
+    return [{**_view(row), "sku": skus[row.product_id]} for row in rows]
 
 
 def class_of(session: Session, *, warehouse_id: int, owner_id: int,

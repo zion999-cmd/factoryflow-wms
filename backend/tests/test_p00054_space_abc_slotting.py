@@ -260,13 +260,19 @@ def test_distance_absence_falls_back_to_pick_sequence(db, scene):
 
 def test_slotting_config_rejects_unknown_weights(db, scene):
     client, headers = http(db), operator(db, scene)
-    bad = call(client, headers, "CAP-RES-013", {
+    bad = client.post("/v1/capabilities/CAP-RES-015", headers=headers, json={
+        "command_ref": uniq("cfg"), "payload": {
         "action": "set_config", "warehouse_id": scene["wh"].id,
-        "weights": {"not_a_weight": 5}})
+        "expected_version": 0,
+        "owner_id": scene["ox"].id,
+        "weights": {"not_a_weight": 5}}})
     assert bad.status_code in (400, 422), bad.text
-    good = call(client, headers, "CAP-RES-013", {
+    good = client.post("/v1/capabilities/CAP-RES-015", headers=headers, json={
+        "command_ref": uniq("cfg"), "payload": {
         "action": "set_config", "warehouse_id": scene["wh"].id,
-        "weights": {"same_product": 40}, "enabled": True})
+        "expected_version": 0,
+        "owner_id": scene["ox"].id,
+        "weights": {"same_product": 40}, "enabled": True}})
     assert good.status_code == 200, good.text
     stored = db.scalar(select(StrategyConfig).where(
         StrategyConfig.code == slotting_service.STRATEGY_CODE,

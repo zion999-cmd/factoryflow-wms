@@ -10,7 +10,8 @@
 | CAP-ALR-002 | 发布预警规则与重新分派 | alert.read, alert.configure | 人工 | 责任分派、通知或解除告警须岗位核实 |
 | CAP-ALR-003 | 检查已发布规则并通知责任人 | alert.read, alert.scan | 人工 | 责任分派、通知或解除告警须岗位核实 |
 | CAP-ALR-004 | 登记处置和复查解除 | alert.read, alert.handle | 人工 | 责任分派、通知或解除告警须岗位核实 |
-| CAP-ANA-001 | ABC classification and turnover analysis | stock.read | 人工 | 混合治理、终止或撤销，保留原岗位入口 |
+| CAP-ANA-001 | 查询 ABC 分类与周转依据 | stock.read | 查询 | class_of, list |
+| CAP-ANA-002 | 计算 ABC 分类或维护人工分级 | stock.read, strategy.manage | 人工 | 策略管理须本人核实 |
 | CAP-AUD-003 | Business status and execution history | stock.read | 查询 | 按授权只读 |
 | CAP-AUD-004 | Original and compensating command trace | stock.read | 查询 | 按授权只读 |
 | CAP-CFG-001 | Business definitions (read) | masterdata.read | 查询 | 按授权只读 |
@@ -134,8 +135,9 @@
 | CAP-RES-010 | Physical stacking configuration and occupancy | hu.write | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RES-011 | Accessibility and removal tasks | task.write | 数字提案 | create_removal_task, plan |
 | CAP-RES-012 | Warehouse space model and distances | masterdata.write | 人工 | 设计资源、图纸或文件需人工核验 |
-| CAP-RES-013 | Putaway recommendation with scoring | stock.read | 查询 | get_config, recommend |
+| CAP-RES-013 | 查询上架策略及推荐合法库位 | stock.read | 查询 | get_config, recommend |
 | CAP-RES-014 | Layout optimisation and relocation planning | task.write | 人工 | 设计资源、图纸或文件需人工核验 |
+| CAP-RES-015 | 按版本修改上架评分策略 | stock.read, strategy.manage | 人工 | 配置变更须本人核实 |
 | CAP-RET-001 | Create customer return (against a shipment) | return.write | 数字提案 | 确认计划后执行 |
 | CAP-RET-002 | Create and post a supplier return | return.supplier | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RET-003 | Receive a customer return into quarantine | return.receive | 人工 | 现场确认、实际过账或实物处置 |

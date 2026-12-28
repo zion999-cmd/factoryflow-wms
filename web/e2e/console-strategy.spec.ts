@@ -48,6 +48,8 @@ test('K. 上架推荐、ABC、波次与布局优化', async ({ page }) => {
   await page.getByRole('button', { name: '更新配置' }).click();
   await submitOperation(page, /更新上架策略：已完成/);
   await expect(page.getByText('当前策略参数')).toBeVisible();
+  expect(sql(`select version from strategy_config where code='slotting'
+    and warehouse_id=${fixture.warehouseId} and owner_id=${fixture.ownerId}`)).toBe('1');
 
   // --- ABC over a real period
   await page.getByRole('tab', { name: 'ABC 与周转' }).click();

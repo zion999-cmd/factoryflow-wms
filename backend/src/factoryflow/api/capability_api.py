@@ -258,6 +258,9 @@ def invoke_capability(
             detail=f"reserved fields cannot be supplied: {sorted(reserved)}",
         )
 
+    if capability_id in {"CAP-RES-015", "CAP-ANA-002"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="修改仓储策略必须提供命令号。")
+
     replay: ApiCommand | None = None
     claimed: ApiCommand | None = None
     if body.command_ref:

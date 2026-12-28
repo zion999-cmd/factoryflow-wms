@@ -99,7 +99,9 @@ HANDLER_EFFECTS: dict[str, tuple[str, ...]] = {
     "CAP-RES-010": ("write:masterdata",),
     "CAP-RES-011": ("write:task",),
     "CAP-RES-012": ("write:masterdata",),
-    "CAP-ANA-001": ("write:masterdata",),
+    "CAP-ANA-001": (),
+    "CAP-ANA-002": ("write:masterdata",),
+    "CAP-RES-015": ("write:masterdata",),
     "CAP-RES-013": (),
     "CAP-IE-001": ("write:task",),
     "CAP-OUT-014": ("write:outbound",),
@@ -282,6 +284,31 @@ def verify_handler_consistency(registry: CapabilityRegistry, handlers: dict[str,
         if capability_id not in {c.capability_id for c in registry.all()}:
             problems.append(f"{capability_id}: handler without contract")
     return problems
+
+
+@contextmanager
+def _read_boundary(session: Session):
+    """Isolate the handler from the gateway's own command and audit bookkeeping."""
+    from sqlalchemy import event
+
+    # Earlier operations on this transaction do not belong to the handler.
+    session.flush()
+    connection = session.connection()
+
+    def guard(conn, clauseelement, multiparams, params, execution_options):
+        if getattr(clauseelement, "is_dml", False) or getattr(clauseelement, "is_ddl", False):
+            table = getattr(clauseelement, "table", None)
+            if getattr(clauseelement, "is_insert", False) and getattr(table, "name", "") == "audit_event":
+                return
+            raise ContractError("只读能力不得修改业务数据或配置。")
+
+    event.listen(connection, "before_execute", guard)
+    try:
+        yield
+        # Catch pending ORM changes even when the handler never flushes.
+        session.flush()
+    finally:
+        event.remove(connection, "before_execute", guard)
 
 
 class CapabilityClient:
@@ -489,7 +516,11 @@ class CapabilityClient:
             call_payload["approved_mismatch_count"] = grant.scope.get("mismatch_count")
 
         try:
-            result = handler(call_payload)
+            if contract.side_effect_level == SideEffect.READ and self.context is not None:
+                with _read_boundary(self.session):
+                    result = handler(call_payload)
+            else:
+                result = handler(call_payload)
             validate_output(contract, result)
         except SecurityError as refusal:
             # Object authorisation refused inside the handler: same evidence.

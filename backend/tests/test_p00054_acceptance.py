@@ -394,19 +394,25 @@ def test_f_strategy_runs_are_recorded_and_config_gates_scoring(db, scene):
     assert db.scalar(select(StrategyRun).where(StrategyRun.code == "replenishment")) \
         is not None
 
-    configured = call(client, headers, "CAP-RES-013", {
+    configured = client.post("/v1/capabilities/CAP-RES-015", headers=headers, json={
+        "command_ref": uniq("cfg"), "payload": {
         "action": "set_config", "warehouse_id": scene["wh"].id,
-        "owner_id": scene["ox"].id, "weights": {"distance": 80}})
+        "expected_version": 0,
+        "owner_id": scene["ox"].id, "weights": {"distance": 80}}})
     assert configured.status_code == 200
     version_one = configured.json()["result"]["strategy"]["version"]
-    configured = call(client, headers, "CAP-RES-013", {
+    configured = client.post("/v1/capabilities/CAP-RES-015", headers=headers, json={
+        "command_ref": uniq("cfg"), "payload": {
         "action": "set_config", "warehouse_id": scene["wh"].id,
-        "owner_id": scene["ox"].id, "weights": {"distance": 90}})
+        "expected_version": version_one,
+        "owner_id": scene["ox"].id, "weights": {"distance": 90}}})
     assert configured.json()["result"]["strategy"]["version"] == version_one + 1
 
-    disabled = call(client, headers, "CAP-RES-013", {
+    disabled = client.post("/v1/capabilities/CAP-RES-015", headers=headers, json={
+        "command_ref": uniq("cfg"), "payload": {
         "action": "set_config", "warehouse_id": scene["wh"].id,
-        "owner_id": scene["ox"].id, "enabled": False})
+        "expected_version": version_one + 1,
+        "owner_id": scene["ox"].id, "enabled": False}})
     assert disabled.status_code == 200
     config = slotting_service.config_of(db, warehouse_id=scene["wh"].id,
                                         owner_id=scene["ox"].id)

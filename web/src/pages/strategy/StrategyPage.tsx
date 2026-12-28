@@ -6,7 +6,7 @@
  * one, never invents a chart from random data, and never applies a plan on the user's behalf - an
  * apply is a separate, explicit, authorised step.
  */
-import { Alert, Button, Card, Input, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Input, InputNumber, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
@@ -19,7 +19,7 @@ import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { FactsTable } from '../../components/console/FactsTable';
 
 export function StrategyPage() {
-  const { scope } = useSession();
+  const { scope, scopeGeneration } = useSession();
   usePageBusinessContext({ module: 'strategy', warehouseId: scope.warehouseId,
     ownerId: scope.ownerId });
   return (
@@ -30,8 +30,8 @@ export function StrategyPage() {
     >
       <Tabs
         items={[
-          { key: 'slotting', label: '上架策略', children: <SlottingPanel /> },
-          { key: 'abc', label: 'ABC 与周转', children: <AbcPanel /> },
+          { key: 'slotting', label: '上架策略', children: <SlottingPanel key={scopeGeneration} /> },
+          { key: 'abc', label: 'ABC 与周转', children: <AbcPanel key={scopeGeneration} /> },
           { key: 'wave', label: '波次与分区拣选', children: <WavePanel /> },
           { key: 'layout', label: '布局优化', children: <LayoutPanel /> },
         ]}
@@ -40,20 +40,30 @@ export function StrategyPage() {
   );
 }
 
+const weightLabels: Record<string, string> = {
+  distance: '距离', utilization: '利用率', abc_match: 'ABC 匹配', empty_location: '空库位',
+  pick_sequence: '拣选顺序', fixed_assignment: '固定库位', same_product: '同物料', same_lot: '同批次',
+};
+type Policy = { warehouse_id: number; owner_id: number;
+  strategy: { version: number | null; weights: Record<string, number>; enabled: boolean } };
 function SlottingPanel() {
-  const { scope } = useSession();
+  const { scope, canAll, owners } = useSession();
   const [productId, setProductId] = useState<number | null>(null);
   const [productOwnerId, setProductOwnerId] = useState<number | null>(null);
   const [identityId, setIdentityId] = useState<number | null>(null);
   const [qty, setQty] = useState('1');
   const [uom, setUom] = useState('EA');
-  const config = useCapabilityRead<Record<string, unknown>>(
-    'CAP-RES-013', scope.warehouseId ? { action: 'get_config', warehouse_id: scope.warehouseId } : null);
+  const owner = productOwnerId ?? scope.ownerId;
+  const config = useCapabilityRead<Policy>('CAP-RES-013', scope.warehouseId && owner
+    ? { action: 'get_config', warehouse_id: scope.warehouseId, owner_id: owner } : null);
+  const current = config.data && config.data.warehouse_id === scope.warehouseId &&
+    config.data.owner_id === owner ? config.data.strategy : null;
+  const ownerName = owners.find(o => o.id === owner)?.code;
   // Recommendation uses the *real* product, quantity, unit and (when known) the stock identity:
   // a fixed qty=1/EA would describe a different load than the one being put away.
   // The recommendation is for a real warehouse, product, owner and load - not a synthetic query.
   const recommend = useCapabilityRead<{ candidates?: Candi[] } | Candi[]>(
-    'CAP-RES-013', productId && scope.warehouseId ? {
+    'CAP-RES-013', productId && scope.warehouseId && owner ? {
       action: 'recommend', warehouse_id: scope.warehouseId, product_id: productId,
       owner_id: productOwnerId ?? scope.ownerId ?? undefined, qty, uom,
       identity_id: identityId ?? undefined,
@@ -69,32 +79,33 @@ function SlottingPanel() {
   return (
     <Space direction="vertical" style={{ width: '100%' }} size={12}>
       <Card size="small" title="上架策略配置"
-        extra={(
+        extra={current && canAll(['strategy.manage', 'stock.read']) && (
           <OperationForm
-            capabilityId="CAP-RES-013"
+            key={[scope.warehouseId, owner, current.version].join('-')}
+            capabilityId="CAP-RES-015"
             title="更新上架策略"
             buttonLabel="更新配置"
-            buttonProps={{ size: 'small' }}
-            base={{ action: 'set_config', warehouse_id: scope.warehouseId ?? undefined }}
-            description="策略参数保存后即用于评分；不会自动执行任何上架。"
+            buttonProps={{ size: 'small', disabled: config.loading }}
+            description={<>货主 {ownerName} · 版本 {current.version ?? 0}。仅影响后续候选评分，实物限制仍须逐次核验。</>}
             fields={[
-              { name: 'distance', label: '距离权重', initialValue: '25' },
-              { name: 'utilization', label: '利用率权重', initialValue: '10' },
-              { name: 'abc_match', label: 'ABC 匹配权重', initialValue: '20' },
-              { name: 'empty_location', label: '空库位权重', initialValue: '15' },
-              { name: 'pick_sequence', label: '拣选顺序权重', initialValue: '5' },
+              { name: 'enabled', label: '策略状态', initialValue: current.version ? current.enabled : true,
+                render: () => <Select options={[{ value: true, label: '启用' }, { value: false, label: '停用' }]} /> },
+              ...Object.entries(weightLabels).map(([name, label]) => ({
+                name, label: label + '权重', initialValue: current.weights[name],
+                rules: [{ required: true }], render: () => <InputNumber min={0} max={1000000} />,
+              })),
             ]}
-            payload={(values) => ({ action: 'set_config',
-              warehouse_id: scope.warehouseId ?? undefined,
-              owner_id: productOwnerId ?? scope.ownerId ?? undefined,
-              weights: Object.fromEntries(Object.entries(values)
-                .filter(([, value]) => value !== undefined && value !== '')
-                .map(([key, value]) => [key, Number(value)])) })}
-            onDone={() => void config.reload()}
+            payload={({ enabled, ...weights }) => ({ action: 'set_config', enabled, weights,
+              warehouse_id: scope.warehouseId, owner_id: owner, expected_version: current.version ?? 0 })}
+            onDone={() => { void config.reload(); void recommend.reload(); }}
           />
         )}>
         {config.error && <Alert type="warning" showIcon message={config.error} />}
-        {config.data && <FactsTable data={config.data} title="当前策略参数" />}
+        {!owner && <Alert type="info" message="请先选择货主，或在下方选择该货主的物料。" />}
+        {current && <FactsTable title="当前策略参数" data={{
+          货主: ownerName, 版本: current.version ?? '未配置', 状态: current.enabled ? '已启用' : '停用',
+          ...Object.fromEntries(Object.entries(weightLabels).map(([k, label]) => [label, current.weights[k]])),
+        }} />}
       </Card>
 
       <Card size="small" title="库位推荐与评分解释"
@@ -104,10 +115,11 @@ function SlottingPanel() {
               ownerId={scope.ownerId}
               onChange={(value, row) => {
                 setProductId(value);
+                setIdentityId(null);
                 // the recommendation is for the product's owner, which the picker knows
                 setProductOwnerId((row?.owner_id as number | undefined) ?? null);
               }} />
-            <IdentityPicker productId={productId} ownerId={productOwnerId ?? scope.ownerId}
+            <IdentityPicker key={productId} value={identityId} warehouseId={scope.warehouseId} productId={productId} ownerId={productOwnerId ?? scope.ownerId}
               onChange={(value) => setIdentityId(value)} placeholder="库存身份（可选）" />
             <Input size="small" value={qty} onChange={(event) => setQty(event.target.value)}
               style={{ width: 90 }} placeholder="数量" />
@@ -176,76 +188,58 @@ interface Rejected {
   reasons?: string[];
 }
 
+type ClassRow = { id: number; sku: string; period: string[]; manual_class: string | null };
 function AbcPanel() {
-  const { scope, owners } = useSession();
-  const [period, setPeriod] = useState('');
-  const result = useCapabilityRead<{ items?: Record<string, unknown>[] } | Record<string, unknown>[]>(
-    'CAP-ANA-001', { action: 'list', warehouse_id: scope.warehouseId ?? undefined,
-      limit: 50 });
-  const rows = Array.isArray(result.data) ? result.data : (result.data?.items ?? []);
-
+  const { scope, owners, canAll } = useSession();
+  const [selected, setSelected] = useState<number | null>(null);
+  const owner = selected ?? scope.ownerId ?? owners[0]?.id;
+  const area = { warehouse_id: scope.warehouseId, owner_id: owner };
+  const write = canAll(['stock.read', 'strategy.manage']);
+  const result = useCapabilityRead<{ rows: ClassRow[] }>('CAP-ANA-001',
+    owner && scope.warehouseId ? { action: 'list', ...area } : null);
+  if (!scope.warehouseId) return <Alert type="info" message="请选择仓库。" />;
   return (
-    <Card size="small" title="ABC 分类与周转分析"
-      extra={(
-        <Space>
-          <Input size="small" placeholder="期间（如 2026-01）" value={period}
-            onChange={(event) => setPeriod(event.target.value)} style={{ width: 160 }} />
-          <OperationForm
-            capabilityId="CAP-ANA-001"
-            title="计算 ABC 分类"
-            buttonLabel="计算"
-            buttonProps={{ size: 'small', type: 'primary' }}
-            base={{ action: 'compute', warehouse_id: scope.warehouseId ?? undefined }}
-            description="分类基于所选期间的历史周转数据；历史不足的物料保持 UNCLASSIFIED。"
-            payload={(values) => ({ action: 'compute',
-              warehouse_id: scope.warehouseId ?? undefined,
-              // the analysis is per owner: the server refuses a query that cannot name one
-              owner_id: Number(values.owner_id),
-              period_start: String(values.period_start),
-              period_end: String(values.period_end),
-              basis: String(values.basis) })}
-            fields={[
-              // the analysis is per owner; the options are the owners this session may read
-              { name: 'owner_id', label: '货主',
-                initialValue: scope.ownerId ?? owners[0]?.id ?? undefined,
-                rules: [{ required: true, message: '需要货主' }],
-                render: () => <Select placeholder="选择货主"
-                  options={(owners.length ? owners : [{ id: scope.ownerId, code: '—' }])
-                    .filter((owner) => owner.id)
-                    .map((owner) => ({ value: owner.id as number,
-                      label: `${owner.code} · 货主 ${owner.id}` }))} /> },
-              { name: 'period_start', label: '期间开始',
-                rules: [{ required: true, message: '需要开始时间' }] },
-              { name: 'period_end', label: '期间结束',
-                rules: [{ required: true, message: '需要结束时间' }] },
-              { name: 'basis', label: '依据', initialValue: 'shipped_qty',
-                render: () => <Select defaultValue="shipped_qty"
-                  options={[{ value: 'shipped_qty', label: '出库数量' },
-                    { value: 'pick_frequency', label: '拣货次数' }]} /> },
-            ]}
-            onDone={() => void result.reload()}
-          />
-        </Space>
-      )}>
+    <Card size="small" title="ABC 分类与周转分析">
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Select aria-label="分类货主" placeholder="选择货主" value={owner}
+          options={owners.map(o => ({ value: o.id, label: o.code + ' · ' + o.name }))}
+          onChange={setSelected} />
+        {write && owner && <OperationForm key={owner}
+          capabilityId="CAP-ANA-002" title="计算 ABC 分类" buttonLabel="计算"
+          description="以实际发运或已过账拣货为准，无历史的物料不自动分级。重算保留人工分级。"
+          base={{ action: 'compute', ...area }}
+          fields={[
+            { name: 'period_start', label: '期间开始', rules: [{ required: true }],
+              render: () => <Input placeholder="年-月-日" /> },
+            { name: 'period_end', label: '期间结束', rules: [{ required: true }],
+              render: () => <Input placeholder="年-月-日" /> },
+            { name: 'basis', label: '依据', initialValue: 'shipped_qty',
+              render: () => <Select options={[{ value: 'shipped_qty', label: '出库数量' },
+                { value: 'pick_frequency', label: '拣货次数' }]} /> },
+          ]} onDone={() => void result.reload()} />}
+      </Space>
       {result.error && <Alert type="warning" showIcon message={result.error} />}
-      <Table
-        size="small"
-        rowKey={(row) => String(row.id ?? row.product_id)}
-        pagination={false}
-        dataSource={rows}
-        columns={[
-          { title: '物料', dataIndex: 'product_id', width: 120 },
-          { title: '期间', width: 190,
-            render: (_: unknown, row) => `${row.period_start ?? '—'} ~ ${row.period_end ?? '—'}` },
-          { title: '指标值', dataIndex: 'metric_value', width: 120 },
-          { title: '占比', dataIndex: 'share', width: 90 },
-          { title: '累计占比', dataIndex: 'cumulative_share', width: 110 },
-          { title: '自动分类', dataIndex: 'auto_class', width: 110,
-            render: (value?: string) => <Tag>{value ?? 'UNCLASSIFIED'}</Tag> },
-          { title: '人工分类', dataIndex: 'manual_class', width: 110,
-            render: (value?: string) => value ?? '—' },
-        ]}
-      />
+      <Table<ClassRow> size="small" rowKey="id" loading={result.loading}
+        dataSource={result.loading ? [] : result.data?.rows ?? []} columns={[
+          { title: '物料', dataIndex: 'sku' },
+          { title: '期间', render: (_, row) => row.period.join(' 至 ') },
+          { title: '依据', dataIndex: 'basis', render: value => value === 'shipped_qty' ? '出库数量' : '拣货次数' },
+          { title: '指标值', dataIndex: 'metric_value' },
+          { title: '占比', dataIndex: 'share' },
+          { title: '累计占比', dataIndex: 'cumulative_share' },
+          { title: '自动分类', dataIndex: 'auto_class', render: v => <Tag>{v}</Tag> },
+          { title: '人工分类', render: (_, row) => <Space>
+            {row.manual_class === 'UNCLASSIFIED' ? '未分级' : row.manual_class ?? '跟随自动'}
+            {owner && write && <OperationForm key={String(row.manual_class)} capabilityId="CAP-ANA-002"
+              buttonLabel="调整" title="调整人工分级" description={row.sku + ' · ' + row.period.join(' 至 ')}
+              fields={[{ name: 'choice', label: '人工分级', initialValue: row.manual_class ?? 'auto',
+                render: () => <Select options={['auto', 'A', 'B', 'C', 'UNCLASSIFIED'].map(v =>
+                  ({ value: v, label: v === 'auto' ? '跟随自动' : v === 'UNCLASSIFIED' ? '未分级' : v }))} /> }]}
+              payload={({ choice }) => ({ action: 'set_manual_class', ...area, abc_id: row.id,
+                expected_manual_class: row.manual_class, manual_class: choice === 'auto' ? null : choice })}
+              onDone={() => void result.reload()} />}
+          </Space> },
+        ]} />
     </Card>
   );
 }

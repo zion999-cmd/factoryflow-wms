@@ -50,11 +50,11 @@ def config_of(session: Session, *, warehouse_id: int,
         StrategyConfig.code == STRATEGY_CODE,
         StrategyConfig.warehouse_id == warehouse_id,
         StrategyConfig.owner_id == owner_id))
-    if row is None or not row.enabled:
+    if row is None:
         return {"enabled": False, "weights": dict(DEFAULT_WEIGHTS), "version": None}
     params = dict(row.params or {})
     weights = {**DEFAULT_WEIGHTS, **(params.get("weights") or {})}
-    return {"enabled": True, "weights": weights, "version": row.version,
+    return {"enabled": row.enabled, "weights": weights, "version": row.version,
             "params": params}
 
 
@@ -76,7 +76,7 @@ def set_config(session: Session, *, warehouse_id: int, owner_id: int | None,
                              params={"weights": weights or {}}, enabled=enabled)
         session.add(row)
     else:
-        row.params = {**row.params, "weights": weights or row.params.get("weights", {})}
+        row.params = {**row.params, "weights": {**row.params.get("weights", {}), **(weights or {})}}
         row.enabled = enabled
         row.version = row.version + 1
     session.flush()
