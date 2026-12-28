@@ -22658,7 +22658,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22690,7 +22709,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22727,7 +22765,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22759,7 +22816,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22791,7 +22867,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22892,7 +22987,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -22956,7 +23070,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -23000,7 +23133,26 @@
             },
             "kind": {
               "enum": [
-                "replenish"
+                "replenish",
+                "risk.expiry",
+                "risk.quarantine",
+                "risk.idle",
+                "risk.short",
+                "risk.surplus",
+                "risk.capacity",
+                "risk.late",
+                "risk.held",
+                "risk.readiness",
+                "risk.unallocated",
+                "risk.delay",
+                "risk.production",
+                "risk.tasks",
+                "risk.accuracy",
+                "risk.exchange_production",
+                "risk.exchange_supply",
+                "risk.exchange_snapshot",
+                "risk.exchange_device",
+                "risk.loss"
               ]
             },
             "action": {
@@ -23091,7 +23243,26 @@
         },
         "kind": {
           "enum": [
-            "replenish"
+            "replenish",
+            "risk.expiry",
+            "risk.quarantine",
+            "risk.idle",
+            "risk.short",
+            "risk.surplus",
+            "risk.capacity",
+            "risk.late",
+            "risk.held",
+            "risk.readiness",
+            "risk.unallocated",
+            "risk.delay",
+            "risk.production",
+            "risk.tasks",
+            "risk.accuracy",
+            "risk.exchange_production",
+            "risk.exchange_supply",
+            "risk.exchange_snapshot",
+            "risk.exchange_device",
+            "risk.loss"
           ]
         }
       },
@@ -23158,7 +23329,26 @@
         },
         "kind": {
           "enum": [
-            "replenish"
+            "replenish",
+            "risk.expiry",
+            "risk.quarantine",
+            "risk.idle",
+            "risk.short",
+            "risk.surplus",
+            "risk.capacity",
+            "risk.late",
+            "risk.held",
+            "risk.readiness",
+            "risk.unallocated",
+            "risk.delay",
+            "risk.production",
+            "risk.tasks",
+            "risk.accuracy",
+            "risk.exchange_production",
+            "risk.exchange_supply",
+            "risk.exchange_snapshot",
+            "risk.exchange_device",
+            "risk.loss"
           ]
         },
         "schedule_id": {

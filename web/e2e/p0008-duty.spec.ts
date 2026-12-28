@@ -10,6 +10,7 @@ import { switchUser, buildWarehouse, login, relogin, selectWarehouse,
 
 test('值守主管授权独立进程派工、重启后核实回执并暂停', async ({page})=>{
   test.setTimeout(150000);
+  page.setDefaultTimeout(20000);
   await login(page);
   const suffix=Date.now().toString(36).slice(-6).toUpperCase();
   const f=await buildWarehouse(page,await token(page),suffix);
@@ -29,8 +30,17 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
     owner_id:f.ownerId,product_id:f.productId,from_location_id:f.rack.id,to_location_id:dest,
     min_level:'2',target_level:'6',uom:'EA'});
   const manager='mgr'+suffix,worker='duty'+suffix;
-  const base=['task.read','stock.read','task.write'];
-  await role(page,auth,manager,manager,[...base,'masterdata.read','schedule.read','schedule.manage','strategy.manage']);
+  const base=['task.read','stock.read','task.write','alert.read','alert.scan'];
+  const person='desk'+suffix;
+  await role(page,auth,person,person,['stock.read','alert.read','alert.handle']);
+  await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
+  const scope={warehouse_id:f.warehouseId,owner_id:f.ownerId,kind:'short'};
+  const people=await business(page,auth,'CAP-ALR-001',{...scope,action:'people',search:person});
+  const recipient=(people.rows as {id:number}[])[0]!.id;
+  const policy={...scope,product_id:f.productId,version:0,threshold:'15',severity:'high',recipient,enabled:true};
+  const preview=await business(page,auth,'CAP-ALR-001',{...policy,action:'preview'});
+  await business(page,auth,'CAP-ALR-002',{...policy,action:'publish',digest:preview.digest,note:'夜班预警'});
+  await role(page,auth,manager,manager,[...base,'masterdata.read','schedule.read','schedule.manage','strategy.manage','alert.configure']);
   await staff(page,auth,manager,manager,{warehouses:[f.warehouseId],owners:[f.ownerId]});
   await role(page,auth,worker,worker,[...base,'schedule.run']);
   const {secret}=await admin('service-principals',{code:worker,kind:'service',display_name:'夜班服务'});
@@ -44,7 +54,7 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   await page.getByRole('tab',{name:'运营值守'}).click();
   const pane=page.getByRole('tabpanel',{name:'运营值守'});
   for(const choice of [f.sku,worker]){
-    await pane.locator('.ant-select').nth(choice===worker?1:0).click();
+    await pane.locator('.ant-card .ant-select').nth(choice===worker?1:0).click();
     await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:choice}).click();
   }
   await pane.getByRole('switch').click();
@@ -56,13 +66,12 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   const home=mkdtempSync(join(tmpdir(),'ff-duty-'));
   const file=join(home,'service');
   writeFileSync(file,secret,{mode:0o600});
-  const run=()=>execFileSync('../backend/.venv/bin/python',['../tools/wms-ops/duty_worker.py','--once','--warehouse',String(f.warehouseId),
-    '--owner',String(f.ownerId),'--kind','replenish'],{encoding:'utf8',timeout:30000,
+  const run=(kind="replenish")=>execFileSync('../backend/.venv/bin/python',['../tools/wms-ops/duty_worker.py','--once','--warehouse',String(f.warehouseId),
+    '--owner',String(f.ownerId),'--kind',kind],{encoding:'utf8',timeout:30000,
     env:{PATH:process.env.PATH,FFWMS_HOME:home,FFWMS_URL:server,FFWMS_DUTY_USER:worker,FFWMS_DUTY_SECRET_FILE:file}});
   try {
     expect(JSON.parse(run()).outcome).toBe('dispatched');
     expect(run().trim()).toBe('');
-  } finally {unlinkSync(file);rmdirSync(home);}
   await pane.getByText('刷新排程').click();
   await expect(pane.getByText('待执行',{exact:false})).toHaveCount(0);
   await pane.locator('.ant-table-row-expand-icon').first().click();
@@ -73,4 +82,22 @@ test('值守主管授权独立进程派工、重启后核实回执并暂停', as
   await page.locator('.ant-modal-content input').fill('白班接管');
   await submitOperation(page,/暂停值守：已完成/);
   await expect(pane.getByText('已暂停')).toBeVisible();
+  await pane.locator('.ant-select').first().click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'安全库存不足'}).click();
+  await expect(pane.getByText('发布或变更风险巡检')).toBeVisible();
+  await expect(pane.getByRole('switch')).toHaveCount(0);
+  for(const choice of [f.sku,worker]){
+    await pane.locator('.ant-card .ant-select').nth(choice===worker?1:0).click();
+    await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:choice}).click();
+  }
+  await pane.getByText('发布值守').click();
+  await page.locator('.ant-modal-content input').fill('安全库存巡检');
+  await submitOperation(page,/发布值守：已完成/);
+  expect(JSON.parse(run('risk.short')).outcome).toBe('scanned');
+  await pane.getByText('刷新排程').click();
+  await expect(pane.getByText('待执行',{exact:false})).toHaveCount(0);
+  await pane.locator('.ant-table-row-expand-icon').first().click();
+  await expect(pane.getByText(/已巡检.*匹配 1，新增 1/)).toBeVisible();
+  expect(sql('select count(*) from business_alert a join alert_rule r on r.id=a.rule_id where r.warehouse_id='+f.warehouseId)).toBe('1');
+  } finally {unlinkSync(file);rmdirSync(home);}
 });

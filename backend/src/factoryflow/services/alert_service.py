@@ -1,5 +1,9 @@
 """预警只管理责任和复核证据，所有库存变化由原业务入口完成。"""
+from contextvars import ContextVar
 from decimal import Decimal as D
+
+# Bound by the verified ticket only, never by a request field.
+_scheduled = ContextVar("scheduled_alert_scan", default=None)
 
 from sqlalchemy import func, select
 
@@ -34,6 +38,15 @@ def _people(wh, owner, permissions):
 
 
 def _access(db, context, data):
+    permit = _scheduled.get()
+    if context and permit and permit[0] is context and data == permit[1] and data["action"] == "scan":
+        from factoryflow.services.duty import gate
+        from factoryflow.services.locked_access import require_current
+        gate(context,4)
+        rights = required(data) | {"schedule.run"}
+        context.require_permissions(rights)
+        require_current(db, context, rights, data["warehouse_id"], data["owner_id"])
+        return context.principal.principal_id, None
     if not context or context.delegation or context.principal.principal_type.value != "user":
         raise PermissionDenied("预警仅限岗位人员本人。")
     wh, owner = data["warehouse_id"], data["owner_id"]
@@ -73,7 +86,7 @@ def _event(db, rule, actor, action, evidence, note="", case=None):
     db.flush()
     db.add(Event(rule_id=rule.id, alert_id=case.id if case else None, action=action, actor=actor,
                  note=note, evidence=evidence))
-    record_audit(db, action=AUDIT, actor_type="user", actor_id=actor, entity_type="alert_rule",
+    record_audit(db, action=AUDIT, actor_type="service" if _scheduled.get() else "user", actor_id=actor, entity_type="alert_rule",
                  entity_id=rule.id, metadata={"kind": rule.kind, "version": rule.version,
                  "warehouse_id": rule.warehouse_id, "owner_id": rule.owner_id, "operation": action,
                  "alert_id": case.id if case else None, "digest": digest_scope(evidence)})

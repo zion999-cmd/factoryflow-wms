@@ -7,6 +7,8 @@ import json
 from sqlalchemy import func, select
 from factoryflow.audit.service import record_audit
 from factoryflow.domain.schedules import Schedule, Record
+from factoryflow.services import alert_service, risk_facts, production_service
+from factoryflow.domain.alerts import Rule as AlertRule
 from factoryflow.domain.masterdata import ReplenishmentRule as Rule
 from factoryflow.domain.models import Location, Product
 from factoryflow.errors import AppError, ConflictError
@@ -16,6 +18,12 @@ from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 from factoryflow.services.locked_access import require_current
 
 KINDS = {"replenish": {"stock.read", "task.read", "task.write"}}
+KINDS.update(
+    {
+        "risk." + topic: alert_service.required(dict(action="scan", kind=topic))
+        for topic in risk_facts.CATALOG
+    }
+)
 PAGE = 30
 
 
@@ -31,6 +39,8 @@ def rights(n, p):
         if n == 2 or (n == 1 and p.get("action") == "preview")
         else set()
     )
+    if extra and p["kind"].startswith("risk."):
+        extra = {"schedule.read", "alert.configure"}
     return KINDS[p["kind"]] | {base} | extra
 
 
@@ -63,7 +73,43 @@ def within(p):
     return dict(**bound(p), kind=p["kind"])
 
 
+def sources(p):
+    if p["kind"].startswith("risk."):
+        return (
+            select(AlertRule)
+            .filter_by(**bound(p), enabled=True, kind=p["kind"][5:])
+            .order_by(AlertRule.id)
+        )
+    return select(Rule).filter_by(**bound(p), enabled=True).order_by(Rule.id)
+
+
 def source(db, row):
+    if isinstance(row, AlertRule):
+        sku = (
+            production_service.product_for(
+                db, row.owner_id, row.product_id, active=False
+            ).sku
+            if row.product_id
+            else "全仓当前货主"
+        )
+        recipient = alert_service._target(
+            db,
+            dict(warehouse_id=row.warehouse_id, owner_id=row.owner_id, kind=row.kind),
+            row.recipient,
+        )
+        unit = risk_facts.CATALOG[row.kind][2]
+        threshold = "固定条件" if unit == "固定" else f"{row.threshold} {unit}"
+        return dict(
+            source_id=row.id,
+            label=f"{sku} · {threshold} → {recipient}",
+            recipient=row.recipient,
+            topic=row.kind,
+            revision=row.version,
+            product=row.product_id,
+            threshold=str(row.threshold),
+            severity=row.severity,
+        )
+
     target = db.get(Location, row.to_location_id)
     start = db.get(Location, row.from_location_id) if row.from_location_id else None
     if (
@@ -91,7 +137,9 @@ def source(db, row):
 
 
 def policy(db, p):
-    row = db.scalar(select(Rule).filter_by(**bound(p), id=p["source_id"], enabled=True))
+    if p["kind"].startswith("risk.") and p["dispatch"]:
+        raise ConflictError("风险巡检只通知责任人，不能派工作业。")
+    row = db.scalar(sources(p).filter_by(id=p["source_id"]))
     if not row:
         raise ConflictError("策略不可用，请重新核实。")
     a = person(
@@ -161,7 +209,7 @@ def read(db, p, q):
     if act == "sources":
         return page(
             db,
-            select(Rule).filter_by(**bound(p), enabled=True).order_by(Rule.id),
+            sources(p),
             p,
             lambda r: dict(
                 **source(db, r),
@@ -230,6 +278,22 @@ def execute(db, ctx, s):
     from factoryflow.capabilities.client import CapabilityClient
 
     client = CapabilityClient(db, context=ctx, registry=_registry())
+    if s.kind.startswith("risk."):
+        rule = s.settings["source"]
+        payload = dict(
+            action="scan",
+            warehouse_id=s.warehouse_id,
+            owner_id=s.owner_id,
+            kind=rule["topic"],
+            version=rule["revision"],
+        )
+        if rule["product"]:
+            payload["product_id"] = rule["product"]
+        token = alert_service._scheduled.set((ctx, payload.copy()))
+        try:
+            return "scanned", dict(scan=client.invoke("CAP-ALR-003", payload))
+        finally:
+            alert_service._scheduled.reset(token)
     verdict = client.invoke("CAP-IE-001", dict(action="evaluate", rule_id=s.source_id))[
         "evaluation"
     ]

@@ -178,3 +178,9 @@ regaim2 独立库，pytest tests/test_p0008_approval_inbox.py tests/test_p00051_
 - 首次复现预览误向服务要求主管权。改为分别核实发布人和值守人。pytest tests/test_p0008_duty.py tests/test_p0008_replenishment.py tests/test_p00051_capability_matrix.py -k 'SCH or duty or replenishment or registry_equals' 共 23 通过，退出 0。同票不同命令观察 pg_blocking_pids 后放行，200/409，恰好一张任务。同号重放、撤权复调、策略变化、发布者撤权、只建议、按在办补货量去重、漏检合并、连败转人工、暂停与重新签发均验证。业务保存点内实际派工后注入失败，任务回滚。审计前异常返回 500，原票和同命令可接续。派工前后来源/目标为 20/2，另一个现场账号交接后 7/15。
 - Web 运行 npm run typecheck、lint、test、build（各自使用 package.json 脚本），79 个单测通过，退出 0，保留构建大块提示。首轮浏览器找不到“发布值守”，共用表单按钮默认“执行”，已为发布、暂停、补跑显式指定动作名。
 - 首轮 Chromium 退出 1（2 失败）。按钮修正后值守通过，另一项岗位换号仍复现退出 1。追踪显示连续导航取消 /v1/auth/me，页面清除了未被服务端判失效的会话。已改为中断时禁止进入业务页并支持重新核实，过期清除只针对当前身份。补充签发人与执行服务的审计身份断言后，上述 23 项再次通过。重新构建后 npm run e2e -- e2e/p0008-session.spec.ts e2e/p0008-duty.spec.ts e2e/p0008-replenishment.spec.ts 全部 3 项通过（退出 0）。独立进程两次启动只发一张任务，实存仍 10。原岗位场景 4/6 与两行流水，断连恢复及真实注销通过。make capabilities docs-check 初次提示缺少契约版本，补充后退出 0。
+
+## D0049 · 按责任规则巡检
+
+2026-12-28，父提交 339bed4。专用 PostgreSQL 库，pytest tests/test_p0008_patrol.py tests/test_p0007_alerts.py tests/test_p0007_integration.py tests/test_p0008_roles.py tests/test_p0008_duty.py 共 78 通过。相同短缺两轮检查，匹配各 1，新增 1/0，责任人未变。服务直调 ALR-003 被拒，合法票据的识别和两次扫描审计记录为 service。真实集成修订先到，进入 waiting，巡检发现且未建立工单。原单补到、岗位重试后同一工单修订至第 2 版，需求 4，未产生库存流水。下一轮命中 0，问题仍在，责任人登记处理并复查后才解除。四类主题沿用同一检查逻辑，本次值守消息实例是生产需求。
+
+make capabilities docs-check、npm run typecheck、lint、test（79）、build、npm run e2e -- e2e/p0008-duty.spec.ts e2e/p0007-alerts.spec.ts（3）及以上后端均退出 0。独立进程经 HTTP 执行 risk.short，新建 1 条，浏览器核对新增量和数据库责任记录。保留构建大块提示。
