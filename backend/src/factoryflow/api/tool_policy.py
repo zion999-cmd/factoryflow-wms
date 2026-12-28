@@ -102,6 +102,8 @@ def is_agent(context):
 
 
 def eligible(contract, context):
+    if context.principal.principal_type.value == "service" and "schedule.run" in context.permissions:
+        return contract.capability_id in {"CAP-SCH-003", "CAP-SCH-004"}
     if not is_agent(context):
         return True
     if not context.delegation:

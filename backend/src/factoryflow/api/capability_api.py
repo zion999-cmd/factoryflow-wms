@@ -260,6 +260,8 @@ def invoke_capability(
     contract = _contract(capability_id, context)
     require_admission(capability_id)
     enforce_agent(contract, context, body)
+    if capability_id in {"CAP-SCH-002", "CAP-SCH-004"} and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="排程操作必须提供命令号。")
 
     reserved = RESERVED & set(body.payload)
     if reserved:
@@ -399,6 +401,11 @@ def invoke_capability(
         record = claimed
         if record is not None:
             record.result = result
+            if capability_id in {"CAP-SCH-002", "CAP-SCH-004"}:
+                from factoryflow.services.duty import rights
+                record.required_permissions = sorted(rights(int(capability_id[-1]), body.payload))
+                record.warehouse_id = body.payload["warehouse_id"]
+                record.owner_id = body.payload["owner_id"]
             if capability_id == "CAP-OPEN-002":
                 from factoryflow.services.opening import rights
                 record.required_permissions = sorted(rights(body.payload))
@@ -1455,6 +1462,9 @@ def _authorize_stored_command(
         raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
+    if capability_id.startswith("CAP-SCH-"):
+        from factoryflow.services.duty import gate
+        gate(context, int(capability_id[-1]))
     if capability_id in {"CAP-KB-002", "CAP-KB-003", "CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003"}:
         from factoryflow.copilot.publication import admin
         admin(context)

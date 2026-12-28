@@ -22639,6 +22639,588 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-SCH-001",
+    "name": "查看值守排程与发布影响",
+    "description": "查看值守排程与发布影响。按仓库、货主与来源业务权核实，禁止代替现场实绩。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "list"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "history"
+            },
+            "schedule_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "schedule_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "sources"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "workers"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "preview"
+            },
+            "source_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "worker_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10080
+            },
+            "dispatch": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "source_id",
+            "worker_id",
+            "version",
+            "minutes",
+            "dispatch"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "本人岗位操作。"
+    ],
+    "permissions": [
+      "schedule.read"
+    ],
+    "effects": [
+      "read:duty_schedule"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/schedules.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-SCH-002",
+    "name": "发布、暂停或补跑值守",
+    "description": "发布、暂停或补跑值守。按仓库、货主与来源业务权核实，禁止代替现场实绩。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "publish"
+            },
+            "source_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "worker_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10080
+            },
+            "dispatch": {
+              "type": "boolean"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 160
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "source_id",
+            "worker_id",
+            "version",
+            "minutes",
+            "dispatch",
+            "digest",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "pause"
+            },
+            "schedule_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 160
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "schedule_id",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kind": {
+              "enum": [
+                "replenish"
+              ]
+            },
+            "action": {
+              "const": "resume"
+            },
+            "schedule_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 160
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "kind",
+            "action",
+            "schedule_id",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "本人岗位操作。"
+    ],
+    "permissions": [
+      "schedule.manage"
+    ],
+    "effects": [
+      "write:duty_schedule"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号与值守版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "duty.recorded"
+    ],
+    "documentation_ref": "help/capabilities/schedules.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-SCH-003",
+    "name": "领取到期值守票据",
+    "description": "领取到期值守票据。按仓库、货主与来源业务权核实，禁止代替现场实绩。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "replenish"
+          ]
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "专用限域服务。"
+    ],
+    "permissions": [
+      "schedule.run"
+    ],
+    "effects": [
+      "read:duty_ticket"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/schedules.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-SCH-004",
+    "name": "按票据执行到期值守",
+    "description": "按票据执行到期值守。按仓库、货主与来源业务权核实，禁止代替现场实绩。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "replenish"
+          ]
+        },
+        "schedule_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "kind",
+        "schedule_id",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "专用限域服务。"
+    ],
+    "permissions": [
+      "schedule.run"
+    ],
+    "effects": [
+      "write:duty_record"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号与值守版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "duty.recorded"
+    ],
+    "documentation_ref": "help/capabilities/schedules.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-TASK-002",
     "name": "Task and document lifecycle",
     "description": "The life of a task next to the life of the document it serves: state timestamps, executions, and whether the document state agrees with what was really posted. Confirmed is not posted, and neither is arrived.",

@@ -16,6 +16,7 @@ import { OperationForm } from '../../components/console/OperationForm';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
 import { useSession } from '../../app/session-context';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
+import { DutyPanel } from './DutyPanel';
 import { WavePanel } from './Waves';
 import { RoutePanel } from './RoutePanel';
 import { FactsTable } from '../../components/console/FactsTable';
@@ -33,6 +34,7 @@ export function StrategyPage() {
       <Tabs
         items={[
           { key: 'slotting', label: '上架策略', children: <SlottingPanel key={scopeGeneration} /> },
+          { key: 'duty', label:'运营值守', children:<DutyPanel key={scopeGeneration}/> },
           { key: 'routes', label: '库区路由与工位', children: <RoutePanel key={scopeGeneration}/> },
           { key: 'abc', label: 'ABC 与周转', children: <AbcPanel key={scopeGeneration} /> },
           { key: 'wave', label: '波次与分区拣选', children: <WavePanel key={scopeGeneration} /> },

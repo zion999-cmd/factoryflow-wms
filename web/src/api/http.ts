@@ -6,6 +6,7 @@
  * - a network failure is reported as *unknown outcome*, not as a business failure;
  * - the response body is parsed once and typed by the caller.
  */
+import { getToken } from '../auth/session';
 import { ApiError, classifyStatus } from './errors';
 
 export interface HttpOptions {
@@ -83,7 +84,7 @@ export async function request<T>(path: string, options: HttpOptions = {}): Promi
   }
 
   const text = await response.text();
-  if (response.status === 401) {
+  if (response.status === 401 && options.token && options.token === getToken()) {
     // The verified session is gone; the shell listens for this and returns to login.
     window.dispatchEvent(new Event('ffwms:session-expired'));
   }

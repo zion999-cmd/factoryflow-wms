@@ -14,18 +14,23 @@ from test_p00065_rework import offer
 from test_p0008_opening import setup, with_order, prepare, execute, ok
 
 
+# Run both processes with the same source and isolated database.
+SOURCE = os.environ.get("FFWMS_UPGRADE_FROM", "0074")
+DEST, PREFIX = {"0074": ("0075", "aimup"), "0075": ("0076", "dutyup")}[SOURCE]
+
+
 def target():
     url = os.environ["FFWMS_TEST_DATABASE_URL"]
     if os.environ.get("FFWMS_DATABASE_URL") != url or not assert_safe_test_database(
         make_url(url).database
-    ).startswith("factoryflow_test_v1_aimup"):
+    ).startswith("factoryflow_test_v1_" + PREFIX):
         raise RuntimeError("仅限独立模型升级库")
     return url
 
 
 def test_seed(db, scene):
     target()
-    assert db.scalar(text("select version_num from alembic_version")) == "0074"
+    assert db.scalar(text("select version_num from alembic_version")) == SOURCE
     c, user, data = setup(db, scene)
     op = operator(db, scene)
     with_order(db, scene, c, op, data)
@@ -59,14 +64,17 @@ def run():
             }
 
     with engine.connect() as c:
-        assert c.scalar(text("select version_num from alembic_version")) == "0074"
+        assert c.scalar(text("select version_num from alembic_version")) == SOURCE
     before = facts()
     assert all(before.values())
-    command.upgrade(Config("alembic.ini"), "0075")
+    command.upgrade(Config("alembic.ini"), DEST)
     assert facts() == before
     print("unchanged", {k: len(v) for k, v in before.items()})
     with Session(engine) as db:
-        assert db.scalar(text("select version_num from alembic_version")) == "0075"
+        assert db.scalar(text("select version_num from alembic_version")) == DEST
+        if DEST == "0076":
+            assert db.scalar(text("select count(*) from duty_schedule")) == 0
+            assert db.scalar(text("select count(*) from duty_record")) == 0
         job = before["assistant_run"][0]
         user = {
             "Authorization": "Bearer "
@@ -110,7 +118,7 @@ def run():
         "outbound_allocation",
     ):
         assert after[key] == before[key]
-    print("0075 existing plan succeeded once, two receipts, cutoff unchanged 12/2/4")
+    print(DEST, "existing plan succeeded once, two receipts, cutoff unchanged 12/2/4")
     engine.dispose()
 
 

@@ -560,6 +560,7 @@ ADMITTED_CAPABILITIES: frozenset[str] = frozenset(
         "CAP-RES-015",
         "CAP-ANA-002",
         "CAP-VAS-001", "CAP-VAS-002", "CAP-VAS-003", "CAP-VAS-004",
+        "CAP-SCH-001", "CAP-SCH-002", "CAP-SCH-003", "CAP-SCH-004",
         "CAP-KB-001", "CAP-KB-002", "CAP-KB-003",
         "CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003", "CAP-AIM-004",
         "CAP-OPEN-001", "CAP-OPEN-002", "CAP-OPEN-003",

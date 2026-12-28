@@ -51,6 +51,11 @@ def variants(c):
 
 
 def qualifications(key, action):
+    if key.startswith("CAP-SCH-"):
+        from factoryflow.services.duty import rights, KINDS
+        n=int(key[-1])
+        return {("限定服务" if n>2 else "本人")+kind: rights(n,dict(action=action,kind=kind))
+                for kind in KINDS}
     if key in {"CAP-KB-002","CAP-KB-003","CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
         return {"本人管理": ("*.global",)}
     if key == "CAP-AIM-004":
@@ -172,10 +177,10 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
                 roles_cell,
                 dims,
                 f"{c.side_effect_level} {binding}".strip(),
-                " ".join(sorted(paths)) or "待核",
+                "—（值守进程）" if key in {"CAP-SCH-003","CAP-SCH-004"} else " ".join(sorted(paths)) or "待核",
                 " ".join(pda) or "—",
-                "服务" if key == "CAP-IGW-001" else "本人",
-                model,
+                "服务" if key in {"CAP-IGW-001","CAP-SCH-003","CAP-SCH-004"} else "本人",
+                "不开放" if key in {"CAP-SCH-003","CAP-SCH-004"} else model,
             ]
             result.append("|" + "|".join(s.replace("|", "／") for s in cells) + "|")
     result.append("""

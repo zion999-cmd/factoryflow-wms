@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Button, Result } from 'antd';
+import { ApiError } from '../api/errors';
 import { login as apiLogin, logout as apiLogout, whoami } from '../api/client';
 import type { ScopeOwner, ScopeWarehouse, SessionInfo } from '../api/types';
 import { getToken, setToken } from '../auth/session';
@@ -35,6 +37,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [token, setTokenState] = useState<string | null>(getToken());
   const [loading, setLoading] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [restoring, setRestoring] = useState<boolean>(getToken() !== null);
   const [scope, setScopeState] = useState<ActiveScope>({ warehouseId: null, ownerId: null });
   const [scopeGeneration, setScopeGeneration] = useState(0);
@@ -77,10 +80,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       try {
         const info = await whoami(current);
-        if (!cancelled) applySession(info);
-      } catch {
-        setToken(null);
-        setTokenState(null);
+        if (!cancelled && getToken() === current) applySession(info);
+      } catch (error) {
+        // Navigation can abort /auth/me. Render no business UI until the server confirms.
+        if (cancelled || getToken() !== current) return;
+        if (error instanceof ApiError && [401,403].includes(error.status)) {
+          setToken(null);
+          setTokenState(null);
+        } else {
+          setUncertain(true);
+        }
       } finally {
         if (!cancelled) setRestoring(false);
       }
@@ -133,7 +142,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const current = getToken();
     if (!current) return;
     const info = await whoami(current);
-    applySession(info);
+    if (getToken() === current) applySession(info);
   }, [applySession]);
 
   const value = useMemo<SessionContextValue>(() => {
@@ -158,6 +167,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [session, token, loading, restoring, signIn, signOut, reload, scope, scopeGeneration,
       setScope]);
 
+  if (uncertain && token) return <Result status="warning" title="暂时无法核实登录状态"
+    subTitle="请检查连接，重新核实后再办理业务。"
+    extra={[<Button key="retry" type="primary" onClick={() => window.location.reload()}>重新核实</Button>,
+      <Button key="exit" onClick={() => { void signOut().then(() => setUncertain(false)); }}>退出本次登录</Button>]}/>;
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

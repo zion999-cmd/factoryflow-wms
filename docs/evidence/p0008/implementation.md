@@ -168,3 +168,13 @@ df5ad8d 之后，0075。pcheck1 退出 1，复现已有仓库仍待确认、同�
 df5ad8d 独立归档全量 kbci 暴露两项失败，另库 regaim1 两项均复现，退出 1。新契约首次将 admin.identity 纳入全能力测试人员，同域无审批权的非参与者读取他人申请返回 200，原期望为 404。旧规则还给平台岗非参与人撤销入口，工作台独立放宽待办。现共用 SQL 谓词，撤销限实际参与人。另一项 CAP-AIM-004 空输入形状违反字段契约，新增可选预期模型版本，启用版本不符拒绝。未改原断言。
 
 regaim2 独立库，pytest tests/test_p0008_approval_inbox.py tests/test_p00051_approval_authorization.py tests/test_p00051_third_review.py tests/test_p0008_access.py tests/test_p0008_models.py 'tests/test_p00051_capability_matrix.py::test_capability_is_discoverable_and_described[CAP-AIM-004]' 24 过。包括同一审批的工作台、列表总数、详情、撤销及申请人实际撤销后的结果。make capabilities docs-check 过。动作矩阵剔除助手纯翻译和展示引用。aprweb 类型、lint、79 项单测和构建过。aprui 独立库真实 Chromium，access、assistant、p0008-kit、p0008-opening 共 6 过。另库 pclive，tests/p0008_model_probe.py tests/p0008_local_model.py 本机 qwen3.5:0.8b 实测 4 项通过，包含 D0046 后的建仓确认和实际数据库核对。上述完成项退出 0，仍须新版本完整 CI。
+
+## D0048 · 补货值守、接管及 0076
+
+2026-12-28，父提交 3761832。独立 PostgreSQL 16，每套使用新的专用库。以下为本次变更工作树验证，非全量 CI。
+
+- 旧版归档 df5ad8d 完整 CI 运行中已见 2 项迁移断言仍指向 0074。0076 将期望 head 和必备表更新，保留库存逐表对账。新库 pytest tests/test_p00051_migration_upgrade.py tests/test_p00065_rework.py tests/test_p0008_roles.py 共 63 通过，退出 0。
+- 旧版归档用 git archive 3761832 解包，在旧 backend/tests 放入当前 p0008_models_upgrade.py，仅此测试脚本。两端均设置 FFWMS_UPGRADE_FROM=0075，两个数据库 URL 指向同一全新 factoryflow_test_v1_dutyup 前缀隔离库。先在旧 backend 以旧 src、tests 运行 python -m pytest tests/p0008_models_upgrade.py，再在本版 backend 以本版 src、tests 运行 python tests/p0008_models_upgrade.py。各退出 0。升级前后会话、计划、余额、身份、流水、过账命令、审批、分配各 1 行及 21 行审计逐字段相同。没有隐式排程。原计划确认产生两步回执，再确认 409，实存/冻结/预占仍为 12/2/4。
+- 首次复现预览误向服务要求主管权。改为分别核实发布人和值守人。pytest tests/test_p0008_duty.py tests/test_p0008_replenishment.py tests/test_p00051_capability_matrix.py -k 'SCH or duty or replenishment or registry_equals' 共 23 通过，退出 0。同票不同命令观察 pg_blocking_pids 后放行，200/409，恰好一张任务。同号重放、撤权复调、策略变化、发布者撤权、只建议、按在办补货量去重、漏检合并、连败转人工、暂停与重新签发均验证。业务保存点内实际派工后注入失败，任务回滚。审计前异常返回 500，原票和同命令可接续。派工前后来源/目标为 20/2，另一个现场账号交接后 7/15。
+- Web 运行 npm run typecheck、lint、test、build（各自使用 package.json 脚本），79 个单测通过，退出 0，保留构建大块提示。首轮浏览器找不到“发布值守”，共用表单按钮默认“执行”，已为发布、暂停、补跑显式指定动作名。
+- 首轮 Chromium 退出 1（2 失败）。按钮修正后值守通过，另一项岗位换号仍复现退出 1。追踪显示连续导航取消 /v1/auth/me，页面清除了未被服务端判失效的会话。已改为中断时禁止进入业务页并支持重新核实，过期清除只针对当前身份。补充签发人与执行服务的审计身份断言后，上述 23 项再次通过。重新构建后 npm run e2e -- e2e/p0008-session.spec.ts e2e/p0008-duty.spec.ts e2e/p0008-replenishment.spec.ts 全部 3 项通过（退出 0）。独立进程两次启动只发一张任务，实存仍 10。原岗位场景 4/6 与两行流水，断连恢复及真实注销通过。make capabilities docs-check 初次提示缺少契约版本，补充后退出 0。
