@@ -96,6 +96,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             <Typography.Text type="secondary">{t('scope.owner')}</Typography.Text>
             <Select
               style={{ minWidth: 180 }}
+              showSearch
+              optionFilterProp="label"
               value={scope.ownerId ?? undefined}
               placeholder={t('scope.all')}
               allowClear

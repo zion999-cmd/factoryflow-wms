@@ -8,11 +8,20 @@ import sys
 from urllib.request import build_opener, ProxyHandler
 
 
-def main():
+def main(secrets_dir=Path("/run/secrets")):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "operation",
-        choices=("serve", "check", "install", "upgrade", "preview", "accounts", "duty"),
+        choices=(
+            "serve",
+            "check",
+            "install",
+            "upgrade",
+            "preview",
+            "accounts",
+            "duty",
+            "monitor",
+        ),
     )
     args, rest = parser.parse_known_args()
     op = args.operation
@@ -33,7 +42,7 @@ def main():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    file = Path("/run/secrets/database_url")
+    file = secrets_dir / "database_url"
     url = file.read_text().strip()
     target = make_url(url)
     name = os.environ.get("FFWMS_SITE_DATABASE", "")
@@ -72,15 +81,33 @@ def main():
         parser.error("迁移版本不符，请先备份并单独安装或升级")
     if op in ("preview", "accounts"):
         if op == "accounts":
-            for slot in ("admin", "reviewer", "approver"):
-                secret = Path("/run/secrets") / slot
-                if secret.is_file():
+            slots = ("admin", "reviewer", "approver")
+            incoming = {}
+            if rest[:1] == ["--private-stdin"]:
+                rest = rest[1:]
+                incoming = json.load(sys.stdin)
+                if (
+                    not isinstance(incoming, dict)
+                    or set(incoming) != set(slots)
+                    or not all(
+                        isinstance(value, str) and value.strip()
+                        for value in incoming.values()
+                    )
+                ):
+                    parser.error("独立岗位凭据不完整")
+            for slot in slots:
+                secret = secrets_dir / slot
+                if incoming or secret.is_file():
                     key = (
                         "FFWMS_BOOTSTRAP_"
                         + ("" if slot == "admin" else slot.upper() + "_")
                         + "PASSWORD"
                     )
-                    os.environ[key] = secret.read_text().rstrip("\r\n")
+                    os.environ[key] = (
+                        incoming[slot]
+                        if incoming
+                        else secret.read_text().rstrip("\r\n")
+                    )
         os.execv(
             sys.executable,
             [
@@ -92,6 +119,37 @@ def main():
         )
     if rest:
         parser.error("未知启动选项")
+    if op == "monitor":
+        from factoryflow.services.inventory_service import invariant_violations
+        from sqlalchemy.orm import Session
+
+        with Session(engine) as db:
+            db.execute(
+                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            )
+            db.execute(text("SET LOCAL statement_timeout='90s'"))
+            metrics = dict(
+                db.execute(
+                    text("""
+                SELECT
+                (SELECT count(*) FROM duty_schedule WHERE state='attention') AS handover,
+                (SELECT count(*) FROM duty_schedule WHERE state IN ('active','retry')
+                 AND due_at < now()-interval '5 minutes') AS overdue,
+                (SELECT count(*) FROM integration_inbox WHERE state IN ('failed','disputed')) AS exceptions,
+                (SELECT count(*) FROM integration_inbox WHERE state IN ('waiting','received')
+                 AND received_at < now()-interval '15 minutes') AS pending,
+                (SELECT count(*) FROM integration_outbox WHERE delivered_at IS NULL
+                 AND created_at < now()-interval '15 minutes') AS unconfirmed
+                """)
+                )
+                .mappings()
+                .one()
+            )
+            metrics["violations"] = len(invariant_violations(db))
+            print(json.dumps({"schema": version, "metrics": metrics}, sort_keys=True))
+            if any(metrics.values()):
+                raise SystemExit(2)
+        return
     os.execv(
         sys.executable,
         [

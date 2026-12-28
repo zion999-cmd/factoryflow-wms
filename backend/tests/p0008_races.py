@@ -10,15 +10,19 @@ from sqlalchemy import select
 from factoryflow.audit import AuditEvent
 from factoryflow.approvals import ApprovalRequest, ApiCommand
 from factoryflow.domain.models import StockBalance, StockLedger
-from factoryflow.domain.outbound import OutboundAllocation, OutboundLine
+from factoryflow.domain.outbound import OutboundAllocation, OutboundLine, OutboundOrder
 from factoryflow.domain.task import WarehouseTask
 from p0008_live import instances
-from test_p00051_capability_http_matrix import scene, uniq, operator
+import test_p00051_capability_http_matrix as matrix
+from test_p00051_capability_http_matrix import uniq, operator
 from test_p00051_http_outbound import _stage
 from test_p00051_http_concurrency import _scrap_setup
 from test_p0007_putaway import claim, queue, confirm, stock
 from test_p0007_receipt import start, accept
 from test_p0007_remaining import demand, allocate
+
+
+scene = matrix.scene  # register the shared PostgreSQL fixture in this opt-in suite
 
 
 @pytest.fixture(scope="module")
@@ -61,6 +65,19 @@ def contend(db, clients, cap, users, bodies):
         assert (
             error["code"] == "OUTBOUND_RULE_VIOLATION"
             and "could be pinned" in error["message"]
+        )
+    elif cap == "CAP-OUT-001":
+        assert failed.status_code == 409, failed.text
+        number = bodies[1 - winner]["payload"]["order_no"]
+        assert failed.json() in (
+            {"detail": "conflict"},
+            {
+                "error": {
+                    "code": "CONFLICT",
+                    "retryable": False,
+                    "message": f"outbound order {number!r} already exists",
+                }
+            },
         )
     elif cap == "CAP-PA-005":
         assert (
@@ -170,3 +187,30 @@ def test_real_races(servers, db, scene, round_no):
     row = balance()
     assert (row.on_hand, row.reserved, row.held) == (7, 7, 0)
     assert sorted(ledger()) == [-10, -3, 10, 10]
+
+
+@pytest.mark.parametrize("round_no", range(10))
+def test_one_order_number_across_workers(servers, db, scene, round_no):
+    people = [operator(db, scene) for _ in servers]
+    stage = _stage(db, scene)
+    code = uniq("ORDER")
+    product = scene["product"].id
+    requests = [
+        dict(
+            payload=dict(
+                order_no=code,
+                warehouse_id=scene["wh"].id,
+                owner_id=scene["ox"].id,
+                staging_location_id=stage.id,
+                lines=[dict(product_id=product, qty=str(qty))],
+            )
+        )
+        for qty in (3, 7)
+    ]
+    winner, result = contend(db, servers, "CAP-OUT-001", people, requests)
+    order = db.scalars(select(OutboundOrder).filter_by(order_no=code)).one()
+    assert order.id == result["order_id"]
+    assert [(line.product_id, line.qty) for line in order.lines] == [
+        (product, (3, 7)[winner])
+    ]
+    assert not db.scalar(select(StockLedger.id).filter_by(product_id=product))

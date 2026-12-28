@@ -12,6 +12,7 @@ COPY infra/launch.py /srv/
 COPY web/dist/ /srv/web/dist/
 ENV PYTHONPATH=/srv/backend/src:/srv/cli/src FFWMS_WEB_DIST=/srv/web/dist FFWMS_ENVIRONMENT=production FFWMS_AUTH=database
 RUN test -s /srv/web/dist/index.html && FFWMS_ENVIRONMENT=development python -c 'import factoryflow.main, ffwms.client, psycopg'
+RUN install -d -o 10001 -g 10001 -m 0700 /run/secrets
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 CMD ["python","/srv/launch.py","check"]

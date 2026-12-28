@@ -70,7 +70,7 @@ def scenario(root, client):
         )
         invoke("admin", url, data)
 
-    def person(actor, role, area=None):
+    def person(actor, role, area=None, extra=()):
         pwd = secrets.token_urlsafe(21)
         with (root / actor).open("x") as f:
             print(pwd, file=f)
@@ -83,6 +83,8 @@ def scenario(root, client):
             )
         else:
             authorize(actor, "roles", dict(role_code=role), "grant")
+        for add in extra:
+            authorize(actor, "roles", dict(role_code=add), "grant")
         info = login(actor)
         if area:
             assert (
@@ -195,6 +197,14 @@ def scenario(root, client):
             ("planner", "production-clerk"),
         ]:
             person(user, role, area)
+        person("advisor", "auditor", area, extra=("model-user",))
+        person("picker", "warehouse-operator", area)
+        person("shipping", "shipping-clerk", area)
+        person("quality", "quality-controller", area)
+        person(
+            "publisher", "platform-admin", extra=("model-manager", "knowledge-manager")
+        )
+        person("dispatcher", "outbound-planner", area, extra=("model-user",))
         row = dict(
             line="1",
             sku="MAT01",
@@ -272,17 +282,28 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1]).resolve()
     cfg = json.loads((folder / "station.json").read_text())
     prefix = cfg["prefix"]
-    web, db = json.loads(
-        subprocess.check_output(
-            ["docker", "inspect", prefix + "-web", prefix + "-postgres"]
+    if "desktop_db_port" in cfg:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra"))
+        import desktop_runtime as local
+
+        (db,) = json.loads(
+            subprocess.check_output(["docker", "inspect", prefix + "-postgres"])
         )
-    )
-    assert all(
-        c["Config"]["Labels"]["factoryflow.station"] == prefix for c in (web, db)
-    )
-    assert web["Image"] == cfg["image"] and web["NetworkSettings"]["Ports"][
-        "8000/tcp"
-    ] == [{"HostIp": "127.0.0.1", "HostPort": str(cfg["port"])}]
+        assert db["Config"]["Labels"]["factoryflow.station"] == prefix
+        local.check_database(db, cfg["desktop_db_port"])
+        assert local.state(folder, cfg["port"]) == "running"
+    else:
+        web, db = json.loads(
+            subprocess.check_output(
+                ["docker", "inspect", prefix + "-web", prefix + "-postgres"]
+            )
+        )
+        assert all(
+            c["Config"]["Labels"]["factoryflow.station"] == prefix for c in (web, db)
+        )
+        assert web["Image"] == cfg["image"] and web["NetworkSettings"]["Ports"][
+            "8000/tcp"
+        ] == [{"HostIp": "127.0.0.1", "HostPort": str(cfg["port"])}]
     assert sys.argv[2] == "--synthetic-only" and not (folder / "installer").exists()
     with httpx.Client(
         base_url="http://127.0.0.1:" + str(cfg["port"]), trust_env=False, timeout=25

@@ -59,7 +59,14 @@ test('旧仓两表交叉核对，独立复核后建立真实期初和冻结', as
     await submitOperation(page,/确认期初建账：已完成/);
     await expect(page.getByText(/期初已建账/)).toBeVisible();
     await page.reload();
+    // The current session restores its scope. Explicitly clear it to test the guard.
+    const owner = page.locator('.ffwms-scope-bar .ant-select').last();
+    await expect(owner).toContainText('C3OWN' + tag);
+    await expect(page.getByText(/期初已建账/)).toBeVisible();
+    await owner.hover();
+    await owner.locator('.ant-select-clear').click();
     await expect(page.getByText('建账前请选择一个仓库和一个货主。')).toBeVisible();
+    await expect(page.getByText('原始过账流水')).toHaveCount(0);
     await selectWarehouse(page,f.warehouseCode);
     await selectOwner(page, 'C3OWN' + tag);
     await expect(page.getByText(/期初已建账/)).toBeVisible();

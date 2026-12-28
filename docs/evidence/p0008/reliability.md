@@ -72,3 +72,16 @@ b70eb5f 运行全部默认 spec，72 过、7 失败、15 未跑，退出 1。除
 - huall1 的 console D 检查剩余 6 时读到 10。Playwright 跟踪中正式发运请求开始于 372267.27 毫秒，372305.82 毫秒即查询余额，截图中单据已发运。改等本张发运号的完整成功回执、单据已发运，再验库存、包装与分配明细。huconsole 出库通过，8 过、1 失败，退出 1。
 - huconsole 失败的是 HU 实体嵌套。现场页装载后仍显示空箱未定位，独立 PostgreSQL 实查 loading、实际库位与余额 4 一致。详情改为按仓与货主分页精确匹配，输入、范围、成功回执变化均重新取得头部与内容，按稳定标识回读库位和父容器编码。另在原失败库内调用 nest 并强制回滚，确认父框尺寸、重量未知，护栏正确。补录长 80 厘米试件仍因超过 60 厘米货位拒绝，hudetail1 退出 1。保留未知实物拒绝及无关联断言，用 45 厘米子托、60 厘米父框和 10 千克皮重恢复合法作业。hudetail2 在全新库核对装载状态、货位、父码、拆离、拆分、合并及余额，1 过，39.5 秒，退出 0。
 - 本轮 HU 界面版本 npm run typecheck、npm run lint、npm run test、npm run build 顺序执行，退出 0，35 文件 80 项通过。静态包仍有大分块提示。
+
+## 候选安装、断库及现场导航复查
+
+2026-12-28，基于 ae0a484，后端业务实现同 8d4c0bf。下列结果对应本节提交的应用文件。运行目录、凭据、完整请求日志、浏览器跟踪与数据库转储只在本机私有保存。命令从仓库根执行，环境按[安装说明](../../../infra/README.md)和[实施指南](../../help/P0008-operations.md)准备。
+
+- huall1 最终 74 通过、3 失败、7 项未运行，退出 1。发运问题见上。期初用例原期望重载后丢失范围，与同会话保留范围的现行行为冲突。新断言验证刷新仍可核对期初，显式清除后必须提示并隐藏明细，重选再核。路由用例在长货主列表未能定位离屏货主，增加顶部货主按显示名和编码过滤，实际授权仍由服务端核对。ownretry 沿用原失败库，不重置，运行 p0008-opening 和 p0008-route，2 过、40.6 秒、退出 0。
+- ownerfront 顺序运行 npm run typecheck、lint、test、build，35 个文件 80 项通过，退出 0。静态资源 index-9I2oWyOc.js、index-BoJ2rKxj.css。保留构建大分块提示。clif3 用该静态目录、同版服务和另一专库重跑上面的 p0008_client.py，CLI 和 MCP 一致，审批消费一次，撤销后拒绝，退出 0。
+- 本机 Docker Desktop 首轮在用户目录的凭据 bind mount 无响应，另一次在新临时目录的 site7 亦超出 150 秒，安装退出 1。确认没有业务数据。安装器改用创建后复制数据库口令、独占连接卷和进程标准输入交接初始岗位。数据库与应用均无需挂载用户目录。新构建镜像 ID sha256:0835579226cec6eb2ed8f0442770b55048018280a5c3e3c16a0250999ba18710，在同机全新命名卷、独立容器和网络验证。没有使用新购裸机。
+- 18768 专用演练站。infra/site.py init、verify 均退出 0，空库迁移至 0076，admin、reviewer、approver 分权正确。运行 backend/.venv/bin/python backend/tests/p0008_install_flow.py "$SITE" --synthetic-only，16 个独立人员、主数据和 10 个位置经正式接口创建。期初批准前库存 0，实际建账及原命令重放后 MAT01 仅 1 行，在库及可用各 80，退出 0。
+- 仅在上述一次性 Docker 演练站运行 backend/.venv/bin/python backend/tests/p0008_site_recovery.py "$SITE" "$PREFIX" --stop-disposable-db。核对站号、容器、网络、卷、端口与初始角色文件后，保持原 Web 进程运行，停专库。就绪接口 503、database unavailable、taskOutcome unknown，monitor 从 0 转为 1。数据库再次就绪后原会话查询完全一致。报告岗改密，两份旧会话分别 401，新会话仍为 80。monitor 回到 0，演练退出 0。随后 site.py stop、backup、start、verify、monitor、stop 依次退出 0。未轮换客户证书和商业模型密钥。
+- 独立个人体验站选 18762，数据库专用回环端口 55518。安装恢复仅对已核实空卷执行。初版含中文工作树的进程匹配失败，修正为 UTF-8 读实际进程，复测重复启动、停机、备份、重启、核验与巡检均退出 0。该站为本机虚拟环境和容器专库组合，不依赖上述应用镜像运行。其备份在独立恢复容器还原，16 人、55 个实际角色（含实施组合）、16 次授权复核消费、10 库位、1 次期初审批消费、1 笔库存流水、80 件、0 预占、0 冻结，库存不变量零违反。实际岗位登录 reports、advisor、dispatcher、admin、publisher。Ollama qwen3.5:0.8b 用中文目标查原始库存，限定仓货主后仅 MAT01 80 件。独立 Chromium 在最终静态包登录 advisor，核对 RAW、FACTORY、标准件 80 件和“开仓交班核对”会话，退出接口 200。站点保留，试用活动会增加审计和改变业务数据。
+
+- 同版双进程争用再验。numrace 非 plant 前缀被专库护栏拒绝，退出 1。改用 factoryflow_test_v1_plantnumrace，20 过。收紧重复单号回执检查后，plantfinalrace 因预期对象漏列 retryable=false，18 过、1 失败，退出 1。补齐该字段并保留并发唯一冲突与业务已有单号两种精确 409 结构。factoryflow_test_v1_plantrelease 运行 python -m pytest -vv --tb=short tests/p0008_races.py -x -s，20 过、90.73 秒、退出 0。十轮同一业务编号不同数量，每轮两个实例仅一张单，明细数量等于胜方，请求重放沿用原命令和审计，无库存流水。另十轮每轮均核同一上架、报废批准与库存预占。

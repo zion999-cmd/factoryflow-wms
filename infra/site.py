@@ -41,13 +41,18 @@ def write(path, data):
         stream.write(data + "\n")
 
 
-def create(folder, image, port):
+def create(folder, image, port, desktop_db_port):
     if not image or not 1024 <= port <= 65535:
         raise SystemExit("指定已构建的 --image 和非特权 --port")
     from socket import socket
 
     with socket() as sock:
         sock.bind(("127.0.0.1", port))
+    if desktop_db_port is not None:
+        if not 1024 <= desktop_db_port <= 65535 or desktop_db_port == port:
+            raise SystemExit("需另选桌面体验数据库回环端口")
+        with socket() as sock:
+            sock.bind(("127.0.0.1", desktop_db_port))
     iid = docker("image", "inspect", "--format", "{{.Id}}", image)
     docker("image", "inspect", PG, "--format", "{{.Id}}")
     folder.mkdir(mode=0o700)
@@ -58,6 +63,8 @@ def create(folder, image, port):
     for key in accounts:
         write(folder / key, secrets.token_urlsafe(20))
     config = {"prefix": prefix, "image": iid, "port": port}
+    if desktop_db_port:
+        config["desktop_db_port"] = desktop_db_port
     write(folder / "station.json", json.dumps(config))
     return config
 
@@ -67,22 +74,37 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=("init", "start", "status", "stop", "backup", "verify", "resume"),
+        choices=(
+            "init",
+            "start",
+            "status",
+            "stop",
+            "backup",
+            "verify",
+            "resume",
+            "monitor",
+        ),
     )
     parser.add_argument("folder", type=Path)
     parser.add_argument("--port", type=int, default=18761)
     parser.add_argument("--image")
+    parser.add_argument(
+        "--desktop-db-port", type=int, help="只用于本机体验，应用进程使用本机 Ollama"
+    )
     args = parser.parse_args()
     root = args.folder.resolve()
     if os.getuid() == 0 or "," in str(root) or ":" in str(root):
         parser.error("请使用普通用户及无逗号和冒号的私有路径")
     op = args.operation
     if op == "init":
-        cfg = create(root, args.image, args.port)
+        cfg = create(root, args.image, args.port, args.desktop_db_port)
     else:
         if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
             parser.error("站点文件夹应由当前用户持有，权限 0700")
         cfg = json.loads((root / "station.json").read_text())
+    desktop = cfg.get("desktop_db_port")
+    if desktop:
+        import desktop_runtime as local
     prefix, port, image = cfg["prefix"], cfg["port"], cfg["image"]
     db, app, net, volume = [
         prefix + "-" + k for k in ("postgres", "web", "network", "data")
@@ -90,11 +112,52 @@ def main():
     label = ["--label", LABEL + "=" + prefix]
     base = f"http://127.0.0.1:{port}"
 
-    def mount(key):
-        return [
-            "--mount",
-            f"type=bind,source={root / key},target=/run/secrets/{key},readonly",
-        ]
+    connection_volume = prefix + "-connection"
+
+    def prepare_connection():
+        # A Docker-managed volume works without granting Desktop access to the
+        # user's home. The application uid owns the mount point in the image.
+        if not docker(
+            "volume",
+            "ls",
+            "--filter",
+            "name=^" + connection_volume + "$",
+            "--format",
+            "{{.Name}}",
+        ):
+            docker("volume", "create", *label, connection_volume)
+        own(connection_volume, "volume")
+        docker(
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "-v",
+            connection_volume + ":/run/secrets",
+            "--entrypoint",
+            "python",
+            image,
+            "-c",
+            """import sys, os
+from pathlib import Path
+os.umask(0o077)
+p=Path('/run/secrets/database_url')
+data=sys.stdin.read()
+if not data.strip(): raise SystemExit('missing database connection')
+if p.exists():
+    if p.read_text()!=data or p.stat().st_mode & 0o077:
+        raise SystemExit('connection volume mismatch')
+else:
+    with p.open('x') as out: out.write(data)
+""",
+            data=(root / "database_url").read_text(),
+        )
 
     def own(name, kind="container"):
         record = json.loads(docker(kind, "inspect", name))[0]
@@ -104,6 +167,8 @@ def main():
         return record
 
     def state(name):
+        if desktop and name == app:
+            return local.state(root, port)
         return own(name)["State"]["Status"]
 
     def ensure(name):
@@ -171,6 +236,13 @@ def main():
             return False
 
     def report():
+        if desktop:
+            local.check_database(own(db), desktop)
+            if state(app) != "running":
+                raise SystemExit("本机站未运行")
+            wait_for(ready)
+            print(base + "/app", "本机独立站就绪")
+            return
         if state(app) != "running":
             raise SystemExit("请先启动站点")
         meta = own(app)
@@ -189,21 +261,48 @@ def main():
         if op == "init":
             docker("network", "create", *label, net)
             docker("volume", "create", *label, volume)
+        own(net, "network")
+        own(volume, "volume")
+        missing = not docker(
+            "container",
+            "ls",
+            "-a",
+            "--filter",
+            "name=^/" + db + "$",
+            "--format",
+            "{{.ID}}",
+        )
+        if missing:
+            if op == "resume":
+                if (root / "migrated").exists() or docker(
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "-v",
+                    volume + ":/probe:ro",
+                    "--entrypoint",
+                    "ls",
+                    PG,
+                    "-A",
+                    "/probe",
+                ):
+                    raise SystemExit("卷已有数据，禁止重新初始化")
             docker(
-                "run",
-                "-d",
+                "create",
                 "--name",
                 db,
                 *label,
                 "--network",
                 net,
+                *(["-p", f"127.0.0.1:{desktop}:5432"] if desktop else []),
                 "--network-alias",
                 "db",
                 "-v",
                 volume + ":/var/lib/postgresql/data",
-                *mount("pg"),
                 "-e",
-                "POSTGRES_PASSWORD_FILE=/run/secrets/pg",
+                "POSTGRES_PASSWORD_FILE=/ff_pg",
                 "--health-cmd",
                 "pg_isready -h 127.0.0.1 -U postgres",
                 "--health-interval",
@@ -214,8 +313,11 @@ def main():
                 "12",
                 PG,
             )
-        own(net, "network")
-        own(volume, "volume")
+        if state(db) == "created" and own(db)["Image"] == docker(
+            "image", "inspect", PG, "--format", "{{.Id}}"
+        ):
+            docker("cp", str(root / "pg"), db + ":/ff_pg")
+            docker("start", db)
         dbready()
         if not psql("SELECT 1 FROM pg_roles WHERE rolname='wms';"):
             password = (
@@ -230,12 +332,12 @@ def main():
             )
         if not psql("SELECT 1 FROM pg_database WHERE datname='warehouse';"):
             psql("CREATE DATABASE warehouse OWNER wms;")
+        if not desktop:
+            prepare_connection()
         runtime = [
             *label,
             "--network",
             net,
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
             "--read-only",
             "--tmpfs",
             "/tmp:rw,nosuid,nodev,size=128m",
@@ -245,37 +347,77 @@ def main():
             "no-new-privileges",
             "-e",
             "FFWMS_SITE_DATABASE=" + DB,
-            *mount("database_url"),
+            "-v",
+            connection_volume + ":/run/secrets:ro",
         ]
+
+        def setup(operation, *args):
+            if desktop:
+                check = local.run(root, cfg, own(db), operation, *args)
+                if check:
+                    raise SystemExit(check)
+            else:
+                payload = None
+                if operation == "accounts":
+                    payload = json.dumps(
+                        {slot: (root / slot).read_text().strip() for slot in accounts}
+                    )
+                docker(
+                    "run",
+                    "--rm",
+                    *runtime,
+                    *(["-i"] if payload else []),
+                    "-e",
+                    "LOGNAME=site-install",
+                    image,
+                    operation,
+                    *(["--private-stdin"] if payload else []),
+                    *args,
+                    data=payload,
+                )
+
         if not (root / "migrated").exists():
-            docker("run", "--rm", *runtime, image, "install")
+            setup("install")
             write(root / "migrated", image)
-        extra = [arg for key in accounts for arg in mount(key)]
-        docker(
-            "run",
-            "--rm",
-            *runtime,
-            *extra,
-            "-e",
-            "LOGNAME=site-install",
-            image,
-            "accounts",
-            "--operator",
-            "site-install",
-        )
-        docker(
-            "run", "-d", *runtime, "--name", app, "-p", f"127.0.0.1:{port}:8000", image
-        )
+        setup("accounts", "--operator", "site-install")
+        if not desktop:
+            docker(
+                "run",
+                "-d",
+                *runtime,
+                "--name",
+                app,
+                "-p",
+                f"127.0.0.1:{port}:8000",
+                image,
+            )
         write(root / "installed", image)
+        if desktop:
+            local.start(root, cfg, own(db))
         report()
+    elif op == "monitor":
+        if state(db) != "running" or state(app) != "running":
+            raise SystemExit("服务或数据库未运行，请先核实停机原因")
+        report()
+        if desktop:
+            raise SystemExit(local.run(root, cfg, own(db), "monitor"))
+        cmd = ["docker", "exec", app, "python", "/srv/launch.py", "monitor"]
+        result = subprocess.run(cmd, timeout=180)
+        raise SystemExit(result.returncode)
     elif op == "start":
         dbready()
-        ensure(app)
+        if desktop:
+            local.start(root, cfg, own(db))
+        else:
+            ensure(app)
         report()
     elif op == "stop":
         for name in (app, db):
             if state(name) == "running":
-                docker("stop", "-t", "30", name)
+                if desktop and name == app:
+                    local.stop(root, port)
+                else:
+                    docker("stop", "-t", "30", name)
         print("已停止，保留数据与容器")
     elif op == "backup":
         if state(app) != "exited":

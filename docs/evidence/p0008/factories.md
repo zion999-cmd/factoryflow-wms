@@ -129,3 +129,5 @@ D0052 业务基线 8d4c0bf，数据库 0076。后续 4697141 仅涉及验收工�
 保留 hc1、hc2 两份末班，分别用 tools/wms-ops/plant_restore.sh 在同一隔离容器另恢复为 plantnd1_restored、plantnd2_restored（均带 factoryflow_test_v1_ 前缀）。两次重新核对 131 表、123 序列后，两个数据库 URL 均指各自副本，运行 backend/.venv/bin/python backend/tests/p0008_next_shift.py，均退出 0。
 
 继续用原甲仓、货主、收货口和补货库位。新增不同物料采购 10，6 直接分拨、装箱、封箱和发运，4 真实上架。另收盖件 10，独立批准后取两种各 4 转成 4 套，按成套批次领取贴标任务。错标 409，正确回执重放一次，余额仍为 0、6、4。按原凭证批准拆套，损失一件，余 3、10、0。逐一核对接班前每行原库存、冻结和预占不变，统一库存检查无差异。此班为岗位 API 执行，不增加模型执行次数。
+
+六个恢复库与两个续班库按当前库名和 0076 再核对后，各自执行 pg_dump -Fc --no-owner --no-acl。八份归档逐个 pg_restore -l 核实 stock_balance、stock_ledger、audit_event 数据段，八份 SHA-256 自检均通过，封存命令退出 0。站点私有目录下“三厂封存-8d4c0bf”含 ha1 至 hc2、nd1、nd2 与 SHA256SUMS。仅用于核查，涉及合成会话和审计数据，禁止上传、分发或恢复到运行站点。此处校验不替代上述实际恢复验证。
