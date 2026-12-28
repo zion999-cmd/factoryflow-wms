@@ -27,8 +27,11 @@ test('库存岗从仓级收发存下钻到上架两侧及原收货流水并导�
   const rows = tab.getByRole('row').filter({ hasText: f.sku });
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('已对平');
-  await expect(rows.locator('td').nth(4)).toHaveText('13.0000');
-  await expect(rows.locator('td').nth(6)).toHaveText('13.0000');
+  const headers = (await tab.getByRole('columnheader').allTextContents()).map(t => t.trim());
+  for (const [label, value] of [['期内建账', '0'], ['流入', '13.0000'], ['流出', '0'], ['期末', '13.0000']]) {
+    expect(headers).toContain(label);
+    await expect(rows.locator('td').nth(headers.indexOf(label))).toHaveText(value);
+  }
   await expect(tab.getByText('实耗趋势')).toHaveCount(0);
   await page.screenshot({ path: evidence + '/rollforward.png', fullPage: true });
   await rows.getByRole('button', { name: '查看库位' }).click();

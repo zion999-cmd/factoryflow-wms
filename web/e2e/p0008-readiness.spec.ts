@@ -10,7 +10,10 @@ test('新仓向导按货主覆盖岗位，不给读取岗展示人员账号或�
   const auth = await token(page);
   await page.goto('/app/config/onboarding');
   await selectWarehouse(page,f.warehouseCode);
-  await page.getByRole('checkbox',{name:'发运暂存区'}).uncheck();
+  const shipping = page.getByRole('checkbox', { name: '发运暂存区' });
+  await expect(shipping).toBeChecked();
+  await page.getByText('发运暂存区', { exact: true }).click();
+  await expect(shipping).not.toBeChecked();
   await page.getByRole('button',{name:'预览变更'}).click();
   const preview=page.locator('.ant-card',{hasText:'② 预览结果'});
   await expect(preview.getByRole('row')).toHaveCount(3);

@@ -49,3 +49,9 @@
 ## 首轮全量观测
 
 325dc0c800466d3dacba192261d76b5ec809fa11 的独立归档，使用 pytest 插件 p0008_effect_probe 和 --effects 记录有身份的网关成功返回及 SQL 写表，make ci 退出 2。编译、文档、能力校验及契约 83 通过，后端 2669 过、1 失败、13 警告，2590.21 秒。test_p0008_readiness.py 的短收就绪检查期望 blocker，实际 pass。见此前记录的审批人夹具污染整改。原始动作统计见 [基线表](effects-325dc0c.csv)，200/216 项、370/456 个不同顶层动作，尚缺读 27 写 59。返回次数包含重放，不等于落库次数。
+
+## 动作补验（410eef8 产品文件）
+
+- backend 下 PYTHONPATH 包含 src、tests，独立 PostgreSQL，python -m pytest -p p0008_effect_probe --effects="$私有目录/actions7.csv" tests/test_p0008_action_receipts.py。13 passed，30.36 秒，退出 0。早期用例将单件串号默认值误作空值、未提供 ABC 活动即期望调位，均按真实证据修正。覆盖配置版本、客户退货收货前驳回、集成拒收、差异核实、堆叠、撤销任务、在途诊断、真实换装、设计器材料。外层命令重放验证不取代独立余额检查。
+- web 使用独立 FFWMS_E2E_DATABASE_URL 和 FFWMS_EFFECTS，npm run e2e -- -c effects.config.ts 追加可选用例。仅替换测试进程入口，限定回环专用库。仓级收发存增加期内建账后旧列号读成零，按表头明确核建账 0、流入 13、流出 0 和期末 13，p0007-history.spec.ts 2/2，退出 0。新仓向导原 uncheck 当场报复选框状态未改变，改实际点击文字并核实前后选中态，保留模板、SQL 与审计断言，p0008-readiness.spec.ts --repeat-each=3 在同一站分仓 3/3，退出 0。
+- 合并时保留首份列头，后续逐份追加数据行。tools/wms-ops/effect_coverage.py 依身份、契约和动作聚合。每批记录对应 SHA 和退出码，失败批次不充当最终通过依据。
