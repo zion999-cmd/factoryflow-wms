@@ -355,6 +355,7 @@ def drive(key, version, verify):
                     e.get("remaining") == missing for e in run.events
                 ):
                     run.transition("failed")
+                    run.draft = ""
                     run.record(
                         "error",
                         "部分指定动作没有业务回执。请核对授权或补充信息，勿重复已完成的动作。",

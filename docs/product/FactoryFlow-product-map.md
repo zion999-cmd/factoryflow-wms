@@ -4,7 +4,7 @@
 
 **唯一口径**　以 71602b8 为核查截面，技术复审基线 dc0c4d6，0072，审查日期 2026-12-28。审查已通过。2026-12-28 新授权按 [P0008 §13](../proposals/P0008.md) 实施，基础越库、组拆套、VAS、动态触发、受控派工、可证明的切换、模型与知识管理均纳入。原审查分类保留为差距基线，尚未交付的批准项不能按可选项豁免。项目状态由 [Status](../status.md) 发布。后续按业务行更新本文件及关联证据，保留旧版快照，不再复制平行覆盖表。新增契约要映射到业务目标、动作、角色和反例；验收变更记录版本、责任人、日期和证据，不能只改状态。
 
-[批准边界与路线](../proposals/P0008.md) · [对标来源](../research/P0008-benchmark.md) · [75 项与 187 项明细](../evidence/p0008/interfaces.md) · [实际复现](../evidence/p0008/README.md) · [三厂验收](../evidence/p0008/factories.md) · [接续](../handoffs/P0008.md)
+[现行岗位与动作矩阵](P0008-permissions.md) · [账号与模型实测](../evidence/p0008/implementation.md) · [批准边界与路线](../proposals/P0008.md) · [对标来源](../research/P0008-benchmark.md) · [75 项与 187 项明细](../evidence/p0008/interfaces.md) · [实际复现](../evidence/p0008/README.md) · [三厂验收](../evidence/p0008/factories.md) · [接续](../handoffs/P0008.md)
 
 ## 1　从目标找回工程主线
 

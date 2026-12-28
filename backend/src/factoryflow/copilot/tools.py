@@ -71,16 +71,19 @@ def function(name, description, params):
     }
 
 
+WAREHOUSE_CREATE = r"(?:新建|创建|建立|新增|搭建)\s*(?:一[个座间]\s*)?(?:测试|示例|试制|原料|成品|备件)?仓库"
+
+
 INTENTS = (
     (
-        r"查(?:看|询)?(?:当前|可用|剩余|实时|实际|本仓|一下|仓库|和货主|的|该仓)*库存|核(?:实|对)库存|在库量",
+        r"查(?:看|询)?(?:当前|可用|剩余|实时|实际|本仓|一下|仓库|和货主|的|该仓)*库存|(?:核实|核对|汇总)库存|在库量",
         "WEB-003",
     ),
     (r"(?:查询|查看|核实|核对|检查)出库(?:单|进度)", "WEB-002"),
     (r"(?:查询|查看|核实|核对|检查)入库(?:单|进度)", "WEB-001"),
     (r"(?:创建|建立|新增|新建|登记)(?:采购)?入库(?:单|需求)", "IN-006"),
     (r"(?:创建|建立|新增|新建|登记)(?:销售)?出库(?:单|需求)", "OUT-001"),
-    (r"(?:新建|创建|建立|新增)仓库", "MD-012"),
+    (WAREHOUSE_CREATE, "MD-012"),
     (r"(?:新建|创建|建立|新增)物料", "MD-013"),
     (r"(?:创建|生成|安排|建立)拣货任务", "WEB-014"),
     (r"(?:分派|分配)任务|分派给", "TASK-008"),
@@ -91,6 +94,22 @@ INTENTS = (
     (r"(?:组织|发起|创建)盘点", "CNT-001"),
     (r"报废申请|申请报废", "RET-004"),
 )
+
+
+TEMPLATE_KEYS = {
+    "build_factory": ["MD-012", "MD-013", "WEB-017"],
+    "create_documents": ["IN-006", "OUT-001"],
+    "assign_pick": ["WEB-014", "TASK-008", "PA-006"],
+    "check_order_stock": ["WEB-002", "WEB-003"],
+}
+
+
+def allowed_template(index, recipe):
+    return (
+        bool(index)
+        and recipe in TEMPLATES
+        and all("CAP-" + key in index for key in TEMPLATE_KEYS.get(recipe, ()))
+    )
 
 
 def checklist(run):
@@ -108,20 +127,38 @@ def checklist(run):
         keys = [key for _, key in matches]
         if "出库单" in run.goal and re.search("以及库存|和库存|及库存", run.goal):
             keys.append("CAP-WEB-003")
-        required = {
-            "build_factory": ["MD-012", "MD-013", "WEB-017"],
-            "create_documents": ["IN-006", "OUT-001"],
-            "assign_pick": ["WEB-014", "TASK-008", "PA-006"],
-            "check_order_stock": ["WEB-002", "WEB-003"],
-        }
-        for code in required.get(business_template(run.goal), []):
+        for code in TEMPLATE_KEYS.get(business_template(run.goal), []):
             if "CAP-" + code not in keys:
                 keys.append("CAP-" + code)
     done = Counter(e["key"] for e in run.events if e["kind"] == "tool")
+    # MD-012 also creates sites, units, owners and zones. None of these,
+    # nor a catalog lookup, proves a warehouse was created.
+    needed = len(re.findall(WAREHOUSE_CREATE, run.goal))
+    if needed:
+        key = "CAP-MD-012"
+        keys.extend([key] * max(0, needed - keys.count(key)))
+        proved = set()
+        for event in run.events:
+            if event.get("kind") != "tool" or event.get("key") != key:
+                continue
+            payload, result = event.get("payload") or {}, event.get("result") or {}
+            row = result.get("row") or {}
+            if (
+                payload.get("entity") == result.get("entity") == "warehouse"
+                and payload.get("action") == result.get("action") == "create"
+                and row.get("id")
+                and row["id"] == result.get("id")
+                and row.get("code")
+                and row["code"] == payload.get("code")
+            ):
+                proved.add(row["id"])
+        done[key] = min(done[key], len(proved) + keys.count(key) - needed)
     pending = list((Counter(keys) - done).elements())
     if re.search("全部|合计|所有|汇总|总计|全量|分析", run.goal):
         # Only full evidence can support an aggregate claim, including plan-based tasks.
-        for key in done:
+        for key, count in done.items():
+            if not count:
+                continue
             last = next(
                 e
                 for e in reversed(run.events)
@@ -157,7 +194,7 @@ def prompt(ctx, run, history):
     recipe = run.page.get("template") or business_template(run.goal)
     if (
         recipe
-        and recipe in TEMPLATES
+        and allowed_template(index, recipe)
         and not any(e["kind"] == "tool" for e in run.events)
     ):
         cls, label = TEMPLATES[recipe]
@@ -186,7 +223,7 @@ def prompt(ctx, run, history):
     ]
     if named:
         hits, tools = pending, []
-    elif re.search("批量|分步计划|按计划", run.goal):
+    elif index and re.search("批量|分步计划|按计划", run.goal):
         tools.append(
             function(
                 "propose_steps",

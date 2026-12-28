@@ -262,22 +262,15 @@ class Proposal(Input):
 @router.get("/planning")
 def planning(ctx=USER, db=DB):
     from factoryflow.api.tool_policy import ACTIONS, mode, model_schema
-    from .tools import catalog
+    from .tools import catalog, allowed_template
 
     account(db, ctx, plans=True)
     index = catalog(ctx)
-    needed = {
-        "build_factory": "MD-012 MD-013 WEB-017",
-        "create_documents": "IN-006 OUT-001",
-        "assign_pick": "WEB-014 TASK-008 PA-006",
-        "check_order_stock": "WEB-002 WEB-003",
-    }
     return {
         "templates": {
             name: dict(description=label, input_schema=cls.model_json_schema())
             for name, (cls, label) in TEMPLATES.items()
-            if index
-            and all("CAP-" + code in index for code in needed.get(name, "").split())
+            if allowed_template(index, name)
         },
         "operations": [
             dict(

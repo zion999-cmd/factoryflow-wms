@@ -51,6 +51,7 @@ docs-check:
 
 capabilities:
 	$(PYTHON) tools/wms-ops/validate_capabilities.py
+	$(PYTHON) tools/wms-ops/permission_matrix.py --check
 
 invariants:
 	cd backend && ../$(PYTHON) ../tools/wms-ops/verify_invariants.py
