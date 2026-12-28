@@ -266,7 +266,7 @@ def prompt(ctx, run, history):
     messages.append(
         dict(
             role="user",
-            content=run.goal + "\n页面线索 " + json.dumps(run.page, ensure_ascii=False),
+            content=run.goal + "\n页面线索 " + json.dumps({k:v for k,v in run.page.items() if k!="remote_consent"}, ensure_ascii=False),
         )
     )
     for e in [e for e in run.events if e["kind"] in ("tool", "catalog")][-6:]:

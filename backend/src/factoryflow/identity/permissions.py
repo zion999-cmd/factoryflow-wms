@@ -31,6 +31,7 @@ from factoryflow.security import ADMITTED_CAPABILITIES
 #: `carrier.type.manage`  shared carrier-type classification
 #: `*.global`             data scope marker; grants no action by itself
 PLATFORM_PERMISSIONS: dict[str, str] = {
+    "copilot.remote": "允许将限定范围的任务发送至已发布的远程模型",
     "admin.authorize": "独立复核敏感授权，不含业务审批或管理权",
     "admin.identity": "平台管理：主体、角色、会话与委托",
     "approval.decide": "审批决定",
@@ -274,6 +275,10 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
                  ("task.read","stock.read","masterdata.read","task.write")),
     RoleTemplate("vas-operator", "增值作业员", "认领与现场作业，含容器转换",
                  ("task.read","stock.read","masterdata.read","task.execute","task.post","hu.write")),
+    RoleTemplate("model-manager", "模型发布附加授权", "与全局平台管理员组合使用，单独不授予系统和业务权限",
+                 ("admin.model",)),
+    RoleTemplate("model-user", "本地模型用户", "使用助手组织已获授权的业务", ("copilot.use",)),
+    RoleTemplate("model-remote", "远程模型用户", "按已发布范围授权发送当前任务", ("copilot.use","copilot.remote")),
     RoleTemplate("opening-operator", "期初建账员", "核对旧账与凭证，申请并执行经独立批准的仓货主切换",
                  ("opening.post","stock.read","masterdata.read","approval.read")),
     RoleTemplate("kit-operator", "组套作业员", "申请转换、核实现场与追溯组合批次",

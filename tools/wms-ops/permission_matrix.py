@@ -25,7 +25,7 @@ def surface():
         if not path.is_file() or re.search(r"\.(test|spec|d)\.ts", path.name):
             continue
         rel = path.relative_to(WEB)
-        if rel.parts[0] not in ("pages", "api", "components", "field"):
+        if rel.parts[0] not in ("pages", "api", "components", "field", "copilot"):
             continue
         text = path.read_text()
         keys = set(re.findall(r"\bCAP-[A-Z]+-\d{3}\b", text))
@@ -48,6 +48,10 @@ def variants(c):
 
 
 def qualifications(key, action):
+    if key in {"CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
+        return {"本人管理": ("*.global",)}
+    if key == "CAP-AIM-004":
+        return {"远程发送需另行授权及确认": ("copilot.remote",)}
     if key == "CAP-OPEN-001":
         return {"销售预占": ("outbound.read",)}
     if key == "CAP-OPEN-002":

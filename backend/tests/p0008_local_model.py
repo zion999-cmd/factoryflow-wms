@@ -26,7 +26,7 @@ def local_model(monkeypatch):
 )
 def test_live_warehouse_request(db, scene, rights, code, chain):
     client = http(db)
-    auth = operator(db, scene, permissions=rights)
+    auth = operator(db, scene, permissions=(*rights,"copilot.use"))
     thread = client.post(
         ROOT + "/threads", headers=auth, json={"title": "建仓权限"}
     ).json()["id"]

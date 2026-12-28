@@ -40,7 +40,8 @@ import { useSubmission } from '../../api/submission';
 import { AccessReviews } from './AccessReviews';
 import { request } from '../../api/http';
 
-type Tab = 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
+import { ModelSettings } from './ModelSettings';
+type Tab = 'models' | 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
 
 /**
  * Platform administration: principals, roles, scopes, credentials, sessions and delegations.
@@ -50,7 +51,7 @@ type Tab = 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
  * again, so persisting a copy here would only create a leak.
  */
 export function AdminPage() {
-  const { token, can, warehouses, owners } = useSession();
+  const { token, can, warehouses, owners, session } = useSession();
   const [tab, setTab] = useState<Tab>(can('admin.identity') ? 'principals' : 'reviews');
   const [reset, setReset] = useState('');
   const [principals, setPrincipals] = useState<PrincipalRow[]>([]);
@@ -275,6 +276,7 @@ export function AdminPage() {
             { label: '授权复核', value: 'reviews' },
             { label: '在线会话', value: 'sessions' },
             { label: '委托', value: 'delegations' },
+            ...(can('admin.model') && session?.global_scope ? [{ label:'助手模型', value:'models' as const }] : []),
           ]}
         />
         {tab === 'principals' && (
@@ -403,6 +405,7 @@ export function AdminPage() {
         )}
       </Modal>
 
+      {tab==='models' && can('admin.model') && session?.global_scope && <ModelSettings/>}
       {tab === 'sessions' && (
         <Table size="small" rowKey="session_id" loading={loading} dataSource={sessions}
           pagination={{ pageSize: 20, hideOnSinglePage: true }}

@@ -44,7 +44,7 @@ def ask_as(db, scene, monkeypatch):
 
 def test_reader_cannot_propose_by_claiming_role(ask_as, db, scene):
     client, ask = ask_as
-    user = operator(db, scene, permissions=("stock.read",))
+    user = operator(db, scene, permissions=("stock.read","copilot.use"))
     payload = dict(
         entity="warehouse", action="create", code=uniq("WH"), name="测试仓库"
     )
@@ -67,7 +67,7 @@ def test_reader_cannot_propose_by_claiming_role(ask_as, db, scene):
 
 def test_factory_recipe_requires_all_operations(ask_as, db, scene):
     _, ask = ask_as
-    user = operator(db, scene, permissions=("stock.read",))
+    user = operator(db, scene, permissions=("stock.read","copilot.use"))
     job, _, offered = ask(
         user, "初始化工厂，创建仓库和物料", [("build_factory", {"warehouses": ["W"]})]
     )
@@ -77,7 +77,7 @@ def test_factory_recipe_requires_all_operations(ask_as, db, scene):
 
 def test_unrelated_query_is_not_a_warehouse_creation_receipt(ask_as, db, scene):
     client, ask = ask_as
-    user = operator(db, scene, permissions=("stock.read",))
+    user = operator(db, scene, permissions=("stock.read","copilot.use"))
     job, _, _ = ask(
         user, "先查询库存，再直接创建测试仓库", [("CAP_WEB_003", {}), "已创建测试仓库"]
     )
@@ -110,7 +110,7 @@ def test_zone_or_owner_receipts_do_not_prove_a_new_warehouse():
 
 def test_revoked_plan_never_executes_or_moves_between_people(ask_as, db, scene):
     client, ask = ask_as
-    user = operator(db, scene, permissions=("masterdata.write", "*.global"))
+    user = operator(db, scene, permissions=("masterdata.write", "*.global","copilot.use"))
     payload = dict(
         entity="warehouse", action="create", code=uniq("WH"), name="测试仓库"
     )
@@ -118,7 +118,7 @@ def test_revoked_plan_never_executes_or_moves_between_people(ask_as, db, scene):
     assert job["state"] == "waiting_confirmation"
     rev = dict(revision=job["revision"])
     assert client.post(path + "/resume", headers=user, json=rev).status_code == 409
-    other = operator(db, scene, permissions=("masterdata.write", "*.global"))
+    other = operator(db, scene, permissions=("masterdata.write", "*.global","copilot.use"))
     assert client.post(path + "/confirm", headers=other, json=rev).status_code == 404
     code = client.get("/v1/auth/me", headers=user).json()["principal_id"]
     role = db.scalar(
@@ -162,7 +162,7 @@ def test_scoped_receipt_and_aggregate(ask_as, db, scene):
             lines=[line],
         )
     db.commit()
-    user = operator(db, scene, permissions=("stock.read",))
+    user = operator(db, scene, permissions=("stock.read","copilot.use"))
     job, path, _ = ask(user, "查询库存合计", [("CAP_WEB_003", {}), "已查询"])
     assert job["state"] == "succeeded", job["events"]
     (event,) = [e for e in job["events"] if e["kind"] == "tool"]

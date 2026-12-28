@@ -30,6 +30,8 @@ def minimize(value):
 
 class Provider:
     def __init__(self):
+        self.key = os.getenv("FFWMS_AI_KEY", "")
+        self.metered = False
         self.model = os.getenv("FFWMS_AI_MODEL", "")
         self.endpoint = os.getenv("FFWMS_AI_ENDPOINT", "")
         self.style = os.getenv("FFWMS_AI_PROTOCOL", "ollama")
@@ -69,7 +71,7 @@ class Provider:
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
             u.hostname, u.port, timeout=90)
         headers = {"Content-Type": "application/json"}
-        if key := os.environ.get("FFWMS_AI_KEY"):
+        if key := self.key:
             headers["Authorization"] = "Bearer " + key
         try:
             conn.request("POST", u.path or "/", body, headers)
@@ -122,6 +124,9 @@ class Provider:
                     break
             if len(calls) > 6:
                 raise ProviderError("一次最多安排六个动作，请拆分目标。")
+            if type(usage) is not int or not 0 <= usage <= 100_000_000:
+                raise ProviderError("模型用量数据无法核实。")
+            self.metered = usage > 0
             return answer, [(v["name"], json.loads(v["args"] or "{}")) for v in calls.values()], (
                 usage or len(body) + len(answer.encode()))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):

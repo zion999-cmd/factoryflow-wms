@@ -138,3 +138,13 @@ afaf4f9 独立归档的 make ci 运行到 0064 回填测试失败，另库 op64 
 - 实测旧账控制数、序列与隔离、200 KG 原桶冻结 0.125 KG 后可用 199.875 KG、原单预占 4 后合法取消、错位分配与过重事务回滚、重复凭证和撤权。两个不同已批准快照争用同一仓货主，用 pg_blocking_pids 核实等待，200/409，仅一份流水，失败者审批未核销。原卷不写模拟收货时间。
 - web 依次 npm run typecheck、lint、test、build。opweb1 列索引类型退出 2，opweb2 不规则空白和浏览器全局变量检查退出 1，修正后 opweb3、opweb4 各退出 0，各 78 项，保留分块体积提示。opui1 Chromium 初跑退出 1，数据库显示已核销并过账 1 次，页面刷新默认全部货主，单货主回执需重新选择。opui2 用 npm run e2e -- e2e/p0008-opening.spec.ts e2e/p0008-readiness.spec.ts e2e/console-reports.spec.ts，3 通过，40.7 秒，退出 0。真实分域人员使用页面模板，旧账 11 与明细 10 被拒，修正后独立账号审查，审批时无流水，提交后即时和重载后均见回执，SQL 实存/冻结/预占为 10/2/0。此轮无销售预占浏览器操作。销售预占另由 HTTP 与数据库验证。
 - 运行 tools/wms-ops/permission_matrix.py 及 make capabilities docs-check，首次 C27 帮助版本缺失退出 1，补充后退出 0。204 契约，44 模板，63 权限。此为专项证据，三厂长周期、部署介质、最大批量及全动作核验另行进行。
+
+## D0044 助手模型管理
+
+基于 7d5d48e，0075。仅在隔离的 factoryflow_test_v1_aim*、factoryflow_e2e_v1_aim* 验证。以下完成项退出 0。
+
+- 后端在 backend 用 .venv/bin/python -m pytest -vv --tb=short，依次指定 tests 下 test_p0008_models、test_p00065_runtime、test_p00065_rework、test_p0008_copilot_access、test_p00051_http_contract、test_p0008_roles、test_p0008_access、test_p0008_install 各 .py 文件。aim5 共 92 项通过。两次发布用 PostgreSQL pg_blocking_pids 证明实际阻塞，同一预期版本仅一人成功，另一人 409。探测涵盖本机 HTTP 的两种流协议、工具不兼容、断流、本人/版本/端点变更、模型停用和无权限账号。云端只替换推理传输验证远程权限和逐次同意，未发送外部数据。
+- 先前问题如实保留。aim1 快照发现 Context 新增 remote_consent，核对范围后更新。aim2 发现统计值为字符串与仅目标模式重复询问，已修正。aim3 模拟站全局配置干扰后续历史用例，73 过 14 败。模拟部署各用独立发布命名空间，保留所有版本与审计，同一顺序 aim4 89 过，加入初始化及切换后为上述 92 过。C23 发现治理契约映射列不全，修正后 make capabilities docs-check 通过。
+- 本机 Ollama qwen3.5:0.8b，显式运行 pytest tests/p0008_model_probe.py tests/p0008_local_model.py（aimlive）4 项通过，真实探测并发布、本人与无权岗位建仓目标、确认后核实单据回执及仓库。非商业服务证明。
+- web 下 npm run typecheck、lint、test（78 项）、build 通过。每套重新准备独立浏览器库，bash e2e/prepare-db.sh 后 npm run e2e -- --config=management.config.ts（回环协议对端，真实管理岗登录、改范围失效、再检测、发布、助手显示、停用、载入历史 1 过），另库 npm run e2e -- e2e/assistant.spec.ts e2e/access.spec.ts 4 过。上述分步运行，管理用例和模型实测早于最后补充的旧任务保护与未配置标识，最终回归仍需重跑。
+- 升级 aimup1。将本提交 tests/p0008_models_upgrade.py 复制至 7d5d48e 独立归档 backend/tests，旧代码及依赖路径下 pytest tests/p0008_models_upgrade.py 建立 0074 期初、人工冻结、已分配销售单和待确认双行计划。在当前 backend 下使用同一专库运行 .venv/bin/python tests/p0008_models_upgrade.py。升级前后逐行相等，线程、任务、库存余额、身份、流水、过账、审批、分配各 1，审计 21。按原用户重新登录确认旧计划产生两个采购单回执，重复确认 409，库存/冻结/预占为 12/2/4，流水不变。未授权老账号不会自动获得模型使用权。

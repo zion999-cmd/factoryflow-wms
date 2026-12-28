@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import ForeignKey, select, func
+from sqlalchemy import ForeignKey, select, func, String, CheckConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,6 +18,17 @@ ACTIVE = ("running", "waiting_confirmation", "waiting_approval", "unknown")
 
 def uid():
     return str(uuid4())
+
+
+class Publication(Base):
+    """Append-only versions. Store only allowlisted references, never provider keys."""
+    __tablename__ = "assistant_publication"
+    __table_args__ = (CheckConstraint("version>0", name="ck_assistant_publication_version"),)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    document: Mapped[dict] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class Thread(Base):
@@ -161,7 +172,7 @@ def view(run):
     ]
     result["events"] = events
     result["page"] = {
-        k: v for k, v in run.page.items() if k not in {"plan", "plan_digest", "source"}
+        k: v for k, v in run.page.items() if k not in {"plan", "plan_digest", "source", "remote_consent"}
     }
     return jsonable_encoder(result)
 

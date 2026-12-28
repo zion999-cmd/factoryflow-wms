@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **204** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **208** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 早期审计起点 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 204 项就绪度均为 `NOT_READY`：仅按冻结期静态规则评估，实际准入见文末。资格不替代人员权限与操作审批。
+> 全部 208 项就绪度均为 `NOT_READY`：仅按冻结期静态规则评估，实际准入见文末。资格不替代人员权限与操作审批。
 
 ## 二、历史 B-F01 与当前边界
 
@@ -31,7 +31,7 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | 只读契约 `CAP-HU-007`：仅按 `hu_code` 全局查找 | `query_hu_contents` 用 `HandlingUnit.code == payload['hu_code']` 直接查 | 任一货主可读他人 HU 内容与位置 |
 | `authorise()` 仅校验权限字符串 | `capabilities/__init__.py::authorise` 只做 `permissions - granted`；`CallContext` 仅含 `user_id/service_id/session_id` | 无仓库/货主作用域，无行级过滤 |
 
-## 三、204 项逐项审计
+## 三、208 项逐项审计
 
 | Contract | 业务能力 | 操作 | Side Effect | Permissions | Approval | Identity & Scope | AI Eligibility | Readiness | Blockers | Verification |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -64,6 +64,10 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | `CAP-VAS-002` | — | 下达或取消增值任务 | write | task.read, stock.read, task.write | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 按实物计划组织 | `tests/test_p0008_vas.py` |
 | `CAP-VAS-003` | — | 认领、报告异常或登记贴标检查 | write | task.read, stock.read, task.execute | 否 | 需仓库/货主范围 | HUMAN_ONLY | **NOT_READY** | 本人核实，换装认领另查过账与容器权限 | `tests/test_p0008_vas.py` |
 | `CAP-VAS-004` | — | 同位换装或简单组合 | write | task.read, stock.read, task.execute, task.post, hu.write | 否 | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 实际转换，仅限认领人 | `tests/test_p0008_vas.py` |
+| `CAP-AIM-001` | — | 模型登记、版本及运行诊断 | read | admin.model, admin.identity | 否 | 全局本人 | READ_ONLY_ELIGIBLE | **NOT_READY** | 全局管理，匿名统计 | `tests/test_p0008_models.py` |
+| `CAP-AIM-002` | — | 检测模型连接及工具兼容性 | write | admin.model, admin.identity | 否 | 全局本人 | HUMAN_ONLY | **NOT_READY** | 全局本人，固定探测 | `tests/test_p0008_models.py` |
+| `CAP-AIM-003` | — | 发布模型或停用推理 | write | admin.model, admin.identity | 否 | 全局本人 | HUMAN_ONLY | **NOT_READY** | 全局本人，启用须核对检测版本 | `tests/test_p0008_models.py` |
+| `CAP-AIM-004` | — | 核对本人模型与发送范围 | read | copilot.use | 否 | 本人 | READ_ONLY_ELIGIBLE | **NOT_READY** | 使用人核对，远程另需逐次授权 | `tests/test_p0008_models.py` |
 | `CAP-OPEN-001` | — | 期初预演 | read | stock.read, opening.post | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 涉及外部完整凭据，运行时人工 | `tests/test_p0008_opening.py` |
 | `CAP-OPEN-002` | — | 期初建账 | high_risk | stock.read, opening.post | 是（仓货主、截止凭证、明细、汇总和版本摘要） | 需仓库/货主范围 | APPROVAL_REQUIRED | **NOT_READY** | 独立审批后本人确认 | `tests/test_p0008_opening.py` |
 | `CAP-OPEN-003` | — | 期初追溯 | read | stock.read, opening.post | 否 | 需仓库/货主范围 | READ_ONLY_ELIGIBLE | **NOT_READY** | 只读 | `tests/test_p0008_opening.py` |
@@ -244,19 +248,19 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 92 |
+| `READ_ONLY_ELIGIBLE` | 94 |
 | `APPROVAL_REQUIRED` | 34 |
-| `HUMAN_ONLY` | 78 |
+| `HUMAN_ONLY` | 80 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
 
-| **合计** | **204** |
+| **合计** | **208** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 204 |
+| NOT_READY | 208 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -268,7 +272,7 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 204 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
+当前 208 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 
@@ -309,4 +313,4 @@ human 不提供模型工具。未列出、新增及混合契约不自动开放�
 
 ## D0034 策略分离
 
-上段为 D0033 的 187 项截面。现行 204 项，84 查询、35 提案、2 独立审批、83 人工（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。
+上段为 D0033 的 187 项截面。现行 208 项，84 查询、35 提案、2 独立审批、87 人工（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。

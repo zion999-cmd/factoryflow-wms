@@ -9,6 +9,7 @@ import { useSession } from '../app/session-context';
 import { request, readProgress } from '../api/http';
 import { currentPageContext } from './page-context';
 import './assistant.css';
+import { useCapabilityRead } from '../components/console/useCapabilityRead';
 
 const api = '/v1/copilot';
 const labels = { running:'处理中', waiting_confirmation:'待本人确认', waiting_approval:'等待独立审批',
@@ -113,7 +114,7 @@ function Receipt({id,event}:{id:string;event:Entry}) {
 }
 
 export function Assistant(){
-  const {session,token,scope,warehouses,owners,setScope} = useSession();
+  const {session,token,scope,can,scopeGeneration,warehouses,owners,setScope} = useSession();
   const location=useLocation();
   const [template,setTemplate]=useState('');
   const [reviews,setReviews]=useState<Review[]>([]);
@@ -141,6 +142,13 @@ export function Assistant(){
     return ()=>{style.removeProperty('--assistant-width');};
   },[mode,width]);
   const opened=mode!=='mini';
+  const model=useCapabilityRead<{available:boolean;unconfigured?:boolean;reason?:string;remote?:boolean;model?:string;connection?:string;sharing?:string;consent?:string}>(
+    'CAP-AIM-004',opened&&can('copilot.use')?{}:null);
+  const info=model.data;
+  const [approved,accept]=useState('');
+  const fingerprint=JSON.stringify([session?.principal_id,scopeGeneration,key,location.pathname,template,text,info?.consent]);
+  const ready=can('copilot.use')&&!model.loading&&!model.error&&!!info&&
+    (info.available?(!info.remote||approved===fingerprint):!!info.unconfigured);
   const newest=jobs.at(-1);
   const current=jobs.find(active);
   const stream=current?.state==='running'?current.id:'';
@@ -201,10 +209,11 @@ export function Assistant(){
     return created.id;
   }
   function submit(){
-    if(!text.trim()||current||error)return;
+    if(!ready||!text.trim()||current||error)return;
+    accept('');
     void send(async()=>{
       const context=currentPageContext();
-      const page={module:context?.module??location.pathname,warehouse_id:context?.warehouseId??scope.warehouseId,
+      const page={remote_consent:info?.remote?info.consent:undefined,module:context?.module??location.pathname,warehouse_id:context?.warehouseId??scope.warehouseId,
         owner_id:context?.ownerId??scope.ownerId,kind:context?.subject?.kind,
         object_id:context?.subject?String(context.subject.id):undefined};
       const id=key||await create(text.trim().slice(0,24));
@@ -220,7 +229,7 @@ export function Assistant(){
   return <aside className={'assistantBox '+mode} style={{width:mode==='full'?'100%':width}} aria-label="仓储助手">
     <header><RobotOutlined/> <b>仓储助手</b>
       {mode==='panel'&&<input type="range" min="360" max="820" aria-label="调整面板宽度" value={width} onChange={e=>setWidth(+e.target.value)}/>}
-      <Button type="text" aria-label="刷新会话" icon={<ReloadOutlined/>} onClick={refresh}/>
+      <Button type="text" aria-label="刷新会话" icon={<ReloadOutlined/>} onClick={()=>{accept('');refresh();void model.reload();}}/>
       <Button type="text" aria-label={mode==='panel'?'全屏助手':'退出全屏'} icon={mode==='panel'?<ArrowsAltOutlined/>:<ShrinkOutlined/>}
         onClick={()=>setMode(mode==='full'?'panel':'full')}/>
       <Button type="text" aria-label="最小化助手" icon={<MinusOutlined/>} onClick={()=>setMode('mini')}/>
@@ -285,10 +294,14 @@ export function Assistant(){
         options={[{value:'',label:'自动识别业务目标'},{value:'build_factory',label:'制造工厂初始化'},
           {value:'create_documents',label:'采购与销售建单'},{value:'assign_pick',label:'组织拣货'},
           {value:'check_order_stock',label:'核对出库与库存'}]}/>
+      {!can('copilot.use')?<small>未授权使用模型，可核对已有回执。</small>:info?.available?
+        <small>{info.connection} · {info.model} · {info.sharing==='goal'?'仅目标和工具定义':info.sharing==='current'?'目标、页面、工具与本任务回执摘要':'本任务与同范围历史摘要'}
+          {info.remote&&<label><input type="checkbox" checked={approved===fingerprint} disabled={busy||!text.trim()} onChange={e=>accept(e.target.checked?fingerprint:'')}/>同意本次按上述范围远程发送</label>}</small>:
+        <small>{model.error||info?.reason||'读取模型范围中'}</small>}
       <small>页面仅供参考 · 请勿输入凭据或个人敏感信息</small>
       <div><Input.TextArea disabled={busy} aria-label="输入业务目标" autoSize={{minRows:2,maxRows:5}} maxLength={2000} value={text}
         onChange={e=>setText(e.target.value)} placeholder="例如，查询当前仓库有哪些可用库存" />
-        <Tooltip title="发送目标"><Button aria-label="发送目标" type="primary" disabled={!!current||!!error||busy||!text.trim()}
+        <Tooltip title="发送目标"><Button aria-label="发送目标" type="primary" disabled={!ready||!!current||!!error||busy||!text.trim()}
           icon={<SendOutlined/>} onClick={submit}/></Tooltip></div>
     </footer>
   </aside>;

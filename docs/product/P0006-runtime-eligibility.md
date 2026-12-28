@@ -1,4 +1,4 @@
-# P0006.5 运行时逐项资格（0074）
+# P0006.5 运行时逐项资格（0075）
 
 按 D0033 与实际注册表核对。此表覆盖内部助手和委托代理。权限列为必要条件，代理权限与范围取交集。具体业务授权、整单范围、原契约校验和审批仍生效。人工类不注册为模型工具。新能力默认拒绝。
 
@@ -10,6 +10,10 @@
 | CAP-VAS-002 | 下达或取消增值任务 | task.read, stock.read, task.write | 人工 | 按实物计划组织 |
 | CAP-VAS-003 | 认领、报告异常或登记贴标检查 | task.read, stock.read, task.execute | 人工 | 本人核实，换装认领另查过账与容器权限 |
 | CAP-VAS-004 | 同位换装或简单组合 | task.read, stock.read, task.execute, task.post, hu.write | 人工 | 实际转换，仅限认领人 |
+| CAP-AIM-001 | 模型登记、版本及运行诊断 | admin.model, admin.identity | 人工 | 全局管理，匿名统计 |
+| CAP-AIM-002 | 检测模型连接及工具兼容性 | admin.model, admin.identity | 人工 | 全局本人，固定探测 |
+| CAP-AIM-003 | 发布模型或停用推理 | admin.model, admin.identity | 人工 | 全局本人，启用须核对检测版本 |
+| CAP-AIM-004 | 核对本人模型与发送范围 | copilot.use | 人工 | 使用人核对，远程另需逐次授权 |
 | CAP-OPEN-001 | 期初预演 | stock.read, opening.post | 人工 | 完整旧账凭证与两份原始表 |
 | CAP-OPEN-002 | 期初建账 | stock.read, opening.post | 人工 | 独立审批后本人确认停写，冻结另需 count.write，销售另需 outbound.read、allocate、reserve |
 | CAP-OPEN-003 | 期初凭证与流水 | stock.read, opening.post | 查询 | 按本仓货主读取原始回执 |

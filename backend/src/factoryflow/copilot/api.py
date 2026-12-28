@@ -51,6 +51,7 @@ class Title(Input):
 
 
 class Context(Input):
+    remote_consent: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     module: str = Field(max_length=64)
     warehouse_id: int | None = Field(None, gt=0)
     owner_id: int | None = Field(None, gt=0)
@@ -167,6 +168,8 @@ def ask(
     )
     db.add(job)
     db.flush()
+    from . import publication
+    publication.bind(db,ctx,job)
     audit(db, job, "requested")
     db.commit()
     enqueue(request, background, job)

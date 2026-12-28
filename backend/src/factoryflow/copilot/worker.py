@@ -15,7 +15,8 @@ from .recipes import TEMPLATES
 from factoryflow.db import get_engine
 from factoryflow.errors import AppError
 from .models import Run, boundary, audit, uid, account
-from .provider import Provider, ProviderError, minimize, SECRET
+from . import publication
+from .provider import ProviderError, minimize, SECRET
 from .tools import catalog, search, validate, prompt, checklist
 
 slots = BoundedSemaphore(limit("CONCURRENCY", 3, 12))
@@ -193,7 +194,6 @@ def execute(db, run, ctx):
 
 
 def drive(key, version, verify):
-    provider = Provider()
     count = 0
     rounds = 0
     spent = 0
@@ -201,6 +201,9 @@ def drive(key, version, verify):
         with Session(get_engine(), expire_on_commit=False) as db:
             run = locked(db, key, version)
             ctx = fresh(db, verify, run)
+            if "offer" not in run.page:
+                # Old model jobs cannot be rebound silently. Explicit reviewed plans do not infer.
+                publication.runtime(db, ctx, run)
             if steps(run) and not run.pending:
                 if (
                     count >= limit("STEPS_PER_RUN", 40, 80)
@@ -302,7 +305,32 @@ def drive(key, version, verify):
                 .order_by(Run.created_at.desc())
                 .limit(3)
             )
-            messages, tools = prompt(ctx, run, list(history))
+            provider, profile = publication.runtime(db, ctx, run)
+            level = profile["sharing"]
+            previous = (
+                [
+                    h
+                    for h in history
+                    if publication.binding(h) == publication.binding(run)
+                ]
+                if level == "history"
+                else []
+            )
+            if level == "goal" and any(
+                e["kind"] in {"tool", "catalog"} for e in run.events
+            ):
+                run.transition("stopped")
+                run.record(
+                    "pause",
+                    "本连接只允许发送当次目标，已保留本次进度，不向模型发送结果。请查证后另起任务。",
+                )
+                audit(db, run, "limited_context")
+                db.commit()
+                return
+            messages, tools = prompt(ctx, run, previous)
+            if level == "goal":
+                messages = [messages[0], dict(role="user", content=run.goal)]
+
             run.attempts += 1
             run.draft = ""
             run.record("progress", "正在分析目标与可用工具。")
@@ -316,6 +344,8 @@ def drive(key, version, verify):
                 return
             with Session(get_engine()) as db:
                 row = locked(db, key, version)
+                active_ctx = fresh(db, verify, row)
+                publication.runtime(db, active_ctx, row)
                 row.draft = SECRET.sub("[已隐藏]", fragment)
                 db.commit()
             last = monotonic()
@@ -324,6 +354,12 @@ def drive(key, version, verify):
         with Session(get_engine()) as db:
             run = locked(db, key, version)
             ctx = fresh(db, verify, run)
+            publication.runtime(db, ctx, run)
+            run.record(
+                "usage",
+                "已接收模型响应。",
+                reported=usage if provider.metered else None,
+            )
             run.tokens += max(int(usage), 1)
             run.draft = SECRET.sub("[已隐藏]", answer.strip())
             spent += max(int(usage), 1)
@@ -351,8 +387,10 @@ def drive(key, version, verify):
                         "error",
                         "只有当前页或摘要，无法核实全量分析。请查看完整回执或使用汇总报表。",
                     )
-                elif not tools or any(
-                    e.get("remaining") == missing for e in run.events
+                elif (
+                    level == "goal"
+                    or not tools
+                    or any(e.get("remaining") == missing for e in run.events)
                 ):
                     run.transition("failed")
                     run.draft = ""
@@ -405,7 +443,7 @@ def work(key, version, verify):
             else:
                 message = "执行中断，请继续以查证原命令，勿重复创建。"
             uncertain = (row.pending or {}).get("attempted") and not isinstance(
-                exc, (HTTPException, AppError, ProviderError)
+                exc, (HTTPException, AppError)
             )
             row.transition("unknown" if uncertain else "failed")
             row.record("error", message)
