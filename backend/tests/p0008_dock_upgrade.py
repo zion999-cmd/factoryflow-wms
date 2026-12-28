@@ -45,7 +45,7 @@ def test_prepare_old_dock(db, scene):
     print("0072", demand.state, demand.qty, "reserved", result["reserved"], flush=True)
 
 
-def verify_upgrade():
+def verify_upgrade(destination="0073"):
     """Run once after test_prepare_old_dock with the new code and same test URL."""
     import os
     from sqlalchemy import create_engine, make_url
@@ -97,7 +97,42 @@ def verify_upgrade():
             raise RuntimeError("只接受真实 0072 测试基线")
     before = facts()
     assert all(before.values())
-    command.upgrade(Config("alembic.ini"), "0073")
+    assert destination in ("0073", "0076")
+    from sqlalchemy import inspect
+
+    tables = set(inspect(engine).get_table_names(schema="public")) - {"alembic_version"}
+
+    def snapshot():
+        with engine.connect() as con:
+
+            def rows(t):
+                assert t.isidentifier()
+                return sorted(
+                    con.scalars(
+                        text(
+                            f"""select (to_jsonb(r)-'dock_demand_id')::text from public."{t}" r"""
+                        )
+                    )
+                )
+
+            return {t: rows(t) for t in tables}
+
+    baseline = snapshot()
+    command.upgrade(Config("alembic.ini"), destination)
+    with engine.connect() as con:
+        assert (
+            con.scalar(text("select version_num from alembic_version")) == destination
+        )
+        if destination == "0076":
+            for table in ("assistant_publication", "duty_schedule", "duty_record"):
+                assert con.scalar(text(f"select count(*) from {table}")) == 0
+    assert snapshot() == baseline
+    print(
+        "原表数",
+        len(tables),
+        "有事实的表",
+        sum(bool(rows) for rows in baseline.values()),
+    )
     assert facts() == before
     print("unchanged", {k: len(v) for k, v in before.items()})
     with Session(engine) as db:
@@ -159,9 +194,11 @@ def verify_upgrade():
             facts()["stock_ledger"][: len(before["stock_ledger"])]
             == before["stock_ledger"]
         )
-        print("0073 moved 6 pending 4 reserved 6 total 10")
+        print(destination, "moved 6 pending 4 reserved 6 total 10")
     engine.dispose()
 
 
 if __name__ == "__main__":
-    verify_upgrade()
+    import sys
+
+    verify_upgrade(*sys.argv[1:])
