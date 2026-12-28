@@ -62,7 +62,7 @@ cd web && npx playwright test       # 10 个场景 A–J，报告写入 docs/evi
 ```
 
 - `prepare-db.sh` 创建 `factoryflow_e2e`（可用 `FFWMS_E2E_DB` 覆盖），执行 `alembic upgrade head`，
-  再运行 `tools/wms-ops/bootstrap_admin.py` 建立 `admin` 与独立 `approver`
+  再运行专用 `web/e2e/accounts.py` 建立历史组合岗位 `admin` 与 `approver`，仅限独立空白 E2E 库
   （密码取自 `FFWMS_E2E_PASSWORD`，默认仅用于本地验收）。
 - E2E 自身通过界面创建业务主数据；库存通过 `web/e2e/seed-stock.sh` 调用真实 Core 服务生成
   （入库操作页属 P0006.3）。

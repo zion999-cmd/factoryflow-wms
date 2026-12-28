@@ -42,21 +42,9 @@ if [[ -f "${ENV_FILE}" ]]; then
   . "${ENV_FILE}"
   set +a
 fi
-export FFWMS_BOOTSTRAP_PASSWORD="${FFWMS_BOOTSTRAP_PASSWORD:-trial-password-123}"
+
 
 mkdir -p "${RUN_DIR}"
-
-write_env_file() {
-  if [[ ! -f "${ENV_FILE}" ]]; then
-    cat > "${ENV_FILE}" <<EOF
-# Local trial credentials (git-ignored). Edit only if you need to change the trial passwords.
-FFWMS_BOOTSTRAP_PASSWORD=${FFWMS_BOOTSTRAP_PASSWORD}
-FFWMS_BOOTSTRAP_ADMIN=${FFWMS_BOOTSTRAP_ADMIN:-admin}
-FFWMS_BOOTSTRAP_APPROVER=${FFWMS_BOOTSTRAP_APPROVER:-approver}
-EOF
-    echo "wrote ${ENV_FILE#"${ROOT}/"} (keep it local)"
-  fi
-}
 
 db_exists() {
   docker exec -i postgres psql -U "${PGUSER}" -d postgres -tAc \
@@ -64,7 +52,7 @@ db_exists() {
 }
 
 cmd_init() {
-  write_env_file
+  # Credentials come from the protected environment or interactive installer.
   if db_exists; then
     echo "database ${DB_NAME} already exists - keeping its data"
   else
@@ -78,7 +66,7 @@ cmd_init() {
   ( cd backend && PYTHONPATH=src:. .venv/bin/python ../tools/wms-ops/bootstrap_admin.py )
   echo
   echo "accounts: ${FFWMS_BOOTSTRAP_ADMIN:-admin} / ${FFWMS_BOOTSTRAP_APPROVER:-approver}"
-  echo "password: ${FFWMS_BOOTSTRAP_PASSWORD}"
+  echo "reviewer: ${FFWMS_BOOTSTRAP_REVIEWER:-reviewer}"
 }
 
 cmd_demo() {

@@ -1,127 +1,151 @@
-#!/usr/bin/env python3
-"""Install a FactoryFlow deployment: standard definitions, role templates, the first
-administrator and an independent approver (P0007 foundation §6.1).
-
-This is the operator step, not a user-management screen: a database with no principal cannot be
-administered through the API. It is idempotent — running it twice changes nothing — and it never
-invents a warehouse, product, partner or stock.
-
-    FFWMS_DATABASE_URL=postgresql+psycopg://... \
-    FFWMS_BOOTSTRAP_PASSWORD=... \
-    backend/.venv/bin/python tools/wms-ops/system_init.py [--admin admin] [--approver approver]
-
-Differences from the P0006.1 trial bootstrap, both required by the foundation rules (§2.2):
-
-* the administrator gets `admin.identity`, `*.global` and read-only master data — **not** every
-  business permission;
-* the independent approver gets `approval.read`, `approval.decide` and read-only master data — it
-  is a reviewer, not a warehouse operator. Separation of duty now rests on grants, not on habit.
-
-Credentials come from the environment or an interactive prompt and are never written to Git,
-logs or the database in clear text.
-"""
-
+"""安装正式岗位，或为存量站点预览、并行建立隔离管理岗位。"""
 from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
+import json
 import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend" / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
 
-from sqlalchemy import create_engine, select  # noqa: E402
-from sqlalchemy.orm import Session  # noqa: E402
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
 
-from factoryflow.identity import (  # noqa: E402
-    AppPrincipal,
-    create_principal,
-    grant_role,
-    set_password,
+from factoryflow.audit.service import record_audit
+from factoryflow.identity import (
+    AppPrincipal, AppPrincipalRole, AppRole, create_principal, create_role, grant_role,
+    role_permissions, principal_scopes,
 )
-from factoryflow.identity.permissions import ROLE_TEMPLATES, assert_known  # noqa: E402
-from factoryflow.services import standard_seed  # noqa: E402
+from factoryflow.identity.permissions import TEMPLATE_BY_CODE, seed_role_templates
+from factoryflow.services.locks import acquire_admin_lock
+from factoryflow.services.standard_seed import seed_all
 
-#: The two roles an installation starts with, and the template each one takes.
-INSTALL_ROLES = {
-    "platform-admin": "platform-admin",
-    "independent-approver": "independent-approver",
-}
+INSTALL = {"admin": "platform-admin", "approver": "independent-approver",
+           "reviewer": "access-reviewer"}
 
 
-def _password(explicit: str | None) -> str:
-    value = explicit or os.environ.get("FFWMS_BOOTSTRAP_PASSWORD")
-    if value:
-        if len(value) < 8:
-            raise SystemExit("the bootstrap password must be at least 8 characters")
-        return value
-    if not sys.stdin.isatty():
-        raise SystemExit("FFWMS_BOOTSTRAP_PASSWORD (>= 8 characters) is required")
-    first = getpass.getpass("administrator password: ")
-    second = getpass.getpass("repeat: ")
-    if first != second:
-        raise SystemExit("the passwords do not match")
-    if len(first) < 8:
-        raise SystemExit("the bootstrap password must be at least 8 characters")
-    return first
+def credentials():
+    result = {}
+    for key in INSTALL:
+        variable = "FFWMS_BOOTSTRAP_" + ("" if key == "admin" else key.upper() + "_") + "PASSWORD"
+        password = os.getenv(variable)
+        if not password and sys.stdin.isatty():
+            password = getpass.getpass(key + " 初始口令：")
+            if password != getpass.getpass("再次输入："):
+                raise SystemExit("两次输入不一致")
+        if not password or len(password) < 8 or password in result.values():
+            raise SystemExit(f"{variable} 需单独设置，至少 8 字符，三人不能共用")
+        result[key] = password
+    return result
 
 
-def _ensure_principal(session: Session, code: str, password: str) -> AppPrincipal:
-    existing = session.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
-    if existing is not None:
-        return existing
-    return create_principal(session, code=code, kind="user", password=password,
-                            display_name=code)
+def preview(db, accounts, parallel):
+    """只输出身份影响范围。摘要覆盖角色权限、状态、版本、持有人及其作用域。"""
+    roles = {}
+    for role in db.scalars(select(AppRole).order_by(AppRole.code)):
+        held = set(role_permissions(db, role))
+        target = TEMPLATE_BY_CODE.get("independent-approver" if role.code == "platform-approver"
+                                      else role.code)
+        desired = set(target.permissions) if target else None
+        roles[role.code] = dict(id=role.id, version=role.version, active=role.active,
+                                grants=sorted(held),
+                                extra=sorted(held - desired) if target else None,
+                                missing=sorted(desired - held) if target else None)
+    users = {}
+    for user in db.scalars(select(AppPrincipal).order_by(AppPrincipal.code)):
+        assigned = db.scalars(select(AppRole.code).join(AppPrincipalRole)
+                              .where(AppPrincipalRole.principal_id == user.id)
+                              .order_by(AppRole.code)).all()
+        warehouses, owners = principal_scopes(db, user)
+        users[user.code] = dict(id=user.id, status=user.status, kind=user.kind, roles=assigned,
+                                warehouses=sorted(warehouses), owners=sorted(owners))
+    targets = {accounts[k]: ("v1-" if parallel else "") + role for k, role in INSTALL.items()}
+    return dict(database=db.scalar(text("select current_database()")), roles=roles, users=users,
+                targets=targets, templates={k: sorted(t.permissions) for k, t in TEMPLATE_BY_CODE.items()},
+                parallel=parallel)
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="install standard definitions and accounts")
-    parser.add_argument("--admin", default=os.environ.get("FFWMS_BOOTSTRAP_ADMIN", "admin"))
-    parser.add_argument("--approver",
-                        default=os.environ.get("FFWMS_BOOTSTRAP_APPROVER", "approver"))
-    parser.add_argument("--password", default=None,
-                        help="prefer FFWMS_BOOTSTRAP_PASSWORD or the interactive prompt")
-    parser.add_argument("--skip-seed", action="store_true",
-                        help="accounts only (definitions were seeded by a migration or earlier run)")
+def digest(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+def install(db, accounts, *, operator, parallel=False, expected=None, skip_seed=False):
+    acquire_admin_lock(db)
+    db.expire_all()
+    if (len(set(accounts.values())) != len(INSTALL)
+            or any(not code or code.strip() != code or len(code) > 64 for code in accounts.values())):
+        raise SystemExit("须指定三个独立的人员账号")
+    plan = preview(db, accounts, parallel)
+    users, roles = plan["users"], plan["roles"]
+    targets = plan["targets"]
+    if parallel:
+        if not users or not expected or digest(plan) != expected:
+            raise SystemExit("仅允许已预览且未变化的存量身份方案，请重新预览")
+        if set(targets).intersection(users) or set(targets.values()).intersection(roles):
+            raise SystemExit("并行岗位或账号已存在，禁止覆盖")
+    else:
+        if expected:
+            raise SystemExit("存量切换须指定 --parallel")
+        for code, role in targets.items():
+            entry = roles.get(role)
+            if entry and (not entry["active"] or entry["extra"] or entry["missing"]):
+                raise SystemExit("原有角色与标准定义不符，请先执行 --preview")
+            if users:
+                person = users.get(code, {})
+                if person.get("kind") != "user" or person.get("roles") != [role]:
+                    raise SystemExit("检测到存量账号，请先执行 --preview，禁止自动授权")
+        if users:
+            return "已安装，未修改任何账号、口令或角色"
+    passwords = credentials()
+    if parallel:
+        for key, role in INSTALL.items():
+            template = TEMPLATE_BY_CODE[role]
+            create_role(db, code=targets[accounts[key]], name=template.name,
+                        permissions=set(template.permissions))
+    elif skip_seed:
+        seed_role_templates(db)
+    else:
+        seed_all(db)
+    for key, code in accounts.items():
+        create_principal(db, code=code, password=passwords[key], actor=operator)
+        grant_role(db, code=code, role_code=targets[code], actor=operator)
+    record_audit(db, action="identity.install", entity_type="deployment", entity_id=plan["database"],
+                 actor_id=operator, metadata={"targets": targets, "parallel": parallel,
+                                            "plan": digest(plan)})
+    return targets
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in INSTALL:
+        parser.add_argument("--" + key, default=os.getenv("FFWMS_BOOTSTRAP_" + key.upper(), key))
+    parser.add_argument("--operator", default=getpass.getuser())
+    parser.add_argument("--skip-seed", action="store_true", help="仅安装标准角色与初始人员")
+    parser.add_argument("--preview", action="store_true", help="只读输出差异与摘要，含授权信息，请妥善保管")
+    parser.add_argument("--parallel", action="store_true", help="在存量库中并行建立三名新人员及新角色")
+    parser.add_argument("--confirm", help="并行建立岗位时提供预览摘要")
     args = parser.parse_args(argv)
-
-    url = os.environ.get("FFWMS_DATABASE_URL")
-    if not url:
-        print("FFWMS_DATABASE_URL is required", file=sys.stderr)
-        return 2
-    password = _password(args.password)
-
-    for template in ROLE_TEMPLATES:
-        assert_known(template.permissions)
-
-    engine = create_engine(url)
-    with Session(engine) as session:
-        report: dict[str, object] = {}
-        if not args.skip_seed:
-            seeded = standard_seed.seed_all(session)
-            report["seeded"] = {key: len(value) for key, value in seeded.items()}
-
-        admin = _ensure_principal(session, args.admin, password)
-        approver = _ensure_principal(session, args.approver, password)
-        grant_role(session, code=admin.code, role_code=INSTALL_ROLES["platform-admin"],
-                   actor="system_init")
-        grant_role(session, code=approver.code,
-                   role_code=INSTALL_ROLES["independent-approver"], actor="system_init")
-        # A re-run must not leave an account locked by an earlier experiment.
-        for principal in (admin, approver):
-            if principal.password_hash is None or principal.locked_until is not None:
-                set_password(session, code=principal.code, password=password,
-                             actor="system_init")
-        session.commit()
-        report["accounts"] = {admin.code: "platform-admin",
-                              approver.code: "independent-approver"}
-        report["note"] = ("roles are templates; grant business permissions and a data scope "
-                          "for each real岗位 through the console")
-    engine.dispose()
-    for key, value in report.items():
-        print(f"{key}: {value}")
+    if not args.operator.strip() or len(args.operator) > 64:
+        parser.error("请提供实施人员标识")
+    if not os.getenv("FFWMS_DATABASE_URL"):
+        parser.error("缺少 FFWMS_DATABASE_URL")
+    engine = create_engine(os.environ["FFWMS_DATABASE_URL"])
+    accounts = {key: getattr(args, key) for key in INSTALL}
+    try:
+        with Session(engine) as db, db.begin():
+            if args.preview:
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+                plan = preview(db, accounts, args.parallel)
+                result = json.dumps({"plan": plan, "digest": digest(plan)}, ensure_ascii=False)
+            else:
+                result = install(db, accounts, operator=args.operator, parallel=args.parallel,
+                                 expected=args.confirm, skip_seed=args.skip_seed)
+        print(result)
+    finally:
+        engine.dispose()
     return 0
 
 

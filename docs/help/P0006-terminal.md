@@ -105,7 +105,7 @@ ffwms-mcp 绝对路径交给受信任的 stdio 客户端。不要把管理员凭
 
 按仓库 README 安装 Python 后端和 Node 前端，指定新的独立 PostgreSQL 和数据库认证，
 构建 Web，先完成备份与目标核实。用 make migrate 安装到 0072。仅在空环境使用
-tools/wms-ops/bootstrap_admin.py，口令从受保护环境提供并在引导后分开轮换。
+[正式初始化](foundation-onboarding-guide.md)，分别保管三个岗位的初始凭据。
 已有 0071 环境只升级，不重新引导。0072 仅新增会话、任务、索引和外键。
 已有会话时拒绝直接降级。需要回退时在独立库恢复升级前备份并核实升级后新增业务如何保留。
 用 tools/wms-ops/verify_invariants.py、reconcile.py --check all 和原业务单据核实。

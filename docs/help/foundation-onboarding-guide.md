@@ -2,6 +2,29 @@
 
 用于第一次把一个真实仓库投入运营。每一步都是产品内操作，不需要改数据库。
 
+## 首次安装与存量切换（P0008）
+
+在项目根目录使用已迁移的独立部署库，核对 FFWMS_DATABASE_URL 与目标实例、数据库。首次安装前完成备份。以下命令不传明文口令参数，预览含敏感权限清单，仅在受控终端查看。
+
+```bash
+backend/.venv/bin/python tools/wms-ops/system_init.py --preview
+backend/.venv/bin/python tools/wms-ops/system_init.py
+```
+
+按交互提示分别保管 admin（平台管理）、approver（业务审批）、reviewer（身份授权复核）三份不同的凭据。无人值守时从密钥管理注入 FFWMS_BOOTSTRAP_PASSWORD、FFWMS_BOOTSTRAP_APPROVER_PASSWORD、FFWMS_BOOTSTRAP_REVIEWER_PASSWORD，执行后移除。三个账号均无实物过账权。平台管理有显式全局范围及主数据只读，业务审批人先分配仓库、货主，授权复核人不处理库存审批。人员兼岗按实际责任另授，首次建仓需另设实施人员并按需授权。旧命令 bootstrap_admin.py 调用相同安装逻辑。重复安装不改密码、不解锁、不补授业务权限。
+
+存量站点先停止管理变更，核对旧岗位授权、委托、待审批、在办业务和应保留范围。默认初始化不会覆盖同名岗位。若需迁移历史全权人员，实施人员按以下方式在原站**并行**建立三名新人员，不会删除或收窄旧账号。核对预览的数据库名、全部持有人、范围、extra（超出模板）、missing（模板缺项）和 targets。如有无法确认的权限归属，停止切换并保留原站。
+
+```bash
+tool=tools/wms-ops/system_init.py
+args=(--parallel --admin site-admin --approver site-approver --reviewer site-reviewer)
+backend/.venv/bin/python "$tool" "${args[@]}" --preview
+# 复核后将本次摘要填入 PLAN_DIGEST
+backend/.venv/bin/python "$tool" "${args[@]}" --confirm "$PLAN_DIGEST"
+```
+
+若权限、成员、范围、版本或目标变化，重新预览。并行只新建 v1- 前缀的三种管理岗位及其人员，不批量重绑旧账号。分别登录检查管理、审批与复核职责，业务岗位另行逐人核准，核清旧账号的待办和委托。确认新管理员可用后在系统管理中停用旧全权人员并核对旧会话已失效。若验证失败，保留可用的原管理人员、停用新账号、查明原因再切换。禁止恢复旧口令或用浏览器夹具引导正式库。
+
 ## 1. 准备
 
 - 系统管理员：`admin.identity` + 全局数据范围。

@@ -36,27 +36,7 @@ backend/.venv/bin/python tools/wms-ops/reconcile.py --check all
 ```
 
 本次应看到 0071。0071 新增需求权威关联，不合并旧工单。多来源实施须先确认主报与参照。核对后，仅空厂按以下步骤首次建站。
-使用私有环境变量 FFWMS_BOOTSTRAP_ADMIN、FFWMS_BOOTSTRAP_APPROVER 提供两个不同的人员账号，
-FFWMS_BOOTSTRAP_PASSWORD 提供一次性随机口令，FFWMS_REVIEW_INITIAL 提供不同的独立审批人口令。
-平台初始化工具会为两种平台角色补齐权限，已有站点需在系统管理中按岗位最小授权，不要盲目重跑。
-
-```bash
-make seed
-backend/.venv/bin/python tools/wms-ops/bootstrap_admin.py
-backend/.venv/bin/python - <<'PY'
-import os
-from sqlalchemy.orm import Session
-from factoryflow.db import get_engine
-from factoryflow.identity import set_password
-pwd = os.environ['FFWMS_REVIEW_INITIAL']
-assert len(pwd) >= 16 and pwd != os.environ['FFWMS_BOOTSTRAP_PASSWORD']
-with Session(get_engine()) as db:
-    set_password(db, code=os.environ['FFWMS_BOOTSTRAP_APPROVER'], password=pwd,
-                 actor=os.environ['FFWMS_BOOTSTRAP_ADMIN'])
-    db.commit()
-PY
-unset FFWMS_BOOTSTRAP_PASSWORD FFWMS_REVIEW_INITIAL
-```
+本页记录 0071 历史环境。当前构建按[正式初始化与切换](foundation-onboarding-guide.md)分别设置三名人员。不要在现有站点重复初始化。
 
 本地只监听空闲端口。Astra 独立验收实例采用 18284。访问 /health 返回成功后，打开 /app/。
 用两个独立浏览器会话登录。禁止将测试夹具账号用于现场。首次交接按组织要求分发及修改口令。

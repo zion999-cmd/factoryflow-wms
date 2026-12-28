@@ -36,7 +36,35 @@ def test_self_service_password_change_requires_the_current_one(db, scene):
                        ).status_code == 401
 
 
-def test_bootstrap_admin_runs_once_and_never_with_a_default(db, scene):
+@pytest.fixture()
+def empty_installation(temp_databases, monkeypatch):
+    """Other tests can already have active administrators in the suite database."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+    from factoryflow import db as database
+    from factoryflow.config import settings
+
+    _, url = temp_databases("firstadmin")
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
+                   cwd=Path(__file__).resolve().parents[1], check=True, timeout=45,
+                   env={**os.environ, "FFWMS_DATABASE_URL": url, "FFWMS_TEST_DATABASE_URL": url})
+    engine = create_engine(url)
+    monkeypatch.setattr(settings, "database_url", url)
+    monkeypatch.setattr(database, "_engine", engine)
+    monkeypatch.setattr(database, "_SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+def test_bootstrap_admin_runs_once_and_never_with_a_default(empty_installation):
+    db = empty_installation
     code = uniq("root")
     with pytest.raises(Exception):
         bootstrap_admin(db, code=code, password="short")   # too short
@@ -45,6 +73,8 @@ def test_bootstrap_admin_runs_once_and_never_with_a_default(db, scene):
     admin = bootstrap_admin(db, code=code, password=PASSWORD)
     db.commit()
     assert admin.kind == "user"
+    from factoryflow.identity import principal_permissions
+    assert principal_permissions(db, admin) == {"admin.identity", "*.global", "masterdata.read"}
     stored = db.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
     assert stored.password_hash.startswith("$argon2id$")
     assert PASSWORD not in stored.password_hash

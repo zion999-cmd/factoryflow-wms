@@ -39,4 +39,4 @@ engine.dispose()
 PY
 
 .venv/bin/alembic upgrade head
-PYTHONPATH=src:. .venv/bin/python ../tools/wms-ops/bootstrap_admin.py
+PYTHONPATH=src:. .venv/bin/python ../web/e2e/accounts.py

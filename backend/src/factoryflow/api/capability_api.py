@@ -1492,7 +1492,6 @@ def admin_reset_password(
     _require_admin(context)
     principal = set_password(db, code=code, password=body.password,
                              actor=context.principal.principal_id)
-    db.commit()
     audit_business(db, action="identity.password_reset_by_admin", entity="app_principal",
                    entity_id=principal.code, actor=context.principal.principal_id)
     db.commit()
@@ -1564,7 +1563,8 @@ def admin_create_delegation(
     _require_admin(context)
     row = create_delegation(db, agent_code=body.agent_code,
                             delegator_code=body.delegator_code,
-                            purpose=body.purpose, valid_until=body.valid_until)
+                            purpose=body.purpose, valid_until=body.valid_until,
+                            actor=context.principal.principal_id)
     db.commit()
     return {"agent_code": row.agent_code, "delegator_code": row.delegator_code,
             "status": row.status}
@@ -1589,7 +1589,7 @@ def admin_revoke_delegation(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    revoked = revoke_delegation(db, agent_code=agent_code,
+    revoked = revoke_delegation(db, agent_code=agent_code, actor=context.principal.principal_id,
                                 delegator_code=delegator_code)
     db.commit()
     return {"agent_code": agent_code, "delegator_code": delegator_code,

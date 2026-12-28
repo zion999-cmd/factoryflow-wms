@@ -184,6 +184,14 @@ def _now() -> datetime:
 
 
 # ------------------------------------------------------------------------- audit
+def _success(session, action, *, actor, entity, entity_id, reason_code=None, metadata=None):
+    """Successful management actions must commit or roll back with the change."""
+    from factoryflow.audit.service import record_audit
+
+    record_audit(session, action=action, entity_type=entity, entity_id=entity_id,
+                 actor_id=actor, reason_code=reason_code, metadata=metadata or {})
+
+
 def _audit(action: str, *, actor: str, entity: str, entity_id: str,
            reason_code: str | None = None, metadata: dict | None = None) -> None:
     """Persist a security/management event in its own short transaction.
@@ -232,7 +240,7 @@ def create_principal(
     )
     session.add(principal)
     session.flush()
-    _audit("identity.principal_created", actor=actor, entity="app_principal",
+    _success(session, "identity.principal_created", actor=actor, entity="app_principal",
            entity_id=principal.code, metadata={"kind": kind})
     return principal
 
@@ -249,23 +257,25 @@ def create_service_principal(session: Session, *, code: str, display_name: str =
 
 
 def rotate_service_credential(session: Session, *, code: str) -> str:
-    principal = _principal(session, code)
+    principal = _principal(session, code, lock=True)
     if principal.kind not in ("service", "device"):
         raise ValidationError("only service/device principals rotate credentials")
     secret = secrets.token_urlsafe(32)
     principal.password_hash = hash_password(secret)
+    _end_access(session, principal)
     session.flush()
     return secret
 
 
 def set_password(session: Session, *, code: str, password: str,
                  actor: str = "admin") -> AppPrincipal:
-    principal = _principal(session, code)
+    principal = _principal(session, code, lock=True)
     principal.password_hash = hash_password(password)
+    _end_access(session, principal)
     principal.failed_logins = 0
     principal.locked_until = None
     session.flush()
-    _audit("identity.password_reset", actor=actor, entity="app_principal",
+    _success(session, "identity.password_reset", actor=actor, entity="app_principal",
            entity_id=principal.code)
     return principal
 
@@ -274,12 +284,12 @@ def set_status(session: Session, *, code: str, status: str,
                actor: str = "admin") -> AppPrincipal:
     if status not in ("active", "disabled"):
         raise ValidationError(f"unknown status {status!r}")
-    principal = _principal(session, code)
+    principal = _principal(session, code, lock=True)
     principal.status = status
     if status == "disabled":
-        _revoke_all(session, principal)
+        _end_access(session, principal)
     session.flush()
-    _audit("identity.status_changed", actor=actor, entity="app_principal",
+    _success(session, "identity.status_changed", actor=actor, entity="app_principal",
            entity_id=principal.code, metadata={"status": status})
     return principal
 
@@ -301,7 +311,7 @@ def grant_role(session: Session, *, code: str, role_code: str,
     link = AppPrincipalRole(principal_id=principal.id, role_id=role.id)
     session.add(link)
     session.flush()
-    _audit("identity.role_granted", actor=actor, entity="app_principal",
+    _success(session, "identity.role_granted", actor=actor, entity="app_principal",
            entity_id=principal.code, metadata={"role": role_code})
     return link
 
@@ -321,7 +331,7 @@ def revoke_role(session: Session, *, code: str, role_code: str,
     if link is not None:
         session.delete(link)
         session.flush()
-        _audit("identity.role_revoked", actor=actor, entity="app_principal",
+        _success(session, "identity.role_revoked", actor=actor, entity="app_principal",
                entity_id=principal.code, metadata={"role": role_code})
 
 
@@ -352,7 +362,7 @@ def set_scopes(
         for owner_id in sorted(owner_ids):
             session.add(AppOwnerScope(principal_id=principal.id, owner_id=int(owner_id)))
     session.flush()
-    _audit("identity.scopes_changed", actor=actor, entity="app_principal",
+    _success(session, "identity.scopes_changed", actor=actor, entity="app_principal",
            entity_id=principal.code,
            metadata={"warehouse_ids": sorted(warehouse_ids or []),
                      "owner_ids": sorted(owner_ids or [])})
@@ -548,8 +558,31 @@ def _revoke_all(session: Session, principal: AppPrincipal) -> int:
     return count
 
 
-def _principal(session: Session, code: str) -> AppPrincipal:
-    principal = session.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
+def _end_access(session, principal):
+    """Serialize with login and never resurrect delegations after reactivation."""
+    count = _revoke_all(session, principal)
+    for row in session.scalars(select(AppDelegation).where(
+        AppDelegation.status == "active",
+        (AppDelegation.delegator_code == principal.code) |
+        (AppDelegation.agent_code == principal.code)
+    ).order_by(AppDelegation.agent_code).with_for_update()).all():
+        row.status = "revoked"
+        row.revoked_at = _now()
+        if row.agent_code != principal.code:
+            count += _revoke_all(session, _principal(session, row.agent_code, lock=True))
+    session.flush()
+    return count
+
+
+def _principal(session: Session, code: str, *, lock=False) -> AppPrincipal:
+    stmt = select(AppPrincipal).where(AppPrincipal.code == code)
+    if lock:
+        from factoryflow.services.locks import acquire_admin_lock
+
+        acquire_admin_lock(session)
+        session.flush()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    principal = session.scalar(stmt)
     if principal is None:
         raise AuthError(f"unknown principal {code!r}")
     return principal
@@ -650,7 +683,7 @@ def list_sessions(session: Session, *, code: str | None = None) -> list[dict[str
 def revoke_session(session: Session, *, session_id: str, actor: str = "admin") -> bool:
     revoked = logout(session, session_id=session_id)
     if revoked:
-        _audit("identity.session_revoked", actor=actor, entity="user_session",
+        _success(session, "identity.session_revoked", actor=actor, entity="user_session",
                entity_id=session_id)
     return revoked
 
@@ -662,9 +695,12 @@ def create_delegation(
     delegator_code: str,
     purpose: str = "",
     valid_until: datetime | None = None,
+    actor: str = "admin",
 ) -> AppDelegation:
-    agent = _principal(session, agent_code)
-    delegator = _principal(session, delegator_code)
+    delegator = _principal(session, delegator_code, lock=True)
+    agent = _principal(session, agent_code, lock=True)
+    if agent.delegator_code != delegator.code:
+        raise ValidationError("委托人与代理归属不一致")
     if agent.kind != "agent":
         raise ValidationError("only an agent principal may be delegated to")
     if delegator.kind != "user":
@@ -684,14 +720,17 @@ def create_delegation(
                         purpose=purpose, status="active", valid_until=valid_until)
     session.add(row)
     session.flush()
-    _audit("identity.delegation_created", actor="admin", entity="app_delegation",
+    _success(session, "identity.delegation_created", actor=actor, entity="app_delegation",
            entity_id=f"{agent_code}->{delegator_code}",
            metadata={"purpose": purpose})
     return row
 
 
 def revoke_delegation(session: Session, *, agent_code: str,
-                      delegator_code: str) -> int:
+                      delegator_code: str, actor: str = "admin") -> int:
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(session)
     rows = session.scalars(
         select(AppDelegation).where(
             AppDelegation.agent_code == agent_code,
@@ -704,7 +743,8 @@ def revoke_delegation(session: Session, *, agent_code: str,
         row.revoked_at = _now()
     session.flush()
     if rows:
-        _audit("identity.delegation_revoked", actor="admin", entity="app_delegation",
+        _revoke_all(session, _principal(session, agent_code, lock=True))
+        _success(session, "identity.delegation_revoked", actor=actor, entity="app_delegation",
                entity_id=f"{agent_code}->{delegator_code}")
     return len(rows)
 
@@ -752,7 +792,7 @@ def change_password(
     session: Session, *, code: str, current_password: str, new_password: str
 ) -> AppPrincipal:
     """Self-service password change; the current password must be proven first."""
-    principal = _principal(session, code)
+    principal = _principal(session, code, lock=True)
     if principal.kind != "user":
         raise ValidationError("only user principals change their own password")
     if not verify_password(current_password, principal.password_hash):
@@ -763,9 +803,9 @@ def change_password(
         raise ValidationError("the new password must differ from the current one")
     principal.password_hash = hash_password(new_password)
     # Every existing session of this principal dies with the password change.
-    revoked = _revoke_all(session, principal)
+    revoked = _end_access(session, principal)
     session.flush()
-    _audit("identity.password_changed", actor=code, entity="app_principal",
+    _success(session, "identity.password_changed", actor=code, entity="app_principal",
            entity_id=code, reason_code="SELF_SERVICE",
            metadata={"sessions_revoked": revoked})
     return principal
@@ -779,19 +819,27 @@ def bootstrap_admin(
     Deliberately refuses to run twice: the initial administrator is created once, from an
     operator-provided credential, and never from a built-in default password.
     """
+    from factoryflow.identity.permissions import TEMPLATE_BY_CODE
+    from factoryflow.services.locks import acquire_admin_lock
+
+    acquire_admin_lock(session)
+    spec = TEMPLATE_BY_CODE["platform-admin"]
+    role = session.scalar(select(AppRole).where(AppRole.code == spec.code))
+    if role and (not role.active or set(role_permissions(session, role)) != set(spec.permissions)):
+        raise AuthError("bootstrap refused: review the existing platform role")
     already = session.scalar(
         select(AppPrincipalRole.id)
         .join(AppRole, AppRole.id == AppPrincipalRole.role_id)
-        .where(AppRole.code == "platform-admin")
+        .join(AppRolePermission, AppRolePermission.role_id == AppRole.id)
+        .where(AppRolePermission.permission == "admin.identity")
     )
     if already is not None:
         raise AuthError("bootstrap refused: an administrator already exists")
     principal = create_principal(session, code=code, kind="user", password=password,
                                  actor="bootstrap")
-    role = create_role(session, code="platform-admin",
-                       permissions={"admin.identity", "approval.decide"})
-    grant_role(session, code=code, role_code=role.code)
+    role = create_role(session, code=spec.code, name=spec.name, permissions=set(spec.permissions))
+    grant_role(session, code=code, role_code=role.code, actor="bootstrap")
     session.flush()
-    _audit("identity.bootstrap_admin", actor="bootstrap", entity="app_principal",
+    _success(session, "identity.bootstrap_admin", actor="bootstrap", entity="app_principal",
            entity_id=code)
     return principal
