@@ -240,6 +240,14 @@ def test_inventory_receipt_has_all_fourteen_rows(station, scene, db):
     )
     incomplete = read(ask("查询库存并分析全部库存合计", "more"))
     assert incomplete["state"] == "failed"
+    seq.extend([("CAP_WEB_003", {"warehouse_id": scene["wh"].id}), "请查看原始回执"])
+    receipt = read(ask("查询库存，返回当前页原始回执，我来核对，无需分析。", "receipt"))
+    assert receipt["state"] == "succeeded"
+    (saved,) = [e for e in receipt["events"] if e["kind"] == "tool"]
+    assert saved["partial"] and saved["result"]["total"] == 14
+    seq.extend([("CAP_WEB_003", {"warehouse_id": scene["wh"].id, "limit": 4}), "已完成"])
+    mixed = read(ask("查询库存，无需分析，给我总计。", "total"))
+    assert mixed["state"] == "failed"
 
 
 def test_failed_step_does_not_repeat_prior_order(station, scene, db):

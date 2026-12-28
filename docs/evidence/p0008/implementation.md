@@ -197,3 +197,7 @@ make capabilities docs-check、npm run typecheck、lint、test（79）、build�
 2026-12-28，父提交 325dc0c。[工厂证据](factories.md)。真实 PostgreSQL 首测 2 过 1 失败。变更货主使旧计划在恢复前即被拒绝，实际 403，修正新增断言并验证读取同样拒绝、无工单及无委托成功审计。最终 pytest tests/test_p0008_production_plan.py tests/test_p00065_rework.py tests/test_p0007_production*.py tests/test_p00051_capability_matrix.py -k 'not test_p00051_capability_matrix or PROD or registry_equals'，73 通过，618 无关参数未选，退出 0。含委托撤销、跨货主、拒绝直接写与实耗提案、执行主体及命令范围、生产审批和预占。make capabilities docs-check 退出 0。
 
 归档 df5ad8d 的 make ci 退出 2。契约 83 过，后端 2627 过、4 失败。审批查看与撤销岗位、AIM-004 发现夹具见 3761832；两项迁移断言预期 0074 而当时实际 0075，见 339bed4 更新至 0076。原结果保留，后续定向复验不能替代完整 CI。[该版动作观察](effects-df5ad8d.csv) 覆盖 359/445，其中高风险 14/14、草稿 2/2，仍缺 27 读、59 写的成功观察。
+
+## 交班原始回执（父 c07d0ec）
+
+交班请求明确“无需分析”时，不能仅匹配到“分析”就要求全量分析证据。库存工具返回 offset 0 且原始条数等于 total 时告知模型原回执条数，仍限制模型摘要，禁止依据摘要外推总计。新增同句取回、否定后仍要总计且证据不足的反例。pytest tests/test_p00065_rework.py tests/test_p00065_runtime.py tests/test_p0008_production_plan.py 共 21 通过，退出 0。真实模型与交班记录见 [模拟工厂](factories.md)。

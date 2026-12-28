@@ -154,7 +154,10 @@ def checklist(run):
                 proved.add(row["id"])
         done[key] = min(done[key], len(proved) + keys.count(key) - needed)
     pending = list((Counter(keys) - done).elements())
-    if re.search("全部|合计|所有|汇总|总计|全量|分析", run.goal):
+    # Excluding analysis is not a request for aggregation. Retain any separate
+    # "all", "total" or later analytical goal, including "不用分析，给我总计".
+    requested_goal = re.sub(r"(?:无需|不用|不必|不要|不需要)(?:再|进行)?分析(?=[，。！、,.!\s]|$)", "", run.goal)
+    if re.search("全部|合计|所有|汇总|总计|全量|分析", requested_goal):
         # Only full evidence can support an aggregate claim, including plan-based tasks.
         for key, count in done.items():
             if not count:
@@ -296,7 +299,15 @@ def prompt(ctx, run, history):
         )
         result = json.dumps(minimize(e["result"]), ensure_ascii=False)
         if e.get("partial") or len(result) > 2400:
-            result = "有限摘要，不可据此报告全量总计。逐页查看原始回执。" + result
+            note = "有限摘要，不可据此报告全量总计。逐页查看原始回执。"
+            raw = e["result"]
+            if e.get("has_receipt") and e["key"] == "CAP-WEB-003" and isinstance(raw, dict):
+                rows = raw.get("rows")
+                if (isinstance(rows, list) and raw.get("offset") == 0
+                        and raw.get("total") == len(rows)):
+                    note = (f"原始回执已取齐本次筛选的 {len(rows)} 条记录。这里仅展示部分字段与行，"
+                            "不可据此计算总计或推断缺失页。请引导用户查看原始回执。")
+            result = note + result
         messages.append(
             dict(
                 role="tool",

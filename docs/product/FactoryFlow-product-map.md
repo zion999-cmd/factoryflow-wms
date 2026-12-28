@@ -132,7 +132,7 @@
 |特色|需求修订、审批、下达及齐套|制造 §5.16|production_service、material_coverage、PROD-001…003、DOC-009/010|W 计划岗，独立签核|有|通|可|本|待|未|T demand_authority、production|修订不重放旧批准，未齐套显示缺口；守|
 |特色|实物占用、备料、交接、补领|制造 D0021|production_reservation、PROD-004…006|W 组织，P 实作|有|通|可|本|待|未|T drum、production_execution|交接中不可占给别单，实物不足不得补签；守|
 |特色|WMS 线边消耗与余料循环|生产交接 §7.4|production_execution、PROD-005|P 线边按实耗登记|有|通|可|本|待|未|[D0051 双入口](../evidence/p0008/factories.md)|期初原桶三轮，扣 16 余 184，委托仅限确认的数字步骤|
-|特色|MES 接管及生产退料实收|生产交接 D0021|production_notice、PROD-005/007/008、IN-008|P 交接，W 入库，P 质检|有|通|可|本|待|未|T production_execution、production|B 接管只出一次，通知不能直接增存；联调|
+|特色|MES 接管及生产退料实收|生产交接 D0021|production_notice、PROD-005/007/008、IN-008|P 交接，W 入库，P 质检|有|通|可|本|待|未|[厂 B](../evidence/p0008/factories.md)|接管 6、耗 4、退 2 已复跑，通知不增存；现场联调待验|
 |标准|完工接收、中间品与批次|制造 §5.16|production_progress、PROD-007/008、IN-006/008|W 工单，P 收货|有|通|可|史|待|未|production、combined|完工数量与实际收货分开，B 核对上下游；守|
 |特色|撤销、停供、余量核清及关闭|制造 §5.16|production_settlement、PROD-009/010|W 生产主管确认摘要|有|通|可|本|待|未|T restore2|再读版本，历史实耗不回滚，释放剩余占用；守|
 
