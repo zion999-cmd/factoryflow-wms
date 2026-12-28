@@ -334,7 +334,9 @@ def offer(
         boundary=boundary(ctx),
     )
     try:
+        from .preflight import review as precheck
         install(ctx, job, body.template, body.arguments)
+        precheck(db,ctx,job)
     except (ProviderError, TypeError, ValueError) as exc:
         raise HTTPException(
             422, str(exc) if isinstance(exc, ProviderError) else "计划参数不合法"

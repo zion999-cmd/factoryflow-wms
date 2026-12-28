@@ -78,7 +78,13 @@ SPECS = (
         shape({"version": NUMBER, "enabled": FLAG}),
         "write:model_release",
     ),
-    (INFO, "核对本人模型与发送范围", shape({}), PROFILE, "read:model_notice"),
+    (
+        INFO,
+        "核对本人模型与发送范围",
+        shape({}, {"expected_version": NUMBER}),
+        PROFILE,
+        "read:model_notice",
+    ),
 )
 
 
@@ -114,5 +120,5 @@ def handlers(db, scope, context):
         LIST: lambda p: svc.catalog(db, context, p),
         PROBE: lambda p: svc.probe(db, context, p),
         DEPLOY: lambda p: svc.publish(db, context, p),
-        INFO: lambda p: svc.notice(db, context),
+        INFO: lambda p: svc.notice(db, context, p),
     }

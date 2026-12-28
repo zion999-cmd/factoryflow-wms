@@ -33,7 +33,7 @@ function operation(row: ApprovalSummary) {
 }
 
 export function ApprovalListPage() {
-  const { token, can } = useSession();
+  const { token, can, session } = useSession();
   const [view, setView] = useState<View>('pending');
   const [rows, setRows] = useState<ApprovalSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -219,16 +219,17 @@ export function ApprovalListPage() {
                 ? <KitFacts facts={detail.subject} />
                 : <JsonBlock value={detail.subject ?? {}} />}
             </div>
-            {['requested', 'approved'].includes(detail.status) && canDecide && (
+            {['requested', 'approved'].includes(detail.status) && (canDecide||detail.requested_by===session?.principal_id||detail.decided_by===session?.principal_id) && (
               <Space direction="vertical" style={{ width: '100%' }}>
-                <Input.TextArea rows={2} placeholder="审批意见（可选）" value={note}
-                  onChange={(event) => setNote(event.target.value)} />
+                {detail.status==='requested'&&canDecide&&detail.requested_by!==session?.principal_id&&<Input.TextArea rows={2} placeholder="审批意见（可选）" value={note}
+                  onChange={(event) => setNote(event.target.value)} />}
                 <Space>
-                  {detail.status === 'requested' && <>
+                  {detail.status === 'requested' && canDecide && detail.requested_by!==session?.principal_id && <>
                     <Button type="primary" disabled={detail.task_review?.covered === false} onClick={() => void decide(true)}>批准</Button>
                     <Button danger onClick={() => void decide(false)}>拒绝</Button>
                   </>}
-                  <Button onClick={() => void revoke()}>撤销</Button>
+                  {(detail.requested_by===session?.principal_id||detail.decided_by===session?.principal_id)&&
+                    <Button onClick={() => void revoke()}>撤销</Button>}
                 </Space>
               </Space>
             )}

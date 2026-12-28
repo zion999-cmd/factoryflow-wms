@@ -180,22 +180,11 @@ def _task_authority(scope):
 
 def _approval_visibility(session, *, principal: str, permissions: set[str], scope,
                          warehouses: list[int], owners: list[int]):
-    """The SQL mirror of the approval API's `_may_view_approval`.
-
-    Reusing the *rule* (not a second rule) is what keeps the dashboard and the approval centre
-    from disagreeing: requester/decider/executor/delegator, or a platform admin with data
-    authority, inside warehouse and owner scope.
-    """
+    """Use the same participant and independent reviewer visibility as the inbox."""
     from factoryflow.approvals import ApprovalRequest as ApprovalRow, IDENTITY_REVIEW
+    from factoryflow.approvals.authorization import visible_to
 
-    sees_all = "admin.identity" in permissions
-    participant = or_(
-        ApprovalRow.requested_by == principal,
-        ApprovalRow.decided_by == principal,
-        ApprovalRow.approved_for == principal,
-        ApprovalRow.requester_delegator == principal,
-    )
-    predicates = [participant] if not sees_all else [or_(participant, ApprovalRow.id.is_not(None))]
+    predicates = [visible_to(ApprovalRow, principal, permissions)]
     from sqlalchemy.dialects.postgresql import JSONB
     from factoryflow.approvals.authorization import task_visibility
 

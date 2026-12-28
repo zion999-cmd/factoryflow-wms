@@ -203,6 +203,8 @@ def test_local_http_goal_only_usage_and_stop(db, scene, peer):
     assert result(r)["reported"] == 14 and not incoming[-1][2]
     result(publish(c, auth, ref))
     before = result(call(c, auth, LIST, {}))["stats"]
+    assert call(c, user, INFO, dict(expected_version=0)).status_code == 409
+    assert result(call(c, user, INFO, dict(expected_version=1)))["version"] == 1
     assert result(call(c, user, INFO, {}))["sharing"] == "goal"
     job = ask(c, user)
     assert job.status_code == 200, job.text[:120]

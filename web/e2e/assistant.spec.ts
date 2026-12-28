@@ -84,6 +84,14 @@ test('手机核对有序计划，一次确认后能分步回读真实业务结�
   await page.locator('.assistantEntry').click();
   const panel=page.locator('.assistantBox');
   await expect(panel.getByText('引用步骤')).toBeVisible();
+  await expect(panel.getByText('技术详情',{exact:true}).first()).toBeVisible();
+  const technical=panel.locator('.proposal pre').first();
+  await expect(technical).not.toBeVisible();
+  await panel.getByText('技术详情',{exact:true}).first().click();
+  await expect(technical).toBeVisible();
+  await expect(technical).toContainText('warehouse');
+  await panel.getByText('技术详情',{exact:true}).first().click();
+  await expect(panel.getByText(/已在授权范围核对/)).toBeVisible();
   await expect(panel.locator('.proposal')).toContainText(wh);
   const count=()=>Number(sql("select count(*) from zone z join warehouse w on w.id=z.warehouse_id where w.code='"+wh+"'"));
   expect(count()).toBe(0);

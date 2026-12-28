@@ -114,7 +114,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-CFG-008 Master data import preview|直接|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|read|pages/config/MasterImport|—|本人|岗位|
 |CAP-CFG-008 Master data import preview|直接|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|read|pages/config/MasterImport|—|本人|岗位|
 |CAP-CFG-009 Master data import apply|直接|masterdata.write|configuration-manager masterdata-manager warehouse-designer|对象/账号|write|pages/config/MasterImport|—|本人|岗位|
-|CAP-CNT-001 Open count plan (freezes the area)|直接|count.write|inventory-controller|W|write|copilot/Assistant pages/counting/CountingPage|CountingPage|本人|提案|
+|CAP-CNT-001 Open count plan (freezes the area)|直接|count.write|inventory-controller|W|write|pages/counting/CountingPage|CountingPage|本人|提案|
 |CAP-CNT-002 Record a count result|直接|count.execute|counter|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-003 Review a variance|直接|count.review|inventory-controller|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-008 Query count plan and evidence|直接|count.read|auditor count-approver count-posting inventory-controller warehouse-supervisor|对象/账号|read|待核|—|本人|查询|
@@ -219,7 +219,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IGW-004 执行业务消息、重试、拒绝或复核结果|resolve|integration.read integration.process|integration-operator|WO|write|pages/integration/IntegrationPage|—|本人|岗位|
 |CAP-IGW-004 执行业务消息、重试、拒绝或复核结果|verify|integration.read integration.process|integration-operator|WO|write|pages/integration/IntegrationPage|—|本人|岗位|
 |CAP-IN-005 Query inbound documents|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|W|read|待核|—|本人|查询|
-|CAP-IN-006 Create inbound order (demand)|直接|inbound.write|inbound-clerk|WO|write|copilot/Assistant pages/inbound/InboundPage|InboundPage|本人|提案|
+|CAP-IN-006 Create inbound order (demand)|直接|inbound.write|inbound-clerk|WO|write|pages/inbound/InboundPage|InboundPage|本人|提案|
 |CAP-IN-007 Register arrival|直接|inbound.receive|inbound-clerk|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
 |CAP-IN-008 Confirm receipt line|直接|inbound.receive|inbound-clerk|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
 |CAP-IN-009 Query receipt variances|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|对象/账号|read|components/console/useCapabilityRead pages/inbound/InboundPage|InboundPage|本人|查询|
@@ -264,7 +264,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-INV-015 Rebuild reserved (dry run)|直接|stock.read stock.reconcile|reservation-recovery stock-reconciler|W|draft|pages/inventory/InventoryPage|InventoryPage|本人|岗位|
 |CAP-INV-016 Rebuild reserved (authorised apply)|直接|stock.reconcile stock.reconcile.apply|reservation-recovery|W|high_risk run_id digest mismatch_count|pages/inventory/InventoryPage|InventoryPage|本人|岗位|
 |CAP-INV-017 按库存身份和实际来源查询保护及释放历史|直接|stock.read count.write|inventory-controller|WO|read|pages/inventory/ProtectionWorkbench|—|本人|查询|
-|CAP-KB-001 检索产品规则、岗位与操作手册|直接|copilot.use|model-remote model-user|对象/账号|read|copilot/Assistant copilot/Handbook|—|本人|查询|
+|CAP-KB-001 检索产品规则、岗位与操作手册|直接|copilot.use|model-remote model-user|对象/账号|read|copilot/Handbook|—|本人|查询|
 |CAP-KB-002 核实知识包与发布历史|直接|admin.knowledge admin.identity|需组合|对象/账号|read|pages/admin/Knowledge|—|本人|岗位|
 |CAP-KB-003 发布已核实的知识包|直接|admin.knowledge admin.identity|需组合|对象/账号|write|pages/admin/Knowledge|—|本人|岗位|
 |CAP-KIT-001 组拆套批次与流水追溯|直接|stock.read|auditor carrier-operator count-posting dispatch-recovery dock-planner incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/inventory/Kitting|—|本人|查询|
@@ -286,16 +286,16 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-MD-011 Batch and serial master data|create_lot|masterdata.write|configuration-manager masterdata-manager warehouse-designer|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|提案|
 |CAP-MD-011 Batch and serial master data|create_serial|masterdata.write|configuration-manager masterdata-manager warehouse-designer|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
 |CAP-MD-011 Batch and serial master data|list_lots|masterdata.write|configuration-manager masterdata-manager warehouse-designer|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
-|CAP-MD-012 Warehouse structure maintenance|create|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|提案|
-|CAP-MD-012 Warehouse structure maintenance|list|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-012 Warehouse structure maintenance|update|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-012 Warehouse structure maintenance|disable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-012 Warehouse structure maintenance|enable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-013 Product master data|create|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|提案|
-|CAP-MD-013 Product master data|list|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-013 Product master data|update|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-013 Product master data|disable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
-|CAP-MD-013 Product master data|set_flags|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|copilot/Assistant pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-012 Warehouse structure maintenance|create|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|提案|
+|CAP-MD-012 Warehouse structure maintenance|list|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-012 Warehouse structure maintenance|update|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-012 Warehouse structure maintenance|disable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-012 Warehouse structure maintenance|enable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|W|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-013 Product master data|create|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|提案|
+|CAP-MD-013 Product master data|list|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-013 Product master data|update|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-013 Product master data|disable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
+|CAP-MD-013 Product master data|set_flags|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
 |CAP-MV-001 Post transfer (conserving movement)|直接|task.post|movement-posting vas-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
 |CAP-MV-002 Compensate a posted movement|直接|task.compensate|movement-recovery|对象/账号|high_risk task_id task_no action digest|pages/approvals/ApprovalListPage pages/tasks/MovementApproval|—|本人|岗位|
 |CAP-MV-003 Create transfer task|直接|task.write|dock-planner outbound-planner vas-planner warehouse-supervisor|对象/账号|write|pages/operations/OperationsPage|OperationsPage|本人|提案|
@@ -306,8 +306,8 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OPS-001 扫描、查询和预览业务标签及单据|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|W|read|pages/operations/PrintWorkbench|—|本人|岗位|
 |CAP-OPS-002 登记业务打印及补打|直接|task.read task.print|label-operator|W|write|pages/operations/PrintWorkbench|—|本人|岗位|
 |CAP-OPS-003 查询任务可选执行人|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|对象/账号|read|pages/operations/TaskExecutor|—|本人|查询|
-|CAP-OUT-001 Create outbound order|直接|outbound.write|outbound-planner|WO|write|copilot/Assistant pages/outbound/OutboundPage|OutboundPage|本人|提案|
-|CAP-OUT-002 Allocate outbound demand|直接|outbound.allocate|dock-planner outbound-planner|对象/账号|write|copilot/Assistant pages/outbound/OutboundPage|OutboundPage|本人|提案|
+|CAP-OUT-001 Create outbound order|直接|outbound.write|outbound-planner|WO|write|pages/outbound/OutboundPage|OutboundPage|本人|提案|
+|CAP-OUT-002 Allocate outbound demand|直接|outbound.allocate|dock-planner outbound-planner|对象/账号|write|pages/outbound/OutboundPage|OutboundPage|本人|提案|
 |CAP-OUT-003 Reserve allocated stock|直接|outbound.reserve|dock-planner outbound-planner|对象/账号|write|pages/outbound/OutboundPage|OutboundPage|本人|岗位|
 |CAP-OUT-004 Confirm and post a pick|直接|task.execute task.post|movement-posting vas-operator|对象/账号|write|field/FieldApp pages/inbound/PutawayPage pages/outbound/PickConfirmation|PutawayPage 现场|本人|岗位|
 |CAP-OUT-005 Ship staged stock|ship|outbound.ship|shipping-clerk|对象/账号|write|pages/outbound/DispatchOperations|—|本人|岗位|
@@ -427,7 +427,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RET-001 Create customer return (against a shipment)|直接|return.write|returns-clerk supplier-return|WO|write|pages/reverse/Execution|—|本人|提案|
 |CAP-RET-002 Create and post a supplier return|直接|return.supplier|supplier-return|W|high_risk doc_no action digest|pages/reverse/Execution pages/reverse/ReversePage|ReversePage|本人|岗位|
 |CAP-RET-003 Receive a customer return into quarantine|直接|return.receive|returns-clerk|对象/账号|write|pages/reverse/Execution|—|本人|岗位|
-|CAP-RET-004 Scrap stock (authorised)|直接|return.scrap|scrap-requester|W|high_risk doc_no action digest|copilot/Assistant pages/approvals/ApprovalExecutePage pages/inventory/IncidentsPage pages/reverse/Execution pages/reverse/ReversePage|IncidentsPage ReversePage|本人|强审|
+|CAP-RET-004 Scrap stock (authorised)|直接|return.scrap|scrap-requester|W|high_risk doc_no action digest|pages/approvals/ApprovalExecutePage pages/inventory/IncidentsPage pages/reverse/Execution pages/reverse/ReversePage|IncidentsPage ReversePage|本人|强审|
 |CAP-RET-005 Quality decision (quarantine → available/blocked)|直接|return.quality|quality-controller|对象/账号|write|pages/inbound/InspectionForm pages/inbound/InspectionPage pages/reverse/ReversePage|InspectionPage ReversePage|本人|岗位|
 |CAP-RET-006 Query return and reverse documents|直接|return.read|auditor quality-controller returns-clerk scrap-requester supplier-return warehouse-supervisor|对象/账号|read|待核|—|本人|查询|
 |CAP-RET-007 查询可退来源、占用额度与逆向凭证|直接|return.read|auditor quality-controller returns-clerk scrap-requester supplier-return warehouse-supervisor|对象/账号|read|pages/reverse/Execution|—|本人|查询|
@@ -494,10 +494,10 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-VAS-003 认领、报告异常或登记贴标检查|problem|task.read stock.read task.execute|movement-posting vas-operator warehouse-operator|WO|write|pages/operations/Vas|Vas|本人|岗位|
 |CAP-VAS-003 认领、报告异常或登记贴标检查|finish|task.read stock.read task.execute|movement-posting vas-operator warehouse-operator|WO|write|pages/operations/Vas|Vas|本人|岗位|
 |CAP-VAS-004 同位换装或简单组合|pack|task.read stock.read task.execute task.post hu.write|vas-operator|WO|write|pages/operations/Vas|Vas|本人|岗位|
-|CAP-WEB-001 Inbound document console|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|WO|read|api/console copilot/Assistant copilot/links pages/inbound/InboundPage pages/inbound/PutawayPage|InboundPage PutawayPage|本人|查询|
-|CAP-WEB-002 Outbound document console|直接|outbound.read|auditor dispatch-recovery dock-planner outbound-planner shipping-clerk supply-analyst warehouse-supervisor|WO|read|api/console copilot/Assistant copilot/links pages/outbound/OutboundPage|OutboundPage|本人|查询|
-|CAP-WEB-003 Stock workbench|直接|stock.read|auditor carrier-operator count-posting dispatch-recovery dock-planner incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|api/console components/console/IdentityPicker copilot/Assistant field/FieldApp pages/inventory/Kitting pages/operations/Vas|Vas 现场|本人|查询|
-|CAP-WEB-004 Task centre|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|WO|read|api/console copilot/Assistant field/FieldApp|现场|本人|查询|
+|CAP-WEB-001 Inbound document console|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|WO|read|api/console pages/inbound/InboundPage pages/inbound/PutawayPage|InboundPage PutawayPage|本人|查询|
+|CAP-WEB-002 Outbound document console|直接|outbound.read|auditor dispatch-recovery dock-planner outbound-planner shipping-clerk supply-analyst warehouse-supervisor|WO|read|api/console pages/outbound/OutboundPage|OutboundPage|本人|查询|
+|CAP-WEB-003 Stock workbench|直接|stock.read|auditor carrier-operator count-posting dispatch-recovery dock-planner incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|api/console components/console/IdentityPicker field/FieldApp pages/inventory/Kitting pages/operations/Vas|Vas 现场|本人|查询|
+|CAP-WEB-004 Task centre|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|WO|read|api/console field/FieldApp|现场|本人|查询|
 |CAP-WEB-005 Counting console|直接|count.read|auditor count-approver count-posting inventory-controller warehouse-supervisor|W|read|api/console|—|本人|查询|
 |CAP-WEB-006 Returns console|直接|return.read|auditor quality-controller returns-clerk scrap-requester supplier-return warehouse-supervisor|WO|read|api/console|—|本人|查询|
 |CAP-WEB-007 Movement and transfer console|直接|task.read|auditor dock-planner inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|W|read|api/console|—|本人|查询|
@@ -507,7 +507,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-WEB-011 结束本批收货或正常关闭|直接|inbound.receive|inbound-clerk|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
 |CAP-WEB-012 Close a shipped outbound order|直接|outbound.write|outbound-planner|对象/账号|write|pages/outbound/OutboundPage|OutboundPage|本人|提案|
 |CAP-WEB-013 Dispatch an inbound order|直接|inbound.write|inbound-clerk|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|提案|
-|CAP-WEB-014 Create a pick task from reserved allocations|直接|task.write|dock-planner outbound-planner vas-planner warehouse-supervisor|对象/账号|write|copilot/Assistant copilot/links pages/outbound/OutboundPage|OutboundPage|本人|提案|
+|CAP-WEB-014 Create a pick task from reserved allocations|直接|task.write|dock-planner outbound-planner vas-planner warehouse-supervisor|对象/账号|write|pages/outbound/OutboundPage|OutboundPage|本人|提案|
 |CAP-WEB-015 Create a transfer order (internal move or cross-warehouse)|直接|task.write|dock-planner outbound-planner vas-planner warehouse-supervisor|W|write|pages/operations/OperationsPage|OperationsPage|本人|提案|
 |CAP-WEB-016 Handling-unit lifecycle|create|hu.write|configuration-manager shipping-clerk vas-operator|WO|write|pages/inventory/InventoryPage|InventoryPage|本人|提案|
 |CAP-WEB-016 Handling-unit lifecycle|load|hu.write|configuration-manager shipping-clerk vas-operator|WO|write|pages/inventory/InventoryPage|InventoryPage|本人|岗位|

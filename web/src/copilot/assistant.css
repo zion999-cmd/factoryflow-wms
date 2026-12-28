@@ -43,3 +43,4 @@
 
 .assistantBox .proposal summary { cursor:pointer; padding:10px 0; font-weight:600; }
 .assistantBox .proposal details { border-top:1px solid #ccdce4; }
+.assistantLog details pre {white-space:pre-wrap; overflow-wrap:anywhere; max-height:16rem; overflow:auto; font-size:13px;}

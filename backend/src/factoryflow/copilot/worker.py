@@ -15,7 +15,7 @@ from .recipes import TEMPLATES
 from factoryflow.db import get_engine
 from factoryflow.errors import AppError
 from .models import Run, boundary, audit, uid, account
-from . import publication
+from . import publication, preflight
 from .provider import ProviderError, minimize, SECRET
 from .tools import catalog, search, validate, prompt, checklist
 
@@ -139,6 +139,7 @@ def execute(db, run, ctx):
         if not result["executable"]:
             raise ProviderError("审批已失效或被拒绝，未执行该提案。")
     if not p.get("attempted"):
+        preflight.check(db,ctx,[p])
         if p["key"] == "CAP-TASK-008":
             # A model may only hand unassigned work to a real, eligible account.
             from factoryflow.services.task_roster import page
@@ -208,6 +209,8 @@ def drive(key, version, verify):
                 # Old model jobs cannot be rebound silently. Explicit reviewed plans do not infer.
                 publication.runtime(db, ctx, run)
             if steps(run) and not run.pending:
+                if confirmed(run) and not receipts(run):
+                    preflight.check(db,ctx,steps(run))
                 if (
                     count >= limit("STEPS_PER_RUN", 40, 80)
                     and count
@@ -420,6 +423,7 @@ def drive(key, version, verify):
                 run.draft = ""
                 # Perform a single step then re-plan from its actual result, never speculate.
                 prepare(ctx, run, *calls[0], {t["function"]["name"] for t in tools})
+                preflight.review(db,ctx,run)
                 if len(calls) > 1:
                     run.record(
                         "progress", "本轮只采纳第一步，取得实际结果后重新判断余项。"

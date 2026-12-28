@@ -345,3 +345,21 @@ def task_proof_matches(session, row, *, review=None):
         return True
     except ValidationError:
         return False
+
+def visible_to(row, principal, permissions):
+    """Approval inbox predicate before aggregation, shared with the workbench."""
+    from sqlalchemy import and_, or_
+
+    participant = or_(
+        row.requested_by == principal,
+        row.decided_by == principal,
+        row.approved_for == principal,
+        row.requester_delegator == principal,
+    )
+    if not {"approval.read", "approval.decide"} <= set(permissions):
+        return participant
+    return or_(participant, and_(
+        row.status.in_(("requested", "approved")),
+        row.requested_by != principal,
+        or_(row.requester_delegator.is_(None), row.requester_delegator != principal),
+    ))

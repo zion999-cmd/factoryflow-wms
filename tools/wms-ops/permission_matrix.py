@@ -29,6 +29,9 @@ def surface():
             continue
         text = path.read_text()
         keys = set(re.findall(r"\bCAP-[A-Z]+-\d{3}\b", text))
+        if rel.parts[0] == "copilot":
+            # Assistant translations, links and receipt labels are not calls.
+            keys = set(re.findall(r"useCapabilityRead(?:<[^>]+>)?\(\s*['\"](CAP-[A-Z]+-\d{3})", text))
         if path.name == "metricBooks.ts":
             keys.update("CAP-RPT-" + i for i in re.findall(r"'(\d{3})'", text))
         for key in keys:

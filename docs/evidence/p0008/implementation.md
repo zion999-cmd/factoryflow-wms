@@ -158,3 +158,13 @@ afaf4f9 独立归档的 make ci 运行到 0064 回填测试失败，另库 op64 
 基于 2c73b6b，数据库仍为 0075。后端独立 PostgreSQL，pytest tests/test_p0008_knowledge.py tests/test_p00065_rework.py 12 过。另一新库 pytest tests/test_p0008_knowledge.py tests/test_p00065_runtime.py tests/test_p00065_rework.py tests/test_p0008_copilot_access.py tests/test_p00051_http_contract.py tests/test_p0008_roles.py tests/test_p0008_models.py tests/test_p00065_agents.py 88 过，均退出 0。核实受控来源、发布前摘要变化、重放与旧版本拒绝、未配置服务时中文就地查阅、实时查询不降为查手册、授权筛选、分页和发布后文件丢失仍可查阅。模型无权发布。
 
 make capabilities docs-check、Web typecheck、lint、test（78 过）、build 退出 0。独立库 Chromium，npm run e2e -- e2e/p0008-knowledge.spec.ts e2e/assistant.spec.ts 首轮 3 过 1 败，末页按钮失焦时 Escape 未关闭，修复后重建并在新库重跑 4 过，退出 0。覆盖管理核实、本人查阅、多页、出处、手机计划、委托交还。仅核实软件限制，来源文字的适用性仍由实际发布岗负责。
+
+## D0046 业务编号与可读确认
+
+df5ad8d 之后，0075。pcheck1 退出 1，复现已有仓库仍待确认、同号异名两步被接受、第二单被抢先使用后第一单仍被写入三处问题。第四个隔离用例传入货主对象而非 ID，修正夹具。独立库 pcheck2，pytest tests/test_p0008_plan_checks.py tests/test_p0008_copilot_access.py tests/test_p00065_runtime.py tests/test_p00065_rework.py 共 28 过，含业务编号不泄露其他货主记录、未知命令和撤权。前端类型检查先发现步骤类型未声明服务端已有的 key，补齐类型。pcheckweb2 类型、lint、79 项单测、构建通过。Chromium pcheckui1 助手和知识用例共 4 过，核对手机技术详情默认收起、原参数与步骤引用、委托交还、计划回执。完成项退出 0。
+
+## D0047 审批职责复核与模型版本核对
+
+df5ad8d 独立归档全量 kbci 暴露两项失败，另库 regaim1 两项均复现，退出 1。新契约首次将 admin.identity 纳入全能力测试人员，同域无审批权的非参与者读取他人申请返回 200，原期望为 404。旧规则还给平台岗非参与人撤销入口，工作台独立放宽待办。现共用 SQL 谓词，撤销限实际参与人。另一项 CAP-AIM-004 空输入形状违反字段契约，新增可选预期模型版本，启用版本不符拒绝。未改原断言。
+
+regaim2 独立库，pytest tests/test_p0008_approval_inbox.py tests/test_p00051_approval_authorization.py tests/test_p00051_third_review.py tests/test_p0008_access.py tests/test_p0008_models.py 'tests/test_p00051_capability_matrix.py::test_capability_is_discoverable_and_described[CAP-AIM-004]' 24 过。包括同一审批的工作台、列表总数、详情、撤销及申请人实际撤销后的结果。make capabilities docs-check 过。动作矩阵剔除助手纯翻译和展示引用。aprweb 类型、lint、79 项单测和构建过。aprui 独立库真实 Chromium，access、assistant、p0008-kit、p0008-opening 共 6 过。另库 pclive，tests/p0008_model_probe.py tests/p0008_local_model.py 本机 qwen3.5:0.8b 实测 4 项通过，包含 D0046 后的建仓确认和实际数据库核对。上述完成项退出 0，仍须新版本完整 CI。

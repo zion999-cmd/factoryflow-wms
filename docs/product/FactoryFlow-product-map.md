@@ -44,12 +44,13 @@
 |标准|伙伴、物料分类和批量主数据|建账 §5.3|master_workbook、CFG-003/007/008/009|W 导入员核预览|有|通|可|本|待|未|T master_import|错单位、过时摘要整批拒绝；守|
 |标准|包装规格和单位换算|标识 §5.3|packaging_service、MD-009/010/013|W 主数据岗|有|通|可|史|待|未|5.2、combined|箱与基本单位往返，拒绝不合法小数；守|
 |标准|新仓模板及就绪检查|路由 §5.4|onboarding_service、CFG-004…006|W 向导及设计者|有|部|可|史|待|未|foundation、实施证据 D0042|三模板可选区，逐货主核实人员与设施；须实测库位和切换|
+|特色|计划主动查重与确认|D0046|preflight、plans、原业务凭据|W 助手与受托计划|有|通|可|实|待|未|[核对](P0008-plan-checks.md)、implementation|仅核实可见业务键，不预占编号|
 |特色|产品知识与操作指南|P0008 §13 八 D0045|knowledge、KB-001…003|W 助手、系统管理|有|通|可|实|待|未|[知识库](P0008-knowledge.md)、implementation|资料与实时业务分开，外部代理仅授权查询|
 |特色|模型治理与发送范围|P0008 §13 八 D0044|publication、Provider、AIM-001…004|W 系统管理、助手|有|通|可|实|待|未|[模型管理](P0008-models.md)、implementation|本机实测，商业服务待接；A/M 禁止自行发布|
 |标准|在营期初建账|建账 §5.6|opening、OPEN-001…003、Posting Core|W 初始化向导、审批中心|有|通|可|实|待|未|[D0043](../evidence/p0008/implementation.md)|按仓货主整批双核，2000 行上限；A 继续实测|
 |标准|在办业务切换|建账 D0023/29/43|opening、outbound_service、freeze_service|W 实施与独立审批|有|部|可|实|待|未|D0043、combined|人工冻结和未拣整单预占接续，其他责任必须先清结；C 待总验|
 |标准|业务送审、催办、撤回与重提|本地 D0019|document_review_service、DOC-001…010|W 待办，签核本人|有|通|可|史|待|未|review|条件多级审批，改单原签无效；守|
-|特色|高风险独立授权与消费|本地 D0013|approvals、api/capability_api、9 项绑定|W/C 申请与独立审批|有|通|可|史|待|未|T http_matrix、6.5|拒同人，回滚不消耗批准；守|
+|特色|高风险独立授权与消费|本地 D0013/47|approvals、api/capability_api、9 项绑定|W/C 申请与独立审批|有|通|可|史|待|未|T http_matrix、6.5、D0047|按参与及审批职责可见，拒同人，回滚不消耗批准；守|
 
 ### 物理资源与仓内策略
 

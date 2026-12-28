@@ -10,6 +10,7 @@ import { request, readProgress } from '../api/http';
 import { currentPageContext } from './page-context';
 import { Handbook } from './Handbook';
 import './assistant.css';
+import { businessValue, names } from './language';
 import { useCapabilityRead } from '../components/console/useCapabilityRead';
 
 const api = '/v1/copilot';
@@ -26,6 +27,7 @@ interface History { jobs:Job[]; more:boolean }
 interface Thread {id:string; title:string}
 const active = (j:Job) => ['running','unknown','waiting_confirmation','waiting_approval'].includes(j.state);
 const terms:Record<string,string> = {
+  ...names,
   'CAP-KB-001':'产品资料 · 仅供参考',source:'来源',category:'分类',body:'内容',title:'标题',edition:'适用版本',release:'修订号',
   'CAP-MD-012':'新增仓库基础资料','CAP-MD-013':'新增物料','CAP-IN-006':'创建入库单',
   'CAP-OUT-001':'创建出库单','CAP-OUT-002':'分配出库需求','CAP-WEB-014':'生成拣货任务',
@@ -51,20 +53,29 @@ export function assistantText(text:string){
     .replace(/^\s*[*-]\s+/gm,'• ');
 }
 
-function Facts({data,full=false}:{data:unknown;full?:boolean}):React.ReactNode {
+function Facts({data,full=false,field=""}:{data:unknown;full?:boolean;field?:string}):React.ReactNode {
   const {warehouses,owners} = useSession();
-  if (Array.isArray(data)) return data.map((obj,i)=><section key={i}><Facts data={obj} full={full}/></section>);
-  if (!data || typeof data!=='object') return <>{typeof data==='boolean'?(data?'是':'否'):terms[String(data)]??String(data??'—')}</>;
+  if (Array.isArray(data)) return data.map((obj,i)=><section key={i}><Facts data={obj} full={full} field={field}/></section>);
+  if (!data || typeof data!=='object') return <>{businessValue(field,data)}</>;
   return <dl>{Object.entries(data).map(([k,v])=>{
-    if (k==='command_ref' || (!full && (!terms[k] || v==null))) return null;
+    if (['command_ref','impact_digest','digest'].includes(k) || (!full && (!Object.hasOwn(terms,k) || v==null))) return null;
     const label = (k==='warehouse_id'?warehouses:k==='owner_id'?owners:[]).find(w=>w.id===v)?.name;
     if ((k==='state'||k==='status')&&typeof v==='string') return <div key={k}><dt>{terms[k]}</dt><dd>{stateLabel(v)}</dd></div>;
-    return <div key={k}><dt>{terms[k]??k}</dt><dd>{label??<Facts data={v} full={full}/>}</dd></div>;
+    return <div key={k}><dt>{Object.hasOwn(terms,k)?terms[k]:'补充参数（请核对详情）'}</dt><dd>{label?label+'（'+String(v)+'）':<Facts data={v} full={full} field={k}/>}</dd></div>;
   })}</dl>;
 }
 
+function Parameters({data,capability}:{data:RefData;capability:string}){
+  return <>
+    <Facts data={data} full/>
+    <details><summary>技术详情</summary><code>{capability}</code>
+      <pre>{JSON.stringify(data,null,2)}</pre>
+    </details>
+  </>;
+}
+
 interface Step {
-  number:number; title:string; payload:RefData; status?:Job['state']|'pending';
+  number:number; key:string; title:string; payload:RefData; status?:Job['state']|'pending';
   mode:'proposal'|'query'|'approval'; wait_for?:string;
 }
 interface Review {id:string; agent:string; goal:string; revision:number; digest:string; steps:Step[]}
@@ -75,10 +86,10 @@ function Steps({steps}:{steps:Step[]}) {
     <strong>计划回执 {done} / {steps.length}</strong>
     <p>顺序执行，后一步以先前回执为准。确认只对以下参数有效。中止不撤销已办理业务。</p>
     {steps.map(s=><details key={s.number} open={s.status!=='succeeded'}>
-      <summary>第 {s.number} 步 · {s.title} · {!s.status||s.status==='pending'?'未执行':s.status==='succeeded'?'有回执':labels[s.status]}</summary>
+      <summary>第 {s.number} 步 · {terms[s.key]??(/[一-鿿]/.test(s.title)?s.title:'核对业务步骤')} · {!s.status||s.status==='pending'?'未执行':s.status==='succeeded'?'有回执':labels[s.status]}</summary>
       {s.mode==='approval'&&<Tag color="gold">需独立审批</Tag>}
       {s.wait_for&&<Tag color="blue">{s.wait_for==='posted_task'?'等待现场过账':'等待实际发运'}</Tag>}
-      <Facts data={s.payload} full/>
+      <Parameters data={s.payload} capability={s.key}/>
     </details>)}
   </div>;
 }
@@ -264,7 +275,7 @@ export function Assistant(){
         {!!job.steps?.length&&<Steps steps={job.steps}/>}
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
           {e.kind==='analysis'?<>助手分析 · <AnalysisText text={assistantText(e.message)} /></>:assistantText(e.message)}
-          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??e.title??'业务回执'}</strong><Facts data={e.result}/>{e.has_receipt&&<Receipt id={job.id} event={e}/>}</>}
+          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??(e.title&&/[一-鿿]/.test(e.title)?e.title:'业务回执')}</strong><Facts data={e.result}/>{e.has_receipt&&<Receipt id={job.id} event={e}/>}</>}
           {links(e).map(({label,to,warehouseId,ownerId})=>{
             const warehouse=warehouses.find(w=>w.id===warehouseId);
             const owner=owners.find(o=>o.id===ownerId);
@@ -282,12 +293,12 @@ export function Assistant(){
           })}
         </div>)}
         {job.draft&&<div className="analysis">助手分析 · <AnalysisText text={assistantText(job.draft)} /></div>}
-        {job.pending&&job.state!=='running'&&<div className="proposal"><b>{terms[job.pending.key]??'业务提案'}</b>
-          <Facts data={job.pending.payload} full/></div>}
+        {job.pending&&job.state!=='running'&&!job.steps?.length&&<div className="proposal"><b>{terms[job.pending.key]??'业务提案'}</b>
+          <Parameters data={job.pending.payload} capability={job.pending.key}/></div>}
         {active(job)&&<Button danger disabled={busy} onClick={()=>act(job,'stop')}>停止任务</Button>}
         {job.state==='waiting_confirmation'?<Button type="primary" disabled={busy} onClick={()=>act(job,'confirm')}>
           {job.steps?.length?'确认执行整份计划':job.pending?.mode==='approval'?'确认发起独立审批':'确认执行本步'}</Button>:
-          !['running','succeeded'].includes(job.state)&&(!current||job===current)&&
+          !['running','succeeded'].includes(job.state)&&!job.events.some(e=>e.kind==='declined'||(e.kind==='reference'&&job.state==='failed'))&&(!current||job===current)&&
           <Button disabled={busy} onClick={()=>act(job,'resume')}>{job.state==='unknown'?'核实原命令':'继续任务'}</Button>}
       </article>)}
     </div>

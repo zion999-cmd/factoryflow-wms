@@ -250,7 +250,13 @@
     "description": "核对本人模型与发送范围，密钥仅在服务端。",
     "input_schema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
       "required": [],
       "additionalProperties": false
     },

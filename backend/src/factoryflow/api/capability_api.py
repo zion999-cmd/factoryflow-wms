@@ -1085,36 +1085,18 @@ def list_approvals(
 
     The previous version fetched the newest N rows and then dropped what the caller may not see,
     which both under-reported the total and could hide older approvals entirely. The visibility
-    rule (`_may_view_approval`: participant or platform admin, always inside the data scope) is
+    rule (`_may_view_approval`: participant or independent reviewer, within scope) is
     now a SQL predicate, so `total` is the real number of visible records and a line-skip in SQL
     can never step over an authorised row.
     """
     principal = context.principal.principal_id
-    is_admin = ADMIN_PERMISSION in set(context.permissions)
-    scope = DataScope.from_context(context)
-    can_decide = _can_decide(context)
+    from factoryflow.approvals.authorization import visible_to
 
-    stmt = select(ApprovalRequestRow).where(ApprovalRequestRow.capability_id != iam.IDENTITY_REVIEW)
-    participant = or_(
-        ApprovalRequestRow.requested_by == principal,
-        ApprovalRequestRow.decided_by == principal,
-        ApprovalRequestRow.approved_for == principal,
-        ApprovalRequestRow.requester_delegator == principal,
+    scope = DataScope.from_context(context)
+    stmt = select(ApprovalRequestRow).where(
+        ApprovalRequestRow.capability_id != iam.IDENTITY_REVIEW,
+        visible_to(ApprovalRequestRow, principal, context.permissions),
     )
-    if not is_admin and not can_decide:
-        stmt = stmt.where(participant)
-    elif not is_admin and can_decide:
-        # An independent approver holds `approval.read` + `approval.decide`: it must see the
-        # pending requests it is expected to process, and nothing else. Visibility is a SQL
-        # predicate before counting and paging (P0007 rules §2.4): its own requests are excluded
-        # (separation of duty), and the whole proven scope must be covered.
-        decidable = and_(
-            ApprovalRequestRow.status.in_(("requested", "approved")),
-            ApprovalRequestRow.requested_by != principal,
-            or_(ApprovalRequestRow.requester_delegator.is_(None),
-                ApprovalRequestRow.requester_delegator != principal),
-        )
-        stmt = stmt.where(or_(participant, decidable))
     if not scope.is_global:
         # Same scope semantics as the detail endpoint, applied in SQL.
         for field, allowed in ((ApprovalRequestRow.warehouse_ids, scope.warehouse_ids),
@@ -1249,33 +1231,14 @@ def _assert_separation_of_duties(row, context: AuthorizationContext) -> None:
 
 
 def _may_view_approval(db, row, context: AuthorizationContext) -> bool:
-    """Requester / approver / executor / platform admin - always inside their scope.
+    """Platform identity management confers no approval participation."""
+    from factoryflow.approvals.authorization import visible_to
 
-    An identity administrator is *not* a data authority: `admin.identity` grants the
-    management surface, not the right to read another warehouse's or owner's approval.
-    Only a genuine global authorisation (`context.global_scope`) is global.
-    """
-    principal = context.principal.principal_id
-    is_admin = ADMIN_PERMISSION in set(context.permissions)
-    participant = principal in (
-        row.requested_by, row.decided_by, row.approved_for, row.requester_delegator,
-    )
-    if is_admin:
-        return _scope_covers_row(db, row, context)
-    if participant:
-        return _scope_covers_row(db, row, context)
-    if _can_decide(context) and row.status in ("requested", "approved"):
-        # Pending work the approver is expected to process - never its own request.
-        if principal in (row.requested_by, row.requester_delegator):
-            return False
-        return _scope_covers_row(db, row, context)
-    return False
-
-
-def _can_decide(context: AuthorizationContext) -> bool:
-    """`approval.read` + `approval.decide`: may see and decide pending approvals."""
-    permissions = set(context.permissions)
-    return {"approval.read", "approval.decide"} <= permissions
+    allowed = db.scalar(select(ApprovalRequestRow.id).where(
+        ApprovalRequestRow.id == row.id,
+        visible_to(ApprovalRequestRow, context.principal.principal_id, context.permissions),
+    ))
+    return allowed is not None and _scope_covers_row(db, row, context)
 
 
 def _scope_covers_row(db, row, context: AuthorizationContext) -> bool:
@@ -1338,8 +1301,7 @@ def revoke_approval(
     row = approval_request_row(db, approval_id)
     if not _may_view_approval(db, row, context):
         raise HTTPException(status_code=404, detail="not found")
-    if context.principal.principal_id not in (row.requested_by, row.decided_by) \
-            and ADMIN_PERMISSION not in set(context.permissions):
+    if context.principal.principal_id not in (row.requested_by, row.decided_by):
         from factoryflow.security import PermissionDenied
 
         raise PermissionDenied("only the requester or the approver may revoke")
