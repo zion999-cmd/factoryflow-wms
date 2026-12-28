@@ -39,7 +39,7 @@
 |分类|业务目标|对标及依据|服务和动作入口|岗位|功能|闭环|岗位可用|工程|产品验收|生产验证|证据|验收场景及缺口|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 |标准|安装及启动空厂|本地 §5.1|Makefile、alembic、system_init.py；管理 API|运维、W 管理员|有|通|部|本|待|未|空库 0072，T|空主机交付并首登；部署|
-|标准|角色模板、账号与仓货主分域|本地 D0012/16/35|identity、standard_seed、[并行切换](../help/foundation-onboarding-guide.md)、/v1/admin|W/C 管理员，独立复核|有|通|可|史|待|未|foundation、6.5|撤销后跨仓整单拒绝；守|
+|标准|角色模板、账号与仓货主分域|本地 D0012/16/35|identity、standard_seed、[并行切换](../help/foundation-onboarding-guide.md)、/v1/admin|W 管理员与独立授权复核岗|有|通|可|实|待|未|[D0035](../evidence/p0008/implementation.md)|撤销后跨仓整单拒绝；守|
 |标准|字典、单位和业务原因|建账 §5.2|definition_service、CFG-001/002|W 配置岗|有|通|可|史|待|未|foundation|停用后拒新用且旧单可追；守|
 |标准|伙伴、物料分类和批量主数据|建账 §5.3|master_workbook、CFG-003/007/008/009|W 导入员核预览|有|通|可|本|待|未|T master_import|错单位、过时摘要整批拒绝；守|
 |标准|包装规格和单位换算|标识 §5.3|packaging_service、MD-009/010/013|W 主数据岗|有|通|可|史|待|未|5.2、combined|箱与基本单位往返，拒绝不合法小数；守|

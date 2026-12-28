@@ -1901,7 +1901,8 @@ def report(
     if kind == "approvals":
         from factoryflow.approvals import ApprovalRequest
 
-        stmt = select(ApprovalRequest)
+        from factoryflow.approvals import IDENTITY_REVIEW
+        stmt = select(ApprovalRequest).where(ApprovalRequest.capability_id != IDENTITY_REVIEW)
         from sqlalchemy.dialects.postgresql import JSONB
 
         if viewer is not None:

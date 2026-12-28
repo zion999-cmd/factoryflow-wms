@@ -1,3 +1,4 @@
+import { reviewed, signInAs } from './support/review';
 import { expect, test } from '@playwright/test';
 import { login, switchUser, APPROVER, ADMIN, PASSWORD, sql, token } from './support/console';
 
@@ -111,8 +112,9 @@ test('委托人只能确认所见计划，必须由原代理继续办理',async(
   }
   await post('admin/roles',{code:who,name:who,permissions:['masterdata.write','*.global']});
   await post('admin/principals',{code:who,kind:'agent',password:PASSWORD,delegator_code:ADMIN});
-  await post('admin/principals/'+who+'/roles',{role_code:who});
-  await post('admin/delegations',{agent_code:who,delegator_code:ADMIN,purpose:'测试计划确认边界'});
+  const issuer=await signInAs(page,'e2e-issuer');
+  await reviewed(page,issuer,'principals/'+who+'/roles',{role_code:who},who,'grant');
+  await reviewed(page,issuer,'delegations',{agent_code:who,delegator_code:ADMIN,purpose:'测试计划确认边界'},who,'delegate');
   const agent=(await post('auth/login',{code:who,password:PASSWORD},'')).access_token;
   const wh='AG'+tag;
   const job=await post('copilot/plans',{goal:'建立备件仓',client_ref:tag,template:'propose_steps',

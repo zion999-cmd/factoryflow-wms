@@ -31,6 +31,37 @@
         "security": "[]"
       }
     },
+    "/v1/admin/access-reviews": {
+      "GET": {
+        "parameters": [
+          [
+            "limit",
+            "{\"default\": 30, \"maximum\": 100, \"minimum\": 1, \"title\": \"Limit\", \"type\": \"integer\"}"
+          ],
+          [
+            "offset",
+            "{\"default\": 0, \"minimum\": 0, \"title\": \"Offset\", \"type\": \"integer\"}"
+          ]
+        ],
+        "request_schema": "{}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Access Reviews V1 Admin Access Reviews Get\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      }
+    },
+    "/v1/admin/access-reviews/{approval_id}/decide": {
+      "POST": {
+        "parameters": [],
+        "request_schema": "{\"$ref\": \"#/components/schemas/ApprovalDecisionIn\"}",
+        "responses": {
+          "200": "{\"additionalProperties\": true, \"title\": \"Response Decide Access Review V1 Admin Access Reviews  Approval Id  Decide Post\", \"type\": \"object\"}",
+          "422": "{\"$ref\": \"#/components/schemas/HTTPValidationError\"}"
+        },
+        "security": "[]"
+      }
+    },
     "/v1/admin/delegations": {
       "DELETE": {
         "parameters": [

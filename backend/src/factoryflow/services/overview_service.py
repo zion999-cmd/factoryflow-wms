@@ -186,7 +186,7 @@ def _approval_visibility(session, *, principal: str, permissions: set[str], scop
     from disagreeing: requester/decider/executor/delegator, or a platform admin with data
     authority, inside warehouse and owner scope.
     """
-    from factoryflow.approvals import ApprovalRequest as ApprovalRow
+    from factoryflow.approvals import ApprovalRequest as ApprovalRow, IDENTITY_REVIEW
 
     sees_all = "admin.identity" in permissions
     participant = or_(
@@ -208,7 +208,7 @@ def _approval_visibility(session, *, principal: str, permissions: set[str], scop
             and_(func.jsonb_typeof(proof) == "array", proof != [], proof.contained_by(allowed)),
             and_(or_(field.is_(None), func.jsonb_typeof(proof) == "null"), single.in_(allowed))))
     predicates.append(task_visibility(ApprovalRow, scope, warehouses[0] if len(warehouses) == 1 else None))
-    return ApprovalRow, and_(*predicates)
+    return ApprovalRow, and_(ApprovalRow.capability_id != IDENTITY_REVIEW, *predicates)
 
 
 def overview(session: Session, *, scope, warehouse_id: int | None = None,

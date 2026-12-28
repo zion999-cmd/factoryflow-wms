@@ -23,3 +23,12 @@
 - test_p0008_install 共 3 passed，19.18s。真实命令拒绝复用口令，旧命令与正式入口同源，重复安装不重置凭据或启用人员，旧角色额外授权出现在预览，持有旧摘要拒绝，更新摘要后新旧人员并存。停用、重置及回滚核查原人和代理会话，重建委托不会复活旧令牌。
 - test_p00051_{approval_authorization,identity_gaps}、test_p0008_install、test_p0007_review_concurrency 合跑 24 passed，34.81s。含 PostgreSQL 并发管理变更及首次管理员的精确权限断言。
 - Chromium console-strategy.spec.ts 在新 E2E 专用账号初始化后 1 passed，19.0s。以上退出值均为 0。bash -n tools/wms-ops/trial.sh 和 make docs-check 通过。未执行旧试用脚本或改动试用站。岗位授权复核操作及完整岗位矩阵另验。
+
+## D0035 · 敏感授权、独立复核与实际执行
+
+基于 8572a27 同提交，0072 / 189，增加两条管理 API 和前端类型，不增加业务能力编号。旧管理入口允许管理员把现成业务岗位分给自己，修改自己已有岗位时只对两种扩权字段设限。现在服务端重新核对有效会话和权限，识别所有实际持有人。涉敏变更首次请求只创建复核待办。账号停用、撤销授权、业务过账不走此待办，不替代单据或库存强制审批。操作步骤见[实施清单](../../help/foundation-onboarding-guide.md)。
+
+- test_p0008_access、test_p00051_{http_contract,management_api,lifecycle_api,approval_authorization}、test_p0007_review_concurrency、test_p00065_{agents,rework,runtime} 同组 59 passed，52.72s，退出 0。独立库 28 passed，24.48s，退出 0（access、p0007_reports、p00063_query、p00051_http_contract）。保留 health 重复 operation id 警告。身份复核与业务审批隔离到 SQL 查询，含报表和总览。pg_locks 证实申请排队后撤权，授权被拒且不落待办。发放后注入事务失败，权限和核销都回滚，可重试。验证了变更版本、复核后范围变化、本人自授、本人角色增权及再启用、敏感密码重置、重放和拒绝。
+- 初跑 21 通过 2 失败，原夹具未取得敏感岗位复核，改为先设置范围再用真实复核人通过 HTTP 办理，原断言保留。之后组合回归曾各有一项失败（39/40、58/59），旧测试按 r-% 取到了其他测试的角色且忽略 409。改用新角色对象后发现 HTTP 尚不可见，已在调用前提交夹具并新增发放成功断言。
+- Chromium 在独立 E2E 库运行 access.spec.ts、assistant.spec.ts、p0007-integration.spec.ts。首次 6 通过 1 失败，真实复核人员没有仓库范围，auth/me 报错。身份专用分支只返回本人身份和空业务范围，未为测试扩大权限。专项复跑 1 passed，再合跑 7 passed（1.2m，退出 0）。后续报表隔离与权限检查顺序调整由上述后端组覆盖。对端故意使用失效凭据得到 401。没有接入客户系统。
+- web 下 npm run typecheck、lint、test（31 文件 74 项），build、根目录 make docs-check 均退出 0，保留构建包大小提示。

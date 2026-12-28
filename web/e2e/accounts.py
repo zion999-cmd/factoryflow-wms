@@ -19,3 +19,8 @@ with Session(create_engine(url)) as db, db.begin():
                            permissions=contract_permissions() | {"admin.identity", "approval.decide", "*.global"})
         create_principal(db, code=code, password=os.environ["FFWMS_BOOTSTRAP_PASSWORD"], actor="e2e")
         grant_role(db, code=code, role_code=role.code, actor="e2e")
+    for code, permissions in (("e2e-reviewer", {"admin.authorize"}),
+                              ("e2e-issuer", {"admin.identity", "*.global", "masterdata.read"})):
+        role = create_role(db, code=code, permissions=permissions)
+        create_principal(db, code=code, password=os.environ["FFWMS_BOOTSTRAP_PASSWORD"], actor="e2e")
+        grant_role(db, code=code, role_code=role.code, actor="e2e")

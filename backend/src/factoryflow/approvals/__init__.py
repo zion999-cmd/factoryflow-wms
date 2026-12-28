@@ -24,6 +24,7 @@ from factoryflow.audit.security import audit_business
 from factoryflow.security import PermissionDenied
 
 STATUSES = ("requested", "approved", "rejected", "revoked", "expired", "consumed")
+IDENTITY_REVIEW = "IAM-REVIEW"
 DEFAULT_TTL = timedelta(hours=8)
 
 
@@ -123,7 +124,7 @@ def request_approval(
     pre-resolved `scope` form is kept for the service-level helpers that already have the
     facts in hand. `approved_for` binds the grant to the principal that may execute it.
     """
-    if not capability_id.startswith("CAP-"):
+    if not capability_id.startswith("CAP-") and capability_id != IDENTITY_REVIEW:
         raise ValidationError(f"unknown capability id {capability_id!r}")
     warehouse_ids: list[int] | None = (
         sorted({int(x) for x in authorised_warehouse_ids})
@@ -273,6 +274,11 @@ def decide(
                 lock_receipt(session, receipt, data_scope)
                 if subject(session, recheck_payload) != row.scope:
                     raise ConflictError("收货事实已变化，请重新核实。")
+    return record_decision(session, row, approver, approve, note, approved_for)
+
+
+def record_decision(session, row, approver, approve, note, approved_for):
+    """Only after locking and verifying the relevant business or identity subject."""
     row.status = "approved" if approve else "rejected"
     row.approved_for = approved_for if approve else None
     row.decided_by = approver

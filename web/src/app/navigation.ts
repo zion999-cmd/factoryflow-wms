@@ -59,7 +59,7 @@ export const NAV_ITEMS: NavItem[] = [
     group: 'platform' },
   { key: 'integration', path: '/integration', label: '集成中心', permission: 'integration.read', group: 'platform' },
   { key: 'admin', path: '/admin', label: t('nav.admin'),
-    permission: 'admin.identity', group: 'platform' },
+    permission: 'admin.identity', anyPermission: ['admin.authorize'], group: 'platform' },
 ];
 
 export const NAV_GROUPS: { key: NavItem['group']; label: string }[] = [

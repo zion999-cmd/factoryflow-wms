@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from factoryflow.api.deps import get_context
+from factoryflow.api import identity_review as iam
 from factoryflow.audit.security import audit_business, audit_refusal
 from factoryflow.audit.service import record_audit
 from factoryflow.approvals import (
@@ -143,6 +144,15 @@ def whoami(
     """
     from factoryflow.domain.masterdata import Owner
     from factoryflow.domain.models import Warehouse
+
+    # The independent reviewer has no business data scope. Authenticate the
+    # identity without constructing a business DataScope or listing master data.
+    if (context.permissions == {iam.REVIEW} and not context.delegation
+            and context.principal.principal_type.value == "user"):
+        return {"principal_id": context.principal.principal_id, "principal_type": "user",
+                "session_id": context.session_id, "permissions": [iam.REVIEW],
+                "global_scope": False, "warehouse_ids": [], "owner_ids": [],
+                "warehouses": [], "owners": [], "delegated_by": None}
 
     scope = DataScope.from_context(context)
     if scope.is_global:
@@ -516,10 +526,46 @@ ADMIN_PERMISSION = "admin.identity"
 
 def _require_admin(context: AuthorizationContext) -> None:
     """Management is a *different* authority from business execution (task §5)."""
-    if is_agent(context) or ADMIN_PERMISSION not in set(context.permissions):
+    if context.principal.principal_type.value != "user" or context.delegation or ADMIN_PERMISSION not in set(context.permissions):
         from factoryflow.security import PermissionDenied
 
         raise PermissionDenied("management requires the platform admin permission")
+
+
+@router.get("/v1/admin/access-reviews")
+def access_reviews(context: AuthorizationContext = Depends(get_context),
+                   db: Session = Depends(get_session), offset: int = Query(0, ge=0),
+                   limit: int = Query(30, ge=1, le=100)) -> dict:
+    actor = iam.locked_person(db, context, (iam.REVIEW, iam.ADMIN))
+    stmt = select(ApprovalRequestRow).where(ApprovalRequestRow.capability_id == iam.IDENTITY_REVIEW)
+    if set(context.permissions) != {iam.REVIEW}:
+        stmt = stmt.where(ApprovalRequestRow.requested_by == actor)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    from factoryflow.domain.masterdata import Owner
+    from factoryflow.domain.models import Warehouse
+
+    rows = db.scalars(stmt.order_by(ApprovalRequestRow.id.desc()).limit(limit).offset(offset)).all()
+    def names(key, model):
+        ids = {value for r in rows for subject in [*r.scope["people"], r.scope["change"]]
+               for value in subject.get(key, [])}
+        return {m.id: f"{m.code} · {m.name}" for m in db.scalars(select(model).where(model.id.in_(ids)))}
+
+    warehouses, owners = names("warehouses", Warehouse), names("owners", Owner)
+    now = datetime.now(timezone.utc)
+    return {"total": total, "items": [
+        {"id": r.approval_id, "status": ("expired" if r.status == "requested" and r.expires_at <= now
+                                         else _approval_status(r, now)), "requested_by": r.requested_by,
+         "decided_by": r.decided_by, "note": r.decision_note, "expires_at": r.expires_at,
+         "warehouse_names": warehouses, "owner_names": owners,
+         "change": r.scope["change"], "role": r.scope["role"], "people": r.scope["people"]}
+        for r in rows]}
+
+
+@router.post("/v1/admin/access-reviews/{approval_id}/decide")
+def decide_access_review(approval_id: str, body: ApprovalDecisionIn,
+                         context: AuthorizationContext = Depends(get_context),
+                         db: Session = Depends(get_session)) -> dict:
+    return iam.decide(db, context, approval_id, body.approve, body.note)
 
 
 @router.post("/v1/admin/principals")
@@ -529,10 +575,11 @@ def admin_create_principal(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
     principal = create_principal(
         db, code=body.code, kind=body.kind, display_name=body.display_name,
         password=body.password, delegator_code=body.delegator_code,
-        actor=context.principal.principal_id,
+        actor=actor,
     )
     db.commit()
     return {"code": principal.code, "kind": principal.kind, "status": principal.status}
@@ -546,17 +593,20 @@ def admin_set_status(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    from factoryflow.services.locks import acquire_admin_lock
+    actor = iam.locked_person(db, context)
 
     # Disabling a principal changes the set of usable administrators: it takes the same lock and
     # the same check as a role edit (P0007 review §2).
-    acquire_admin_lock(db)
+    if body.status == "active" and iam.principal(db, code).status != "active":
+        iam.protect(db, actor, code, "activate")
     if body.status != "active":
+        if iam.REVIEW in principal_permissions(db, iam.principal(db, code)):
+            iam.last_reviewer(db, code=code)
         _guard_last_admin_principal(db, code=code, disabling=True)
     principal = set_status(db, code=code, status=body.status,
-                           actor=context.principal.principal_id)
+                           actor=actor)
     record_audit(db, action=f"principal.{body.status}", entity_type="app_principal",
-                 entity_id=principal.code, actor_id=context.principal.principal_id,
+                 entity_id=principal.code, actor_id=actor,
                  metadata={"status": body.status})
     db.commit()
     return {"code": principal.code, "status": principal.status}
@@ -581,18 +631,19 @@ def admin_create_role(
     from factoryflow.identity.permissions import assert_can_grant, assert_known
 
     _require_admin(context)
-    from factoryflow.services.locks import acquire_admin_lock
+    actor = iam.locked_person(db, context)
 
-    acquire_admin_lock(db)
     existing = db.scalar(_select(AppRole).where(AppRole.code == body.code))
     if existing is not None:
         raise ConflictError(f"role {body.code!r} already exists")
     assert_known(set(body.permissions))
     assert_can_grant(set(context.permissions), set(body.permissions))
+    if iam.REVIEW in body.permissions:
+        raise HTTPException(403, "使用标准授权复核岗位")
     role = create_role(db, code=body.code, name=body.name,
                        permissions=set(body.permissions), is_admin=body.is_admin)
     record_audit(db, action="role.created", entity_type="app_role", entity_id=role.code,
-                 actor_id=context.principal.principal_id,
+                 actor_id=actor,
                  metadata={"permissions": sorted(body.permissions)})
     db.commit()
     return {"code": role.code, "name": role.name, "version": role.version,
@@ -626,20 +677,20 @@ def admin_replace_role(
     from factoryflow.identity.permissions import assert_can_grant, assert_known
 
     _require_admin(context)
+    actor = iam.locked_person(db, context)
     assert_known(set(body.permissions))
     assert_can_grant(set(context.permissions), set(body.permissions))
     # Serialise with every other administration change *before* reading the roles that decide
     # whether an administrator would remain (P0007 review §4).
-    from factoryflow.services.locks import acquire_admin_lock
 
-    acquire_admin_lock(db)
     _guard_last_admin(db, code=code, requested=set(body.permissions))
+    iam.edit(db, actor, code, body.expected_version, proposed=set(body.permissions))
     role = replace_role_permissions(db, code=code, permissions=set(body.permissions),
                                     expected_version=body.expected_version,
                                     name=body.name,
-                                    actor=context.principal.principal_id)
+                                    actor=actor)
     record_audit(db, action="role.permissions_replaced", entity_type="app_role",
-                 entity_id=role.code, actor_id=context.principal.principal_id,
+                 entity_id=role.code, actor_id=actor,
                  metadata={"permissions": sorted(role_permissions(db, role))})
     db.commit()
     return {"code": role.code, "name": role.name, "version": role.version,
@@ -707,24 +758,26 @@ def admin_set_role_state(
     from factoryflow.identity.permissions import known_permissions
 
     _require_admin(context)
-    from factoryflow.services.locks import acquire_admin_lock
+    actor = iam.locked_person(db, context)
 
-    acquire_admin_lock(db)
     from factoryflow.identity.permissions import assert_can_grant, known_permissions
 
     held = _role_permission_codes(db, code)
+    if iam.REVIEW in held:
+        raise HTTPException(403, "请通过持有人授权管理独立复核岗")
     if body.active:
         # Enabling a role re-activates every permission it carries: the same boundary as
         # granting them one by one must apply, otherwise disabling is a way around it.
         assert_can_grant(set(context.permissions), held & set(known_permissions()))
+        iam.edit(db, actor, code, body.expected_version)
     else:
         _guard_last_admin(db, code=code, requested=held - {"admin.identity"})
     role = set_role_active(db, code=code, active=body.active,
                            expected_version=body.expected_version,
-                           actor=context.principal.principal_id)
+                           actor=actor)
     record_audit(db, action=f"role.{'enabled' if body.active else 'disabled'}",
                  entity_type="app_role", entity_id=role.code,
-                 actor_id=context.principal.principal_id, metadata={"active": body.active})
+                 actor_id=actor, metadata={"active": body.active})
     db.commit()
     return {"code": role.code, "active": role.active, "version": role.version,
             "known_permissions": len(known_permissions())}
@@ -782,7 +835,7 @@ def _guard_last_admin_principal(db: Session, *, code: str,
             select(AppPrincipal.code)
             .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
             .where(AppPrincipalRole.role_id.in_([role.id for role in admin_roles]),
-                   AppPrincipal.status == "active")).all()
+                   AppPrincipal.status == "active", AppPrincipal.kind == "user")).all()
         return list(dict.fromkeys(holders))
 
     before = _admins()
@@ -792,7 +845,13 @@ def _guard_last_admin_principal(db: Session, *, code: str,
     if revoking_role is not None:
         role = db.scalar(select(AppRole).where(AppRole.code == revoking_role))
         if role is not None and "admin.identity" in set(role_permissions(db, role)):
-            after.discard(principal.code)
+            other = db.scalar(select(AppRole.id).join(AppPrincipalRole)
+                              .join(AppRolePermission, AppRolePermission.role_id == AppRole.id)
+                              .where(AppPrincipalRole.principal_id == principal.id,
+                                     AppRole.active.is_(True), AppRole.id != role.id,
+                                     AppRolePermission.permission == "admin.identity"))
+            if not other:
+                after.discard(principal.code)
     if before and not after:
         from factoryflow.errors import ConflictError
 
@@ -824,7 +883,7 @@ def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
     remaining = set(requested) if role is not None else set()
     if role is None or not role.active:
         return
-    if "admin.identity" in remaining:
+    if "admin.identity" in remaining or "admin.identity" not in role_permissions(db, role):
         return  # this role keeps the capability
     # Does any *other* active role still grant it, and is that role held by an active principal?
     other_roles = db.scalars(
@@ -837,7 +896,7 @@ def _guard_last_admin(db: Session, *, code: str, requested: set[str]) -> None:
             _select(AppPrincipal)
             .join(AppPrincipalRole, AppPrincipalRole.principal_id == AppPrincipal.id)
             .where(AppPrincipalRole.role_id == other.id)).all()
-        if any(holder.status == "active" for holder in holders):
+        if any(holder.status == "active" and holder.kind == "user" for holder in holders):
             return
     raise ConflictError(
         "this change would leave no usable platform administrator",
@@ -881,11 +940,10 @@ def admin_grant_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
     from factoryflow.identity import role_permissions
     from factoryflow.identity.permissions import assert_can_grant
-    from factoryflow.services.locks import acquire_admin_lock
 
-    acquire_admin_lock(db)
     from factoryflow.identity import AppRole
 
     role = db.scalar(select(AppRole).where(AppRole.code == body.role_code))
@@ -896,10 +954,11 @@ def admin_grant_role(
         raise ConflictError(f"role {role.code!r} is disabled")
     # A role grant must not become a way to hand out a reach the granter does not hold.
     assert_can_grant(set(context.permissions), set(role_permissions(db, role)))
+    iam.grant(db, actor, code, role)
     grant_role(db, code=code, role_code=body.role_code,
-               actor=context.principal.principal_id)
+               actor=actor)
     record_audit(db, action="principal.role_granted", entity_type="app_principal",
-                 entity_id=code, actor_id=context.principal.principal_id,
+                 entity_id=code, actor_id=actor,
                  metadata={"role": body.role_code})
     db.commit()
     return {"code": code, "role": body.role_code, "granted": True}
@@ -913,16 +972,17 @@ def admin_revoke_role(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    from factoryflow.services.locks import acquire_admin_lock
+    actor = iam.locked_person(db, context)
 
-    acquire_admin_lock(db)
     # Revoking the last way to administer the platform is refused, exactly like stripping the
     # permission from a role.
     _guard_last_admin_principal(db, code=code, revoking_role=role_code)
+    if iam.REVIEW in _role_permission_codes(db, role_code):
+        iam.last_reviewer(db, code=code, role=role_code)
     revoke_role(db, code=code, role_code=role_code,
-                actor=context.principal.principal_id)
+                actor=actor)
     record_audit(db, action="principal.role_revoked", entity_type="app_principal",
-                 entity_id=code, actor_id=context.principal.principal_id,
+                 entity_id=code, actor_id=actor,
                  metadata={"role": role_code})
     db.commit()
     return {"code": code, "role": role_code, "granted": False}
@@ -936,10 +996,12 @@ def admin_set_scopes(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
+    iam.scopes(db, actor, code, body)
     set_scopes(db, code=code,
                warehouse_ids=None if body.warehouse_ids is None else set(body.warehouse_ids),
                owner_ids=None if body.owner_ids is None else set(body.owner_ids),
-               actor=context.principal.principal_id)
+               actor=actor)
     db.commit()
     return {"code": code, "warehouse_ids": body.warehouse_ids, "owner_ids": body.owner_ids}
 
@@ -1014,7 +1076,7 @@ def list_approvals(
     scope = DataScope.from_context(context)
     can_decide = _can_decide(context)
 
-    stmt = select(ApprovalRequestRow)
+    stmt = select(ApprovalRequestRow).where(ApprovalRequestRow.capability_id != iam.IDENTITY_REVIEW)
     participant = or_(
         ApprovalRequestRow.requested_by == principal,
         ApprovalRequestRow.decided_by == principal,
@@ -1121,7 +1183,7 @@ def prepare_approval(body, context, db):
 
 def approval_request_row(db: Session, approval_id: str) -> ApprovalRequestRow:
     row = db.scalar(select(ApprovalRequestRow).where(
-        ApprovalRequestRow.approval_id == approval_id))
+        ApprovalRequestRow.approval_id == approval_id, ApprovalRequestRow.capability_id != iam.IDENTITY_REVIEW))
     if row is None:
         raise HTTPException(status_code=404, detail="not found")
     return row
@@ -1490,10 +1552,12 @@ def admin_reset_password(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
+    iam.protect(db, actor, code, "reset")
     principal = set_password(db, code=code, password=body.password,
-                             actor=context.principal.principal_id)
+                             actor=actor)
     audit_business(db, action="identity.password_reset_by_admin", entity="app_principal",
-                   entity_id=principal.code, actor=context.principal.principal_id)
+                   entity_id=principal.code, actor=actor)
     db.commit()
     return {"code": code, "password_reset": True, "sessions_revoked": True}
 
@@ -1506,11 +1570,12 @@ def admin_create_service_principal(
 ) -> dict:
     """Creates a service/device principal and returns its secret exactly once."""
     _require_admin(context)
+    actor = iam.locked_person(db, context)
     kind = body.kind if body.kind in ("service", "device") else "service"
     secret = secrets.token_urlsafe(32)
     principal = create_principal(db, code=body.code, kind=kind,
                                  display_name=body.display_name, password=secret,
-                                 actor=context.principal.principal_id)
+                                 actor=actor)
     db.commit()
     return {"code": principal.code, "kind": principal.kind, "secret": secret,
             "note": "the secret is shown once and never again"}
@@ -1523,9 +1588,11 @@ def admin_rotate_credential(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
+    iam.protect(db, actor, code, "rotate")
     secret = rotate_service_credential(db, code=code)
     audit_business(db, action="identity.credential_rotated", entity="app_principal",
-                   entity_id=code, actor=context.principal.principal_id)
+                   entity_id=code, actor=actor)
     db.commit()
     return {"code": code, "secret": secret, "note": "the previous secret is invalid now"}
 
@@ -1548,8 +1615,9 @@ def admin_revoke_session(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
     revoked = revoke_session(db, session_id=session_id,
-                             actor=context.principal.principal_id)
+                             actor=actor)
     db.commit()
     return {"session_id": session_id, "revoked": revoked}
 
@@ -1561,10 +1629,16 @@ def admin_create_delegation(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
+    actor = iam.locked_person(db, context)
+    agent = iam.principal(db, body.agent_code)
+    delegator = iam.principal(db, body.delegator_code)
+    if iam.sensitive(principal_permissions(db, agent) & principal_permissions(db, delegator)):
+        iam.require(db, actor, "delegate", body.agent_code, delegator=body.delegator_code,
+                    purpose=body.purpose, until=body.valid_until.isoformat() if body.valid_until else None)
     row = create_delegation(db, agent_code=body.agent_code,
                             delegator_code=body.delegator_code,
                             purpose=body.purpose, valid_until=body.valid_until,
-                            actor=context.principal.principal_id)
+                            actor=actor)
     db.commit()
     return {"agent_code": row.agent_code, "delegator_code": row.delegator_code,
             "status": row.status}
@@ -1589,7 +1663,8 @@ def admin_revoke_delegation(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    revoked = revoke_delegation(db, agent_code=agent_code, actor=context.principal.principal_id,
+    actor = iam.locked_person(db, context)
+    revoked = revoke_delegation(db, agent_code=agent_code, actor=actor,
                                 delegator_code=delegator_code)
     db.commit()
     return {"agent_code": agent_code, "delegator_code": delegator_code,

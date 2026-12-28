@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 import { buildWarehouse, business, login, searchPick, selectWarehouse, sql, switchUser, token, type Fixture } from './support/console';
+import { reviewed } from './support/review';
 import { role, staff } from './support/staff';
 
 const evidence = '../docs/evidence/' + (process.env.FFWMS_EVIDENCE ?? 'p0007/integration');
@@ -16,8 +17,8 @@ async function issue(page: Page, auth: string, source: string, f: Fixture) {
   };
   await role(page, auth, source, source, ['integration.exchange']);
   const { secret } = await admin('service-principals', { code: source, kind: 'service', display_name: '标准对端' });
-  await admin('principals/' + source + '/roles', { role_code: source });
   await admin('principals/' + source + '/scopes', { warehouse_ids: [f.warehouseId], owner_ids: [f.ownerId] });
+  await reviewed(page, auth, 'principals/' + source + '/roles', {role_code:source}, source,'grant');
   return secret as string;
 }
 

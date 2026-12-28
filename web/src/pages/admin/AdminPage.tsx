@@ -37,7 +37,10 @@ import { StatusTag } from '../../components/StatusTag';
 import { EmptyState } from '../../components/EmptyState';
 import { useSubmission } from '../../api/submission';
 
-type Tab = 'principals' | 'roles' | 'sessions' | 'delegations';
+import { AccessReviews } from './AccessReviews';
+import { request } from '../../api/http';
+
+type Tab = 'reviews' | 'principals' | 'roles' | 'sessions' | 'delegations';
 
 /**
  * Platform administration: principals, roles, scopes, credentials, sessions and delegations.
@@ -48,7 +51,8 @@ type Tab = 'principals' | 'roles' | 'sessions' | 'delegations';
  */
 export function AdminPage() {
   const { token, can, warehouses, owners } = useSession();
-  const [tab, setTab] = useState<Tab>('principals');
+  const [tab, setTab] = useState<Tab>(can('admin.identity') ? 'principals' : 'reviews');
+  const [reset, setReset] = useState('');
   const [principals, setPrincipals] = useState<PrincipalRow[]>([]);
   const [roles, setRoles] = useState<RoleRow[]>([]);
   const [permissionCatalog, setPermissionCatalog] = useState<PermissionCatalogRow[]>([]);
@@ -76,7 +80,10 @@ export function AdminPage() {
     setLoading(true);
     setError(null);
     try {
-      if (tab === 'principals') setPrincipals(await listPrincipals(token));
+      if (tab === 'principals') {
+        setPrincipals(await listPrincipals(token));
+        setRoles(await listRoles(token));
+      }
       if (tab === 'roles') {
         setRoles(await listRoles(token));
         setPermissionCatalog(await listPermissionCatalog(token));
@@ -243,6 +250,9 @@ export function AdminPage() {
     }
   }
 
+  if (!can('admin.identity') && can('admin.authorize')) {
+    return <Page title="独立授权复核"><AccessReviews /></Page>;
+  }
   if (!can('admin.identity')) {
     return (
       <Page title="系统管理">
@@ -262,6 +272,7 @@ export function AdminPage() {
           options={[
             { label: '主体与权限', value: 'principals' },
             { label: '角色', value: 'roles' },
+            { label: '授权复核', value: 'reviews' },
             { label: '在线会话', value: 'sessions' },
             { label: '委托', value: 'delegations' },
           ]}
@@ -305,6 +316,7 @@ export function AdminPage() {
                     }
                   }}>详情</Button>
                   <Button size="small" type="link" onClick={() => setScopeTarget(row)}>授权</Button>
+                  {row.kind === 'user' && <Button size="small" type="link" onClick={()=>setReset(row.code)}>重置密码</Button>}
                   <Select size="small" style={{ minWidth: 170 }} placeholder="授予角色"
                     value={undefined} showSearch optionFilterProp="label"
                     options={roles.filter((role) => role.active).map((role) => ({
@@ -324,6 +336,7 @@ export function AdminPage() {
         />
       )}
 
+      {tab === 'reviews' && <AccessReviews />}
       {tab === 'roles' && (
         <Table size="small" rowKey="code" loading={loading} dataSource={roles}
           pagination={false}
@@ -514,9 +527,26 @@ export function AdminPage() {
         </Typography.Paragraph>
       </Modal>
 
+      <Modal title={`重置密码 · ${reset}`} open={!!reset} onCancel={()=>setReset('')} footer={null} destroyOnClose>
+        <Alert type="warning" message="提交成功后原登录及委托失效。敏感岗位须经独立复核，系统不保存申请时输入的密码。" />
+        <Form layout="vertical" preserve={false} onFinish={async values=>{
+          try {
+            await request('/v1/admin/principals/' + encodeURIComponent(reset) + '/password',
+              {method:'POST',token, body:{password:values.password}});
+            message.success('已重置密码并终止原会话');
+          } catch (e) { message.error(describeError(e)); }
+          finally { setReset(''); }
+        }}>
+          <Form.Item name="password" label="新密码" rules={[{required:true,min:8,max:256}]}>
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Button htmlType="submit">提交重置</Button>
+        </Form>
+      </Modal>
+
       <Modal title={`授权作用域 · ${scopeTarget?.code ?? ''}`} open={scopeTarget !== null}
         onCancel={() => setScopeTarget(null)} footer={null} destroyOnClose>
-        <Form form={scopeForm} layout="vertical" onFinish={(values) => void applyScopes(values as {
+        <Form form={scopeForm} preserve={false} layout="vertical" onFinish={(values) => void applyScopes(values as {
           warehouse_ids: number[]; owner_ids: number[];
         })}>
           <Form.Item name="warehouse_ids" label="授权仓库"

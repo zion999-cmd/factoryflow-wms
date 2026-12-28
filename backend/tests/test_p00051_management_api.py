@@ -99,10 +99,7 @@ def headers_for(db, code):
 def admin_headers(db, world):
     code = uniq("adm")
     create_principal(db, code=code, kind="user", password=PASSWORD)
-    create_role(db, code=uniq("admin"), permissions={"admin.identity"})
-    role = db.scalar(select(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole)
-                     .where(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code
-                            .like("admin-%")))
+    role = create_role(db, code=uniq("admin"), permissions={"admin.identity"})
     grant_role(db, code=code, role_code=role.code)
     db.commit()
     return code, headers_for(db, code)
@@ -139,10 +136,7 @@ def test_business_permission_does_not_grant_management(db, world):
     client = make_client(db)
     user = uniq("u")
     create_principal(db, code=user, kind="user", password=PASSWORD)
-    create_role(db, code=uniq("ops"), permissions={"stock.read"})
-    role = db.scalar(select(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole)
-                     .where(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code
-                            .like("ops-%")))
+    role = create_role(db, code=uniq("ops"), permissions={"stock.read"})
     grant_role(db, code=user, role_code=role.code)
     db.commit()
     headers = headers_for(db, user)
@@ -155,10 +149,7 @@ def test_user_cannot_promote_itself(db, world):
     client = make_client(db)
     user = uniq("u")
     create_principal(db, code=user, kind="user", password=PASSWORD)
-    create_role(db, code=uniq("ops"), permissions={"stock.read"})
-    role = db.scalar(select(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole)
-                     .where(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code
-                            .like("ops-%")))
+    role = create_role(db, code=uniq("ops"), permissions={"stock.read"})
     grant_role(db, code=user, role_code=role.code)
     db.commit()
     headers = headers_for(db, user)
@@ -200,11 +191,11 @@ def test_approval_request_for_an_unresolvable_subject_is_refused(db, world):
     role = uniq("req")
     client.post("/v1/admin/roles", headers=admin_headers_,
                 json={"code": role, "permissions": ["task.compensate"]})
-    client.post(f"/v1/admin/principals/{requester}/roles", headers=admin_headers_,
-                json={"role_code": role})
     client.post(f"/v1/admin/principals/{requester}/scopes", headers=admin_headers_,
                 json={"warehouse_ids": [world["wh"].id],
                       "owner_ids": [world["ox"].id]})
+    from test_p0008_access import issue
+    issue(db, client, admin_headers_, requester, role)
     headers = headers_for(db, requester)
     created = client.post("/v1/approvals", headers=headers, json={
         "capability_id": "CAP-MV-002",
@@ -221,15 +212,11 @@ def test_command_result_lookup_is_scoped_to_the_caller(db, world):
     for code in (owner, other):
         client.post("/v1/admin/principals", headers=admin_headers_,
                     json={"code": code, "kind": "user", "password": PASSWORD})
-        client.post(f"/v1/admin/principals/{code}/roles", headers=admin_headers_,
-                    json={"role_code": "noop"}) if False else None
-    create_role(db, code=uniq("r"), permissions={"stock.read"})
-    role = db.scalar(select(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole)
-                     .where(__import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code
-                            .like("r-%")))
+    role = create_role(db, code=uniq("r"), permissions={"stock.read"})
+    db.commit()  # The separate HTTP connection must see this exact role.
     for code in (owner, other):
-        client.post(f"/v1/admin/principals/{code}/roles", headers=admin_headers_,
-                    json={"role_code": role.code})
+        assert client.post(f"/v1/admin/principals/{code}/roles", headers=admin_headers_,
+                           json={"role_code": role.code}).status_code == 200
         client.post(f"/v1/admin/principals/{code}/scopes", headers=admin_headers_,
                     json={"warehouse_ids": [world["wh"].id],
                           "owner_ids": [world["ox"].id]})

@@ -182,13 +182,13 @@ def test_delegation_lifecycle_and_intersection(db, scene, admin):
                       "permissions": ["stock.read", "stock.reconcile"]})
     client.post(f"/v1/admin/principals/{user}/roles", headers=admin_headers,
                 json={"role_code": user_role})
-    client.post(f"/v1/admin/principals/{agent}/roles", headers=admin_headers,
-                json={"role_code": agent_role})
     for code in (user, agent):
         client.post(f"/v1/admin/principals/{code}/scopes", headers=admin_headers,
                     json={"warehouse_ids": [scene["wh"].id],
                           "owner_ids": [scene["owner"].id]})
 
+    from test_p0008_access import issue
+    issue(db, client, admin_headers, agent, agent_role)
     # Without a delegation fact the agent is not usable at all.
     agent_headers = headers_of(db, agent)
     assert client.get("/v1/capabilities", headers=agent_headers).status_code == 401
