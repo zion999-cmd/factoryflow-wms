@@ -2,7 +2,11 @@
 
 > 本文件是当前工程事实的唯一汇总入口。更新时间以最后一次提交为准。
 
-## 当前审查（P0008，PROPOSED）
+## 当前实施（P0008，DOING）
+
+2026-12-28，产品级审查交付通过，项目负责人批准 [§13 连续工程任务](proposals/P0008.md)。从 6f5b974 在独立工作树 p0008-v1 接续，保留原验收分支、数据库与试用环境。按[产品主地图](product/FactoryFlow-product-map.md)及[交接](handoffs/P0008.md)推进。先处理策略副作用及权限治理，未发布。
+
+## 历史审查（P0008，PROPOSED）
 
 2026-12-28，独立审查分支 p0008-product-gap，审查文档 ebbae81。以 p0006-pda-copilot
 的 71602b8 为产品截面，0072、187 项不变。[唯一产品主地图](product/FactoryFlow-product-map.md)、
