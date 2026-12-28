@@ -189,6 +189,9 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IE-005 Cross-warehouse receipt and return to source|close|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
 |CAP-IE-005 Cross-warehouse receipt and return to source|variances|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
 |CAP-IE-005 Cross-warehouse receipt and return to source|return_remaining|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
+|CAP-IE-006 补货策略和交接任务查询|list_rules|task.read stock.read|auditor dock-planner inventory-controller movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|WO|read|pages/operations/ReplenishmentWorkbench|—|本人|查询|
+|CAP-IE-006 补货策略和交接任务查询|list_tasks|task.read stock.read|auditor dock-planner inventory-controller movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|WO|read|pages/operations/ReplenishmentWorkbench|—|本人|查询|
+|CAP-IE-007 确认补货或退回储备位的实物移交|直接|task.read stock.read task.execute task.post|movement-posting vas-operator|对象/账号|write|pages/operations/ReplenishmentWorkbench|—|本人|岗位|
 |CAP-IGW-001 接收外部意图、投递结果和登记回执|accept|integration.exchange|integration-exchange|WO|write|待核|—|服务|岗位|
 |CAP-IGW-001 接收外部意图、投递结果和登记回执|poll|integration.exchange|integration-exchange|WO|write|待核|—|服务|岗位|
 |CAP-IGW-001 接收外部意图、投递结果和登记回执|ack|integration.exchange|integration-exchange|WO|write|待核|—|服务|岗位|
@@ -653,6 +656,11 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-ALR-004 verify|exchange_snapshot|integration.read stock.read|
 |CAP-ALR-004 verify|exchange_device|integration.read task.read|
 |CAP-ALR-004 verify|loss|incident.read stock.read|
+|CAP-IE-001 create_rule|补货|strategy.manage|
+|CAP-IE-001 set_rule_enabled|补货|strategy.manage|
+|CAP-IE-001 list_rules|补货|stock.read task.read|
+|CAP-IE-001 confirm_task|补货|stock.read task.execute task.post task.read|
+|CAP-IE-001 list_tasks|补货|stock.read task.read|
 |CAP-IGW-002 services|production|integration.configure production.read|
 |CAP-IGW-002 services|supply|inbound.read integration.configure|
 |CAP-IGW-002 services|snapshot|integration.configure stock.read|
@@ -712,4 +720,4 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OUT-014 work_groups|波次|task.read|
 |CAP-OUT-014 cancel|波次|outbound.cancel outbound.reserve task.write|
 
-共 43 个模板，62 项权限，199 个契约，443 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 43 个模板，62 项权限，201 个契约，446 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。

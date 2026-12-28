@@ -20,11 +20,25 @@ export interface CapabilityDescriptor {
 
 /** What this principal may actually reach (permission + admission), per the server. */
 export async function discoverCapabilities(token: string | null): Promise<CapabilityDescriptor[]> {
-  const { data } = await request<{ capabilities: CapabilityDescriptor[]; total: number }>(
-    '/v1/capabilities?limit=200',
-    { token },
-  );
-  return data.capabilities;
+  const items: CapabilityDescriptor[] = [];
+  const known = new Set<string>();
+  let total: number | undefined;
+  for (;;) {
+    const suffix = items.length ? '&offset=' + items.length : '';
+    const { data } = await request<{ capabilities: CapabilityDescriptor[]; total: number }>(
+      '/v1/capabilities?limit=200' + suffix, { token });
+    total ??= data.total;
+    if (!Number.isSafeInteger(total) || total < 0 || data.total !== total ||
+        (!data.capabilities.length && items.length < total) || items.length + data.capabilities.length > total) {
+      throw new Error('可用操作目录已变化或返回不完整，请刷新。');
+    }
+    for (const item of data.capabilities) {
+      if (known.has(item.capability_id)) throw new Error('可用操作目录重复，请刷新。');
+      known.add(item.capability_id);
+      items.push(item);
+    }
+    if (items.length === total) return items;
+  }
 }
 
 export function callCapability<T = unknown>(

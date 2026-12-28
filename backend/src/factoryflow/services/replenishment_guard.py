@@ -7,7 +7,7 @@ from factoryflow.domain.masterdata import Owner, ReplenishmentRule as Rule
 from factoryflow.domain.models import InventoryIdentity, Location, Product
 from factoryflow.domain.task import WarehouseTask as Task
 from factoryflow.errors import ConflictError, ValidationError
-from factoryflow.identity import AppPrincipal, principal_permissions, principal_scopes
+from factoryflow.services.locked_access import require_current
 from factoryflow.security import PermissionDenied, ScopeViolation
 from factoryflow.security.authorization import authorize_task
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
@@ -61,8 +61,38 @@ def _task(session, scope, rule, task):
     return line
 
 
-def guard(session, scope, actor, payload):
+READ = ("task.read", "stock.read")
+POST = (*READ, "task.execute", "task.post")
+
+
+def rights(action, *, legacy=True):
+    needed = {"task.write"} if legacy else set()
+    if action in ("create_rule","set_rule_enabled"):
+        needed.add("strategy.manage")
+    if action == "confirm_task":
+        needed.update(POST)
+    if action in ("list_tasks","list_rules"):
+        needed.update(READ)
+    return needed
+
+
+def subject(session, data):
+    if data["action"] == "create_rule":
+        return data["warehouse_id"], data["owner_id"]
+    key = data.get("rule_id")
+    if data["action"] in ("confirm_task","cancel_task","cancel_put_back"):
+        task = session.get(Task, data["task_id"])
+        key = task.params["rule_id"]
+    rule = session.get(Rule,key)
+    return rule.warehouse_id,rule.owner_id
+
+
+def guard(session, scope, context, payload, *, legacy=True):
     action = payload["action"]
+    needed = rights(action,legacy=legacy)
+    context.require_permissions(needed)
+    if action=="confirm_task" and (context.delegation or context.principal.principal_type.value!="user"):
+        raise PermissionDenied("实物交接须由现场人员确认。")
     create = action == "create_rule"
     task_action = action in ("confirm_task", "cancel_task", "cancel_put_back")
     required = {
@@ -96,20 +126,23 @@ def guard(session, scope, actor, payload):
         acquire_scope_lock(session, wh)
         session.flush()
         session.expire_all()
-        principal = session.scalar(select(AppPrincipal).where(
-            AppPrincipal.code == actor, AppPrincipal.status == "active"))
-        permissions = principal_permissions(session, principal) if principal else set()
-        if "task.write" not in permissions:
-            raise PermissionDenied("当前账号已无补货作业权限。")
-        warehouses, owners = principal_scopes(session, principal)
-        if "*.global" not in permissions and (wh not in warehouses or owner not in owners):
-            raise ScopeViolation("当前账号的仓库或货主范围已变更。")
+        require_current(session,context,needed,wh,owner)
     if not create:
         rule = _rule(session, scope, key)
         if (rule.warehouse_id, rule.owner_id) != (wh, owner):
             raise ScopeViolation("策略范围已变化。")
         if task_action:
-            _task(session, scope, rule, session.get(Task, payload["task_id"]))
+            task = session.get(Task, payload["task_id"])
+            line = _task(session, scope, rule, task)
+            if action == "confirm_task":
+                if task.assigned_to and task.assigned_to != context.principal.principal_id:
+                    raise PermissionDenied("请由已分派人员确认，交接须先办理改派。")
+                if not legacy and (
+                    payload["task_no"] != task.task_no or Decimal(payload["qty"]) != line.qty
+                    or payload["source"] != _code(session,wh,line.from_location_id)
+                    or payload["target"] != _code(session,wh,line.suggested_location_id)
+                ):
+                    raise ConflictError("交接任务、库位或数量已变化，请核实实物并刷新。")
         if action in ("list_tasks", "cancel_task", "cancel_put_back"):
             product = session.get(Product, rule.product_id)
             if product is None:
@@ -203,7 +236,7 @@ def tasks(session, scope, rule, payload):
     for task in selected:
         line = _task(session, scope, rule, task)
         rows.append(dict(task_id=task.id, task_no=task.task_no, kind=task.kind,
-                         state=task.state, params=task.params, qty=str(line.qty), uom=line.uom,
+                         state=task.state, assigned_to=task.assigned_to, params=task.params, qty=str(line.qty), uom=line.uom,
                          source=_code(session, rule.warehouse_id, line.from_location_id),
                          target=_code(session, rule.warehouse_id, line.suggested_location_id)))
     return dict(action="list_tasks", rows=rows, total=total)

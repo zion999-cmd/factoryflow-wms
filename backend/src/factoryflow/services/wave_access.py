@@ -1,19 +1,12 @@
 """Resolve wave ownership before touching members, including command replay."""
 
-from datetime import datetime, timezone
 from sqlalchemy import select
 from factoryflow.domain.masterdata import Owner, Wave, WaveOrder, Zone
 from factoryflow.domain.models import Location, Warehouse
 from factoryflow.domain.outbound import OutboundOrder
 from factoryflow.errors import ValidationError
-from factoryflow.identity import (
-    AppPrincipal,
-    UserSession,
-    active_delegation,
-    principal_permissions,
-    principal_scopes,
-)
-from factoryflow.security import PermissionDenied, ScopeViolation
+from factoryflow.security import ScopeViolation
+from factoryflow.services.locked_access import require_current
 from factoryflow.security.authorization import authorize_outbound_resources
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 
@@ -22,7 +15,7 @@ READS = {"history", "preview", "progress", "zone_tasks", "work_groups"}
 
 def required(action):
     base = {"outbound.write", "outbound.read"}
-    if action in {"progress","zone_tasks","work_groups"}:
+    if action in {"progress", "zone_tasks", "work_groups"}:
         base.add("task.read")
     return base | {
         "release": {"outbound.allocate", "outbound.reserve", "task.write"},
@@ -55,36 +48,6 @@ def _target(db, scope, data):
     return wh, owner
 
 
-def _current(db, context, rights, wh, owner):
-    # Re-check both ends of a delegated command after waiting, never widen the snapshot.
-    code = context.principal.principal_id
-    actors = [code]
-    delegated = context.delegation
-    if delegated:
-        grant = active_delegation(db, agent_code=code)
-        if not grant or (grant.id, grant.delegator_code) != (
-            delegated.delegation_id,
-            delegated.delegator_id,
-        ):
-            raise PermissionDenied("当前委托已变化。")
-        actors.append(delegated.delegator_id)
-    for name in actors:
-        actor = db.scalar(select(AppPrincipal).filter_by(code=name, status="active"))
-        if not actor or not rights <= (current := principal_permissions(db, actor)):
-            raise PermissionDenied("当前出库或派工授权已变化。")
-        warehouses, owners = principal_scopes(db, actor)
-        if "*.global" not in current and (wh not in warehouses or owner not in owners):
-            raise ScopeViolation()
-        if name == code and not db.scalar(
-            select(UserSession.id)
-            .filter_by(
-                session_id=context.session_id, principal_id=actor.id, revoked_at=None
-            )
-            .where(UserSession.expires_at > datetime.now(timezone.utc))
-        ):
-            raise PermissionDenied("会话已失效，请重新登录。")
-
-
 def check(db, scope, context, data):
     action = data["action"]
     rights = required(action)
@@ -94,7 +57,7 @@ def check(db, scope, context, data):
         acquire_admin_lock(db)
         acquire_scope_lock(db, wh)
         db.expire_all()
-        _current(db, context, rights, wh, owner)
+        require_current(db, context, rights, wh, owner)
         if _target(db, scope, data) != (wh, owner):
             raise ScopeViolation()
     if not db.get(Warehouse, wh) or not db.get(Owner, owner):

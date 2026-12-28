@@ -107,3 +107,12 @@ web 目录依次 npm run typecheck、npm run lint、npm run test、npm run build
 - web 下 npm run typecheck、npm run lint、npm run test（74 通过）、npm run build 两轮组合退出 0，有构建分块体积提示。独立 Chromium 库 waveui1、waveui2 执行 npm run e2e -- e2e/p0008-waves.spec.ts e2e/console-strategy.spec.ts，均 2 通过，退出 0。页面创建及释放沿用旧用例。新用例通过业务 API 建单和释放、页面刷新查找派工、取消和重组，SQL 核对行分配 3 → 0。组合岗位账号，未宣称浏览器独立岗位全覆盖。
 - permission_matrix.py 和 make capabilities docs-check。首次补写操作说明后漏标新查询版本，文档检查失败，补入 1.0.0 后通过，组合退出 0。
 - wv5 按最终代码执行 `tests/test_p0008_waves.py tests/test_p00054*.py tests/test_p00065*.py tests/test_p00051_command_and_races.py tests/test_p00051_http_contract.py tests/test_p00051_http_outbound.py tests/test_capability_admission.py tests/test_p0008_roles.py`，142 passed，1 条已有 health OpenAPI 重复操作名警告，104.69 秒，退出 0。
+
+## 2026-12-28 · D0041 补货权限与跨页目录
+
+基于 c628a78 的本节同提交改动，独立 PostgreSQL 16、0074。与上节同一命令前缀和隔离规则。
+
+- rp1 改前运行 tests/test_p0008_replenishment.py，两项失败，退出 1。出库计划员可确认库存移动（200，来源和目标 20/2 → 14/8），作业执行过账员访问 IE-001 为 404。新版本保留执行岗对旧计划入口的 404，通过 IE-007 完成同一交接。原计划员通过旧入口确认被拒，余额不变。
+- rp2 `tests/test_p0008_replenishment.py tests/test_p0007_replenishment.py tests/test_p00054*.py tests/test_p0008_waves.py tests/test_p00065_rework.py` 共 76 passed，退出 0。覆盖新旧路径、分派给他人、数量与库位不符、改派前拒绝、撤权重放、跨货主、原有竞争及回滚。rp3 只跑 CAP-XD-003 的发现用例，原测试仅取首页，实际漏查第 201 项，1 failed，退出 1。改为逐页核对偏移、数量、每页上限、无重复和总集合完全相等。rp4 `tests/test_p00051_capability_matrix.py tests/test_p0008_roles.py tests/test_p00051_http_contract.py tests/test_p00051_capability_http_matrix.py tests/test_p00065_agents.py tests/test_p0008_strategy.py` 共 666 passed，1 条 health 操作名重复警告，274.32 秒，退出 0。
+- Web 同上四项检查 76 单测通过，构建分块体积提示，退出 0。rpui1 独立库 npm run e2e -- e2e/p0007-replenishment.spec.ts e2e/p0008-replenishment.spec.ts，Chromium 2 passed，退出 0。原补货、退料与再移交保留。新例经正式授权复核建立两个岗位账号，派工不增账，现场核实后 10/0 → 4/6，流水增加两行。
+- make capabilities docs-check 首次 C25 两行静态风险不符，因实际包含库存写入已按规则归类 APPROVAL_REQUIRED，未改运行时准入。重跑及 permission_matrix.py 通过，退出 0。CLI 已有循环取页，未在此批重跑全部 CLI、MCP 或全量 CI。

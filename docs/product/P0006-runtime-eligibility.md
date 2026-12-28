@@ -65,6 +65,8 @@
 | CAP-HU-007 | Query HU contents | stock.read | 查询 | 按授权只读 |
 | CAP-HU-008 | Maintain HU types | hu.write | 数字提案 | create |
 | CAP-HU-009 | Carrier lifecycle | carrier.write | 数字提案 | register |
+| CAP-IE-006 | 补货策略和交接任务查询 | task.read, stock.read | 查询 | 原单策略及移交记录 |
+| CAP-IE-007 | 确认补货或退回储备位的实物移交 | task.read, stock.read, task.execute, task.post | 人工 | 本人确认实物交接 |
 | CAP-IE-001 | Replenishment and put-back | task.write | 数字提案 | create_task, evaluate |
 | CAP-IE-002 | Stock freeze and unfreeze | count.write | 人工 | 占用、冻结或解除保护须岗位复核 |
 | CAP-IE-003 | Quality-status conversion | return.quality | 人工 | 现场确认、实际过账或实物处置 |

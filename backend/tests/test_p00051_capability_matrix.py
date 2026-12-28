@@ -95,7 +95,23 @@ def test_capability_is_discoverable_and_described(client_and_headers, capability
     client, headers = client_and_headers
     listed = client.get("/v1/capabilities", headers=headers)
     assert listed.status_code == 200
-    ids = {item["capability_id"] for item in listed.json()["capabilities"]}
+    page = listed.json()
+    assert page["total"] == len(ADMITTED)
+    ids = set()
+    while True:
+        assert page["offset"] == len(ids)
+        assert page["count"] == len(page["capabilities"]) > 0
+        assert page["count"] <= page["limit"] <= 200
+        assert page["total"] == len(ADMITTED)
+        for item in page["capabilities"]:
+            assert item["capability_id"] not in ids
+            ids.add(item["capability_id"])
+        if len(ids) >= page["total"]:
+            break
+        more = client.get("/v1/capabilities", params={"offset": len(ids)}, headers=headers)
+        assert more.status_code == 200
+        page = more.json()
+    assert ids == set(ADMITTED)
     assert capability_id in ids, "an admitted capability must be discoverable"
 
     described = client.get(f"/v1/capabilities/{capability_id}", headers=headers)

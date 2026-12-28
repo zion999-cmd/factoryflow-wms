@@ -900,15 +900,19 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     crossdock.register(registry)
     kitting.register(registry)
     vas.register(registry)
+    from factoryflow.capabilities import replenishment
+    replenishment.register(registry)
 
     registry.register(
         CapabilityContract(
             capability_id="CAP-IE-001",
             name="Replenishment and put-back",
+            contract_version="2.0.0",
             description=(
                 "Level-based replenishment from reserve to a pickface: evaluate the gap, book "
                 "a replenishment task, confirm it into a conserving move, and move excess back. "
-                "Reserved and frozen stock is never used, open tasks are counted once."
+                "Reserved and frozen stock is never used, open tasks are counted once. "
+                "维护策略另需 strategy.manage，列表需任务和库存读权限。确认请使用现场交接能力。"
             ),
             input_schema={
                 "type": "object",
@@ -951,9 +955,9 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             },
             preconditions=("the rule scope is inside the caller's data scope",),
             permissions=("task.write",),
-            effects=("write:task",),
+            effects=("write:task","write:stock"),
             side_effect_level=SideEffect.WRITE,
-            idempotency="evaluation is read-only; tasks by rule and target",
+            idempotency="评估记录建议，任务按策略和目标核对在办量。",
             completion_semantics=Completion.SYNC,
             error_codes=("VALIDATION_ERROR", "CONFLICT", "EQUIPMENT_RULE_VIOLATION"),
             audit_events=("replenishment.rule_created", "replenishment.suggested",
@@ -6004,15 +6008,16 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                                  "hold_id": result.get("hold_id")})
         return {"action": action, "result": result, "rows": []}
 
-    def replenishment_admin(payload: dict) -> dict:
+    def replenishment_admin(payload: dict, *, legacy=True) -> dict:
         """Level-based replenishment: evaluate, book, confirm, cancel, put back."""
         from factoryflow.services import replenishment_guard as guard, replenishment_service
 
         action = payload["action"]
         data_scope = _require_scope()
         if action == "list_rules":
+            context.require_permissions(guard.rights(action,legacy=legacy))
             return guard.rules(session, data_scope, payload)
-        rule = guard.guard(session, data_scope, _actor(), payload)
+        rule = guard.guard(session, data_scope, context, payload, legacy=legacy)
         if action == "list_tasks":
             return guard.tasks(session, data_scope, rule, payload)
         if action == "create_rule":
@@ -9009,6 +9014,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         "CAP-HU-008": hu_type_admin,
         "CAP-OUT-012": packing_unit_lifecycle,
         "CAP-IE-001": replenishment_admin,
+        "CAP-IE-006": lambda data: replenishment_admin(data, legacy=False),
+        "CAP-IE-007": lambda data: replenishment_admin(dict(data, action="confirm_task"), legacy=False),
         "CAP-IE-002": freeze_admin,
         "CAP-IE-003": quality_admin,
         "CAP-MD-006": serial_admin,

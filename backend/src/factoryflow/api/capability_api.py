@@ -400,6 +400,12 @@ def invoke_capability(
             if capability_id.startswith("CAP-IGW-"):
                 from factoryflow.services.integration_gateway import required
                 record.required_permissions = sorted(set(contract.permissions) | required(body.payload))
+            if capability_id in {"CAP-IE-001", "CAP-IE-007"}:
+                from factoryflow.services.replenishment_guard import rights, subject
+                data = dict(body.payload, action=result["action"])
+                record.required_permissions = sorted(rights(data["action"], legacy=capability_id=="CAP-IE-001"))
+                if data["action"] != "list_rules":
+                    record.warehouse_id, record.owner_id = subject(db, data)
             if capability_id == "CAP-OUT-014":
                 from factoryflow.services.wave_access import required
                 record.required_permissions = sorted(required(body.payload["action"]))
@@ -1476,6 +1482,18 @@ def _authorize_stored_command(
         raise PermissionDenied("this command ran under a different delegation")
     if not set(record.required_permissions or []) <= set(context.permissions):
         raise PermissionDenied("capability permission was revoked")
+    if capability_id in {"CAP-IE-001", "CAP-IE-007"}:
+        from factoryflow.services.replenishment_guard import rights
+        action = (record.result or {}).get("action")
+        if not action:
+            raise ScopeViolation("补货回执缺少动作。")
+        context.require_permissions(rights(action, legacy=capability_id=="CAP-IE-001"))
+        if action != "list_rules":
+            if record.warehouse_id is None or record.owner_id is None:
+                raise ScopeViolation("原补货回执缺少范围证明，请核实原任务。")
+            scope = DataScope.from_context(context)
+            scope.assert_warehouse(record.warehouse_id)
+            scope.assert_owner(record.owner_id)
     if capability_id == "CAP-OUT-014":
         from factoryflow.services.wave_access import required
         action = (record.result or {}).get("action")

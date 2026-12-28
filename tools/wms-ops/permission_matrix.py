@@ -48,6 +48,9 @@ def variants(c):
 
 
 def qualifications(key, action):
+    if key == "CAP-IE-001":
+        from factoryflow.services.replenishment_guard import rights
+        return {"补货": rights(action)}
     if key == "CAP-OUT-014":
         from factoryflow.services.wave_access import required
         return {"波次": required(action)}
