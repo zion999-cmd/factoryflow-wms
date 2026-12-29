@@ -1,6 +1,6 @@
 # FactoryFlow WMS · 产品能力主地图
 
-**P0009 实施中**　[正式范围](../proposals/P0009.md)按角色配置、业务配置、流程、事件、报表与对账、助手、全产品交互和三厂验证七阶段推进。体验站归 DEV，自动化归 TEST，见[环境核查](../evidence/p0009/environments.md)。后续验收按产品提交单独记载。
+**P0009 实施中**　[正式范围](../proposals/P0009.md)按角色配置、业务配置、流程、事件、报表与对账、助手、全产品交互和三厂验证七阶段推进。体验站归 DEV，自动化归 TEST，见[环境核查](../evidence/p0009/environments.md)。[三厂恢复与接班](../evidence/p0009/operations.md)已做专项验证。后续验收按产品提交单独记载。
 
 [岗位交互](P0009-experience.md)　按当前范围展示可用入口，键盘查找功能，仓主切换、跨仓在途、扫码重读、窄屏工作区、进出库单多页勾选和受控导出见[浏览器及专项证据](../evidence/p0009/experience/README.md)。
 

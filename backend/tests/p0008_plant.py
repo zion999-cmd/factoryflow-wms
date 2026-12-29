@@ -270,6 +270,10 @@ def run_for(db, site):
 
 
 def test_process(db, scene):
+    start_process(db, scene, prepare)
+
+
+def start_process(db, scene, authorize):
     database()
     c, u, data = setup(db, scene)
     if not db.scalar(select(Uom).filter_by(code="KG")):
@@ -314,7 +318,7 @@ def test_process(db, scene):
     bad["rows"][-1]["uom"] = "EA"
     assert call(c, u, PREVIEW, bad).status_code == 422
     assert not ledger(db, data)
-    plan, grant = prepare(db, scene, c, u, data)
+    plan, grant = authorize(db, scene, c, u, data)
     ref = uniq("cut")
     assert ok(execute(c, u, plan, grant, ref))["count"] == 15
     assert execute(c, u, plan, grant, ref).json()["replayed"]

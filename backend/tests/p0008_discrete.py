@@ -56,7 +56,7 @@ def put(db, c, u, scene, receipt):
         ok(c, u, "CAP-PA-005", dict(task_id=t))
 
 
-def init(db, site):
+def init(db, site, authorize=prepare):
     c, op, data = setup(db, site)
     x = site["product"]
     y, z = [
@@ -105,7 +105,7 @@ def init(db, site):
     bad = deepcopy(data)
     bad["rows"][1]["serial"] = bad["rows"][2]["serial"]
     assert call(c, op, PREVIEW, bad).status_code == 422 and not ledger(db, data)
-    plan, grant = prepare(db, site, c, op, data)
+    plan, grant = authorize(db, site, c, op, data)
     assert execute(c, op, plan, grant).status_code == 200
     amount(db, site, x, 12, 2)
     amount(db, site, y, 2, 0)
@@ -122,8 +122,12 @@ def run(c, u, site, job):
 
 
 def test_discrete(db, scene):
+    start_discrete(db, scene, prepare)
+
+
+def start_discrete(db, scene, authorize):
     database()
-    c, u, x, y, z = init(db, scene)
+    c, u, x, y, z = init(db, scene, authorize)
     erp, mes = [channel(db, scene, c, u, name) for name in ("ERP", "MES")]
     for link, role in ((erp, "authority"), (mes, "reference")):
         msg = link[4]

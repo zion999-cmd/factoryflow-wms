@@ -143,6 +143,10 @@ def replenish(db, c, u, s, scope):
 
 
 def test_distribution(db, scene):
+    start_distribution(db, scene, prepare)
+
+
+def start_distribution(db, scene, authorize):
     database()
     scene["bin"].pick_sequence = 200
     scene["bin2"].kind = "pickface"
@@ -155,7 +159,7 @@ def test_distribution(db, scene):
     from test_p0007_shelf_life import today
 
     data["rows"][0]["expiry"] = (today() + timedelta(days=7)).isoformat()
-    plan, grant = prepare(db, scene, c, op, data)
+    plan, grant = authorize(db, scene, c, op, data)
     assert execute(c, op, plan, grant).status_code == 200
     s = dict(scene, product=shared)
     from test_p0008_route import route_data, change as configure
