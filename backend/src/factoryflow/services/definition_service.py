@@ -95,6 +95,16 @@ GROUPS: tuple[Group, ...] = (
         (("ground", "地面取货"), ("step", "登高取货"), ("forklift", "叉车取货")),
     ),
     _fixed(
+        "task.kind", "仓储作业类型", "按实际作业类型分派，现场确认和过账分别判定。",
+        (("putaway", "上架"), ("transfer", "调拨"), ("pick", "拣货"), ("count", "盘点"),
+         ("repack", "换装"), ("removal", "搬移"), ("replenish", "补货"),
+         ("relocation", "移库"), ("production", "生产备料"), ("vas", "增值作业")),
+    ),
+    _fixed(
+        "order.priority", "业务优先级", "适用于生产工单和出库单。紧急不改变库存资格、预占归属或审批要求。",
+        (("normal", "普通"), ("urgent", "紧急")),
+    ),
+    _fixed(
         "quality.status", "库存质量状态",
         "库存当前的质量归属；与冻结（保护）是不同的事实。",
         (("AVAILABLE", "可用"), ("QUARANTINE", "待检"), ("BLOCKED", "质量冻结"),

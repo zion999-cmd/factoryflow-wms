@@ -62,3 +62,12 @@
 ### DEV 接续
 
 确认 18800 进程的工作目录、本机专属实例、0078 和没有活动业务连接后停止本工作树旧服务。./wms migrate 在用户私有目录留存 factoryflow_dev-20261229-121940.dump，归档目录可读，升级退出 0。升级前后均有 3 个主体、18 条定义和 0 行余额。./wms dev 重启后检查 /health/ready 返回 ready 和 database ok，前端资源为 index-CmyBcpHa.js。./wms status 确认 TEST 无连接或等待锁。实例仅有默认 postgres 和统一 DEV、TEST 两个非模板业务库，所有当次临时库已回收。不涉及历史环境。
+
+## 策略版本与引用
+
+0079，不增加表或连接。起点 dabd51d。沿用 StrategyRun 区分配置发布、分配和上架。正式操作同事务保存建议依据，试算不留使用记录。原有记录不推断路由。
+
+- `./wms test -vv --tb=short tests/test_p0009_strategy_evidence.py tests/test_p0008_strategy.py tests/test_p0008_route.py tests/test_p0009_roles.py` 首轮 22 项通过，22.47 秒，退出 0。HTTP 试算前后运行记录数不变。有权账号看到第 1 版路由、上架任务建议和出库分配。停用后仍可回查原依据，失去任务或出库读权后拒绝历史回执和重放。
+- `./wms web-check && make capabilities docs-check` 退出 0，82 项前端单测通过。216 个契约，472 个动作分支，岗位目录包含引用查询所需的附加读权。
+- `./wms browser --build e2e/p0008-route.spec.ts e2e/console-strategy.spec.ts e2e/p0009-config.spec.ts e2e/p0009-reasons.spec.ts` 4 项通过，退出 0。真实收货、生成上架任务、确认和过账，停用第 2 版后在[策略记录](route-history.png)核对第 1 版优先区、实际建议和任务状态。包含 ABC、波次、布局优化、企业字典与库存冻结操作。
+- 补充独立货主 404 与发布事务回滚后，执行 `./wms test -vv --tb=short tests/test_p0009_strategy_evidence.py tests/test_p0008_strategy.py tests/test_p0008_route.py tests/test_p0009_roles.py tests/test_p00054_space_abc_slotting.py tests/test_p00051_http_outbound.py tests/test_p0007_putaway.py tests/test_p0009_configuration.py tests/test_p0007_foundation.py tests/test_p0008_action_receipts.py`，82 项通过，62.70 秒，退出 0。包含并发争用、失效版本拒绝、FEFO、物理约束和部分上架。

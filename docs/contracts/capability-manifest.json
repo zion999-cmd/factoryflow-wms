@@ -17389,8 +17389,8 @@
   },
   {
     "capability_id": "CAP-RES-013",
-    "name": "查询上架策略、路由、工位及推荐合法库位",
-    "description": "查询上架策略、路由、工位及推荐合法库位，按仓库与货主核实权限。",
+    "name": "查询上架策略、路由、版本、业务引用、工位及推荐合法库位",
+    "description": "查询上架策略、路由、版本、业务引用、工位及推荐合法库位，按仓库与货主核实权限。",
     "input_schema": {
       "type": "object",
       "oneOf": [
@@ -17559,6 +17559,160 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 1000000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "score_history"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "product_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "route_history"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "product_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "putaway_references"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "product_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "allocation_references"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "product_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
             }
           }
         }

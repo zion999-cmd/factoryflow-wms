@@ -282,6 +282,7 @@ def candidates(
     lot_code: str | None = None,
     demand=None,
     wave_zones=(),
+    route_basis=None,
 ) -> list[Available]:
     """Allocatable candidates ordered FEFO → FIFO → pick_sequence → code.
 
@@ -296,7 +297,7 @@ def candidates(
     age = continuous_entry(keys)
     from factoryflow.services import warehouse_route
     preferred = warehouse_route.preference(
-        session, warehouse_id, owner_id, product_id, "pick_zone") if demand is not None else None
+        session, warehouse_id, owner_id, product_id, "pick_zone", evidence=route_basis) if demand is not None else None
     wave_order = []
     if wave_zones or preferred:
         from factoryflow.domain.masterdata import Site

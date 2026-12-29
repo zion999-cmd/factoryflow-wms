@@ -29,6 +29,8 @@ export function RoutePanel() {
   </Space>;
 }
 
+import { PolicyHistory } from './PolicyHistory';
+
 function RuleEditor({site,product}:{site:Site;product:number}) {
   const {can} = useSession();
   const base = {...site,product_id:product};
@@ -41,6 +43,7 @@ function RuleEditor({site,product}:{site:Site;product:number}) {
     <p>{rule.sku} · {state} · 上架优先区 {zoneName(rule.putaway_zone)} · 拣选优先区 {zoneName(rule.pick_zone)}</p>
     <Space wrap>
       <Button onClick={query.reload}>刷新路由</Button>
+      <PolicyHistory site={base}/>
       {can('strategy.manage') && <OperationForm key={rule.version} capabilityId="CAP-RES-015"
         buttonLabel="设置优先区" title="启用物料路由" base={{...command,enabled:true}}
         description={rule.sku+' · 保存会替换这两项设置。至少选择一项，清空的一项沿用原排序。'}

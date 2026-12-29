@@ -53,6 +53,13 @@ def authorize(db, record, ctx, contract, *, payload=None):
         _proof(classified == ("business_reason" in payload))
     usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
              and record.result.get("action") == "my_uses")
+    evidence_right = None
+    if key == "CAP-RES-013":
+        from factoryflow.services.strategy_evidence import EVENTS
+        action = record.result.get("action") if isinstance(record.result, dict) else None
+        if action in EVENTS:
+            _proof(payload is None or action == payload.get("action"))
+            evidence_right = EVENTS[action][1]
     binding = False
     if key in {"CAP-IN-006", "CAP-OUT-001", "CAP-CFG-007"}:
         field = "classification" if key == "CAP-CFG-007" else "partner"
@@ -71,7 +78,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
         if payload is not None:
             _proof(dataset == payload.get("dataset") and template == bool(payload.get("template")))
         shared_import = not template and dataset in SHARED_DATASETS
-    if not (classified or usage or binding or shared_import) and not key.startswith("CAP-SCH-") and key not in {
+    if not (classified or usage or binding or shared_import or evidence_right) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -81,7 +88,12 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if classified or binding:
+    if evidence_right:
+        required.add(evidence_right)
+        _proof(type(record.warehouse_id) is int and type(record.owner_id) is int)
+        _proof(record.warehouse_id == record.result.get("warehouse_id")
+               and record.owner_id == record.result.get("owner_id"))
+    elif classified or binding:
         required.add("masterdata.read")
     elif shared_import:
         required.add("config.manage")

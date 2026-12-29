@@ -21,6 +21,10 @@ def qualifications(key, action):
 
     if key in {"CAP-IN-006", "CAP-OUT-001"}:
         return {"关联业务伙伴": ("masterdata.read",)}
+    if key == "CAP-RES-013":
+        from factoryflow.services.strategy_evidence import EVENTS
+        if action in EVENTS and EVENTS[action][1]:
+            return {"关联业务明细": (EVENTS[action][1],)}
     if key == "CAP-CFG-007" and action in {"create", "update"}:
         return {"设置伙伴分类": ("masterdata.read",)}
     if key in {"CAP-CFG-008", "CAP-CFG-009"}:

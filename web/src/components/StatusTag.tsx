@@ -48,7 +48,7 @@ const LABELS: Record<string, string> = {
 
 const TASK_KINDS: Record<string, string> = {
   production: '生产备料', putaway: '上架', pick: '拣货', move: '移库', transfer: '调拨', replenishment: '补货',
-  vas: '增值作业', removal: '搬移', repack: '换装',
+  count: '盘点', replenish: '补货', relocation: '移库', vas: '增值作业', removal: '搬移', repack: '换装',
 };
 
 /** The business name for a task kind; unmapped kinds fall back to the identifier. */

@@ -432,6 +432,7 @@ def allocate_order(
             need -= Decimal(1)
             line.allocated_qty = _dec(line.allocated_qty) + Decimal(1)
 
+        route_basis = {}
         if dock is not None:
             from factoryflow.services.crossdock import candidate
             candidates = [candidate(session, scope, order, line, source, amount)]
@@ -442,7 +443,7 @@ def allocate_order(
                 product_id=line.product_id,
                 qty=need + sum(planned.values(), Decimal(0)),
                 owner_id=order.owner_id,
-                lot_code=line.lot_code, demand=line, wave_zones=wave_zones,
+                lot_code=line.lot_code, demand=line, wave_zones=wave_zones, route_basis=route_basis,
             )
         for candidate in candidates:
             if need <= 0:
@@ -474,6 +475,14 @@ def allocate_order(
             planned[key] = planned.get(key, Decimal(0)) + take
             need -= take
         allocated_now = _dec(line.qty) - _dec(line.allocated_qty) - need
+        if allocated_now > 0 and route_basis:
+            from factoryflow.services import strategy_evidence
+            strategy_evidence.record(
+                session, "allocation_references",
+                dict(warehouse_id=order.warehouse_id, owner_id=order.owner_id), actor,
+                {"route": route_basis},
+                dict(order=order.id, number=order.order_no, line=line.line_no,
+                     qty=str(allocated_now), uom=line.uom), product_id=line.product_id)
         line.allocated_qty = _dec(line.allocated_qty) + allocated_now
         line.short_qty = need
         if not line.picked_qty and line.state != "picking":

@@ -84,6 +84,7 @@ class SuggestedPlacement:
     location_id: int
     code: str
     reason: str
+    basis: dict | None = None
 
 
 def _now() -> datetime:
@@ -246,7 +247,10 @@ def suggest_placement(
             if ok and masterdata_service.location_is_allocatable(session, location):
                 reason = "; ".join(recommended.get("explanation") or []) or "strategy score"
                 return SuggestedPlacement(location_id=location.id, code=location.code,
-                                          reason=f"strategy: {reason}")
+                                          reason=f"strategy: {reason}", basis={
+                                              "route": recommended.get("route"),
+                                              "scoring": scored.get("strategy"),
+                                          })
 
     excluded = set(exclude_location_ids)
     # The suggester knows the real load (quantity and unit), so the physical filter can
@@ -488,6 +492,15 @@ def create_putaway_tasks(
                     putaway_demand_id=demand.id,
                 )
             )
+            if suggestion and suggestion.basis:
+                basis = suggestion.basis
+                if basis["route"] or (basis["scoring"] or {}).get("enabled"):
+                    from factoryflow.services import strategy_evidence
+                    strategy_evidence.record(
+                        session, "putaway_references", dict(warehouse_id=warehouse_id,
+                        owner_id=identity.owner_id), actor, basis,
+                        dict(task=task.id, number=task.task_no, line=line_no, location=suggestion.code),
+                        product_id=identity.product_id)
             demand.state = "claimed"
         session.flush()
         record_audit(

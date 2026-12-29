@@ -23,12 +23,14 @@ def _stored(db, warehouse_id, owner_id, product_id):
     )
 
 
-def preference(db, wh, owner, product, key):
+def preference(db, wh, owner, product, key, *, evidence=None):
     row = _stored(db, wh, owner, product)
     if not row or not row.enabled or not row.params.get(key):
         return None
     zone = db.get(Zone, row.params[key])
     if zone and zone.warehouse_id == wh and zone.active and zone.promisable:
+        if evidence is not None:
+            evidence.update(version=row.version, zone=zone.code)
         return zone
     return None
 
@@ -84,6 +86,9 @@ def configure(db, ids, actor, data):
     row.version = before["version"] + 1
     db.flush()
     result = view(db, ids, product_id)
+    from factoryflow.services import strategy_evidence
+    strategy_evidence.record(db, "route_history", ids, actor, {"previous": before},
+                             result, product_id=product_id)
     audit_business(
         db,
         action="warehouse.route_changed",

@@ -14,7 +14,7 @@ from factoryflow.domain.models import (
 from factoryflow.errors import ConflictError, ValidationError
 from factoryflow.identity import AppPrincipal, principal_permissions, principal_scopes
 from factoryflow.security import PermissionDenied, ScopeViolation
-from factoryflow.services import abc_service as abc, slotting_service as slot, warehouse_route
+from factoryflow.services import abc_service as abc, slotting_service as slot, warehouse_route, strategy_evidence as evidence
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 
 ID = {"type": "integer", "minimum": 1, "maximum": 2147483647}
@@ -70,7 +70,14 @@ def register(registry):
         "location_id": ID, "search": {"type": "string", "maxLength": 32},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}})
-    add("CAP-RES-013", "查询上架策略、路由、工位及推荐合法库位", [get, recommend, route, stations], {
+    paging = {"limit": {"type": "integer", "minimum": 1, "maximum": 50},
+              "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}}
+    histories = [_action("score_history", paging)] + [
+        _action(key, {**paging, "product_id": ID}, ["product_id"])
+        for key in evidence.EVENTS if key != "score_history"
+    ]
+    add("CAP-RES-013", "查询上架策略、路由、版本、业务引用、工位及推荐合法库位",
+        [get, recommend, route, stations, *histories], {
         "route": {"type": "object"}, **listing, "total": {"type": "integer"},
         **strategy, "recommended": {"type": ["object", "null"]}, "candidates": {"type": "array"}})
     update = _action("set_config", {
@@ -139,6 +146,8 @@ def handlers(session, scope, context, authorize_hu):
 
     def slotting(data):
         ids = check(data)
+        if data["action"] in evidence.EVENTS:
+            return evidence.read(session, context, scope, data, ids)
         if data["action"] == "route":
             return {"action": "route", "route": warehouse_route.view(session, ids, data["product_id"])}
         if data["action"] == "stations":
@@ -187,7 +196,10 @@ def handlers(session, scope, context, authorize_hu):
                        entity_id=str(row.id), actor=context.principal.principal_id,
                        metadata={**ids, "previous_version": before["version"], "version": row.version,
                                  "enabled": row.enabled, "weights": row.params["weights"]})
-        return {"action": data["action"], "strategy": slot.config_of(session, **ids)}
+        after = slot.config_of(session, **ids)
+        evidence.record(session, "score_history", ids, context.principal.principal_id,
+                        {"previous": before}, after)
+        return {"action": data["action"], "strategy": after}
 
     def classes(data):
         ids = check(data)

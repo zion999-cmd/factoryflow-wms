@@ -116,11 +116,14 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                 "reason": "no_legal_candidate"}
 
     from factoryflow.services import hu_service, warehouse_route
-    preferred = warehouse_route.preference(session, warehouse_id, owner_id, product_id, "putaway_zone")
+    route_basis = {}
+    preferred = warehouse_route.preference(session, warehouse_id, owner_id, product_id, "putaway_zone",
+                                            evidence=route_basis)
     if preferred and hu is not None:
         products = {r["product_id"] for r in hu_service.contents(session, hu, include_nested=True)}
         if products != {product_id}:
             preferred = None
+            route_basis.clear()
 
     def route(rows):
         if preferred:
@@ -146,6 +149,7 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
                 "candidates": sessions[:limit], "total_legal": len(sessions),
                 "rejected": rejected,
                 "recommended": {"location_id": best["location_id"], "code": best["code"],
+                                "route": route_basis or None,
                                 "score": 0.0,
                                 "explanation": best["explanation"]},
                 "reason": None}
@@ -165,6 +169,7 @@ def recommend(session: Session, *, warehouse_id: int, product_id: int, owner_id:
             "candidates": scored[:limit], "total_legal": len(scored),
             "rejected": rejected,
             "recommended": {"location_id": best["location_id"], "code": best["code"],
+                                "route": route_basis or None,
                             "score": best["score"],
                             "explanation": best["explanation"]},
             "reason": None}

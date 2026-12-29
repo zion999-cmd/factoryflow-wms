@@ -18,6 +18,7 @@ import { useSession } from '../../app/session-context';
 import { IdentityPicker } from '../../components/console/IdentityPicker';
 import { DutyPanel } from './DutyPanel';
 import { WavePanel } from './Waves';
+import { PolicyHistory } from './PolicyHistory';
 import { RoutePanel } from './RoutePanel';
 import { FactsTable } from '../../components/console/FactsTable';
 
@@ -105,6 +106,8 @@ function SlottingPanel() {
             onDone={() => { void config.reload(); void recommend.reload(); }}
           />
         )}>
+        {current && scope.warehouseId && owner && <PolicyHistory key={owner}
+          site={{warehouse_id:scope.warehouseId,owner_id:owner}} labels={weightLabels}/>}
         {config.error && <Alert type="warning" showIcon message={config.error} />}
         {!owner && <Alert type="info" message="请先选择货主，或在下方选择该货主的物料。" />}
         {current && <FactsTable title="当前策略参数" data={{
