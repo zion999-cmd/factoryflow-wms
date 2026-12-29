@@ -1,5 +1,6 @@
 import { Alert,Button,Card,Input,Select,Space,Table,Typography } from 'antd';
 import {useEffect,useRef,useState} from 'react';
+import {usePageBusinessContext} from '../../../copilot/page-context';
 import {useSession} from '../../../app/session-context';
 import {invokeRead} from '../../../api/commands';
 import {describeError} from '../../../api/errors';
@@ -38,10 +39,12 @@ function Verify({scope,b,done}:{scope:Scope;b:Batch;done:()=>void}){
   </Space>;
 }
 export function Details({scope,batch,done}:{scope:Scope;batch:Batch;done:()=>void}){
+  usePageBusinessContext({module:'reports',warehouseId:scope.warehouse_id,ownerId:scope.owner_id,
+    subject:{kind:scope.side==='customer'?'customer_statement':'supplier_statement',id:scope.partner_id+'-'+batch.batch_id,label:batch.title}});
   const [view,select]=useState<View>('rows');
   const [status,filter]=useState<string>();
   const [page,step]=useState(1);
-  const {token}=useSession();
+  const {token,can}=useSession();
   const [error,fail]=useState('');
   const live=useRef(false);
   useEffect(()=>{live.current=true;return()=>{live.current=false}},[]);
@@ -56,6 +59,7 @@ export function Details({scope,batch,done}:{scope:Scope;batch:Batch;done:()=>voi
     }catch(e){fail(describeError(e))}
   }
   return <Card title={batch.filename+' · '+batch.title+' 第 '+batch.version+' 版'} extra={<Button onClick={download}>导出整批 CSV</Button>}>
+    {can('copilot.use')&&<p>可在仓储助手中提问“解释当前对账批次的签收差异”。复核仍需本人办理。</p>}
     {(problem||error)&&<Alert type="error" message={problem||error}/>}
     {data&&<><Overview batch={data.batch}/><Typography.Paragraph copyable>来源摘要 {data.batch.source_sha256}</Typography.Paragraph>
       <Verify scope={scope} b={data.batch} done={done}/></>}

@@ -8,7 +8,7 @@ const groups:Record<string,string[]>={
   '库存与历史':['balance','position','flow','sku'],
   '库位、容器与载具':['containers','carrier','carrier_pool'],
   '收货、质量与退回':['inbound','receipt','quality','supplier','customer'],
-  '出货与履约':['outbound','dock'],
+  '出货与履约':['outbound','by_customer','dock'],
   '生产物流':['production','materials','consume','returns'],
   '库内作业':['task_lines','transfers','kits','vas'],
   '盘点与异常':['count_progress','accuracy','adjustments','loss'],

@@ -21,6 +21,7 @@ def register(registry):
     props = dict(
         design=design.DESIGN,
         since=WHEN,
+        period={"enum":["month","today","rolling30"]},
         until=WHEN,
         offset={"type": "integer", "minimum": 0, "maximum": 100000},
         limit={**ID, "maximum": 200},

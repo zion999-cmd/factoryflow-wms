@@ -15,7 +15,7 @@ from .recipes import TEMPLATES
 from factoryflow.db import get_engine
 from factoryflow.errors import AppError
 from .models import Run, boundary, audit, uid, account, evidence_visible
-from . import publication, preflight
+from . import management, publication, preflight
 from .provider import ProviderError, minimize, SECRET
 from .tools import catalog, search, validate, prompt, checklist
 
@@ -210,6 +210,21 @@ def drive(key, version, verify):
             if not manual and "offer" not in run.page:
                 # Old model jobs cannot be rebound silently. Explicit reviewed plans do not infer.
                 publication.runtime(db, ctx, run)
+                if not run.pending and (query:=management.next_report(ctx,db,run)):
+                    name=management.REPORT.replace("-","_")
+                    prepare(ctx,run,name,query,{name})
+                    db.commit()
+                    continue
+                if (not run.page.get("template") and not steps(run) and not run.pending
+                        and not any(e["kind"] in ("brief","tool","usage") for e in run.events)):
+                    request, warehouses = management.begin(ctx,db,run)
+                    if request:
+                        topic,cap,payload = request
+                        name = cap.replace("-","_")
+                        prepare(ctx,run,name,payload,{name})
+                        run.record("brief","正在核对"+management.SUBJECTS[topic],topic=topic,warehouses=warehouses)
+                        db.commit()
+                        continue
             if steps(run) and not run.pending:
                 if confirmed(run) and not receipts(run):
                     preflight.check(db,ctx,steps(run))
@@ -341,7 +356,15 @@ def drive(key, version, verify):
                 audit(db, run, "limited_context")
                 db.commit()
                 return
-            messages, tools = prompt(ctx, run, previous)
+            managed=any(e["kind"]=="brief" for e in run.events)
+            if managed:
+                messages,shown,facts=management.messages(run)
+                tools=[]
+                run.record("coverage",f"依据{facts['source']}，共 {facts['total']} 行，提供给模型 {shown} 行。"+
+                    ("仅解释口径，请用正式报表核实全量。" if shown!=facts['total'] else "数量以业务回执为准。"),
+                    shown=shown,total=facts["total"])
+            else:
+                messages, tools = prompt(ctx, run, previous)
             if level == "goal":
                 messages = [messages[0], dict(role="user", content=run.goal)]
 
@@ -354,7 +377,7 @@ def drive(key, version, verify):
 
         def emit(fragment):
             nonlocal last
-            if monotonic() - last < 0.18:
+            if managed or monotonic() - last < 0.18:
                 return
             with Session(get_engine()) as db:
                 row = locked(db, key, version)
@@ -380,6 +403,16 @@ def drive(key, version, verify):
             if spent > limit("TOKENS", 48000, 200000):
                 run.transition("stopped")
                 run.record("error", "达到资源上限，未执行后续动作。")
+            elif managed:
+                if calls or not run.draft:
+                    raise ProviderError("本次仅允许解释回执，未得到有效说明。")
+                if shown!=facts["total"]:
+                    run.draft=""
+                    run.transition("stopped")
+                    run.record("pause","数据超过模型明细上限。已保留回执，请下钻或导出完整结果，未完成全量分析。")
+                else:
+                    run.transition("succeeded")
+                    run.record("end","已核实本次查询，以下为模型解读。没有执行库存操作或审批。")
             elif not calls:
                 if not run.draft:
                     raise ProviderError("模型未提供有效答复。")

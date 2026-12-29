@@ -870,6 +870,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-023 query|客户退回, 供应商退回|return.read|
 |CAP-RPT-023 query|制造退料与完工|inbound.read production.read|
 |CAP-RPT-023 query|单据审批时效|approval.read|
+|CAP-RPT-023 query|客户订单履约|masterdata.read outbound.read|
 |CAP-RPT-023 query|越库分流与发运|inbound.read outbound.read|
 |CAP-RPT-024 library|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read|
 |CAP-RPT-024 library|货主空载具记录|carrier.write|
@@ -885,6 +886,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 library|客户退回, 供应商退回|return.read|
 |CAP-RPT-024 library|制造退料与完工|inbound.read production.read|
 |CAP-RPT-024 library|单据审批时效|approval.read|
+|CAP-RPT-024 library|客户订单履约|masterdata.read outbound.read|
 |CAP-RPT-024 library|越库分流与发运|inbound.read outbound.read|
 |CAP-RPT-024 versions|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design|
 |CAP-RPT-024 versions|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design|
@@ -901,6 +903,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 versions|客户退回, 供应商退回|report.design return.read|
 |CAP-RPT-024 versions|制造退料与完工|inbound.read production.read report.design|
 |CAP-RPT-024 versions|单据审批时效|approval.read report.design|
+|CAP-RPT-024 versions|客户订单履约|masterdata.read outbound.read report.design|
 |CAP-RPT-024 versions|越库分流与发运|inbound.read outbound.read report.design|
 |CAP-RPT-024 runs|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design|
 |CAP-RPT-024 runs|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design|
@@ -917,6 +920,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 runs|客户退回, 供应商退回|report.design return.read|
 |CAP-RPT-024 runs|制造退料与完工|inbound.read production.read report.design|
 |CAP-RPT-024 runs|单据审批时效|approval.read report.design|
+|CAP-RPT-024 runs|客户订单履约|masterdata.read outbound.read report.design|
 |CAP-RPT-024 runs|越库分流与发运|inbound.read outbound.read report.design|
 |CAP-RPT-024 workers|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design schedule.manage schedule.read|
 |CAP-RPT-024 workers|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design schedule.manage schedule.read|
@@ -932,6 +936,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 workers|异常与损耗|incident.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 workers|客户退回, 供应商退回|report.design return.read schedule.manage schedule.read|
 |CAP-RPT-024 workers|制造退料与完工|inbound.read production.read report.design schedule.manage schedule.read|
+|CAP-RPT-024 workers|客户订单履约|masterdata.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 workers|越库分流与发运|inbound.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 download|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design|
 |CAP-RPT-024 download|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design|
@@ -948,6 +953,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 download|客户退回, 供应商退回|report.design return.read|
 |CAP-RPT-024 download|制造退料与完工|inbound.read production.read report.design|
 |CAP-RPT-024 download|单据审批时效|approval.read report.design|
+|CAP-RPT-024 download|客户订单履约|masterdata.read outbound.read report.design|
 |CAP-RPT-024 download|越库分流与发运|inbound.read outbound.read report.design|
 |CAP-RPT-024 schedule|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design schedule.manage schedule.read|
 |CAP-RPT-024 schedule|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design schedule.manage schedule.read|
@@ -963,6 +969,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 schedule|异常与损耗|incident.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 schedule|客户退回, 供应商退回|report.design return.read schedule.manage schedule.read|
 |CAP-RPT-024 schedule|制造退料与完工|inbound.read production.read report.design schedule.manage schedule.read|
+|CAP-RPT-024 schedule|客户订单履约|masterdata.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 schedule|越库分流与发运|inbound.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 attempts|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design schedule.manage schedule.read|
 |CAP-RPT-024 attempts|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design schedule.manage schedule.read|
@@ -978,6 +985,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 attempts|异常与损耗|incident.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 attempts|客户退回, 供应商退回|report.design return.read schedule.manage schedule.read|
 |CAP-RPT-024 attempts|制造退料与完工|inbound.read production.read report.design schedule.manage schedule.read|
+|CAP-RPT-024 attempts|客户订单履约|masterdata.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 attempts|越库分流与发运|inbound.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 preview|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|report.design schedule.manage schedule.read|
 |CAP-RPT-024 preview|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read report.design schedule.manage schedule.read|
@@ -993,6 +1001,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-024 preview|异常与损耗|incident.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 preview|客户退回, 供应商退回|report.design return.read schedule.manage schedule.read|
 |CAP-RPT-024 preview|制造退料与完工|inbound.read production.read report.design schedule.manage schedule.read|
+|CAP-RPT-024 preview|客户订单履约|masterdata.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-024 preview|越库分流与发运|inbound.read outbound.read report.design schedule.manage schedule.read|
 |CAP-RPT-025 save|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read|
 |CAP-RPT-025 save|货主空载具记录|carrier.write|
@@ -1008,6 +1017,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-025 save|客户退回, 供应商退回|return.read|
 |CAP-RPT-025 save|制造退料与完工|inbound.read production.read|
 |CAP-RPT-025 save|单据审批时效|approval.read|
+|CAP-RPT-025 save|客户订单履约|masterdata.read outbound.read|
 |CAP-RPT-025 save|越库分流与发运|inbound.read outbound.read|
 |CAP-RPT-025 save|共享发布|report.publish|
 |CAP-RPT-025 generate|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read|
@@ -1024,6 +1034,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-025 generate|客户退回, 供应商退回|return.read|
 |CAP-RPT-025 generate|制造退料与完工|inbound.read production.read|
 |CAP-RPT-025 generate|单据审批时效|approval.read|
+|CAP-RPT-025 generate|客户订单履约|masterdata.read outbound.read|
 |CAP-RPT-025 generate|越库分流与发运|inbound.read outbound.read|
 |CAP-RPT-025 publish|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|schedule.manage schedule.read|
 |CAP-RPT-025 publish|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read schedule.manage schedule.read|
@@ -1039,6 +1050,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-025 publish|异常与损耗|incident.read schedule.manage schedule.read|
 |CAP-RPT-025 publish|客户退回, 供应商退回|return.read schedule.manage schedule.read|
 |CAP-RPT-025 publish|制造退料与完工|inbound.read production.read schedule.manage schedule.read|
+|CAP-RPT-025 publish|客户订单履约|masterdata.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-025 publish|越库分流与发运|inbound.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-025 pause|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|schedule.manage schedule.read|
 |CAP-RPT-025 pause|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read schedule.manage schedule.read|
@@ -1054,6 +1066,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-025 pause|异常与损耗|incident.read schedule.manage schedule.read|
 |CAP-RPT-025 pause|客户退回, 供应商退回|return.read schedule.manage schedule.read|
 |CAP-RPT-025 pause|制造退料与完工|inbound.read production.read schedule.manage schedule.read|
+|CAP-RPT-025 pause|客户订单履约|masterdata.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-025 pause|越库分流与发运|inbound.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-025 resume|实时库存结构, 物料收发存与模拟库龄, 库位与身份收发存, 实际库存流水, 载具流转, 质量转换, 容器状态分布, 组套与拆套过账, 调拨与损失过账|schedule.manage schedule.read|
 |CAP-RPT-025 resume|实际消耗趋势, 工单供料, 生产备料与领退实绩|production.read schedule.manage schedule.read|
@@ -1069,6 +1082,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-025 resume|异常与损耗|incident.read schedule.manage schedule.read|
 |CAP-RPT-025 resume|客户退回, 供应商退回|return.read schedule.manage schedule.read|
 |CAP-RPT-025 resume|制造退料与完工|inbound.read production.read schedule.manage schedule.read|
+|CAP-RPT-025 resume|客户订单履约|masterdata.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-025 resume|越库分流与发运|inbound.read outbound.read schedule.manage schedule.read|
 |CAP-RPT-026 partners|客户|outbound.read|
 |CAP-RPT-026 partners|供应商|inbound.read|
@@ -1239,6 +1253,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-SCH-003 直接|限定服务r.loss|incident.read stock.read|
 |CAP-SCH-003 直接|限定服务r.customer, 限定服务r.supplier|return.read stock.read|
 |CAP-SCH-003 直接|限定服务r.returns|inbound.read production.read stock.read|
+|CAP-SCH-003 直接|限定服务r.by_customer|masterdata.read outbound.read stock.read|
 |CAP-SCH-003 直接|限定服务r.dock|inbound.read outbound.read stock.read|
 |CAP-SCH-004 直接|限定服务replenish|stock.read task.read task.write|
 |CAP-SCH-004 直接|限定服务cycle|count.read outbound.read stock.read|
@@ -1269,6 +1284,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-SCH-004 直接|限定服务r.loss|incident.read stock.read|
 |CAP-SCH-004 直接|限定服务r.customer, 限定服务r.supplier|return.read stock.read|
 |CAP-SCH-004 直接|限定服务r.returns|inbound.read production.read stock.read|
+|CAP-SCH-004 直接|限定服务r.by_customer|masterdata.read outbound.read stock.read|
 |CAP-SCH-004 直接|限定服务r.dock|inbound.read outbound.read stock.read|
 |CAP-TASK-004 exception|引用企业原因分类|masterdata.read|
 |CAP-TASK-009 直接|引用企业原因分类|masterdata.read|

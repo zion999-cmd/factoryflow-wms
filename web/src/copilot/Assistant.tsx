@@ -1,4 +1,5 @@
 import { stateLabel } from '../components/StatusTag';
+import { Management } from './Management';
 import { AnalysisText } from './AnalysisText';
 import { links } from './links';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -275,7 +276,7 @@ export function Assistant(){
         {!!job.steps?.length&&<Steps steps={job.steps}/>}
         {job.events.map((e,i)=>e.kind==='progress'&&i<job.events.length-1?null:<div key={i} className={'step '+e.kind}>
           {e.kind==='analysis'?<>助手分析 · <AnalysisText text={assistantText(e.message)} /></>:assistantText(e.message)}
-          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??(e.title&&/[一-鿿]/.test(e.title)?e.title:'业务回执')}</strong><Facts data={e.result}/>{e.has_receipt&&<Receipt id={job.id} event={e}/>}</>}
+          {e.kind==='tool'&&<><strong> · {terms[e.key??'']??(e.title&&/[一-鿿]/.test(e.title)?e.title:'业务回执')}</strong>{job.events.some(item=>item.kind==='brief')?<Management id={job.id} event={e}/>:<Facts data={e.result}/>}{e.has_receipt&&<Receipt id={job.id} event={e}/>}</>}
           {links(e).map(({label,to,warehouseId,ownerId})=>{
             const warehouse=warehouses.find(w=>w.id===warehouseId);
             const owner=owners.find(o=>o.id===ownerId);

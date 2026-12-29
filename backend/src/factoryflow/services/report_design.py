@@ -208,6 +208,34 @@ def _capacity(db):
         raise ConflictError("报表并发已满，请稍后重试。")
 
 
+def window(db, wh, now, period):
+    from datetime import timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from factoryflow.domain.models import Warehouse
+    from factoryflow.domain.masterdata import Site
+
+    if period == "rolling30":
+        return now - timedelta(days=30)
+    name = db.scalar(
+        select(Site.timezone)
+        .select_from(Warehouse)
+        .outerjoin(Site, Site.id == Warehouse.site_id)
+        .where(Warehouse.id == wh)
+    )
+    try:
+        t = now.astimezone(ZoneInfo(name or "Asia/Shanghai"))
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValidationError("请检查本仓业务时区。") from exc
+    return t.replace(
+        day=1 if period == "month" else t.day,
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+        fold=0,
+    ).astimezone(timezone.utc)
+
+
 def execute(db, actor, body, *, generate=False):
     wh, owner = body["warehouse_id"], body["owner_id"]
     spec = body["design"]
@@ -218,6 +246,24 @@ def execute(db, actor, body, *, generate=False):
     frozen = body.get("snapshot")
     now = db.scalar(select(func.clock_timestamp()))
     start = stop = None
+    if "period" in body:
+        check(
+            name != "balance"
+            and not {
+                "since",
+                "until",
+                "snapshot",
+                "offset",
+                "format",
+                "drill",
+            }.intersection(body),
+            "动态期间仅供首次查询，后续请沿用回执中的实际时点与快照。",
+        )
+        body = dict(
+            body,
+            since=window(db, wh, now, body["period"]).isoformat(),
+            until=now.isoformat(),
+        )
     if name != "balance":
         check("since" in body and "until" in body, "请提供起止时点及其时区。")
         start, stop = (stock_history.instant(body[k]) for k in ("since", "until"))

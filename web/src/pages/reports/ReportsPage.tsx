@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import { Statements } from './statements/Statements';
 import { Designer } from './designer/Designer';
 /**
@@ -40,7 +41,20 @@ const TABS: { key: ReportKind; label: string; description: string }[] = [
 
 export function ReportsPage() {
   const { scopeGeneration, canAll, can } = useSession();
-  const [kind, setKind] = useState<ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events' | 'designer' | 'statements'>(can('stock.read') ? 'balance' : books.some(b => canAll(b.permissions)) ? 'metrics' : 'capacity');
+  const [params,setParams]=useSearchParams();
+  const view=params.get('view');
+  const statements=canAll(['report.statement','masterdata.read','stock.read','return.read'])&&(can('inbound.read')||can('outbound.read'));
+  const metrics=books.some(b=>canAll(b.permissions));
+  const supply=canAll(['stock.read','inbound.read','production.read','outbound.read','task.read']);
+  const allowed=TABS.filter(tab=>can('stock.read')&&(tab.key==='documents'?canAll(['inbound.read','outbound.read']):tab.key!=='tasks'||can('task.read')));
+  const valid=[...(can('stock.read')?['designer','events','history']:[]), ...(statements?['statements']:[]),
+    ...(metrics?['metrics']:[]), ...(supply?['supply']:[]), ...(can('designer.read')?['capacity']:[]), ...allowed.map(t=>t.key)];
+  const kind=view&&valid.includes(view)?view:can('stock.read')?'balance':metrics?'metrics':statements?'statements':'capacity';
+  function setKind(tab:string){
+    const next=new URLSearchParams(params);
+    next.set('view',tab);
+    setParams(next);
+  }
   usePageBusinessContext({ module: 'reports' });
   return (
     <Page
@@ -50,18 +64,17 @@ export function ReportsPage() {
     >
       <Tabs
         activeKey={kind}
-        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events' | 'designer' | 'statements')}
-        items={[...(can('stock.read') ? [{ key: 'designer', label: '报表设计', children: kind==='designer'?<Designer key={scopeGeneration} visit={tab=>setKind(tab as typeof kind)} />:null }, { key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
-          ...(canAll(['report.statement','masterdata.read','stock.read','return.read'])&&(can('inbound.read')||can('outbound.read'))
+        onChange={setKind}
+        items={[...(can('stock.read') ? [{ key: 'designer', label: '报表设计', children: kind==='designer'?<Designer key={scopeGeneration} visit={setKind} />:null }, { key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
+          ...(statements
             ? [{key:'statements',label:'企业对账',children:kind==='statements'?<Statements key={scopeGeneration}/>:null}]:[]),
-          ...(books.some(b => canAll(b.permissions))
+          ...(metrics
           ? [{ key: 'metrics', label: '标准经营指标', children: <Metrics key={scopeGeneration} /> }] : []),
           ...(can('stock.read') ? [{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }] : []),
-          ...(canAll(['stock.read', 'inbound.read', 'production.read', 'outbound.read', 'task.read'])
+          ...(supply
             ? [{ key: 'supply', label: '分时供需测算', children: <Supply key={scopeGeneration} /> }] : []),
           ...(can('designer.read') ? [{ key: 'capacity', label: '库容与空间', children: <Capacity key={scopeGeneration} /> }] : []),
-          ...TABS.filter(() => can('stock.read')).filter(tab => tab.key === 'documents' ? canAll(['inbound.read', 'outbound.read'])
-            : tab.key !== 'tasks' || canAll(['task.read'])).map((tab) => ({
+          ...allowed.map((tab) => ({
           key: tab.key,
           label: tab.label,
           children: <ReportView key={scopeGeneration} kind={tab.key} description={tab.description} />,

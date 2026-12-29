@@ -44,3 +44,11 @@
 .assistantBox .proposal summary { cursor:pointer; padding:10px 0; font-weight:600; }
 .assistantBox .proposal details { border-top:1px solid #ccdce4; }
 .assistantLog details pre {white-space:pre-wrap; overflow-wrap:anywhere; max-height:16rem; overflow:auto; font-size:13px;}
+
+.managementBrief {min-width:0;max-width:100%;font-variant-numeric:tabular-nums;padding:8px 0;}
+.managementBrief .briefTable {overflow:auto;max-height:310px;margin:10px 0;}
+.managementBrief table {width:100%;border-collapse:collapse;font-size:13px;}
+.managementBrief th,.managementBrief td {white-space:nowrap;padding:5px 9px;border-bottom:1px solid #d9e4e7;text-align:left;}
+.managementBrief th {position:sticky;top:0;background:#e5eff0;color:#234653;}
+.managementBrief figure {margin:8px 0;font-size:13px;}
+.managementBrief progress {margin-inline:8px;accent-color:#15657a;max-width:35%;height:.8em;}

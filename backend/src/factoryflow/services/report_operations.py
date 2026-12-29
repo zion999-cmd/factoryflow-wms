@@ -30,6 +30,23 @@ def register(dataset):
             detail=("at",),
         )
 
+    add(
+        "by_customer",
+        "客户订单履约",
+        dict(
+            customer="客户编码",
+            customer_name="原单客户名称",
+            reference="订单",
+            sku="物料",
+            state="订单状态",
+        ),
+        dict(ordered="订货", shipped="实发"),
+        "出库需求行、原单伙伴快照及累计发运",
+        "订单创建",
+        "除草稿和取消。按创建时间选单，实发为当前累计，不代表对方实收。未关联客户时不推定归属。",
+        ("outbound.read", "masterdata.read"),
+        "/outbound",
+    )
     for key, title, note in [
         (
             "task_lines",
@@ -160,6 +177,7 @@ def register(dataset):
 
 
 KEYS = {
+    "by_customer",
     "task_lines",
     "vas",
     "dock",
@@ -187,6 +205,27 @@ def build(name, wh, owner, start, stop):
             .where(or_(Product.owner_id == owner, Product.owner_id.is_(None)))
         )
 
+    if name == "by_customer":
+        o, l = OutboundOrder, OutboundLine
+        stmt = (
+            select(
+                o.partner_snapshot["code"].as_string().label("customer"),
+                o.partner_snapshot["name"].as_string().label("customer_name"),
+                o.order_no.label("reference"),
+                o.state,
+                l.qty.label("ordered"),
+                l.shipped_qty.label("shipped"),
+            )
+            .select_from(o)
+            .join(l, l.order_id == o.id)
+            .where(
+                o.warehouse_id == wh,
+                o.owner_id == owner,
+                o.state.not_in(("draft", "cancelled")),
+                l.state != "cancelled",
+            )
+        )
+        return rows(sku(stmt, l.product_id), o.created_at, l.id, l.uom)
     if name in ("kits", "transfers"):
         l = StockLedger
         codes = (

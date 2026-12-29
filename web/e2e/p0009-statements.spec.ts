@@ -23,7 +23,7 @@ test('采购签收分批对账，导入人与独立复核岗按原始行核对�
   const maker='st'+suffix;
   const checker='rev'+suffix;
   for(const user of [maker,checker]){
-    await role(page,auth,user,'钢材对账'+user,[...access,...(user===maker?['report.publish','report.import']:['report.verify'])]);
+    await role(page,auth,user,'钢材对账'+user,[...access,...(user===checker?['copilot.use']:[]),...(user===maker?['report.publish','report.import']:['report.verify'])]);
     await staff(page,auth,user,user,{warehouses:[f.warehouseId],owners:[f.ownerId]});
   }
   const tab=page.getByRole('tabpanel',{name:'企业对账'});
@@ -58,6 +58,19 @@ test('采购签收分批对账，导入人与独立复核岗按原始行核对�
   await button('查看对账').click();
   await button('外部原始行').click();
   await expect(tab.getByText('ev2')).toBeVisible();
+  if(process.env.FFWMS_AI_MODEL){
+    await page.locator('.assistantEntry').click();
+    const panel=page.locator('.assistantBox');
+    await panel.getByLabel('输入业务目标').fill('解释当前对账批次的签收差异');
+    await panel.getByLabel('发送目标').click();
+    await expect(panel.getByText('已核实本次查询',{exact:false})).toBeVisible({timeout:90000});
+    const details=panel.locator('.managementBrief');
+    await expect(details.getByText(doc,{exact:true})).toBeVisible();
+    await expect(details.getByText('相符',{exact:true})).toBeVisible();
+    expect(sql(`select count(*) from statement_review r join statement_batch b on b.id=r.batch_id
+      join statement_rule t on t.id=b.rule_id where t.warehouse_id=${f.warehouseId}`)).toBe('0');
+    await panel.getByLabel('最小化助手').click();
+  }
   await tab.getByPlaceholder('核实依据及处理意见').fill('核对签收 7，余 3');
   await button('确认核对一致').click();
   await expect(tab.getByText('已保存独立复核意见。')).toBeVisible();

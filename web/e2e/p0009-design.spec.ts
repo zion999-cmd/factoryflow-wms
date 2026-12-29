@@ -9,13 +9,28 @@ test('库存专岗按容器分组，下钻、改列和导出核对实际在手',
   const suffix=Date.now().toString(36).slice(-6).toUpperCase();
   const f=await buildWarehouse(page,auth,suffix);
   const person='design'+suffix;
-  await role(page,auth,person,'库存分析'+suffix,['stock.read','masterdata.read','report.design','report.publish']);
+  await role(page,auth,person,'库存分析'+suffix,['stock.read','masterdata.read','report.design','report.publish','copilot.use']);
   await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
   await stockOnShelf(page,auth,f,'13','RD');
   await switchUser(page,person);
   await page.goto('/app/reports');
   await selectWarehouse(page,f.warehouseCode);
   await selectOwner(page,'C3OWN'+suffix);
+  if(process.env.FFWMS_AI_MODEL){
+    await page.locator('.assistantEntry').click();
+    const panel=page.locator('.assistantBox');
+    await panel.getByLabel('输入业务目标').fill('按物料汇总库存');
+    await panel.getByLabel('发送目标').click();
+    await expect(panel.getByText('已核实本次查询',{exact:false})).toBeVisible({timeout:90000});
+    await expect(panel.locator('.managementBrief').getByText(f.sku,{exact:true})).toBeVisible();
+    const download=page.waitForEvent('download');
+    await panel.getByRole('button',{name:'导出完整报表'}).click();
+    const file=await download;
+    expect(file.suggestedFilename()).toContain('实时库存结构.xlsx');
+    expect((await readFile(await file.path())).subarray(0,2).toString()).toBe('PK');
+    await panel.getByRole('link',{name:/报表设计/}).click();
+    await expect(page.getByRole('tab',{name:'报表设计'})).toHaveAttribute('aria-selected','true');
+  }
   await page.getByRole('tab',{name:'报表设计'}).click();
   const tab=page.getByRole('tabpanel',{name:'报表设计'});
   const menu=page.locator('.ant-select-dropdown:visible');

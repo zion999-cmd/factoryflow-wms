@@ -32,6 +32,11 @@ export function links(event: {kind:string;key?:string;payload?:Data;result?:Data
       if (typeof owner==='number') link.ownerId=owner;
       refs.set(JSON.stringify([to,link.warehouseId,link.ownerId]),link);
     };
+    if (key==='CAP-RPT-023'||key==='CAP-RPT-024'||key==='CAP-RPT-025') add('报表设计','/reports?view=designer');
+    if (key==='CAP-RPT-026') add('企业对账','/reports?view=statements');
+    if (key==='CAP-ALR-001') add('预警中心','/alerts');
+    if (key==='CAP-CFG-005') add('实施检查','/config');
+    if (key==='CAP-AUD-003'&&event.payload?.action==='events') add('业务事件','/reports?view=events');
     if (typeof r.task_no==='string') add('任务 '+r.task_no, '/tasks?search='+encodeURIComponent(r.task_no));
     if (orders && typeof r.order_no==='string') add('单据 '+r.order_no,orders+'?search='+encodeURIComponent(r.order_no));
     if (key==='CAP-WEB-001' && typeof r.receipt_no==='string'){

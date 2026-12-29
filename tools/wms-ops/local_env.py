@@ -204,6 +204,9 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER)
     p = parser.parse_args()
     act = p.action
+    use_local_model=act in ("dev","browser") and p.args[:1]==["--local-model"]
+    if use_local_model:
+        p.args.pop(0)
     check(not p.args or act in ("test", "browser"), "不支持额外参数")
     cfg = config(act == "init")
     if act == "credentials":
@@ -213,6 +216,10 @@ def main():
             print(key, cfg[key])
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FFWMS_", "PG"))}
+    if use_local_model:
+        # Only this workstation's explicitly selected offline model. Never inherit cloud credentials.
+        env.update(FFWMS_AI_PROTOCOL="ollama",FFWMS_AI_ENDPOINT="http://127.0.0.1:11434/api/chat",
+                   FFWMS_AI_MODEL="qwen3.5:0.8b")
     env["PYTHONPATH"] = os.pathsep.join(
         str(ROOT / d) for d in ("backend/src", "backend/tests", "cli/src")
     )

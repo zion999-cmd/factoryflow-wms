@@ -21,7 +21,7 @@ export interface PageBusinessContext {
   /** the document/object the screen is currently about */
   subject?: {
     kind: 'inbound_order' | 'receipt' | 'outbound_order' | 'shipment' | 'task' | 'stock'
-      | 'hu' | 'count_plan' | 'return_order' | 'reverse_document' | 'transfer_order';
+      | 'customer_statement' | 'supplier_statement' | 'hu' | 'count_plan' | 'return_order' | 'reverse_document' | 'transfer_order';
     id: number | string;
     label: string;
     state?: string | null;

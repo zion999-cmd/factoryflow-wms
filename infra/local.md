@@ -47,3 +47,9 @@ pytest 的文件名相对 backend，浏览器用例相对 web。浏览器在 188
 ### CLI 与受托 MCP
 
 首次执行 `python3.12 -m venv cli/.venv` 和 `cli/.venv/bin/python -m pip install -e 'cli[mcp]'`。之后运行 `./wms clients`，与浏览器套件使用相同的 TEST 身份检查和互斥重置。专用 API 绑定本机 18605，客户端使用临时配置和测试岗位，退出后释放进程。不连接体验站或历史联调服务。
+
+### 显式使用本机模型
+
+本机已安装并启动 Ollama，且有本地权重 qwen3.5:0.8b 时，可在启动前选择 `./wms dev --local-model`，仅使用 127.0.0.1:11434/api/chat。本选项设定默认本地提供方，不覆盖已发布配置。仍需模型使用权、业务授权和有效的数据范围。不会自动下载模型或继承工作区密钥。只需手册和传统操作时沿用 `./wms dev`。不要同时启动两个 DEV。
+
+实际模型浏览器验收运行 `./wms browser --local-model --build e2e/p0009-design.spec.ts e2e/p0009-statements.spec.ts`。仍只操作统一 TEST，并按原流程独占、初始化及退出。前端包独立生成，不能替换在线 DEV 静态目录。
