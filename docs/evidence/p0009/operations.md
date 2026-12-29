@@ -33,3 +33,7 @@
 - 同轮设计器 F 的 seed_location_stock.py 建立原单失败。新解释器只加载 inbound_service、masterdata_service、task_service，遍历元数据外键时发现 inbound_order 与 outbound_order 的 partner.id 均不能解析。改成显式依赖 Partner.id，包括同类对账表。无 DDL 变更。新进程复测两个引用均指向唯一伙伴表。单独绕开入口运行 pytest 时环境守卫拒绝，退出 4。随后在同实例临时库按原 pytest 入口运行 test_p0009_partners.py、test_p0009_order_views.py、test_p0009_statements.py、test_p00062_designer.py，72 项通过，97.15 秒，退出 0，临时库已回收。make web-check、隔离构建均通过，90 项单测。
 - 03f490f 首轮性能演练与浏览器及 CI 同机重叠。12 会话 1200 请求，60.16 秒，19.95 次/秒，0 业务错误，120 单撤回、库存及流水核对通过。两个实例争用配置，一次 200、一次 409，两端同一有效版本。新增报表反例错误期待 403，实际 404，脚本退出 1，临时库已回收。依据 api/errors.py 和既有 test_p0009_report_design.py，将越范围精确断言为 404，另查响应不含 result。未完成的报表部分须重跑。不同并行负载的时延不直接作性能对照。
 - 首轮中途发生整改，按诊断运行登记，最终交付另须从整改后候选提交复跑。
+
+## 测试资源回收
+
+首轮 CI 的首管理员用例在回收临时库时报错。定向复跑 test_p00051_identity_gaps.py::test_bootstrap_admin_runs_once_and_never_with_a_default 得到 1 passed、1 error，退出 1，PostgreSQL 报仍有一条会话。原 HTTP 辅助函数为每个认证器重新创建引擎，生命周期超出测试数据库。改为由原测试引擎提供独立认证 Session，业务事务、并发和授权断言保持不变。单独复现库经核对日志、属主、单个合成管理员、零流水、无连接和锁后正常回收。重跑 test_p00051_identity_gaps.py、test_p00051_capability_http_matrix.py、test_p0009_environment.py，12 通过，退出 0，临时库回收成功。全量首轮残留另按原日志核对。

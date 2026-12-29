@@ -15,11 +15,10 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from factoryflow.approvals import decide as approval_decide, request_approval
-from factoryflow.config import settings
 from factoryflow.domain.masterdata import Owner, Site, Zone
 from factoryflow.domain.models import (
     InventoryIdentity,
@@ -71,7 +70,9 @@ def http(db):
 
     app = create_app()
     app.state.credential_verifier = DatabaseCredentialVerifier(
-        sessionmaker(bind=create_engine(settings.database_url), expire_on_commit=False)
+        # Use an independent session on the fixture-owned engine. A new pool per
+        # client retains idle authentication connections beyond database teardown.
+        sessionmaker(bind=db.get_bind().engine, expire_on_commit=False)
     )
     return TestClient(app, raise_server_exceptions=False)
 
