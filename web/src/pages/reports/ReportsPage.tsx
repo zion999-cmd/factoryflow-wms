@@ -50,7 +50,7 @@ export function ReportsPage() {
       <Tabs
         activeKey={kind}
         onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events' | 'designer')}
-        items={[...(can('stock.read') ? [{ key: 'designer', label: '报表设计', children: kind==='designer'?<Designer key={scopeGeneration} />:null }, { key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
+        items={[...(can('stock.read') ? [{ key: 'designer', label: '报表设计', children: kind==='designer'?<Designer key={scopeGeneration} visit={tab=>setKind(tab as typeof kind)} />:null }, { key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
           ...(books.some(b => canAll(b.permissions))
           ? [{ key: 'metrics', label: '标准经营指标', children: <Metrics key={scopeGeneration} /> }] : []),
           ...(can('stock.read') ? [{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }] : []),

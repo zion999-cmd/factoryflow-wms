@@ -6,6 +6,7 @@ import { useSession } from '../../../app/session-context';
 import { useCapabilityRead } from '../../../components/console/useCapabilityRead';
 import { ObjectPicker } from '../../../components/console/ObjectPicker';
 import { headings,preset,queryKey,type Input as Query,type Spec,type Dataset,type View } from './definition';
+import { Directory } from './Directory';
 import { Library } from './Library';
 import { Results } from './Results';
 
@@ -13,17 +14,17 @@ const views:Record<View,string>={detail:'明细表',summary:'分组汇总',pivot
 const ops={is:'等于',contains:'包含',gte:'至少',lte:'至多',empty:'为空'};
 const options=(items:Record<string,string>)=>Object.entries(items).map(([value,label])=>({value,label}));
 
-export function Designer(){
+export function Designer({visit}:{visit:(tab:string)=>void}){
   const {scope}=useSession();
   const [owner,select]=useState(scope.ownerId);
   if(!scope.warehouseId)return <Alert type="info" message="请先选择报表仓库。"/>;
   return <Space direction="vertical" size={16} style={{width:'100%'}}>
     <ObjectPicker kind="owner" value={owner} disabled={!!scope.ownerId} placeholder="选择报表货主" onChange={select} style={{width:240}}/>
-    {owner&&<Catalog key={owner} wh={scope.warehouseId} owner={owner}/>}
+    {owner&&<Catalog visit={visit} key={owner} wh={scope.warehouseId} owner={owner}/>}
   </Space>;
 }
 
-function Catalog({wh,owner}:{wh:number;owner:number}){
+function Catalog({wh,owner,visit}:{wh:number;owner:number;visit:(tab:string)=>void}){
   const {canAll}=useSession();
   const [topic,choose]=useState('balance');
   const {error,data,loading}=useCapabilityRead<{datasets:Dataset[]}>(queryKey,{action:"catalog",warehouse_id:wh,owner_id:owner});
@@ -31,7 +32,7 @@ function Catalog({wh,owner}:{wh:number;owner:number}){
   const sets=data?.datasets.filter(d=>canAll(d.permissions))??[];
   const d=sets.find(item=>item.topic===topic);
   return <>
-    <Space wrap><Typography.Text strong>标准数据集</Typography.Text>
+    <Space wrap><Directory sets={sets} choose={choose} visit={visit}/><Typography.Text strong>标准数据集</Typography.Text>
       <Select loading={loading} aria-label="标准数据集" style={{width:260}} showSearch optionFilterProp="label" value={topic} onChange={choose}
         options={sets.map(b=>({value:b.topic,label:b.title}))}/>
     </Space>

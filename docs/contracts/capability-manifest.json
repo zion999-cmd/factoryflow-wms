@@ -23999,7 +23999,16 @@
                     "supplier",
                     "production",
                     "returns",
-                    "review"
+                    "review",
+                    "task_lines",
+                    "vas",
+                    "dock",
+                    "materials",
+                    "containers",
+                    "count_progress",
+                    "adjustments",
+                    "kits",
+                    "transfers"
                   ]
                 },
                 "columns": {
@@ -24264,7 +24273,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "offset": {
@@ -24318,7 +24336,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "offset": {
@@ -24372,7 +24399,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "offset": {
@@ -24426,7 +24462,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "offset": {
@@ -24480,7 +24525,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "run_id": {
@@ -24535,7 +24589,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -24590,7 +24653,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -24649,7 +24721,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -24789,7 +24870,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "title": {
@@ -24830,7 +24920,16 @@
                     "supplier",
                     "production",
                     "returns",
-                    "review"
+                    "review",
+                    "task_lines",
+                    "vas",
+                    "dock",
+                    "materials",
+                    "containers",
+                    "count_progress",
+                    "adjustments",
+                    "kits",
+                    "transfers"
                   ]
                 },
                 "columns": {
@@ -24983,7 +25082,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -25045,7 +25153,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -25134,7 +25251,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -25200,7 +25326,16 @@
                 "supplier",
                 "production",
                 "returns",
-                "review"
+                "review",
+                "task_lines",
+                "vas",
+                "dock",
+                "materials",
+                "containers",
+                "count_progress",
+                "adjustments",
+                "kits",
+                "transfers"
               ]
             },
             "revision_id": {
@@ -26015,7 +26150,16 @@
             "r.customer",
             "r.supplier",
             "r.production",
-            "r.returns"
+            "r.returns",
+            "r.task_lines",
+            "r.vas",
+            "r.dock",
+            "r.materials",
+            "r.containers",
+            "r.count_progress",
+            "r.adjustments",
+            "r.kits",
+            "r.transfers"
           ]
         }
       },
@@ -26124,7 +26268,16 @@
             "r.customer",
             "r.supplier",
             "r.production",
-            "r.returns"
+            "r.returns",
+            "r.task_lines",
+            "r.vas",
+            "r.dock",
+            "r.materials",
+            "r.containers",
+            "r.count_progress",
+            "r.adjustments",
+            "r.kits",
+            "r.transfers"
           ]
         },
         "schedule_id": {

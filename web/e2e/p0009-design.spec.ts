@@ -25,6 +25,12 @@ test('库存专岗按容器分组，下钻、改列和导出核对实际在手',
     await page.keyboard.press('Escape');
   }
   await expect(tab.getByText('实时库存结构').first()).toBeVisible();
+  await tab.getByRole('button',{name:'标准报表目录'}).click();
+  const catalog=page.getByRole('dialog',{name:'标准报表目录'});
+  await expect(catalog.getByRole('button',{name:'选择生产备料与领退实绩'})).toHaveCount(0);
+  await expect(catalog.getByRole('button',{name:'选择组套与拆套过账'})).toBeVisible();
+  await catalog.getByRole('button',{name:'选择实时库存结构'}).click();
+  await expect(catalog).toBeHidden();
   await pick('展示方式','交叉表');
   const groups=tab.getByRole('combobox',{name:'分组维度'});
   await groups.focus();

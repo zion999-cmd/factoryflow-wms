@@ -54,7 +54,7 @@ export function OriginalOrder({ id, close, refresh }: { id: number; close: () =>
 
 export function OutboundPage() {
   const { scopeGeneration, can } = useSession();
-  const [tab, setTab] = useState('orders');
+  const [tab, setTab] = useState(() => can('outbound.read') && new URLSearchParams(window.location.search).get('view')==='fulfilment' ? 'fulfilment' : 'orders');
   return (
     <Page
       title="出库管理"

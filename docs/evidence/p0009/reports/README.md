@@ -42,3 +42,19 @@ backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities
 ```
 
 最终后端 40 项通过，退出 0，包含原值守与回执回归、空库安装和 0017 带数据升级。另验证审计写入失败返回 500，原票据仍然可领，本人无文件，原命令重试并幂等回放后只有一份结果。契约、文档、编译、TypeScript、ESLint、88 项 Vitest、构建与专项浏览器均退出 0。统一实例仅 DEV 0081、TEST 0082 和维护库 postgres，TEST 结束后其他连接 0、等待锁 0；DEV 健康检查 ready。
+
+## 标准作业报表
+
+基于 6420d95，沿用 0082。首轮额外主题查询退出 1，增值工作使用 JSON 类型而非 PostgreSQL 专属 JSONB 取值接口，改用 SQLAlchemy as_string 后 10 项专项通过、退出 0。包含以下独立断言。
+
+- 真实原桶 10，第一次交接 10、实际消耗 4、退回 6，再备料并送达 6。按工单累计备料和送达各 16，交接 10，仓储出账及实际消耗各 4。按物料净额入 10 出 4，容器与库位结存 6，当前在手 6 预占 6。
+- 跨仓调拨 10，接收并过账 4。原仓净变化 −4、现存 6，目标仓净变化 +4、现存 4。越库分流 6，余量待上架 4，实际拣货、发运均为 0，库存仍 10、预占 6。
+- 组套消耗 9、产出 3，整笔撤销后三个物料各自净额 0，余额 10、10、0。增值组合包装按各行核实计划、确认与过账，实存总量 20。独立审批后盘亏 3、盘盈 0，已盘与应盘逐项相符。
+
+最终回归后端 33 项、前端单元 88 项、类型检查、ESLint、契约、文档、构建和 Chromium 1 项，退出码均为 0。浏览器同时核实仅库存读取的岗位能选组套过账，看不到生产领退主题。测试账户另有模板设计与共享权。
+
+```sh
+./wms test -vv --tb=short tests/test_p0009_report_design.py tests/test_p0009_report_operations.py tests/test_p0009_events.py tests/test_p0009_report_library.py tests/test_p0009_roles.py
+backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities docs-check lint && ./wms web-check
+./wms browser --build e2e/p0009-design.spec.ts
+```

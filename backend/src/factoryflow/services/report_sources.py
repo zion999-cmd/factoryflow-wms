@@ -1,7 +1,12 @@
 """Controlled fields shared by discovery, design, execution and file rendering."""
 
 from sqlalchemy import Boolean, Date, DateTime, Integer, Numeric, String, select, text
-from factoryflow.services import metric_report, stock_health, stock_history
+from factoryflow.services import (
+    metric_report,
+    stock_health,
+    stock_history,
+    report_operations,
+)
 from factoryflow.services.metric_facts import BOOKS
 from factoryflow.security.authorization import DataScope
 
@@ -135,6 +140,8 @@ for name, book in BOOKS.items():
         ),
     )
 
+report_operations.register(dataset)
+
 KEYS = {
     "balance": ["id"],
     "sku": ["product_id", "uom"],
@@ -161,6 +168,12 @@ TYPES = {
 def source(db, actor, spec, wh, owner, start, stop):
     name = spec["topic"]
     info = SOURCES[name]
+    if name in report_operations.KEYS:
+        return (
+            report_operations.build(name, wh, owner, start, stop),
+            ["at", "key"],
+            None,
+        )
     if name in BOOKS:
         scope = DataScope(frozenset({wh}), frozenset({owner}))
         table = metric_report._table(

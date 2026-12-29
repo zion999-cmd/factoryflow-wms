@@ -1,3 +1,4 @@
+import { stateLabel,kindLabel } from '../../../components/StatusTag';
 import { movement } from '../historyFacts';
 import { display } from '../metricBooks';
 
@@ -26,9 +27,15 @@ export function preset(d:Dataset, view:View='detail'):Spec {
   return {topic:d.topic, view, columns, groups, filters:[], aliases:{}};
 }
 export function headings(s:Spec) { return [...s.groups,...s.columns,'unit']; }
+const steps:Record<string,string>={prepare:'备料',deliver:'送达',handover:'交接',consume:'消耗',return:'退料',withdraw:'撤回'};
+const kinds:Record<string,string>={check:'核验',label:'贴标',bundle:'组合包装',repack:'换装',vas:'增值作业',pallet:'托盘',box:'箱'};
 export function cell(topic:string,k:string,v:string|null|undefined) {
   if(v==null)return '未知';
   if(['transit','lot_blocked','known'].includes(k))return v==='True'?'是':'否';
+  if(k==='kind')return kinds[v]??kindLabel(v);
+  if(k==='step')return steps[v]??v;
+  if(k==='item_state'||k==='line_state')return v==='counted'?'已实盘':stateLabel(v);
+  if(k==='custody')return v==='wms'?'仓管线边':v==='mes'?'制造接管':'未知';
   if(k==='movement_type')return movement[v]??v;
   if(k==='category'&&['balance','sku','flow','position','consume'].includes(topic))return v;
   return display(k,v,topic);

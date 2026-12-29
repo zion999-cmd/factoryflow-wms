@@ -359,7 +359,7 @@ def test_outer_rollback_no_false_origin_or_receipt(db, scene, monkeypatch):
     assert Decimal(l["detail"]["change"]) == 3 and l["command_ref"] == ref
 
 
-def test_same_drum_partial_consumption_and_return(db, scene):
+def drum_roundtrip(db, scene):
     from factoryflow.services import hu_service
     from test_p0007_production_execution import Run
 
@@ -396,6 +396,11 @@ def test_same_drum_partial_consumption_and_return(db, scene):
     run.step("deliver", 6, **second, destination=run.target.code)
     db.expire_all()
     assert drum.location_id == run.target.id
+    return c, h, drum
+
+
+def test_same_drum_partial_consumption_and_return(db, scene):
+    c, h, drum = drum_roundtrip(db, scene)
     all_rows = ok(c, h, CAP, args(scene, "stock", hu=drum.code))["rows"]
     ledger = {r["event_key"] for r in all_rows if r["source"] == "stock_ledger"}
     assert len(ledger) == 10
