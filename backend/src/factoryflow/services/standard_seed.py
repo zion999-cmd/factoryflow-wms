@@ -167,16 +167,15 @@ def seed_definitions(session: Session) -> dict[str, list[str]]:
         if session.scalar(select(DefinitionItem).where(
                 DefinitionItem.group_code == "product.category",
                 DefinitionItem.code == code)) is None:
-            session.add(DefinitionItem(group_code="product.category", code=code, name=name,
-                                       sort_order=index, active=True, version=1))
+            definition_service.create_item(session, group="product.category", code=code,
+                                           name=name, sort_order=index, actor="standard_seed")
             created["product.category"].append(code)
     for index, (code, name, description) in enumerate(REASONS, start=1):
         if session.scalar(select(DefinitionItem).where(
                 DefinitionItem.group_code == "reason",
                 DefinitionItem.code == code)) is None:
-            session.add(DefinitionItem(group_code="reason", code=code, name=name,
-                                       description=description, sort_order=index,
-                                       active=True, version=1))
+            definition_service.create_item(session, group="reason", code=code, name=name,
+                                           description=description, sort_order=index, actor="standard_seed")
             created["reason"].append(code)
     session.flush()
     return created

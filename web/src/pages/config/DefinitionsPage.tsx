@@ -18,10 +18,13 @@ import {
   type DefinitionGroupRow, type DefinitionItemRow,
 } from '../../api/config';
 
+import { DefinitionHistory } from './DefinitionHistory';
+
 export function DefinitionsPage() {
-  const { token, session } = useSession();
+  const { token, session, scopeGeneration } = useSession();
+  const [selected,setSelected]=useState<DefinitionItemRow>();
   const submit = useSubmission();
-  const canWrite = (session?.permissions ?? []).includes('config.manage');
+  const canWrite = session?.global_scope && session.permissions.includes('config.manage');
   const [groups, setGroups] = useState<DefinitionGroupRow[]>([]);
   const [group, setGroup] = useState<string>('zone.kind');
   const [rows, setRows] = useState<DefinitionItemRow[]>([]);
@@ -87,6 +90,10 @@ export function DefinitionsPage() {
       reload();
       return;
     }
+    if (outcome.kind === 'unknown') {
+      setError('定义变更结果待核实。请先查看命令回执和当前版本。');
+      return;
+    }
     if (outcome.kind === 'refused') {
       message.error(describeError(outcome.error));
     }
@@ -101,6 +108,8 @@ export function DefinitionsPage() {
         {value ? '启用' : '停用'}</Tag> },
     { title: '来源', dataIndex: 'editable', width: 120,
       render: (value: boolean) => <Tag>{value ? '可维护' : '系统固定'}</Tag> },
+    { title:'版本',width:106,render:(_:unknown,row:DefinitionItemRow)=>row.editable?
+      <Button size="small" type="link" onClick={()=>setSelected(row)}>版本 {row.version}</Button>:'系统固定' },
     ...(canWrite ? [{
       title: '操作', width: 200,
       render: (_: unknown, row: DefinitionItemRow) => (row.editable ? (
@@ -123,6 +132,7 @@ export function DefinitionsPage() {
   return (
     <Page title="标准定义" breadcrumb={['基础配置', '标准定义']}
       description="系统固定词汇与客户可维护分类的唯一来源。固定词汇的代码直接决定校验与容量规则，不可修改；可维护分类只影响标签与筛选。">
+      {selected&&<DefinitionHistory key={scopeGeneration} row={selected} close={()=>setSelected(undefined)}/>}
       {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Card size="small">
         <Tabs

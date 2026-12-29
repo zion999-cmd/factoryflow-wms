@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test';
+import { buildWarehouse, login, relogin, selectWarehouse, sql, submitOperation, token } from './support/console';
+
+test('配置中心选型、选择功能区和回读分类版本',async({page})=>{
+  test.setTimeout(150000);
+  await login(page);
+  const suffix=Date.now().toString(36).slice(-6).toUpperCase();
+  const f=await buildWarehouse(page,await token(page),suffix);
+  await relogin(page);
+  await page.getByRole('menuitem',{name:'配置中心'}).click();
+  await selectWarehouse(page,f.warehouseCode);
+  await page.locator('.ant-segmented').getByText('企业集成').click();
+  await expect(page.getByText('外部系统与字段映射')).toBeVisible();
+  await expect(page.getByRole('link',{name:/使用.*模板/})).toHaveCount(3);
+  await page.screenshot({path:'../docs/evidence/p0009/run/center.png',fullPage:true});
+  await page.getByRole('link',{name:/使用流程制造模板/}).click();
+  await expect(page.getByRole('link',{name:/企业集成 · 核对映射/})).toBeVisible();
+  await page.getByRole('checkbox',{name:'余料退回区'}).uncheck();
+  await page.getByRole('button',{name:'预览变更'}).click();
+  await expect(page.getByRole('cell',{name:'称量交接区'})).toBeVisible();
+  await page.getByRole('button',{name:/应用（需全局配置权限）/}).click();
+  await expect(page.getByText(/创建功能区：已完成/).first()).toBeVisible();
+  expect(sql(`select string_agg(code,',' order by code) from zone where warehouse_id=${f.warehouseId}
+    and code in ('FEED','RETURNS','RAW')`)).toBe('FEED,RAW');
+  await page.goto('/app/config/definitions');
+  await page.getByRole('tab',{name:'物料分类'}).click();
+  await page.getByRole('button',{name:'新增分类'}).click();
+  const dialog=page.getByRole('dialog');
+  const code='CAT'+suffix;
+  await dialog.getByPlaceholder('分类代码').fill(code);
+  await dialog.getByPlaceholder('分类名称').fill('金属材料');
+  await submitOperation(page,/新增分类：已完成/);
+  const row=page.getByRole('row').filter({hasText:code});
+  await row.getByRole('button',{name:/编\s*辑/}).click();
+  await dialog.getByPlaceholder('分类名称').fill('轻金属材料');
+  await submitOperation(page,/保存修改：已完成/);
+  await row.getByRole('button',{name:'版本 2'}).click();
+  await expect(dialog.getByRole('cell',{name:/轻金属材料/})).toBeVisible();
+  await expect(dialog.getByRole('cell',{name:/^金属材料/})).toBeVisible();
+  await expect(dialog).toContainText('0 个物料');
+  await page.screenshot({path:'../docs/evidence/p0009/run/versions.png'});
+});

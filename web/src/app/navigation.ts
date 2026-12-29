@@ -20,6 +20,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', path: '/', label: t('nav.dashboard'), group: 'overview' },
   { key: 'alerts', path: '/alerts', label: '预警中心', permission: 'alert.read', group: 'overview' },
+  { key: 'configuration', path: '/config', label: '配置中心', permission: 'masterdata.read', group: 'configuration' },
   { key: 'masterdata', path: '/masterdata', label: t('nav.masterdata'),
     permission: 'masterdata.read', group: 'configuration' },
   { key: 'designer', path: '/designer', label: t('nav.designer'),

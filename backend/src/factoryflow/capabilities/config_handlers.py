@@ -145,6 +145,8 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
     def definitions(payload: dict) -> dict:
         _require("masterdata.read")
         action = payload["action"]
+        if action in ("list_items", "describe") and not payload.get("group"):
+            raise ValidationError("请选择定义组")
         if action == "list_groups":
             return {"action": action, "groups": definition_service.list_groups(session)}
         if action == "list_items":
@@ -154,9 +156,16 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
                 active=payload.get("active"), offset=offset, limit=limit)
             return {"action": action, **result}
         if action == "describe":
+            if not payload.get("code"):
+                raise ValidationError("请选择定义")
             row = definition_service.describe(session, group=payload["group"],
                                               code=payload["code"])
-            return {"action": action, "item": row}
+            offset, limit = _paging(payload)
+            details = definition_service.evidence(
+                session, scope=scope, group=payload["group"], code=payload["code"],
+                offset=offset, limit=limit,
+            ) if row["editable"] else {}
+            return {"action": action, "item": row, **details}
         raise ValidationError(f"unknown action {action!r}")
 
     # ---------------------------------------------------------------- CAP-CFG-002 definition writes
@@ -170,7 +179,17 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         # Every configurable group in this batch is installation-level: it is shared by all
         # warehouses, so changing it needs a scope that covers all of them.
         _require_global(f"definition group {group}")
+        if context is not None:
+            from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock
+            from factoryflow.services.locked_access import require_grants
+
+            acquire_admin_lock(session)
+            acquire_config_lock(session)
+            session.expire_all()
+            require_grants(session, context, {"config.manage", "*.global"}, set(), set())
         if action == "create":
+            if not payload.get("name"):
+                raise ValidationError("请填写定义名称")
             row = definition_service.create_item(
                 session, group=group, code=payload["code"], name=payload["name"],
                 description=payload.get("description", ""),

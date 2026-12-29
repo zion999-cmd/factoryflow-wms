@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from factoryflow.domain.definitions import DefinitionGroup, DefinitionItem
+from factoryflow.domain.definitions import DefinitionGroup, DefinitionItem, DefinitionRevision
 from factoryflow.services.equipment_service import POLICIES as HU_MIXING_POLICIES
 from factoryflow.domain.masterdata import LOCATION_KINDS, QUALITY_STATUSES, ZONE_KINDS
 from factoryflow.domain.models import Location
@@ -161,16 +161,14 @@ def list_groups(session: Session) -> list[dict]:
     return out
 
 
-def _stored_items(session: Session, group_code: str, *, search: str | None,
-                  active: bool | None) -> list[DefinitionItem]:
+def _item_query(group_code: str, *, search: str | None, active: bool | None):
     stmt = select(DefinitionItem).where(DefinitionItem.group_code == group_code)
     if search:
         needle = f"%{search.strip()}%"
         stmt = stmt.where(DefinitionItem.code.ilike(needle) | DefinitionItem.name.ilike(needle))
     if active is not None:
         stmt = stmt.where(DefinitionItem.active.is_(active))
-    return list(session.scalars(
-        stmt.order_by(DefinitionItem.sort_order, DefinitionItem.code)).all())
+    return stmt
 
 
 def list_items(session: Session, *, group: str, search: str | None = None,
@@ -188,11 +186,13 @@ def list_items(session: Session, *, group: str, search: str | None = None,
         return {"group": group, "kind": meta.kind, "editable": False,
                 "total": len(rows), "offset": offset, "limit": limit,
                 "rows": rows[offset:offset + limit]}
-    rows = [_item_row(group, _as_item(row), editable=True)
-            for row in _stored_items(session, group, search=search, active=active)]
+    query = _item_query(group, search=search, active=active)
+    total = session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = session.scalars(query.order_by(DefinitionItem.sort_order, DefinitionItem.code)
+                           .offset(offset).limit(limit))
     return {"group": group, "kind": meta.kind, "editable": True,
-            "total": len(rows), "offset": offset, "limit": limit,
-            "rows": rows[offset:offset + limit]}
+            "total": total, "offset": offset, "limit": limit,
+            "rows": [_item_row(group, _as_item(row), editable=True) for row in rows]}
 
 
 def _as_item(row: DefinitionItem) -> Item:
@@ -227,6 +227,8 @@ def _editable_group(session: Session, group: str) -> Group:
         raise ValidationError(
             f"{group} is a system definition: its values are fixed by the application",
             details={"group": group, "reason": "fixed_group"})
+    from factoryflow.services.locks import acquire_config_lock
+    acquire_config_lock(session)
     if session.scalar(select(DefinitionGroup).where(DefinitionGroup.code == group)) is None:
         # Registered in code, materialised on first use so the group row carries its name.
         session.add(DefinitionGroup(code=group, name=meta.name, kind=meta.kind,
@@ -255,6 +257,7 @@ def create_item(session: Session, *, group: str, code: str, name: str,
         session.flush()
     except IntegrityError as error:  # concurrent create of the same code
         raise ConflictError(f"code {code!r} already exists in group {group!r}") from error
+    _remember(session, row, "create", actor)
     audit_business(session, action="definition.created", entity="definition_item",
                    entity_id=f"{group}:{code}", actor=actor,
                    metadata={"after": {"name": row.name, "active": True}})
@@ -263,8 +266,11 @@ def create_item(session: Session, *, group: str, code: str, name: str,
 
 def _item_for_update(session: Session, group: str, code: str,
                      expected_version: int | None) -> DefinitionItem:
-    row = session.scalar(select(DefinitionItem).where(
-        DefinitionItem.group_code == group, DefinitionItem.code == code))
+    row = session.scalar(
+        select(DefinitionItem)
+        .where(DefinitionItem.group_code == group, DefinitionItem.code == code)
+        .with_for_update().execution_options(populate_existing=True)
+    )
     if row is None:
         raise NotFoundError(f"unknown code {code!r} in group {group!r}")
     if expected_version is not None and int(expected_version) != row.version:
@@ -289,6 +295,7 @@ def update_item(session: Session, *, group: str, code: str, expected_version: in
         row.sort_order = int(sort_order)
     row.version += 1
     session.flush()
+    _remember(session, row, "update", actor)
     audit_business(session, action="definition.updated", entity="definition_item",
                    entity_id=f"{group}:{code}", actor=actor,
                    metadata={"before": before,
@@ -307,6 +314,7 @@ def set_active(session: Session, *, group: str, code: str, expected_version: int
     row.active = active
     row.version += 1
     session.flush()
+    _remember(session, row, "enable" if active else "disable", actor)
     audit_business(session, action=f"definition.{(active and 'enabled') or 'disabled'}",
                    entity="definition_item", entity_id=f"{group}:{code}", actor=actor,
                    metadata={"before": {"active": not active}, "after": {"active": active}})
@@ -361,3 +369,48 @@ def assert_location_kind(kind: str) -> str:
             f"unknown location kind {value!r}",
             details={"allowed": list(LOCATION_KINDS_ACCEPTED)})
     return value
+
+
+def _remember(session, item, operation, actor):
+    session.add(DefinitionRevision(
+        item_id=item.id, group_code=item.group_code, code=item.code,
+        version=item.version, name=item.name, description=item.description,
+        active=item.active, sort_order=item.sort_order, actor=actor, operation=operation,
+    ))
+    session.flush()
+
+
+def evidence(session, *, scope, group, code, offset, limit):
+    """Paged history plus present master-data references. No inferred historical bindings."""
+    from factoryflow.domain.masterdata import LocationRestriction
+    from factoryflow.domain.models import Product, Warehouse
+
+    def page(stmt, order):
+        count = session.scalar(select(func.count()).select_from(stmt.subquery()))
+        return dict(total=count, rows=[dict(row) for row in session.execute(
+            stmt.order_by(*order).offset(offset).limit(limit)
+        ).mappings()])
+
+    r = DefinitionRevision
+    revisions = (select(r.version, r.operation, r.name, r.description, r.sort_order, r.active,
+                        r.recorded_at)
+                 .join(DefinitionItem, DefinitionItem.id == r.item_id)
+                 .where(DefinitionItem.group_code == group, DefinitionItem.code == code,
+                        r.group_code == group, r.code == code))
+    result = dict(history=page(revisions, [r.version.desc()]))
+    for row in result["history"]["rows"]:
+        row["recorded_at"] = row["recorded_at"].isoformat()
+    if group == "product.category":
+        products = select(Product.sku, Product.name).where(Product.category == code)
+        locations = (
+            select(Warehouse.code.label("warehouse"), Location.code, LocationRestriction.active)
+            .select_from(Location).join(Warehouse, Location.warehouse_id == Warehouse.id)
+            .join(LocationRestriction, LocationRestriction.location_id == Location.id)
+            .where(LocationRestriction.kind == "product_category", LocationRestriction.ref_code == code)
+        )
+        if not scope.is_global:
+            products = products.where(Product.owner_id.in_(scope.owner_ids))
+            locations = locations.where(Location.warehouse_id.in_(scope.warehouse_ids))
+        result.update(products=page(products, [Product.sku]),
+                      locations=page(locations, [Warehouse.code, Location.code]))
+    return result

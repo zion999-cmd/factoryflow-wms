@@ -131,6 +131,41 @@ TEMPLATES: tuple[Template, ...] = (
             TemplateArea("LINE_SIDE", "线边区", "line_side", "产线旁暂存"),
         ),
     ),
+    Template(
+        "process-plant", "流程制造",
+        "按批次管理原料，预留待检暂存、称量交接和余料退回区域。批次和检验须在物料档案启用。",
+        (
+            TemplateArea("RECEIVING", "收货待检区", "staging", "收货后按物料检验策略处理"),
+            TemplateArea("RAW", "批次原料区", "bulk", "按库位设置批次混放限制"),
+            TemplateArea("FEED", "称量交接区", "line_side", "按实测重量交接"),
+            TemplateArea("RETURNS", "余料退回区", "returns", "保留来源批次和容器"),
+            TemplateArea("SHIPPING", "成品待发区", "staging", "已复核待发运"),
+        ),
+    ),
+    Template(
+        "discrete-plant", "离散制造",
+        "组件储备、齐套备料和线边交接。按实际物料配置序列追溯及组套清单。",
+        (
+            TemplateArea("RECEIVING", "零件收货区", "staging", "核对采购与到货"),
+            TemplateArea("STORAGE", "零部件储备区", "bulk", "补给拣选面"),
+            TemplateArea("PICK", "备料拣选区", "pickface", "按工单拣选组件"),
+            TemplateArea("LINE_SIDE", "线边交接区", "line_side", "与生产岗位交接"),
+            TemplateArea("PACK", "成品包装区", "packing", "复核实际内容"),
+            TemplateArea("SHIPPING", "发运暂存区", "staging", "装运交接"),
+        ),
+    ),
+    Template(
+        "mixed-warehouse", "综合仓储",
+        "兼顾整托与散件，分离收发暂存与退货。按业务需要选择功能区。",
+        (
+            TemplateArea("RECEIVING", "收货区", "staging", "到货清点"),
+            TemplateArea("STORAGE", "储存区", "bulk", "整托存放"),
+            TemplateArea("PICK", "零拣区", "pickface", "按订单拣选"),
+            TemplateArea("PACK", "复核包装区", "packing", "装箱及复核"),
+            TemplateArea("RETURNS", "退货接收区", "returns", "退回待处置"),
+            TemplateArea("SHIPPING", "待发区", "staging", "发运交接"),
+        ),
+    ),
 )
 
 TEMPLATE_BY_CODE = {template.code: template for template in TEMPLATES}

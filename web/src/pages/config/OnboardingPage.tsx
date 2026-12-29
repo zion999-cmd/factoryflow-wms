@@ -8,6 +8,7 @@
  */
 import { Alert, Button, Card, Checkbox, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Opening } from './Opening';
 import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
@@ -37,6 +38,9 @@ export function OnboardingPage() {
 
 function WarehouseSetup() {
   const { token, session, scope, warehouses } = useSession();
+  const [params] = useSearchParams();
+  const requested = params.get('template');
+  const mode = params.get('mode');
   const submit = useSubmission();
   const canApply = session?.global_scope && ['config.manage','masterdata.write']
     .every(right => session.permissions.includes(right));
@@ -57,10 +61,12 @@ function WarehouseSetup() {
     void loadTemplates(token)
       .then((result) => {
         setTemplates(result.result.templates);
-        setTemplateCode(result.result.templates[0]?.code ?? null);
+        const rows=result.result.templates;
+        setTemplateCode(requested?rows.find(t=>t.code===requested)?.code??null:rows[0]?.code??null);
+        if (requested&&!rows.some(t=>t.code===requested)) setError('没有对应模板，请重新选择。');
       })
       .catch((cause) => setError(describeError(cause)));
-  }, [token]);
+  }, [token,requested]);
 
   const runPreview = async () => {
     if (!token || !warehouseId || !templateCode) return;
@@ -131,6 +137,14 @@ function WarehouseSetup() {
     <Page title="初始化向导" breadcrumb={['基础配置', '初始化向导']}
       description="按仓库建立功能区结构，并在开始运营前检查配置完整性。模板只建立库区；真实库位、容量与库存仍由仓库设计器和实际业务产生。">
       {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
+      <Space wrap style={{marginBottom:12}}>
+        <Link to="/config">返回配置中心</Link>
+        <Link to="/masterdata">先建货主与仓库</Link>
+        {session?.permissions.includes('designer.read')&&<Link to="/designer">维护库位和容量</Link>}
+        {session?.permissions.includes('config.manage')&&<Link to="/approvals">配置审批规则</Link>}
+        {(mode==='企业集成'||mode==='自动化协同')&&session?.permissions.includes('integration.read')&&
+          <Link to="/integration">{mode} · 核对映射及服务身份</Link>}
+      </Space>
       {!warehouseId && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
           message="请先在页面顶部选择仓库" description="初始化模板与配置检查都针对具体仓库。" />

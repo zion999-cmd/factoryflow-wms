@@ -64,7 +64,9 @@ def temp_databases():
         try:
             with admin.connect() as conn:
                 for name in created:
-                    conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+                    # FORCE may signal unrelated maintenance processes. PostgreSQL can
+                    # finish its own maintenance. A leaked client must fail teardown.
+                    conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{name}"')
         finally:
             admin.dispose()
 

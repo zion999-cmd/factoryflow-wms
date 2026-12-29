@@ -15,6 +15,7 @@ import { PasswordPage } from '../pages/account/PasswordPage';
 import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
 import { DefinitionsPage } from '../pages/config/DefinitionsPage';
+import { ConfigurationCenter } from '../pages/config/ConfigurationCenter';
 import { OnboardingPage } from '../pages/config/OnboardingPage';
 import { PartnersPage } from '../pages/config/PartnersPage';
 import { DesignerPage } from '../pages/designer/DesignerPage';
@@ -79,6 +80,7 @@ export function App() {
               <Route path="/designer" element={<DesignerPage />} />
               <Route path="/config/definitions" element={<DefinitionsPage />} />
               <Route path="/config/partners" element={<PartnersPage />} />
+              <Route path="/config" element={<ConfigurationCenter />} />
               <Route path="/config/onboarding" element={<OnboardingPage />} />
               <Route path="/inbound" element={<InboundPage />} />
               <Route path="/inbound/putaway" element={<PutawayPage />} />
