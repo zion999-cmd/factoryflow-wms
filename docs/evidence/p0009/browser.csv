@@ -1,0 +1,110 @@
+次序,环境阶段,用例文件,行,实际场景,耗时,结果
+1,empty-site,ui-cleanliness.spec.ts,45,产品界面不出现开发过程痕迹,8.5s,通过
+2,installation,web-console.spec.ts,44,A. 登录、导航与阶段标注,1.9s,通过
+3,installation,web-console.spec.ts,64,B. 界面维护主数据（刷新与重新登录后仍在）,17.9s,通过
+4,installation,web-console.spec.ts,169,C. 真实库存驱动工作台指标,3.9s,通过
+5,installation,web-console.spec.ts,182,D. 审批闭环：申请 → 独立审批 → 执行 → 核销,5.6s,通过
+6,installation,web-console.spec.ts,224,E. 权限与作用域隔离：受限账号看不到、也调不动,2.2s,通过
+7,installation,web-console.spec.ts,291,F. 系统管理：角色、凭证、委托与主体,5.5s,通过
+8,installation,web-console.spec.ts,357,G. 已执行但响应丢失 → 查询恢复完成，不再次写入,2.5s,通过
+9,installation,web-console.spec.ts,413,I. 请求未到达 → 查询未找到 → 用同一次提交合法重试,2.7s,通过
+10,installation,web-console.spec.ts,472,J. 单位换算：新建 → 持久化 → 非法换算被拒,5.8s,通过
+11,installation,web-console.spec.ts,546,H. 作用域切换与跨仓/跨货主隔离,9.4s,通过
+12,chromium,access.spec.ts,5,平台管理员提出敏感授权，独立复核后由原人执行,7.5s,通过
+13,chromium,access.spec.ts,41,新账号尚无业务范围时能核实身份、修改口令并退出,2.6s,通过
+14,chromium,assistant.spec.ts,5,助手会话跨页、最小化、跨设备与换人隔离,5.8s,通过
+15,chromium,assistant.spec.ts,66,手机核对有序计划，一次确认后能分步回读真实业务结果,3.7s,通过
+16,chromium,assistant.spec.ts,109,委托人只能确认所见计划，必须由原代理继续办理,3.4s,通过
+17,chromium,console-movements.spec.ts,28,F. 库内移库、补货规则与需求生成,21.3s,通过
+18,chromium,console-movements.spec.ts,174,G. 跨仓调拨：在途、部分接收与差异处置,30.6s,通过
+19,chromium,console-movements.spec.ts,240,H. 跨仓丢失、独立核销、分批找回与申请接续,43.1s,通过
+20,chromium,console-outbound.spec.ts,17,E. 出库异常：部分分配、短拣、部分发运与取消释放,36.6s,通过
+21,chromium,console-reports.spec.ts,17,L. 报表、流水追溯、完整筛选导出与对象联动,12.5s,通过
+22,chromium,console-strategy.spec.ts,18,K. 上架推荐、ABC、波次与布局优化,19.0s,通过
+23,chromium,console-tasks.spec.ts,19,J. 任务异常、人工接管、暂停恢复与停滞诊断,29.6s,通过
+24,chromium,console.spec.ts,212,A. 通过界面完成入库、收货、上架并核对库存,12.8s,通过
+25,chromium,console.spec.ts,306,D. 通过界面完成分配、预占、拣货、发运,20.2s,通过
+26,chromium,console.spec.ts,310,发运逐行复核、装车、卸车、重验后再次装车并发运,29.3s,通过
+27,chromium,console.spec.ts,526,H. 盘点：范围内冻结、实盘录入、取消并释放,9.3s,通过
+28,chromium,console.spec.ts,590,M. 只读账号、未授权能力与重复提交,3.6s,通过
+29,chromium,console.spec.ts,722,B. 部分收货、待检队列与部分放行,6.0s,通过
+30,chromium,console.spec.ts,775,I. 报废：申请 → 独立审批 → 回到单据执行 → 核销,12.4s,通过
+31,chromium,console.spec.ts,844,H2. 盘点：实盘 → 复核 → 独立审批 → 调整过账 → 关闭,22.5s,通过
+32,chromium,console.spec.ts,973,C. HU 生命周期：创建、装载、嵌套、拆分、合并、换装,21.3s,通过
+33,chromium,designer.spec.ts,123,A. 2400 库位可从界面搜索、定位、分页并维护最后 400 个,44.4s,通过
+34,chromium,designer.spec.ts,195,B. 画布绘制地堆 + 通道 + 双层堆叠（真实堆叠资源）,7.9s,通过
+35,chromium,designer.spec.ts,238,C. Excel 完整上传、预览与原子应用（含 >200 条）,1.2m,通过
+36,chromium,designer.spec.ts,308,D. CAD 浏览器校准、区域描绘、生成与应用,9.1s,通过
+37,chromium,designer.spec.ts,376,E. 多选、批量编辑、区域复制、草稿恢复与撤销/重做,1.1m,通过
+38,chromium,designer.spec.ts,481,F. 资源历史保护与合法配置撤回,5.3s,通过
+39,chromium,designer.spec.ts,543,G. Designer 库位进入真实业务与占用刷新,8.4s,通过
+40,chromium,designer.spec.ts,577,H. 只读/写权限、跨仓草稿拒绝与作用域切换,1.9s,通过
+41,chromium,designer.spec.ts,638,I. 选定区域的批量标签与解码验证,7.2s,通过
+42,chromium,designer.spec.ts,671,J. 产品交互整体可用,8.1s,通过
+43,chromium,field.spec.ts,4,手机键盘扫码、重扫、断线与平板接续盘点,7.8s,通过
+44,chromium,field.spec.ts,43,现场拣货拒绝错码，两次扫码只形成一次执行，已提交丢响应后查证,10.2s,通过
+45,chromium,field.spec.ts,96,现场上架扫描实际库位，确认、过账分别核对,8.1s,通过
+46,chromium,p0007-acceptance.spec.ts,44,P0007-C1 2400 库位：分页、搜索、跨页选择、回读与授权范围导出,53.2s,通过
+47,chromium,p0007-acceptance.spec.ts,163,P0007-C2/C3 空库到库存可查的完整链路（两个岗位协作）,38.0s,通过
+48,chromium,p0007-acceptance.spec.ts,334,P0007-C1B 受限账号导出：同前缀下只导出自己仓库的记录,7.3s,通过
+49,chromium,p0007-alerts.spec.ts,7,库存主管发布安全量规则，责任人核实补入后复查解除,17.1s,通过
+50,chromium,p0007-alerts.spec.ts,72,班组长按当日任务核查人员负荷，不能越权看库存,7.5s,通过
+51,chromium,p0007-arrival.spec.ts,9,原单预告后预约月台，实到未入账，分车核收后从预约追溯,13.7s,通过
+52,chromium,p0007-carriers.spec.ts,5,库存岗按容器追溯上架与解绑，不可见无仓载具池,7.6s,通过
+53,chromium,p0007-counting.spec.ts,12,盘点闭环：库区计划、分派认领、盲盘实盘、复核、独立审批、过账、关单与进度准确率,32.8s,通过
+54,chromium,p0007-counting.spec.ts,190,交接空库位后只显示本人的实盘并默认进入复盘,6.7s,通过
+55,chromium,p0007-depallet.spec.ts,50,整托部分拣货脱托，散件装箱封箱后绑定发运,21.8s,通过
+56,chromium,p0007-disposition.spec.ts,8,已发三件后仅终止未发余量，保留原发运和真实在手,15.4s,通过
+57,chromium,p0007-foundation.spec.ts,23,P0007-A 标准定义、业务伙伴与初始化向导,13.1s,通过
+58,chromium,p0007-foundation.spec.ts,106,P0007-B 240 库位的服务端分页、搜索与选择,18.6s,通过
+59,chromium,p0007-foundation.spec.ts,178,实施岗下载模板、预览并原子导入物料,9.6s,通过
+60,chromium,p0007-foundation.spec.ts,220,实施岗按筛选跨页查分类与伙伴，切换搜索回到第一页,9.7s,通过
+61,chromium,p0007-history.spec.ts,8,库存岗从仓级收发存下钻到上架两侧及原收货流水并导出,7.9s,通过
+62,chromium,p0007-history.spec.ts,66,受限库容岗只看可见占用，不能据此判定其他库位空闲,11.0s,通过
+63,chromium,p0007-incidents.spec.ts,11,异常登记、独立判定、审批恢复、核销、实物处置与结案,23.9s,通过
+64,chromium,p0007-incidents.spec.ts,11,损坏包装独立判定、同位换装与守恒,34.5s,通过
+65,chromium,p0007-inspection.spec.ts,8,比例抽检放行，余量全检后不合格隔离,12.1s,通过
+66,chromium,p0007-integration.spec.ts,33,实施岗发布伙伴映射，生产岗核清异步意图，通用对端离线恢复与结果复查,18.2s,通过
+67,chromium,p0007-integration.spec.ts,137,供应更正先到、分批接收、库存快照与现场设备到位独立核实,10.7s,通过
+68,chromium,p0007-integration.spec.ts,228,同仓双来源按实施关联办理同一生产需求,17.2s,通过
+69,chromium,p0007-lot-trace.spec.ts,8,按供应商批号定位当前实物、库存流转及收货原单,9.3s,通过
+70,chromium,p0007-metrics.spec.ts,8,入库专岗只看授权主题，保存、下钻、导出和打印使用同一范围,7.2s,通过
+71,chromium,p0007-picking.spec.ts,8,多行拣货先确认第二行，部分过账后继续首行，保留短拣说明,16.5s,通过
+72,chromium,p0007-printing.spec.ts,7,收货岗位扫码、打印、补打与审计，库存不动,8.8s,通过
+73,chromium,p0007-production.spec.ts,9,登记生产工单、核对缺口、下达后只读测算插单影响,29.6s,通过
+74,chromium,p0007-profile.spec.ts,8,物料保障岗同仓核对拣货任务、已占订单、工单缺口和期间实绩,14.6s,通过
+75,chromium,p0007-protection.spec.ts,8,库存保护按实物办理，部分与全部释放取实际切片,13.2s,通过
+76,chromium,p0007-putaway.spec.ts,8,部分放行后按质量逐行上架，实作不足的余额二次入位,17.9s,通过
+77,chromium,p0007-putback.spec.ts,8,已拣五件实发三件后两件退拣回原货位，独立终止余量,18.6s,通过
+78,chromium,p0007-receipt.spec.ts,9,首批留单，次批按累计余量收货，独立审批后重新进入原单办理短收,18.4s,通过
+79,chromium,p0007-replenishment.spec.ts,8,补货策略计算、下达、确认，退料取消和再移交,20.4s,通过
+80,chromium,p0007-reverse.spec.ts,10,客户分批退货与独立质检、供应商批准拣货发运和关闭,33.4s,通过
+81,chromium,p0007-review.spec.ts,9,业务审批从规则预览到本人签核与独立下发,24.5s,通过
+82,chromium,p0007-serial.spec.ts,5,在库按序列送检并核对单件位置与流水,9.3s,通过
+83,chromium,p0007-shelf-life.spec.ts,8,收货前登记批次，核对供应商、有效期和库存,15.4s,通过
+84,chromium,p0007-supply.spec.ts,7,物料保障岗比较突发客户和生产需求，不改变原工单或占用,8.9s,通过
+85,chromium,p0008-crossdock.spec.ts,6,实收十件，匹配出库六件，撤销后全部可继续上架,11.5s,通过
+86,chromium,p0008-duty.spec.ts,11,值守主管授权独立进程派工、重启后核实回执并暂停,21.1s,通过
+87,chromium,p0008-kit.spec.ts,6,两种组件独立批准后实作并原样撤销,22.0s,通过
+88,chromium,p0008-knowledge.spec.ts,4,管理岗核实发布，助手按现行版本查规则并保留出处,3.9s,通过
+89,chromium,p0008-opening.spec.ts,5,旧仓两表交叉核对，独立复核后建立真实期初和冻结,13.7s,通过
+90,chromium,p0008-readiness.spec.ts,5,新仓向导按货主覆盖岗位，不给读取岗展示人员账号或模板写权限,11.8s,通过
+91,chromium,p0008-replenishment.spec.ts,6,补货的组织者和现场移交员分别使用本人账号,15.0s,通过
+92,chromium,p0008-route.spec.ts,4,维护本仓工位和单向实测距离，按物料设置、核对和停用路由,15.8s,通过
+93,chromium,p0008-session.spec.ts,4,恢复请求中断不丢失会话，重试服务端核实，已退出则清除,1.9s,通过
+94,chromium,p0008-vas.spec.ts,6,计划员安排检查，现场扫码认领并核实，不改动库存流水,13.8s,通过
+95,chromium,p0008-waves.spec.ts,4,接班查找已下达波次，取消原派工再编组,13.8s,通过
+96,chromium,p0009-config.spec.ts,4,配置中心选型、选择功能区和回读分类版本,10.9s,通过
+97,chromium,p0009-design.spec.ts,6,库存专岗按容器分组，下钻、改列和导出核对实际在手,11.0s,通过
+98,chromium,p0009-dictionary.spec.ts,5,从应用模板批量维护任务取消原因并导出全筛选清单,5.4s,通过
+99,chromium,p0009-events.spec.ts,6,授权收货岗位按流水回查凭证和本人回执，导出全部匹配事件,9.9s,通过
+100,chromium,p0009-flows.spec.ts,6,企业流程发布、双岗期初会签、停用后接续和实际建账,21.4s,通过
+101,chromium,p0009-flows.spec.ts,69,收货分支按检验结论分流，待检部分不能创建上架任务,15.7s,通过
+102,chromium,p0009-labels.spec.ts,23,发布带仓条码，解码实际设计器标签并在手机精确查库存,13.5s,通过
+103,chromium,p0009-orders.spec.ts,5,长单据表排序、保存视图、跨页重读和核对表下载,14.8s,通过
+104,chromium,p0009-partners.spec.ts,5,企业分类、按货主选择伙伴、分离外部参考并追溯原单,16.7s,通过
+105,chromium,p0009-quality.spec.ts,5,从配置中心启用仓库质量规则，核对版本和独立审批,8.3s,通过
+106,chromium,p0009-reasons.spec.ts,5,新增仓储冻结分类、实物引用、核对库存保护和当时版本,14.1s,通过
+107,chromium,p0009-roles.spec.ts,6,复制标准岗位、查看关联动作、调整权限并核实原会话及历史,10.6s,通过
+108,chromium,p0009-shell.spec.ts,9,岗位导航、长仓名、平板键盘及窄屏抽屉,9.3s,通过
+109,chromium,p0009-statements.spec.ts,6,采购签收分批对账，导入人与独立复核岗按原始行核对并导出,13.9s,通过

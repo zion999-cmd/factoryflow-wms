@@ -1,6 +1,6 @@
 # FactoryFlow WMS · 产品能力主地图
 
-**P0009 实施中**　[正式范围](../proposals/P0009.md)按角色配置、业务配置、流程、事件、报表与对账、助手、全产品交互和三厂验证七阶段推进。体验站归 DEV，自动化归 TEST，见[环境核查](../evidence/p0009/environments.md)。[三厂恢复与接班](../evidence/p0009/operations.md)已做专项验证。后续验收按产品提交单独记载。
+**P0009 七阶段工程交付，待独立技术验收及产品验收**　[批准范围](../proposals/P0009.md) · [分阶段入口与验证](../evidence/p0009/delivery.md#七阶段交付索引) · [三厂恢复与交班](../evidence/p0009/operations.md) · [业务回归明细](../evidence/p0009/browser.csv)。2026-12-29，p0009-enterprise，验证基线 7b3677f，0083，222 项能力、507 个顶层动作分支、75 项权限、61 个岗位模板。体验站归 DEV，自动化归 TEST。见[统一环境及历史保留](../evidence/p0009/environments.md)。V1.0 仍未正式发布。
 
 [岗位交互](P0009-experience.md)　按当前范围展示可用入口，键盘查找功能，仓主切换、跨仓在途、扫码重读、窄屏工作区、进出库单多页勾选和受控导出见[浏览器及专项证据](../evidence/p0009/experience/README.md)。
 
@@ -10,7 +10,7 @@
 
 [企业配置](P0009-configuration.md)　配置中心 → 三种工厂模板与实施指引，标准定义 → 版本与授权范围内的物料和库位限制。0078 起保留配置值快照。[接续与回归](../evidence/p0009/configuration/README.md)。八类业务原因已接入，支持查询本人当前授权内的历史使用记录。标准定义支持[整批维护和筛选导出](../help/foundation-masterdata-import.md)。[业务伙伴](P0009-partners.md)支持按货主选取，客户和供应商分类可追溯至制单版本。伙伴停用后保留在办审批，旧单不推断关联。[仓内策略](../help/capabilities/cap-res-013-slotting.md)可追溯发布版本、上架任务建议和出库分配采用的优先区。[仓库质量规则](../help/capabilities/cap-ie-003-quality.md)按方向预览、发布或恢复，受限岗位按货主查实际转换所用版本。未记录版本的历史不追填。[工厂实施档案](../help/capabilities/cap-cfg-005-onboarding-templates.md)保存模板、运行模式和库位标签格式。设计器与现场共用带仓编码，保留原码。PDA 查库位和上架选位在已选仓内精确核对。工业设备及实体打印待现场验证。
 
-[企业流程](P0009-flows.md)　配置中心 → 企业流程。原审批应用于期初、盘点、报废与敏感授权，收货份额关联检验、异常、上架与实际越库。使用原审批中心、独立授权复核及上架作业，见[操作](../help/capabilities/document-review.md)和[专项证据](../evidence/p0009/flows/README.md)。未代替三厂综合验收。
+[企业流程](P0009-flows.md)　配置中心 → 企业流程。原审批应用于期初、盘点、报废与敏感授权，收货份额关联检验、异常、上架与实际越库。使用原审批中心、独立授权复核及上架作业，见[操作](../help/capabilities/document-review.md)和[专项证据](../evidence/p0009/flows/README.md)。三厂接班另核对旧申请仍按原签核人办理。
 
 [业务事件](P0009-events.md)　报表与追溯 → 业务事件。CAP-AUD-003 以库存与补偿、采购、生产、出库、策略、异常、盘点、审批和四类集成来源追溯业务。0081 只保存新命令实际产生的凭证关联，库存增减只取原流水。[核验记录](../evidence/p0009/events/README.md)。
 
