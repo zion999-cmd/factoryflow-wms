@@ -15,10 +15,13 @@ import {
   Alert, Card, Descriptions, Drawer, Empty, Space, Table, Tag, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useState, type ReactNode } from 'react';
+import {ViewMenu,Selection,type OrderView} from './OrderViews';
+import {useSession} from '../../app/session-context';
+import { useState, type ReactNode, type Key } from 'react';
 
 export interface WorkbenchProps<Row> {
   title: string;
+  view?:OrderView;
   description?: string;
   filters?: ReactNode;
   columns: ColumnsType<Row>;
@@ -44,9 +47,16 @@ export interface WorkbenchProps<Row> {
 }
 
 export function DocumentWorkbench<Row>({
-  title, description, filters, columns, rows, total, loading, error, page, pageSize, onPage,
+  view, title, description, filters, columns, rows, total, loading, error, page, pageSize, onPage,
   onPageSize, rowKey, detail, detailTitle, extra, empty, rowWarning, onSelect,
 }: WorkbenchProps<Row>) {
+  const {scopeGeneration}=useSession();
+  const [hidden,hide]=useState<string[]>([]);
+  const identity=JSON.stringify([scopeGeneration,view?.kind,view?.filters]);
+  const [selection,select]=useState<{identity:string;keys:Key[]}>({identity,keys:[]});
+  if(selection.identity!==identity)select({identity,keys:[]});
+  const keys=selection.identity===identity?selection.keys:[];
+  const optional=columns.flatMap((c,i)=>i>0&&typeof c.title==='string'&&!/操作|状态|单号/.test(c.title)?[c.title]:[]);
   const [openKey, setOpenKey] = useState<string | number | null>(null);
   const selected = rows.find((row) => rowKey(row) === openKey) ?? null;
 
@@ -64,14 +74,23 @@ export function DocumentWorkbench<Row>({
       )}
       {filters && <div className="ffwms-toolbar" style={{ marginBottom: 8 }}>{filters}</div>}
       {error && <Alert type="error" showIcon message="查询失败" description={error} style={{ marginBottom: 8 }} />}
+      {(optional.length>0||view)&&<div className="ffListControls">
+        <ViewMenu view={view} hidden={hidden} optional={optional} hide={hide}/>
+        {view&&keys.length>0&&<Selection key={identity+JSON.stringify(keys)} view={view} ids={keys} clear={()=>select({identity,keys:[]})}/>}
+      </div>}
       <Table<Row>
+        rowSelection={view?{selectedRowKeys:keys,preserveSelectedRowKeys:true,fixed:true,hideSelectAll:true,
+          getCheckboxProps:row=>({disabled:loading||(keys.length>=20&&!keys.includes(rowKey(row)))}),
+          onChange:next=>{if(next.length<=20)select({identity,keys:next})}}:undefined}
         size="small"
         rowKey={rowKey}
         loading={loading}
         dataSource={rows}
+        rowClassName={()=>view?"orderLine":""}
         className="documentList"
-        columns={columns.map(column=>({
+        columns={columns.filter(c=>typeof c.title!=='string'||!optional.includes(c.title)||!hidden.includes(c.title)).map((column,index)=>({
           ...column,
+          ...(view&&index===0?{fixed:'left' as const}:{}),
           onCell:(row:Row,n?:number)=>({
             style:undefined,
             ...column.onCell?.(row,n),
@@ -81,8 +100,12 @@ export function DocumentWorkbench<Row>({
         scroll={{ x: 'max-content' }}
         locale={{ emptyText: <Empty description={empty ?? '没有符合条件的单据'} /> }}
         onRow={(row) => ({
-          onClick: () => {
-            if (!detail) return;
+          tabIndex: detail?0:undefined,
+          onKeyDown:e=>{if(e.target===e.currentTarget&&e.key==='Enter'&&detail){
+            setOpenKey(rowKey(row));onSelect?.(row);
+          }},
+          onClick: (event) => {
+            if (!detail||event.target instanceof window.Element && event.target.closest('.ant-table-selection-column,button,a')) return;
             setOpenKey(rowKey(row));
             onSelect?.(row);
           },

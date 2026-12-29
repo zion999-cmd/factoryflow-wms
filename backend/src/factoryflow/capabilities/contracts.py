@@ -4505,6 +4505,9 @@ _WAREHOUSE_FILTER = {"warehouse_id": {"type": "integer"}}
 _OWNER_FILTER = {"owner_id": {"type": "integer"}}
 
 
+_ORDER_SORT = {"order_sort": {"enum": ["latest", "oldest", "number", "reverse_number"]}}
+
+
 def _surface_schema(extra: dict | None = None) -> dict:
     properties = dict(_PAGE_PROPS)
     properties.update(_WAREHOUSE_FILTER)
@@ -4530,7 +4533,7 @@ _SURFACE_OUTPUTS: dict[str, dict] = {
 def _register_product_surfaces(registry: CapabilityRegistry) -> None:
     """Register the `CAP-WEB-*` console reads (P0006.3)."""
     schemas = {
-        "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
+        "CAP-WEB-001": _surface_schema({**_OWNER_FILTER, **_ORDER_SORT,
                                         "partner_id": _IDENTITY_ID,
                                         "receipt_id": _RECEIPT_ID,
                                         "inbound_order_id": _RECEIPT_ID,
@@ -4544,7 +4547,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                         "receipt_status": {"type": "array",
                                                            "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
-        "CAP-WEB-002": _surface_schema({**_OWNER_FILTER,
+        "CAP-WEB-002": _surface_schema({**_OWNER_FILTER, **_ORDER_SORT,
                                         "partner_id": _IDENTITY_ID,
                                         "order_id": {"type": "integer", "minimum": 1},
                                         "status": {"type": "array", "items": {"type": "string"}},

@@ -28988,6 +28988,14 @@
         "owner_id": {
           "type": "integer"
         },
+        "order_sort": {
+          "enum": [
+            "latest",
+            "oldest",
+            "number",
+            "reverse_number"
+          ]
+        },
         "partner_id": {
           "type": "integer",
           "minimum": 1
@@ -29087,6 +29095,14 @@
         },
         "owner_id": {
           "type": "integer"
+        },
+        "order_sort": {
+          "enum": [
+            "latest",
+            "oldest",
+            "number",
+            "reverse_number"
+          ]
         },
         "partner_id": {
           "type": "integer",

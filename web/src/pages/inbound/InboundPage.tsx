@@ -71,13 +71,14 @@ function InboundWork() {
   const [params] = useSearchParams();
   const [tab, setTab] = useState(params.get('tab') === 'receipts' ? 'receipts' : 'orders');
   // Two state machines, two filters: `draft/open/received` says nothing about a receipt.
+  const [sort,orderBy]=useState('latest');
   const [orderStates, setOrderStates] = useState<string[]>([]);
   const [receiptStates, setReceiptStates] = useState<string[]>([]);
   const [search, setSearch] = useState(params.get('search') ?? '');
 
 
   const query = useConsoleQuery(
-    (token, filters) => loadInbound(token, { ...filters, owner_id: scope.ownerId, queue_limit: 1 }),
+    (token, filters) => loadInbound(token, { ...filters, order_sort:sort, owner_id: scope.ownerId, queue_limit: 1 }),
     { initial: { search: search || undefined }, pageSize: 25 },
   );
   const data = query.rows as { orders?: { rows: InboundOrderRow[]; total: number };
@@ -142,6 +143,10 @@ function InboundWork() {
             label: `入库单${data.orders?.total ? `（${data.orders.total}）` : ''}`,
             children: (
               <DocumentWorkbench<InboundOrderRow>
+        view={{kind:'inbound',choices:ORDER_STATES,statuses:orderStates,sort,filters:query.applied,update:(states,order)=>{
+          setOrderStates(states);orderBy(order);
+          query.apply({...query.applied,order_sort:order,order_status:states.length?states:undefined});
+        }}}
                 title="入库单"
                 description="已下发单据才能登记到货。数量按计量单位分别汇总，不做跨单位相加。"
                 filters={filters}

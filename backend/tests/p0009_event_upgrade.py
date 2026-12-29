@@ -91,11 +91,17 @@ def upgrade_case(temp_databases, tmp_path, revision, old, new, before, after, ex
 
     run(tmp_path / "backend", old, before)
 
+    def projection(table):
+        # 0079 added both optional attributes. Check their nullness explicitly in the new version.
+        if old == "0077" and table == "inbound_order":
+            return "- 'partner_id' - 'partner_snapshot'"
+        return ""
+
     def facts():
         with engine.connect() as conn:
             return {
                 table: conn.scalars(
-                    text(f"SELECT to_jsonb(t) FROM {table} t ORDER BY 1")
+                    text(f"SELECT to_jsonb(t) {projection(table)} FROM {table} t ORDER BY 1")
                 ).all()
                 for table in (
                     "app_principal",

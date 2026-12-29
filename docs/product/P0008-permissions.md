@@ -133,7 +133,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-CNT-002 Record a count result|直接|count.execute|counter|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-003 Review a variance|直接|count.review|inventory-controller|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-008 Query count plan and evidence|直接|count.read|auditor count-approver count-posting cycle-manager cycle-service inventory-controller warehouse-supervisor|对象/账号|read|待核|—|本人|查询|
-|CAP-CNT-009 Approve an adjustment (authorised)|直接|count.approve|count-approver|对象/账号|high_risk variance_id|pages/counting/CountingPage|CountingPage|本人|岗位|
+|CAP-CNT-009 Approve an adjustment (authorised)|直接|count.approve|count-approver|对象/账号|high_risk variance_id|pages/approvals/operation pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-010 Post a count adjustment|直接|count.post|count-posting|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-011 Close or cancel a count plan|直接|count.write|cycle-manager inventory-controller|对象/账号|write|pages/counting/CountingPage|CountingPage|本人|岗位|
 |CAP-CNT-012 Count worklist (blind execution view)|直接|count.execute|counter|对象/账号|read|api/console pages/counting/CountingPage|CountingPage|本人|查询|
@@ -249,7 +249,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IN-009 Query receipt variances|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer statement-import statement-publish statement-verify supply-analyst warehouse-supervisor|对象/账号|read|components/console/useCapabilityRead pages/inbound/InboundPage|InboundPage|本人|查询|
 |CAP-IN-010 Decide a receipt variance|直接|inbound.decide|receiving-reviewer|对象/账号|write|pages/inbound/InboundPage|InboundPage|本人|岗位|
 |CAP-IN-011 Accept over-receipt (authorised)|直接|inbound.decide.over_receipt|receiving-reviewer|对象/账号|high_risk variance_id|pages/inbound/InboundPage|InboundPage|本人|岗位|
-|CAP-IN-012 批准后短收并关闭入库需求|直接|inbound.receive|inbound-clerk|对象/账号|high_risk receipt_id digest reason|pages/approvals/ApprovalListPage pages/inbound/ShortClose|—|本人|强审|
+|CAP-IN-012 批准后短收并关闭入库需求|直接|inbound.receive|inbound-clerk|对象/账号|high_risk receipt_id digest reason|pages/approvals/ApprovalListPage pages/approvals/operation pages/inbound/ShortClose|—|本人|强审|
 |CAP-IN-013 核对原单短收影响与本人申请|直接|inbound.receive|inbound-clerk|对象/账号|read|pages/inbound/ShortClose|—|本人|查询|
 |CAP-IN-014 安排到货、调整预约、撤销或登记实到|create|inbound.receive|inbound-clerk|对象/账号|write|pages/inbound/ArrivalBoard|—|本人|提案|
 |CAP-IN-014 安排到货、调整预约、撤销或登记实到|revise|inbound.receive|inbound-clerk|对象/账号|write|pages/inbound/ArrivalBoard|—|本人|提案|
@@ -292,9 +292,9 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-KB-002 核实知识包与发布历史|直接|admin.knowledge admin.identity|需组合|对象/账号|read|pages/admin/Knowledge|—|本人|岗位|
 |CAP-KB-003 发布已核实的知识包|直接|admin.knowledge admin.identity|需组合|对象/账号|write|pages/admin/Knowledge|—|本人|岗位|
 |CAP-KIT-001 组拆套批次与流水追溯|直接|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller report-designer report-manager report-publisher report-service reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk statement-import statement-publish statement-verify stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/inventory/Kitting|—|本人|查询|
-|CAP-KIT-002 实际组套、拆套或完整撤销|assemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/inventory/Kitting|—|本人|岗位|
-|CAP-KIT-002 实际组套、拆套或完整撤销|disassemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/inventory/Kitting|—|本人|岗位|
-|CAP-KIT-002 实际组套、拆套或完整撤销|reverse|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/inventory/Kitting|—|本人|岗位|
+|CAP-KIT-002 实际组套、拆套或完整撤销|assemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/approvals/operation pages/inventory/Kitting|—|本人|岗位|
+|CAP-KIT-002 实际组套、拆套或完整撤销|disassemble|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/approvals/operation pages/inventory/Kitting|—|本人|岗位|
+|CAP-KIT-002 实际组套、拆套或完整撤销|reverse|stock.read kit.execute|kit-operator|WO|high_risk action warehouse_id owner_id kit components basis|pages/approvals/ApprovalListPage pages/approvals/operation pages/inventory/Kitting|—|本人|岗位|
 |CAP-MD-001 Query product stock|直接|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller report-designer report-manager report-publisher report-service reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk statement-import statement-publish statement-verify stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|O|read|待核|—|本人|查询|
 |CAP-MD-006 Serial-number control|set_policy|masterdata.write stock.read|masterdata-manager warehouse-designer|WO|write|待核|—|本人|岗位|
 |CAP-MD-006 Serial-number control|list|masterdata.write stock.read|masterdata-manager warehouse-designer|WO|write|待核|—|本人|岗位|
@@ -321,10 +321,10 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-MD-013 Product master data|disable|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
 |CAP-MD-013 Product master data|set_flags|masterdata.write|configuration-manager masterdata-manager warehouse-designer|O|write|pages/masterdata/entities pages/masterdata/lookups|—|本人|岗位|
 |CAP-MV-001 Post transfer (conserving movement)|直接|task.post|movement-posting vas-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
-|CAP-MV-002 Compensate a posted movement|直接|task.compensate|movement-recovery|对象/账号|high_risk task_id task_no action digest|pages/approvals/ApprovalListPage pages/tasks/MovementApproval|—|本人|岗位|
+|CAP-MV-002 Compensate a posted movement|直接|task.compensate|movement-recovery|对象/账号|high_risk task_id task_no action digest|pages/approvals/ApprovalListPage pages/approvals/operation pages/tasks/MovementApproval|—|本人|岗位|
 |CAP-MV-003 Create transfer task|直接|task.write|dock-planner duty-manager duty-service outbound-planner vas-planner warehouse-supervisor|对象/账号|write|pages/operations/OperationsPage|OperationsPage|本人|提案|
 |CAP-OPEN-001 预演期初库存与未结责任|直接|stock.read opening.post|opening-operator|WO|read|pages/config/Opening|—|本人|岗位|
-|CAP-OPEN-002 独立审批后确认截止并建立期初库存|直接|stock.read opening.post|opening-operator|WO|high_risk warehouse_id owner_id warehouse owner source snapshot cutoff stop_proof restore_proof handover other_open rows controls digest|pages/approvals/ApprovalListPage pages/config/Opening|—|本人|岗位|
+|CAP-OPEN-002 独立审批后确认截止并建立期初库存|直接|stock.read opening.post|opening-operator|WO|high_risk warehouse_id owner_id warehouse owner source snapshot cutoff stop_proof restore_proof handover other_open rows controls digest|pages/approvals/ApprovalListPage pages/approvals/operation pages/config/Opening|—|本人|岗位|
 |CAP-OPEN-003 核对期初凭证与原始流水|直接|stock.read opening.post|opening-operator|WO|read|pages/config/Opening|—|本人|查询|
 |CAP-OPS-001 扫描、查询和预览业务标签及单据|直接|task.read|auditor dock-planner duty-manager duty-service inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|W|read|pages/operations/PrintWorkbench|—|本人|岗位|
 |CAP-OPS-001 扫描、查询和预览业务标签及单据|直接|task.read|auditor dock-planner duty-manager duty-service inbound-clerk inventory-controller label-operator movement-posting movement-recovery outbound-planner production-clerk shipping-clerk supply-analyst vas-operator vas-planner warehouse-operator warehouse-supervisor|W|read|pages/operations/PrintWorkbench|—|本人|岗位|
@@ -455,7 +455,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RET-001 Create customer return (against a shipment)|直接|return.write|returns-clerk supplier-return|WO|write|pages/reverse/Execution|—|本人|提案|
 |CAP-RET-002 Create and post a supplier return|直接|return.supplier|supplier-return|W|high_risk doc_no action digest|pages/reverse/Execution pages/reverse/ReversePage|ReversePage|本人|岗位|
 |CAP-RET-003 Receive a customer return into quarantine|直接|return.receive|returns-clerk|对象/账号|write|pages/reverse/Execution|—|本人|岗位|
-|CAP-RET-004 Scrap stock (authorised)|直接|return.scrap|scrap-requester|W|high_risk doc_no action digest|pages/approvals/ApprovalExecutePage pages/inventory/IncidentsPage pages/reverse/Execution pages/reverse/ReversePage|IncidentsPage ReversePage|本人|强审|
+|CAP-RET-004 Scrap stock (authorised)|直接|return.scrap|scrap-requester|W|high_risk doc_no action digest|pages/approvals/ApprovalExecutePage pages/approvals/operation pages/inventory/IncidentsPage pages/reverse/Execution pages/reverse/ReversePage|IncidentsPage ReversePage|本人|强审|
 |CAP-RET-005 Quality decision (quarantine → available/blocked)|直接|return.quality|quality-controller|对象/账号|write|pages/inbound/InspectionForm pages/inbound/InspectionPage pages/reverse/ReversePage|InspectionPage ReversePage|本人|岗位|
 |CAP-RET-006 Query return and reverse documents|直接|return.read|auditor quality-controller returns-clerk scrap-requester statement-import statement-publish statement-verify supplier-return warehouse-supervisor|对象/账号|read|待核|—|本人|查询|
 |CAP-RET-007 查询可退来源、占用额度与逆向凭证|直接|return.read|auditor quality-controller returns-clerk scrap-requester statement-import statement-publish statement-verify supplier-return warehouse-supervisor|对象/账号|read|pages/reverse/Execution|—|本人|查询|
@@ -543,9 +543,9 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-TASK-004 Pause / resume / exception / takeover|exception|task.execute|movement-posting vas-operator warehouse-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
 |CAP-TASK-004 Pause / resume / exception / takeover|takeover|task.execute|movement-posting vas-operator warehouse-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
 |CAP-TASK-004 Pause / resume / exception / takeover|recover|task.execute|movement-posting vas-operator warehouse-operator|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
-|CAP-TASK-005 Execution evidence, takeovers and loss handling|mark_lost|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/ApprovalListPage pages/tasks/MovementApproval|—|本人|岗位|
-|CAP-TASK-005 Execution evidence, takeovers and loss handling|write_off_loss|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/ApprovalListPage pages/tasks/MovementApproval|—|本人|岗位|
-|CAP-TASK-005 Execution evidence, takeovers and loss handling|restore_loss|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/ApprovalListPage pages/tasks/MovementApproval|—|本人|岗位|
+|CAP-TASK-005 Execution evidence, takeovers and loss handling|mark_lost|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/operation pages/tasks/MovementApproval|—|本人|岗位|
+|CAP-TASK-005 Execution evidence, takeovers and loss handling|write_off_loss|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/operation pages/tasks/MovementApproval|—|本人|岗位|
+|CAP-TASK-005 Execution evidence, takeovers and loss handling|restore_loss|task.execute task.read|movement-posting vas-operator warehouse-operator|对象/账号|high_risk task_id task_no action loss_digest|pages/approvals/operation pages/tasks/MovementApproval|—|本人|岗位|
 |CAP-TASK-008 Assign a warehouse task|直接|task.write|dock-planner duty-manager duty-service outbound-planner vas-planner warehouse-supervisor|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|提案|
 |CAP-TASK-009 Cancel a warehouse task|直接|task.write|dock-planner duty-manager duty-service outbound-planner vas-planner warehouse-supervisor|对象/账号|write|pages/inbound/PutawayPage|PutawayPage|本人|岗位|
 |CAP-TASK-010 Confirm task line (field fact)|直接|task.execute|movement-posting vas-operator warehouse-operator|对象/账号|write|field/FieldApp pages/inbound/PutawayPage|PutawayPage 现场|本人|岗位|

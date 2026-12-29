@@ -65,7 +65,7 @@ export function OutboundPage() {
         activeKey={tab}
         onChange={setTab}
         items={[
-          { key: 'orders', label: '出库单', children: <OutboundOrders /> },
+          { key: 'orders', label: '出库单', children: <OutboundOrders key={scopeGeneration} /> },
           { key: 'pick', label: '拣货任务', children: <PickTasks /> },
           ...(can('outbound.read') ? [{ key: 'fulfilment', label: '履约与积压',
             children: tab === 'fulfilment' && <Fulfilment states={STATES} key={scopeGeneration} detail={(id, close, refresh) =>
@@ -86,16 +86,21 @@ function OutboundOrders() {
     subject: subject ? { kind: 'outbound_order', id: subject.label, label: subject.label,
       state: subject.state } : undefined,
   });
+  const [sort,orderBy]=useState('latest');
   const [state, setState] = useState<string[]>([]);
   const [params] = useSearchParams();
   const [search, setSearch] = useState(params.get('search') ?? '');
-  const query = useConsoleQuery((token, filters) => loadOutbound(token, { ...filters, owner_id: scope.ownerId }),
+  const query = useConsoleQuery((token, filters) => loadOutbound(token, { ...filters, order_sort:sort, owner_id: scope.ownerId }),
     { initial: { search: search || undefined }, pageSize: 25 });
   const data = query.rows as { rows?: OutboundOrderRow[] };
   const rows = data.rows ?? [];
 
   return (
     <DocumentWorkbench<OutboundOrderRow>
+        view={{kind:'outbound',choices:STATES,statuses:state,sort,filters:query.applied,update:(states,order)=>{
+          setState(states);orderBy(order);
+          query.apply({...query.applied,order_sort:order,status:states.length?states:undefined});
+        }}}
       title="出库单"
       description="只有发运过账才会减少全仓在手库存；暂存中的库存不能再被其他单据分配。"
       filters={(

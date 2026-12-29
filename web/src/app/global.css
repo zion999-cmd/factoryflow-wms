@@ -158,3 +158,10 @@ body:has(.field) {scroll-padding-top:74px;}
   body:has(.field) .assistantEntry {padding-inline:7px;}
   body:has(.assistantEntry) .field header {padding-right:86px;}
 }
+
+.columnOptions {display:grid;gap:10px;max-width:260px;max-height:65dvh;overflow:auto;}
+.columnOptions small {color:#526776;}
+.ffListControls {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-bottom:10px;}
+.ffListControls small {color:#526776;}
+.ffListControls .ant-alert {width:100%;}
+.documentList .ant-table-row:focus-visible td {background:#e4f4f0;}

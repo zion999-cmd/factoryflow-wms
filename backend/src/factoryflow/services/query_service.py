@@ -136,6 +136,18 @@ def _owner_identities(scope, owner_id: int | None):
 
 
 # --------------------------------------------------------------------------- inbound
+def _order_by(model, mode):
+    if mode == "latest":
+        return model.created_at.desc(), model.id.desc()
+    if mode == "oldest":
+        return model.created_at.asc(), model.id.asc()
+    if mode == "number":
+        return model.order_no.asc(), model.id.asc()
+    if mode == "reverse_number":
+        return model.order_no.desc(), model.id.desc()
+    raise ValidationError("请使用单据列表支持的排序方式。")
+
+
 def _inbound_filters(scope, warehouse_id, owner_id, search, inbound_order_id=None, receipt_id=None,
                      order_status=None, receipt_status=None):
     order_stmt = select(InboundOrder)
@@ -166,10 +178,12 @@ def _inbound_filters(scope, warehouse_id, owner_id, search, inbound_order_id=Non
         receipt_stmt = receipt_stmt.where(Receipt.state.in_(list(receipt_status)))
     if search:
         pattern = _like(search)
-        order_stmt = order_stmt.where(InboundOrder.order_no.ilike(pattern, escape="\\"))
+        order_stmt = order_stmt.where(or_(InboundOrder.order_no.ilike(pattern, escape="\\"),
+            InboundOrder.supplier_ref.ilike(pattern, escape="\\")))
         receipt_stmt = receipt_stmt.where(or_(
             InboundOrder.order_no.ilike(pattern, escape="\\"),
             Receipt.receipt_no.ilike(pattern, escape="\\"),
+            InboundOrder.supplier_ref.ilike(pattern, escape="\\"),
             Receipt.supplier_ref.ilike(pattern, escape="\\")))
     return order_stmt, receipt_stmt
 
@@ -198,6 +212,7 @@ def inbound_documents(
     session: Session,
     *,
     scope,
+    order_sort: str = "latest",
     partner_id: int | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
@@ -230,7 +245,7 @@ def inbound_documents(
     order_total = session.scalar(
         select(func.count()).select_from(order_stmt.subquery())) or 0
     orders = session.scalars(
-        order_stmt.order_by(InboundOrder.created_at.desc(), InboundOrder.id.desc())
+        order_stmt.order_by(*_order_by(InboundOrder, order_sort))
         .offset(start).limit(size)).all()
     receipt_total = session.scalar(
         select(func.count()).select_from(receipt_stmt.subquery())) or 0
@@ -544,6 +559,7 @@ def outbound_documents(
     session: Session,
     *,
     scope,
+    order_sort: str = "latest",
     partner_id: int | None = None,
     order_id: int | None = None,
     warehouse_id: int | None = None,
@@ -562,7 +578,7 @@ def outbound_documents(
         stmt = stmt.where(OutboundOrder.partner_id == partner_id)
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     orders = session.scalars(
-        stmt.order_by(OutboundOrder.created_at.desc(), OutboundOrder.id.desc())
+        stmt.order_by(*_order_by(OutboundOrder, order_sort))
         .offset(start).limit(size)).all()
     ids = [row.id for row in orders]
     lines: dict[int, list[OutboundLine]] = {}

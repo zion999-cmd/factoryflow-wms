@@ -30,7 +30,7 @@ export function StrategyPage() {
     <Page
       title="策略与优化"
       breadcrumb={['分析与智能', '策略']}
-      description="策略能力来自已结案的核心服务：推荐不等于执行，计划不等于任务，任务不等于过账。"
+      description="选择仓库和货主查看推荐依据。按实际作业确认任务后，再核对过账结果。"
     >
       <Tabs
         items={[

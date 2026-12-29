@@ -17,3 +17,17 @@
 |390 × 844|[现场台](field-home.png)、[重复扫码](field-scan.png)|
 
 实际复看了工作台、配置、两个设计器、平板库存与手机工位。工业手套、实体扫码枪及现场网络另验。浏览器的平板、手机窗口不代表实体设备。
+
+## 单据与在办升级
+
+起点 e04ba7c，沿用 0083。原收货查询按收货参考检索，入库单查询遗漏供应商参考。现两处复用原单参考，另保留收货参考。测试含字面 % 与下划线、状态、精确身份、货主隔离和升降序分页。首轮 29 通过 2 失败，新测试将同步命令的契约错误误写为 422。按 api/errors.py 的 ContractError 精确断言 400 和 CONTRACT_VIOLATION 后，31 通过，退出 0。前端首次 Lint 发现 DOM 全局名称问题，修正后构建检查、类型与 Lint、Vitest 90 项通过。能力目录 222 项，507 动作分支。
+
+```sh
+./wms test -v --tb=short tests/test_p0009_order_views.py tests/test_p0007_document_review.py tests/test_p00061_console_correctness.py tests/test_p0009_partners.py
+./wms test -vs --tb=short tests/p0009_delivery_upgrade.py tests/p0009_event_upgrade.py
+./wms browser --build e2e/p0009-orders.spec.ts e2e/p0009-reasons.spec.ts e2e/p0009-partners.spec.ts
+```
+
+第二条命令 2 通过，退出 0。以 git archive 取 2f46afad37d0375b50861e020e724ab9e6b4112e 的实际 0077 代码，收货 6 后保留在办上架任务。升级 0083 前后逐行比对 1 主体、1 回执、14 审计、1 原单、收货单及行、实收确认、上架需求、任务及行、身份、余额和流水。0079 新增的两个伙伴列另断言均为空。原回执仍可取，实际确认并过账，库存 6，流水从 1 变 3，事件从 6 变 11，旧回执没有推定来源。另保留 0080 到 0081 原场景。临时库由既有 fixture 回收。最终产品版仍须重跑。
+
+第三条命令 4 通过，退出 0。增加预览期间下达其中一单的交错后，首轮测试错误复用了上次登录凭据，实际收到 401。改用页面当前会话后重跑 `./wms browser --build e2e/p0009-orders.spec.ts`，2 通过，退出 0。按伙伴检索 26 单，恢复已保存的排序和隐藏列，跨页选择第 1、26 单。[核对页](bulk.png)只列选中的两行。下达一单后首次导出被拦截，重新核对后只导出所选两单，改变筛选清空选择。
