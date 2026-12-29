@@ -17,6 +17,7 @@ from factoryflow.security import PermissionDenied, ScopeViolation, SecurityError
 from factoryflow.services import cycle_advice
 from factoryflow.services.locks import acquire_admin_lock, acquire_scope_lock
 from factoryflow.services.locked_access import require_current
+from factoryflow.services.report_sources import SOURCES
 
 KINDS = {"replenish": {"stock.read", "task.read", "task.write"}}
 KINDS["cycle"] = {"stock.read", "count.read", "outbound.read"}
@@ -26,6 +27,9 @@ KINDS.update(
         for topic in risk_facts.CATALOG
     }
 )
+
+REPORTS = {"r."+k: set(v["permissions"]) for k,v in SOURCES.items() if k!="review"}
+KINDS.update(REPORTS)
 PAGE = 30
 
 
@@ -370,6 +374,8 @@ def tick(db, ctx, s, now):
 
 
 def authorize(ctx, n, p):
+    if p["kind"] in REPORTS and n not in (3,4):
+        raise PermissionDenied("报表计划通过个人模板管理。")
     gate(ctx, n)
     need = rights(n, p)
     ctx.require_permissions(need)
@@ -385,6 +391,9 @@ def handle(db, scope, ctx, n, p):
     q = select(Schedule).filter_by(**within(p))
     if n == 5:
         act = "open_count"
+    if n == 4 and p["kind"] in REPORTS:
+        from factoryflow.services.report_jobs import consume
+        return consume(db, ctx, p)
     if n in (2, 4, 5):
         acquire_admin_lock(db)
         acquire_scope_lock(db, wh)

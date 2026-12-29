@@ -12,6 +12,7 @@ from sqlalchemy import engine_from_config, pool
 from factoryflow.config import settings
 from factoryflow.db import Base
 from factoryflow.audit import models as audit_models  # noqa: F401  (register models)
+from factoryflow.domain import reporting as report_models  # noqa: F401
 from factoryflow.domain import business_origin as origin_models  # noqa: F401
 from factoryflow.domain import flows as flow_models  # noqa: F401
 from factoryflow.domain import document_review as review_models  # noqa: F401

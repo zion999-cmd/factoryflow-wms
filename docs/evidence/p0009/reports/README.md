@@ -23,3 +23,22 @@
 backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities docs-check lint && ./wms web-check
 ./wms browser --build e2e/p0009-design.spec.ts e2e/p0007-history.spec.ts e2e/p0007-metrics.spec.ts
 ```
+
+## 0082 · 共享定义、个人文件和计划执行
+
+代码基线 bff41959440763d9f6560c25763872c10454b088，结果对应本节首次提交。新增 report_revision、report_run 仅记录定义与文件证据，不改写业务表。统一 DEV 切换前仍为 0081。后台命令在 TEST 通过 HTTP 以真实限定服务账号执行，未在 DEV 常驻调度。
+
+- 0081 旧版由 git archive 取出独立源代码和测试模块，确认模块路径及版本，按原岗位创建采购、收货 6、上架在办及受控查询回执。0082 升级前后按表逐行比较，库存快照亦逐项比较。主体 1、命令 2、审计 16、入库单及实收各 1、上架待办和任务行各 1、来源 6、余额 1、流水 1。旧账号可重读原回执，实时查询摘要相同，新模板库为空。旧账号未获新增设计权，拒绝创建，数据库无版本。完成原上架后库位 6、全仓 6、流水 3，位置变化令旧摘要失效。
+- 兼容验证首轮退出 1，测试把缺少合约基础权限的响应误定为 403。原网关会隐藏契约并返回 404，已按原规则核实并新增零写入断言。复测同时覆盖原 0080 → 0081 在办接续，2 项通过，退出 0。版本对比库通过既有临时库夹具回收。
+- 共享定义由发布人撤回后，无权方旧目录命令拒读。其他岗位不能下载作者的文件，自己生成时按本人过滤。撤销主题或设计权限后重新校验本人回执。过期定义和过期排程版本拒绝。每次生成对照版本、实际截止、行数及 SHA-256。
+- 并发测试以文件计算结束事件为屏障，在独立连接上撤销签发人的报表设计权、撤销工作服务的库存权、暂停生成。分别断言待核实、403、409，三种均无新文件。一次性成功后停止，定期成功后换票，重复命令不会重复生成。未通过静态等待判定业务成功。
+- 浏览器真实岗位保存共享模板、载入并按此版生成。下载本人历史文件与初次交叉表查询 CSV 逐字节相同，重新运行、核对 13 EA 和下钻。退出 0，[截图](library.png)。排程用服务主体通过 HTTP 验证，本次浏览器没有人工启动守护进程。
+
+```sh
+./wms test -v -s --tb=short tests/p0009_event_upgrade.py tests/p0009_report_upgrade.py
+./wms test -vv --tb=short tests/test_p0009_report_library.py tests/test_p0009_roles.py tests/test_p0008_duty.py tests/test_p0008_receipt_access.py tests/test_p0009_report_design.py tests/test_p00051_migration_upgrade.py
+backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities docs-check lint && ./wms web-check
+./wms browser --build e2e/p0009-design.spec.ts
+```
+
+最终后端 40 项通过，退出 0，包含原值守与回执回归、空库安装和 0017 带数据升级。另验证审计写入失败返回 500，原票据仍然可领，本人无文件，原命令重试并幂等回放后只有一份结果。契约、文档、编译、TypeScript、ESLint、88 项 Vitest、构建与专项浏览器均退出 0。统一实例仅 DEV 0081、TEST 0082 和维护库 postgres，TEST 结束后其他连接 0、等待锁 0；DEV 健康检查 ready。

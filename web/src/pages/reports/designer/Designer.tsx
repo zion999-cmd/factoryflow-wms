@@ -6,6 +6,7 @@ import { useSession } from '../../../app/session-context';
 import { useCapabilityRead } from '../../../components/console/useCapabilityRead';
 import { ObjectPicker } from '../../../components/console/ObjectPicker';
 import { headings,preset,queryKey,type Input as Query,type Spec,type Dataset,type View } from './definition';
+import { Library } from './Library';
 import { Results } from './Results';
 
 const views:Record<View,string>={detail:'明细表',summary:'分组汇总',pivot:'交叉表',bar:'柱状图',line:'趋势线'};
@@ -94,6 +95,8 @@ function DesignForm({wh,owner,d}:{wh:number;owner:number;d:Dataset}){
         </Space>}]}/>
       </Form>
     </Card>
+    <Library base={{warehouse_id:wh,owner_id:owner,topic:d.topic}} spec={s}
+      load={(next,days)=>{change(next);const end=dayjs();setRange([end.subtract(days,'day'),end]);execute(undefined)}}/>
     {run&&<Results key={run.revision} input={run.input}/>}
   </Space>;
 }

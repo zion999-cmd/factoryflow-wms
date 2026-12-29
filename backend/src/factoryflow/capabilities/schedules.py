@@ -9,7 +9,8 @@ VER = {"type": "integer", "minimum": 0}
 HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 WHY = {"type": "string", "pattern": r"\S", "maxLength": 160}
 PAGE = {"offset": VER}
-SCOPE = dict(warehouse_id=ID, owner_id=ID, kind={"enum": list(duty.KINDS)})
+SCOPE = dict(warehouse_id=ID, owner_id=ID, kind={"enum": [k for k in duty.KINDS if k not in duty.REPORTS]})
+WORKER = dict(SCOPE, kind={"enum": list(duty.KINDS)})
 POLICY = dict(
     source_id=ID,
     worker_id=ID,
@@ -55,10 +56,10 @@ SPECS = [
         "schedule.manage",
         "write:duty_schedule",
     ),
-    ("领取到期值守票据", shape(SCOPE), "schedule.run", "read:duty_ticket"),
+    ("领取到期值守票据", shape(WORKER), "schedule.run", "read:duty_ticket"),
     (
         "按票据执行到期值守",
-        shape(dict(**SCOPE, **TICKET)),
+        shape(dict(**WORKER, **TICKET)),
         "schedule.run",
         "write:duty_record",
     ),

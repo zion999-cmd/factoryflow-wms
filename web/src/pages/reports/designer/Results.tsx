@@ -67,7 +67,7 @@ export function Results({input,snapshot,drill}:{input:Input;snapshot?:string;dri
       if(active.current&&file.result.file)saveFile(report!.info.title,format,file.result.file);
     }catch(e){if(active.current)fail(describeError(e))}finally{if(active.current)wait(false)}
   }
-  return <Card title={report.info.title+' · '+report.total+' 行'} extra={<Space wrap>
+  return <Card title={report.info.title+' · '+report.total+' 行'} extra={<Space wrap style={{paddingRight:88}}>
     <Button loading={busy} onClick={()=>download('csv')}>完整 CSV</Button>
     <Button loading={busy} onClick={()=>download('xlsx')}>完整 Excel</Button>
   </Space>}>

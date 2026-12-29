@@ -19,6 +19,12 @@ def qualifications(key, action):
 
     from factoryflow.capabilities.business_reasons import USES, usage_rights
 
+    if key in {"CAP-RPT-024","CAP-RPT-025"}:
+        from factoryflow.services.report_library import rights, SOURCES, MANAGED
+        result={d["title"]: sorted(rights(action,t)) for t,d in SOURCES.items() if action not in MANAGED or t!="review"}
+        if action=="save":
+            result["共享发布"]=("report.publish",)
+        return result
     if key == "CAP-RPT-023" and action == "query":
         from factoryflow.services.report_sources import SOURCES
         return {d["title"]: tuple(p for p in d["permissions"] if p != "stock.read")
@@ -45,7 +51,7 @@ def qualifications(key, action):
     if key == "CAP-CFG-001" and action == "my_uses":
         return {title: usage_rights(group)[1] for group, title, _ in USES.values()}
     if key.startswith("CAP-SCH-"):
-        from factoryflow.services.duty import rights, KINDS
+        from factoryflow.services.duty import rights, KINDS, REPORTS
 
         n = int(key[-1])
         return {
@@ -53,7 +59,7 @@ def qualifications(key, action):
                 n, dict(action=action, kind=kind)
             )
             for kind in KINDS
-            if n != 5 or kind == "cycle"
+            if (n != 5 or kind == "cycle") and (n in (3,4) or kind not in REPORTS)
         }
     if key in {"CAP-KB-002", "CAP-KB-003", "CAP-AIM-001", "CAP-AIM-002", "CAP-AIM-003"}:
         return {"本人管理": ("*.global",)}
@@ -149,6 +155,8 @@ LABELS = {
     "return.supplier": "采购退供",
     "return.write": "维护退货单据",
     "schedule.manage": "维护值守排程",
+    "report.design": "维护个人报表与生成文件",
+    "report.publish": "发布仓库与货主共享报表",
     "schedule.read": "查询与预演值守",
     "schedule.run": "专用服务执行值守",
     "stock.read": "查询库存及流水",

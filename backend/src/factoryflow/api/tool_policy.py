@@ -16,7 +16,7 @@ QUERIES = frozenset(
         "ALR-001 AUD-003 AUD-004 CFG-004 CFG-005 CNT-008 DOC-001 DOC-007 DOC-008 DOC-010 "
         "DSN-002 IN-013 OPS-003 OUT-017 OUT-020 OUT-022 PROD-009 WEB-005"
     ).split()
-) | frozenset(f"CAP-RPT-{i:03}" for i in range(1, 24))
+) | frozenset(f"CAP-RPT-{i:03}" for i in range(1, 25))
 PROPOSALS = {
     "CAP-MD-012",
     "CAP-MD-013",
@@ -36,6 +36,7 @@ PROPOSALS = {
 ACTIONS = {
     "CAP-" + key: frozenset(verbs.split())
     for key, verbs in {
+        "RPT-024": "library",
         "MD-012": "create",
         "MD-013": "create",
         "MD-009": "create",

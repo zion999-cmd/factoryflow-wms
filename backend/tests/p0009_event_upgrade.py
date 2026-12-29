@@ -51,11 +51,23 @@ print('facts',len(old),len(new),'stock_ledger',len(ledger),'on_hand',6)
 
 
 def test_0080_in_flight(temp_databases, tmp_path):
+    upgrade_case(temp_databases, tmp_path, REV, "0080", "0081", BEFORE, AFTER)
+
+
+def upgrade_case(temp_databases, tmp_path, revision, old, new, before, after, extra=()):
     _, url = temp_databases("events")
-    _migrate(url, "0080")
+    _migrate(url, old)
     archive = tmp_path / "src.tar"
     subprocess.run(
-        ["git", "archive", "-o", str(archive), REV, "backend/src", "backend/tests"],
+        [
+            "git",
+            "archive",
+            "-o",
+            str(archive),
+            revision,
+            "backend/src",
+            "backend/tests",
+        ],
         cwd=BACKEND.parent,
         check=True,
     )
@@ -77,7 +89,7 @@ def test_0080_in_flight(temp_databases, tmp_path):
             timeout=80,
         )
 
-    run(tmp_path / "backend", "0080", BEFORE)
+    run(tmp_path / "backend", old, before)
 
     def facts():
         with engine.connect() as conn:
@@ -93,6 +105,7 @@ def test_0080_in_flight(temp_databases, tmp_path):
                     "receipt_confirmation",
                     "putaway_demand",
                     "task_line",
+                    *extra,
                 )
             }
 
@@ -100,9 +113,9 @@ def test_0080_in_flight(temp_databases, tmp_path):
     try:
         prior, stock = facts(), _snapshot(url)
         assert all(prior.values()) and stock["stock_balance"] and stock["stock_ledger"]
-        _migrate(url, "0081")
+        _migrate(url, new)
         assert facts() == prior and _snapshot(url) == stock
         print({k: len(v) for k, v in (prior | stock).items()})
-        run(BACKEND, "0081", AFTER)
+        run(BACKEND, new, after)
     finally:
         engine.dispose()

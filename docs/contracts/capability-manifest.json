@@ -24220,6 +24220,1075 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-024",
+    "name": "报表模板、运行证据与排程预演",
+    "description": "按数据集权限访问。共享只发布当前模板，生成结果本人可见。周期分钟数为零时只运行一次，预演后才能发布。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "library"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "versions"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "runs"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "workers"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "download"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "run_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "run_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "schedule"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "attempts"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "preview"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "worker_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10080
+            },
+            "format": {
+              "enum": [
+                "csv",
+                "xlsx"
+              ]
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id",
+            "version",
+            "worker_id",
+            "minutes",
+            "format"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "action",
+        "topic",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "限单仓单货主，发布另需共享或排程权，委托仅可查模板"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:report_library"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
+    "capability_id": "CAP-RPT-025",
+    "name": "维护报表、生成文件与管理排程",
+    "description": "按数据集权限访问。共享只发布当前模板，生成结果本人可见。周期分钟数为零时只运行一次，预演后才能发布。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "save"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "maxLength": 80,
+              "pattern": "\\S"
+            },
+            "design": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "topic",
+                "columns",
+                "view"
+              ],
+              "properties": {
+                "topic": {
+                  "enum": [
+                    "balance",
+                    "sku",
+                    "position",
+                    "flow",
+                    "consume",
+                    "carrier",
+                    "carrier_pool",
+                    "exchange_production",
+                    "exchange_supply",
+                    "exchange_snapshot",
+                    "exchange_device",
+                    "inbound",
+                    "receipt",
+                    "outbound",
+                    "tasks",
+                    "accuracy",
+                    "loss",
+                    "quality",
+                    "customer",
+                    "supplier",
+                    "production",
+                    "returns",
+                    "review"
+                  ]
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  },
+                  "maxItems": 28,
+                  "uniqueItems": true,
+                  "minItems": 1
+                },
+                "view": {
+                  "enum": [
+                    "detail",
+                    "summary",
+                    "pivot",
+                    "bar",
+                    "line"
+                  ]
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  },
+                  "maxItems": 3,
+                  "uniqueItems": true
+                },
+                "sort": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 42
+                },
+                "descending": {
+                  "type": "boolean"
+                },
+                "aliases": {
+                  "type": "object",
+                  "maxProperties": 28,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  }
+                },
+                "filters": {
+                  "type": "array",
+                  "maxItems": 10,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "field",
+                      "op",
+                      "value"
+                    ],
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 42
+                      },
+                      "op": {
+                        "enum": [
+                          "is",
+                          "contains",
+                          "gte",
+                          "lte",
+                          "empty"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "maxLength": 160
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3660
+            },
+            "shared": {
+              "type": "boolean"
+            },
+            "archived": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "title",
+            "design",
+            "version",
+            "days",
+            "shared",
+            "archived"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "generate"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "format": {
+              "enum": [
+                "csv",
+                "xlsx"
+              ]
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id",
+            "format"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "publish"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "worker_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10080
+            },
+            "format": {
+              "enum": [
+                "csv",
+                "xlsx"
+              ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id",
+            "version",
+            "worker_id",
+            "minutes",
+            "format",
+            "digest",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "pause"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "const": "resume"
+            },
+            "topic": {
+              "enum": [
+                "balance",
+                "sku",
+                "position",
+                "flow",
+                "consume",
+                "carrier",
+                "carrier_pool",
+                "exchange_production",
+                "exchange_supply",
+                "exchange_snapshot",
+                "exchange_device",
+                "inbound",
+                "receipt",
+                "outbound",
+                "tasks",
+                "accuracy",
+                "loss",
+                "quality",
+                "customer",
+                "supplier",
+                "production",
+                "returns",
+                "review"
+              ]
+            },
+            "revision_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "topic",
+            "revision_id",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "action",
+        "topic",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "preconditions": [
+      "限单仓单货主，发布另需共享或排程权，委托仅可查模板"
+    ],
+    "permissions": [
+      "report.design",
+      "stock.read"
+    ],
+    "effects": [
+      "write:report_library"
+    ],
+    "side_effect_level": "write",
+    "idempotency": "命令号与版本",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR",
+      "PERMISSION_DENIED"
+    ],
+    "audit_events": [
+      "report.saved",
+      "report.generated",
+      "duty.recorded"
+    ],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-SCH-001",
     "name": "查看值守排程与发布影响",
     "description": "查看值守排程与发布影响。按仓库、货主与来源业务权核实，禁止代替现场实绩。",
@@ -24924,7 +25993,29 @@
             "risk.exchange_supply",
             "risk.exchange_snapshot",
             "risk.exchange_device",
-            "risk.loss"
+            "risk.loss",
+            "r.balance",
+            "r.sku",
+            "r.position",
+            "r.flow",
+            "r.consume",
+            "r.carrier",
+            "r.carrier_pool",
+            "r.exchange_production",
+            "r.exchange_supply",
+            "r.exchange_snapshot",
+            "r.exchange_device",
+            "r.inbound",
+            "r.receipt",
+            "r.outbound",
+            "r.tasks",
+            "r.accuracy",
+            "r.loss",
+            "r.quality",
+            "r.customer",
+            "r.supplier",
+            "r.production",
+            "r.returns"
           ]
         }
       },
@@ -25011,7 +26102,29 @@
             "risk.exchange_supply",
             "risk.exchange_snapshot",
             "risk.exchange_device",
-            "risk.loss"
+            "risk.loss",
+            "r.balance",
+            "r.sku",
+            "r.position",
+            "r.flow",
+            "r.consume",
+            "r.carrier",
+            "r.carrier_pool",
+            "r.exchange_production",
+            "r.exchange_supply",
+            "r.exchange_snapshot",
+            "r.exchange_device",
+            "r.inbound",
+            "r.receipt",
+            "r.outbound",
+            "r.tasks",
+            "r.accuracy",
+            "r.loss",
+            "r.quality",
+            "r.customer",
+            "r.supplier",
+            "r.production",
+            "r.returns"
           ]
         },
         "schedule_id": {

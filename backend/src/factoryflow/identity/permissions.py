@@ -36,6 +36,7 @@ PLATFORM_PERMISSIONS: dict[str, str] = {
     "admin.identity": "平台管理：主体、角色、会话与委托",
     "approval.decide": "审批决定",
     "approval.read": "审批待办查看",
+    "report.publish": "发布本范围共享报表",
     "config.manage": "共享基础配置与初始化模板",
     "masterdata.read": "主数据只读与业务对象选择",
     "hu.type.manage": "容器类型共享配置",
@@ -45,6 +46,7 @@ PLATFORM_PERMISSIONS: dict[str, str] = {
 
 #: Business area each permission belongs to, for the console's permission picker.
 _AREA_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("report.", "经营报表"),
     ("strategy.", "仓储策略"),
     ("alert.", "预警"),
     ("integration.", "集成"),
@@ -300,6 +302,14 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
     RoleTemplate("dock-planner", "越库计划员", "核对实收及供需绑定，解除另需出库余量处理权",
                  ("masterdata.read", "stock.read", "inbound.read", "outbound.read",
                   "outbound.allocate", "outbound.reserve", "task.read", "task.write")),
+    RoleTemplate("report-designer", "报表设计员", "维护个人模板并生成本人的报表文件，按数据集另授业务读权",
+                 ("stock.read","masterdata.read","report.design")),
+    RoleTemplate("report-publisher", "共享报表发布员", "在指定仓库与货主发布模板，不授予访问他人文件的权限",
+                 ("stock.read","masterdata.read","report.design","report.publish")),
+    RoleTemplate("report-manager", "报表值守主管", "预演并安排本人模板的受控生成",
+                 ("stock.read","masterdata.read","report.design","schedule.read","schedule.manage")),
+    RoleTemplate("report-service", "报表值守服务", "限定仓库、货主与数据集执行已签发计划",
+                 ("stock.read","schedule.run")),
     RoleTemplate("auditor", "审计员",
                  "只读查看业务事实",
                  ("masterdata.read", "stock.read", "task.read", "inbound.read",

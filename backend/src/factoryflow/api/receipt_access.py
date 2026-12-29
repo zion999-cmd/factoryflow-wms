@@ -88,7 +88,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
     if flow:
         _proof(payload is None or record.result["action"] == payload.get("action"))
     if not (classified or usage or binding or shared_import or evidence_right or flow or events) and not key.startswith("CAP-SCH-") and key not in {
-        "CAP-RPT-023",
+        "CAP-RPT-023", "CAP-RPT-024", "CAP-RPT-025",
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -98,7 +98,11 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if key == "CAP-RPT-023":
+    if key in {"CAP-RPT-024","CAP-RPT-025"}:
+        from factoryflow.services import report_library
+
+        required.update(report_library.recheck(db,record,ctx,payload))
+    elif key == "CAP-RPT-023":
         from factoryflow.services import report_design
 
         info = record.result

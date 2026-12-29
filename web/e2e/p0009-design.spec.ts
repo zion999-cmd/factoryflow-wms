@@ -9,7 +9,7 @@ test('库存专岗按容器分组，下钻、改列和导出核对实际在手',
   const suffix=Date.now().toString(36).slice(-6).toUpperCase();
   const f=await buildWarehouse(page,auth,suffix);
   const person='design'+suffix;
-  await role(page,auth,person,'库存分析'+suffix,['stock.read','masterdata.read']);
+  await role(page,auth,person,'库存分析'+suffix,['stock.read','masterdata.read','report.design','report.publish']);
   await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
   await stockOnShelf(page,auth,f,'13','RD');
   await switchUser(page,person);
@@ -44,6 +44,19 @@ test('库存专岗按容器分组，下钻、改列和导出核对实际在手',
   const file=await readFile(await (await download).path(),'utf8');
   expect(file).toContain('物料,容器,现场在库,单位');
   expect(Number(file.split('\r\n')[1]!.split(',')[2])).toBe(13);
+  await tab.getByText('个人与共享模板 · 运行历史').click();
+  await tab.getByPlaceholder('模板名称').fill('周转容器汇总');
+  await tab.getByText('同仓同货主共享定义').click();
+  await tab.getByRole('button',{name:'保存为模板'}).click();
+  await expect(tab.getByText('周转容器汇总',{exact:true})).toBeVisible();
+  await tab.getByRole('button',{name:'载入定义'}).click();
+  await expect(tab.getByRole('button',{name:'保存下一版本'})).toBeVisible();
+  await tab.getByRole('button',{name:'按此版生成 CSV'}).click();
+  const historical=page.waitForEvent('download');
+  await tab.getByRole('button',{name:'下载 CSV'}).click();
+  expect(await readFile(await (await historical).path(),'utf8')).toEqual(file);
+  await tab.getByRole('button',{name:'运行报表'}).click();
+  await expect(tab.getByText('实时库存结构 · 1 行')).toBeVisible();
   await page.screenshot({path:'../docs/evidence/p0009/run/designer.png',fullPage:true});
   await tab.getByRole('button',{name:'下钻'}).click();
   const drawer=page.getByRole('dialog');

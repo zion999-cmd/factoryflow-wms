@@ -208,7 +208,7 @@ def _capacity(db):
         raise ConflictError("报表并发已满，请稍后重试。")
 
 
-def execute(db, actor, body):
+def execute(db, actor, body, *, generate=False):
     wh, owner = body["warehouse_id"], body["owner_id"]
     spec = body["design"]
     fields = validate(spec)
@@ -228,7 +228,7 @@ def execute(db, actor, body):
     else:
         check(not ({"since", "until"} & body.keys()), "实时库存不接受历史区间。")
     check(
-        frozen or not (fmt or drill is not None or body.get("offset")),
+        generate or frozen or not (fmt or drill is not None or body.get("offset")),
         "请先查询，再翻页、下钻或导出。",
     )
     _capacity(db)
