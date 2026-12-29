@@ -69,6 +69,7 @@ def measure(db, folder):
             assert actual == status, (cap, actual, response.headers.get("x-error-code"))
             if actual == 200:
                 return response.json()["result"]
+            assert "result" not in response.json()
 
         key = dict(group="product.category", code="SAMPLE")
         call(0, "CFG-002", dict(key, action="create", name="初版"))
@@ -102,7 +103,8 @@ def measure(db, folder):
             ),
             limit=100,
         )
-        call(0, "RPT-023", dict(params, owner_id=other), 403)
+        # Outside the caller's data scope is hidden (api/errors.py).
+        call(0, "RPT-023", dict(params, owner_id=other), 404)
         t = monotonic()
         future = pool.submit(call, 0, "RPT-023", params)
         # No held business locks. Observe the real report transaction via its slot.

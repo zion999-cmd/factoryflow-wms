@@ -98,3 +98,25 @@ def test_owner_link_is_mandatory_and_version_rechecked_after_wait(db, scene, eng
                                    expected_version=1, name="并发修改", actor="editor")
     after_wait(engine, db, lambda: post(c, h, "CAP-IN-006", query, uniq("wait")))
     assert not db.scalar(select(InboundOrder).filter_by(order_no=query["order_no"]))
+
+
+def test_standalone_warehouse_services_resolve_partner_keys():
+    """Designer setup, seed and workers can load the domain without the ASGI app."""
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable, "-c",
+            """
+from factoryflow.services import inbound_service, masterdata_service, task_service
+from factoryflow.db import Base
+
+for name in ("inbound_order", "outbound_order"):
+    ref, = Base.metadata.tables[name].c.partner_id.foreign_keys
+    assert ref.column is Base.metadata.tables["partner"].c.id
+""",
+        ],
+        check=True,
+        timeout=30,
+    )

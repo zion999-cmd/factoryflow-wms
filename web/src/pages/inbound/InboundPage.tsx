@@ -35,6 +35,17 @@ import {
   type DocumentLine, type InboundOrderRow, type ReceiptRow,
 } from '../../api/console';
 
+// Receipt.kind follows its source order. A production receipt is not a picking task.
+function inboundKind(value: string) {
+  switch (value) {
+    case 'supplier': return '供应商来货';
+    case 'production': return '完工入库';
+    case 'transfer': return '调拨入库';
+    case 'return': return '退回入库';
+    default: return '待核实';
+  }
+}
+
 // The states the *service* actually moves through (`inbound_service._ORDER_TRANSITIONS`
 // and `_RECEIPT_TRANSITIONS`). The screen filters by them; it does not invent its own.
 const ORDER_STATES = ['draft', 'open', 'partially_received', 'received', 'closed', 'cancelled'];
@@ -170,7 +181,7 @@ function InboundWork() {
                   { title: '状态', dataIndex: 'state', width: 130,
                     render: (value: string) => <StatusTag subject="inbound" state={value} /> },
                   { title: '货主', dataIndex: 'owner_code', width: 110 },
-                  { title: '类型', dataIndex: 'kind', width: 90 },
+                  { title: '类型', dataIndex: 'kind', width: 110, render: inboundKind },
                   { title: '行数', dataIndex: 'line_count', width: 70 },
                   { title: '需求数量', dataIndex: 'expected_by_uom', width: 200,
                     render: (rows) => <QtyCell rows={rows} /> },
@@ -224,7 +235,7 @@ function InboundWork() {
                   { title: '状态', dataIndex: 'state', width: 120,
                     render: (value: string) => <StatusTag state={value} /> },
                   { title: '货主', dataIndex: 'owner_code', width: 100 },
-                  { title: '类型', dataIndex: 'kind', width: 80 },
+                  { title: '类型', dataIndex: 'kind', width: 110, render: inboundKind },
                   { title: '到货', dataIndex: 'arrived_by_uom', width: 180,
                     render: (rows) => <QtyCell rows={rows} /> },
                   { title: '已收货', dataIndex: 'accepted_by_uom', width: 180,
@@ -365,7 +376,7 @@ function OrderFacts({ row, onChanged }: { row: InboundOrderRow; onChanged: () =>
         { label: '创建', value: row.created_at?.replace('T', ' ').slice(0, 19) },
         { label: '下发', value: row.dispatched_at?.replace('T', ' ').slice(0, 19) },
         { label: '货主', value: row.owner_code ?? row.owner_id },
-        { label: '类型', value: row.kind },
+        { label: '类型', value: inboundKind(row.kind) },
         { label: '备注', value: row.note },
       ]} />
       <Table

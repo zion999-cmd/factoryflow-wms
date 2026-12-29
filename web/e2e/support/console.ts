@@ -202,8 +202,9 @@ export async function pickLocation(page: Page, container: Locator, code: string)
 
 /** Open a document's drawer by clicking a plain cell (the code cell holds a copy button). */
 export async function openRow(page: Page, code: string) {
-  await page.getByRole('row', { name: new RegExp(code) }).first()
-    .getByRole('cell').nth(1).click();
+  // A leading selection checkbox must not shift the click onto the copy action.
+  const row = page.getByRole('row', { name: new RegExp(code) }).first();
+  await row.locator('td:not(.ant-table-selection-column)').nth(1).click();
   await expect(page.locator('.ant-drawer-content')).toBeVisible();
 }
 

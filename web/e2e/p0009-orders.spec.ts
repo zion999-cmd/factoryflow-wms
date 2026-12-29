@@ -23,6 +23,7 @@ test('长单据表排序、保存视图、跨页重读和核对表下载',async(
   await input.press('Enter');
   const body=list.locator('tr[data-row-key]');
   await expect(body.first()).toContainText(label(26));
+  await expect(body.first().locator('td[data-field="类型"]')).toHaveText('供应商来货');
   const menu=list.getByRole('button',{name:'列与视图'});
   const overlay=page.locator('.columnOptions:visible');
   await menu.click();

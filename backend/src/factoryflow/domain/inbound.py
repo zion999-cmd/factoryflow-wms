@@ -41,6 +41,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factoryflow.db import Base
+from factoryflow.domain.partner import Partner
 
 #: Inbound order lifecycle (R00 §五 lifecycle 1).
 ORDER_STATES = ("draft", "open", "partially_received", "received", "closed", "cancelled")
@@ -79,7 +80,7 @@ class InboundOrder(Base):
         ),
     )
 
-    partner_id: Mapped[int | None] = mapped_column(ForeignKey("partner.id"), index=True)
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey(Partner.id), index=True)
     partner_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     id: Mapped[int] = mapped_column(primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), index=True)

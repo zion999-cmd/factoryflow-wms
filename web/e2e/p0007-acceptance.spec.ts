@@ -271,7 +271,7 @@ test('P0007-C2/C3 空库到库存可查的完整链路（两个岗位协作）',
   await expect(page.getByRole('cell', { name: `CHIN${suffix}` })).toBeVisible();
 
   await page.getByRole('row', { name: new RegExp(`CHIN${suffix}`) }).first()
-    .getByRole('cell').nth(1).click();
+    .locator('td[data-field="状态"]').click();
   await expect(page.locator('.ant-drawer-content')).toBeVisible();
   await page.locator('.ant-drawer').getByRole('button', { name: /下\s*发/ }).click();
   await submitOperation(page, /下发送货单 .*：已完成/);

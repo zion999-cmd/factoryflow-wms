@@ -45,6 +45,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from factoryflow.db import Base
+from factoryflow.domain.partner import Partner
 
 #: `partially_allocated` is a real state: some lines could not be covered.
 OUTBOUND_STATES = (
@@ -97,7 +98,7 @@ class OutboundOrder(Base):
         ),
     )
 
-    partner_id: Mapped[int | None] = mapped_column(ForeignKey("partner.id"), index=True)
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey(Partner.id), index=True)
     partner_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     id: Mapped[int] = mapped_column(primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), index=True)

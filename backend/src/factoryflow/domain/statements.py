@@ -14,6 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import mapped_column, Mapped
 from factoryflow.db import Base
+from factoryflow.domain.partner import Partner
 
 
 class Stamped:
@@ -40,7 +41,7 @@ class StatementRule(Stamped, Base):
     )
     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouse.id"))
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id"))
-    partner_id: Mapped[int] = mapped_column(ForeignKey("partner.id"))
+    partner_id: Mapped[int] = mapped_column(ForeignKey(Partner.id))
     side: Mapped[str] = mapped_column(String(12))
     title: Mapped[str] = mapped_column(String(80))
     version: Mapped[int]
