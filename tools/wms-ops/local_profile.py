@@ -90,6 +90,8 @@ def profile(revision):
             ["tests/p0008_pressure.py"],
         ):
             run([sys.executable, *step], env, backend)
+        if (backend / "tests/p0009_volume.py").exists():
+            run([sys.executable, "tests/p0009_volume.py"], env, backend)
 
 
 if __name__ == "__main__":

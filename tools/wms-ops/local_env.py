@@ -198,6 +198,8 @@ def main():
             "web-check",
             "build",
             "credentials",
+            "showcase",
+            "stop",
             "backup",
         ),
     )
@@ -214,6 +216,27 @@ def main():
         check(sys.stdout.isatty(), "仅允许本人在交互终端查看初始口令")
         for key in ("admin", "approver", "reviewer"):
             print(key, cfg[key])
+        from local_showcase import show
+        show()
+        return
+    if act == "stop":
+        import signal
+        marker = STATE / "dev.pid"
+        check(marker.is_file(), "本机没有登记的 DEV 进程")
+        pid = int(marker.read_text())
+        check(pid > 1, "DEV 进程登记无效")
+        def owns_listener():
+            found = sp.run(["lsof", "-a", "-nP", "-p", str(pid), "-iTCP@127.0.0.1:18800", "-sTCP:LISTEN", "-t"],
+                           capture_output=True, text=True)
+            return found.returncode == 0 and found.stdout.strip() == str(pid)
+        check(owns_listener(), "登记进程未监听 DEV 端口，未发送信号")
+        cwd = sp.check_output(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], text=True)
+        command = sp.check_output(["ps", "-p", str(pid), "-o", "command="], text=True)
+        check("n" + str(BACK.resolve()) in cwd.splitlines() and command.strip().endswith(
+            "-m uvicorn factoryflow.main:create_app --factory --host 127.0.0.1 --port 18800"
+        ), "进程不属于当前工作树的 DEV")
+        os.kill(pid, signal.SIGTERM)
+        print("已请求本工作树 DEV 正常退出，不停止数据库。请用 ./wms status 确认。")
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FFWMS_", "PG"))}
     if use_local_model:
@@ -289,6 +312,15 @@ def main():
             return
         run_suite(env, cfg, url, ["npm", "run", "e2e", "--", *p.args], ROOT / "web")
         return
+    if act == "status":
+        import urllib.request
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                "http://127.0.0.1:18800/health/ready", timeout=3
+            ) as page:
+                print("本机 18800 就绪检查", page.status)
+        except OSError:
+            print("本机 18800 暂未就绪")
     if act in ("init", "status", "migrate"):
         target(cfg, True)
         if act in ("init", "migrate"):
@@ -329,6 +361,10 @@ def main():
         return
     if act == "backup":
         return backup()
+    if act == "showcase":
+        from local_showcase import start
+        check(not sql("SELECT 1 FROM pg_stat_activity WHERE datname='factoryflow_dev'"),"请先停止 DEV")
+        return start(cfg, False)
     if act == "dev":
         from alembic.config import Config
         from alembic.script import ScriptDirectory
@@ -346,6 +382,10 @@ def main():
 
         check((ROOT / "web/dist/index.html").exists(), "请先 ./wms build")
         env["FFWMS_WEB_DIST"] = str(ROOT / "web/dist")
+        import socket
+        with socket.socket() as sock:
+            sock.bind((HOST, 18800))
+        (STATE / "dev.pid").write_text(str(os.getpid()))
         os.chdir(BACK)
         os.execve(
             sys.executable,
