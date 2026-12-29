@@ -8,6 +8,7 @@ import sys
 
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import Session
 
 from factoryflow.audit.models import AuditEvent
@@ -52,7 +53,8 @@ def test_installer_and_parallel_cutover(temp_databases):
     assert not run(ok=False)
     env[key] = password
     run(name="bootstrap_admin")
-    with Session(create_engine(url)) as db:
+    # No pool may keep an idle connection after this temporary installation.
+    with Session(create_engine(url, poolclass=NullPool)) as db:
         def get(code):
             return db.scalar(select(AppPrincipal).where(AppPrincipal.code == code))
 
