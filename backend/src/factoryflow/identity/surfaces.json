@@ -929,6 +929,11 @@
     "CLI",
     "Web"
   ],
+  "CAP-RPT-023": [
+    "API",
+    "CLI",
+    "Web"
+  ],
   "CAP-SCH-001": [
     "API",
     "CLI",

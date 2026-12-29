@@ -23925,6 +23925,301 @@
     "approval_scope_fields": []
   },
   {
+    "capability_id": "CAP-RPT-023",
+    "name": "受控报表设计与查询",
+    "description": "指定仓库货主查询数据集目录。按目录提交 design，除实时库存外提供含时区的起止时点。汇总按单位分组，翻页、下钻及导出须附原快照。",
+    "input_schema": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "action": {
+              "type": "string",
+              "const": "catalog"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "design": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "topic",
+                "columns",
+                "view"
+              ],
+              "properties": {
+                "topic": {
+                  "enum": [
+                    "balance",
+                    "sku",
+                    "position",
+                    "flow",
+                    "consume",
+                    "carrier",
+                    "carrier_pool",
+                    "exchange_production",
+                    "exchange_supply",
+                    "exchange_snapshot",
+                    "exchange_device",
+                    "inbound",
+                    "receipt",
+                    "outbound",
+                    "tasks",
+                    "accuracy",
+                    "loss",
+                    "quality",
+                    "customer",
+                    "supplier",
+                    "production",
+                    "returns",
+                    "review"
+                  ]
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  },
+                  "maxItems": 28,
+                  "uniqueItems": true,
+                  "minItems": 1
+                },
+                "view": {
+                  "enum": [
+                    "detail",
+                    "summary",
+                    "pivot",
+                    "bar",
+                    "line"
+                  ]
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  },
+                  "maxItems": 3,
+                  "uniqueItems": true
+                },
+                "sort": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 42
+                },
+                "descending": {
+                  "type": "boolean"
+                },
+                "aliases": {
+                  "type": "object",
+                  "maxProperties": 28,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 42
+                  }
+                },
+                "filters": {
+                  "type": "array",
+                  "maxItems": 10,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "field",
+                      "op",
+                      "value"
+                    ],
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 42
+                      },
+                      "op": {
+                        "enum": [
+                          "is",
+                          "contains",
+                          "gte",
+                          "lte",
+                          "empty"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "maxLength": 160
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "since": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 42
+            },
+            "until": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 42
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "snapshot": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "format": {
+              "enum": [
+                "csv",
+                "xlsx"
+              ]
+            },
+            "drill": {
+              "type": "object",
+              "maxProperties": 4,
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 512
+              }
+            },
+            "action": {
+              "type": "string",
+              "const": "query"
+            }
+          },
+          "required": [
+            "warehouse_id",
+            "owner_id",
+            "action",
+            "design"
+          ]
+        }
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "topic"
+      ],
+      "properties": {
+        "warehouse_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "topic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "snapshot": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "preconditions": [
+      "取数另需数据集全部权限，限单仓单货主"
+    ],
+    "permissions": [
+      "stock.read"
+    ],
+    "effects": [
+      "read:report_design"
+    ],
+    "side_effect_level": "read",
+    "idempotency": "只读，导出需快照",
+    "completion_semantics": "sync",
+    "error_codes": [
+      "CONFLICT",
+      "VALIDATION_ERROR"
+    ],
+    "audit_events": [],
+    "documentation_ref": "help/capabilities/intelligence.md",
+    "contract_version": "1.0.0",
+    "owner_scope": "standard",
+    "approval_scope_fields": []
+  },
+  {
     "capability_id": "CAP-SCH-001",
     "name": "查看值守排程与发布影响",
     "description": "查看值守排程与发布影响。按仓库、货主与来源业务权核实，禁止代替现场实绩。",

@@ -1,4 +1,4 @@
-# P0006.5 运行时逐项资格（0077）
+# P0006.5 运行时逐项资格（0081）
 
 按 D0033 与实际注册表核对。此表覆盖内部助手和委托代理。权限列为必要条件，代理权限与范围取交集。具体业务授权、整单范围、原契约校验和审批仍生效。人工类包含值守专用服务，不注册为模型工具。新能力默认拒绝。
 
@@ -197,6 +197,7 @@
 | CAP-RPT-020 | 载具流转 | stock.read | 查询 | 按授权只读 |
 | CAP-RPT-021 | 货主空载具记录 | carrier.write | 查询 | 按授权只读 |
 | CAP-RPT-022 | 物料综合档案 | stock.read, production.read, inbound.read, outbound.read, task.read | 查询 | 按授权只读 |
+| CAP-RPT-023 | 受控报表设计与查询 | stock.read | 查询 | 视数据集追加原主题全部权限 |
 | CAP-TASK-002 | Task and document lifecycle | task.read | 查询 | 按授权只读 |
 | CAP-TASK-004 | Pause / resume / exception / takeover | task.execute | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-TASK-005 | Execution evidence, takeovers and loss handling | task.execute, task.read | 人工 | 现场确认、实际过账或实物处置 |

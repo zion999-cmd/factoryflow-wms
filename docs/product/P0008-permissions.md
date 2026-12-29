@@ -491,6 +491,8 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RPT-020 载具流转|直接|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/reports/metricBooks|—|本人|查询|
 |CAP-RPT-021 货主空载具记录|直接|carrier.write|carrier-operator|WO|read|pages/reports/metricBooks|—|本人|查询|
 |CAP-RPT-022 物料综合档案|直接|stock.read production.read inbound.read outbound.read task.read|supply-analyst|WO|read|pages/reports/MaterialProfile|—|本人|查询|
+|CAP-RPT-023 受控报表设计与查询|catalog|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/reports/designer/definition|—|本人|查询|
+|CAP-RPT-023 受控报表设计与查询|query|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|pages/reports/designer/definition|—|本人|查询|
 |CAP-SCH-001 查看值守排程与发布影响|list|schedule.read|cycle-manager duty-manager risk-scheduler|WO|read|pages/strategy/DutyPanel|—|本人|岗位|
 |CAP-SCH-001 查看值守排程与发布影响|history|schedule.read|cycle-manager duty-manager risk-scheduler|WO|read|pages/strategy/DutyPanel|—|本人|岗位|
 |CAP-SCH-001 查看值守排程与发布影响|sources|schedule.read|cycle-manager duty-manager risk-scheduler|WO|read|pages/strategy/DutyPanel|—|本人|岗位|
@@ -824,6 +826,20 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-RES-013 putaway_references|关联业务明细|task.read|
 |CAP-RES-013 allocation_references|关联业务明细|outbound.read|
 |CAP-RET-001 直接|引用企业原因分类|masterdata.read|
+|CAP-RPT-023 query|实际消耗趋势, 工单供料|production.read|
+|CAP-RPT-023 query|货主空载具记录|carrier.write|
+|CAP-RPT-023 query|生产交换|integration.read production.read|
+|CAP-RPT-023 query|供应交换|inbound.read integration.read|
+|CAP-RPT-023 query|库存对账|integration.read|
+|CAP-RPT-023 query|设备反馈|integration.read task.read|
+|CAP-RPT-023 query|入库达成, 收货实绩|inbound.read|
+|CAP-RPT-023 query|出库履约|outbound.read|
+|CAP-RPT-023 query|任务与人员效率|task.read|
+|CAP-RPT-023 query|盘点准确率|count.read|
+|CAP-RPT-023 query|异常与损耗|incident.read|
+|CAP-RPT-023 query|客户退回, 供应商退回|return.read|
+|CAP-RPT-023 query|制造退料与完工|inbound.read production.read|
+|CAP-RPT-023 query|单据审批时效|approval.read|
 |CAP-SCH-001 list|本人replenish|stock.read task.read task.write|
 |CAP-SCH-001 list|本人cycle|count.read outbound.read stock.read|
 |CAP-SCH-001 list|本人risk.expiry, 本人risk.quarantine, 本人risk.idle, 本人risk.short, 本人risk.surplus|alert.read alert.scan stock.read|
@@ -977,4 +993,4 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-TASK-004 exception|引用企业原因分类|masterdata.read|
 |CAP-TASK-009 直接|引用企业原因分类|masterdata.read|
 
-共 54 个模板，70 项权限，216 个契约，482 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 54 个模板，70 项权限，217 个契约，484 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。

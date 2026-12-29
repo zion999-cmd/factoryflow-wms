@@ -161,15 +161,7 @@ def instant(value):
     raise ValidationError("请输入含时区的有效日期时间。")
 
 
-def query(db, scope, data):
-    scope.assert_warehouse(data["warehouse_id"])
-    scope.assert_owner(data["owner_id"])
-    kind = data.get("view", "consume")
-    start = instant(data["since"])
-    now = db.scalar(select(func.clock_timestamp()))
-    stop = instant(data["until"]) if data.get("until") else now
-    if not start < stop <= now:
-        raise ValidationError("起点必须早于截止点，截止点不能在未来。")
+def authorized_source(kind):
     base, order = VIEWS[kind]
     dimensions = kind in ("position", "flow")
     fields = ",loc.code AS location, lot.code AS lot, serial.serial_no AS serial, h.code AS hu" if dimensions else ""
@@ -194,16 +186,29 @@ def query(db, scope, data):
           FROM activity
         )"""
         population = "ranked"
-    # Rows are ordered by a complete stable key. Snapshot signature checks the
-    # entire filtered result before allowing another page into an export.
-    stmt = text(base + f"""
+    return base + f"""
         , authorised AS (
           SELECT r.*,p.sku,p.name,p.category {fields}
           FROM report r JOIN product p ON p.id=r.product_id
           {joins}
           WHERE (p.owner_id=:owner_id OR p.owner_id IS NULL)
-        ) {comparison}, visible AS (
-          SELECT * FROM {population} WHERE CAST(:selected AS integer) IS NULL OR product_id=:selected
+        ) {comparison} SELECT * FROM {population}""", order
+
+
+def query(db, scope, data):
+    scope.assert_warehouse(data["warehouse_id"])
+    scope.assert_owner(data["owner_id"])
+    kind = data.get("view", "consume")
+    start = instant(data["since"])
+    now = db.scalar(select(func.clock_timestamp()))
+    stop = instant(data["until"]) if data.get("until") else now
+    if not start < stop <= now:
+        raise ValidationError("起点必须早于截止点，截止点不能在未来。")
+    source, order = authorized_source(kind)
+    # Rows are ordered by a complete stable key. Snapshot signature checks the
+    # entire filtered result before allowing another page into an export.
+    stmt = text(f"""WITH all_rows AS ({source}), visible AS (
+          SELECT * FROM all_rows WHERE CAST(:selected AS integer) IS NULL OR product_id=:selected
         ), stats AS (
           SELECT count(*) AS n, coalesce(sum(hashtextextended(CAST(to_jsonb(v) AS text),0)),0) AS signature
           FROM visible v

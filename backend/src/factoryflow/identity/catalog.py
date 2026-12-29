@@ -19,6 +19,10 @@ def qualifications(key, action):
 
     from factoryflow.capabilities.business_reasons import USES, usage_rights
 
+    if key == "CAP-RPT-023" and action == "query":
+        from factoryflow.services.report_sources import SOURCES
+        return {d["title"]: tuple(p for p in d["permissions"] if p != "stock.read")
+                for d in SOURCES.values() if len(d["permissions"]) > 1}
     if key == "CAP-AUD-003" and action == "events":
         from factoryflow.services.business_events import TOPICS
         return {label: extra for label, _, extra in TOPICS.values() if extra}

@@ -1,3 +1,4 @@
+import { Designer } from './designer/Designer';
 /**
  * Reports and traceability (P0006.3 §13).
  *
@@ -38,7 +39,7 @@ const TABS: { key: ReportKind; label: string; description: string }[] = [
 
 export function ReportsPage() {
   const { scopeGeneration, canAll, can } = useSession();
-  const [kind, setKind] = useState<ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events'>(can('stock.read') ? 'balance' : books.some(b => canAll(b.permissions)) ? 'metrics' : 'capacity');
+  const [kind, setKind] = useState<ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events' | 'designer'>(can('stock.read') ? 'balance' : books.some(b => canAll(b.permissions)) ? 'metrics' : 'capacity');
   usePageBusinessContext({ module: 'reports' });
   return (
     <Page
@@ -48,8 +49,8 @@ export function ReportsPage() {
     >
       <Tabs
         activeKey={kind}
-        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events')}
-        items={[...(can('stock.read') ? [{ key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
+        onChange={(key) => setKind(key as ReportKind | 'history' | 'supply' | 'metrics' | 'capacity' | 'events' | 'designer')}
+        items={[...(can('stock.read') ? [{ key: 'designer', label: '报表设计', children: kind==='designer'?<Designer key={scopeGeneration} />:null }, { key: 'events', label: '业务事件', children: kind==='events'?<EventCenter key={scopeGeneration} />:null }] : []),
           ...(books.some(b => canAll(b.permissions))
           ? [{ key: 'metrics', label: '标准经营指标', children: <Metrics key={scopeGeneration} /> }] : []),
           ...(can('stock.read') ? [{ key: 'history', label: '收发存与消耗', children: <History key={scopeGeneration} /> }] : []),

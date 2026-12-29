@@ -88,6 +88,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
     if flow:
         _proof(payload is None or record.result["action"] == payload.get("action"))
     if not (classified or usage or binding or shared_import or evidence_right or flow or events) and not key.startswith("CAP-SCH-") and key not in {
+        "CAP-RPT-023",
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -97,7 +98,23 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if events:
+    if key == "CAP-RPT-023":
+        from factoryflow.services import report_design
+
+        info = record.result
+        _proof(isinstance(info, dict) and "topic" in info)
+        topic = info["topic"]
+        _proof((topic is None and "datasets" in info and "rows" not in info) or
+               (isinstance(topic, str) and topic in report_design.SOURCES))
+        _proof(type(record.warehouse_id) is int and type(record.owner_id) is int
+               and record.warehouse_id == info.get("warehouse_id")
+               and record.owner_id == info.get("owner_id"))
+        if payload is not None:
+            _proof(payload.get("design", {}).get("topic") == topic)
+            record.receipt_basis = {"topic": topic}
+        _proof(record.receipt_basis == {"topic": topic})
+        required.update(report_design.authorize(db, ctx, topic, record.warehouse_id, record.owner_id))
+    elif events:
         from factoryflow.services import business_events
 
         data = record.result.get("result")

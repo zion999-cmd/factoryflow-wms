@@ -4428,6 +4428,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     from factoryflow.capabilities import alerts, integration, intelligence
     from factoryflow.capabilities import metrics
     metrics.register(registry)
+    from factoryflow.capabilities import reports
+    reports.register(registry)
     alerts.register(registry)
     integration.register(registry)
     intelligence.register(registry)
@@ -9173,6 +9175,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
     from factoryflow.capabilities import alerts, integration, intelligence
     from factoryflow.capabilities import metrics
     handlers.update(metrics.handlers(session, scope, _actor))
+    from factoryflow.capabilities import reports
+    handlers.update(reports.handlers(session, context))
     handlers.update(alerts.handlers(session, context))
     handlers.update(integration.handlers(session, context))
     handlers.update(intelligence.handlers(session, scope))

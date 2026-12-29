@@ -38,6 +38,33 @@ def _table(db, scope, actor, data, start, stop):
     return query.cte("filtered")
 
 
+def columns(topic, group="detail"):
+    book = BOOKS[topic]
+    exchange = topic in EXCHANGES
+    detail = dict(DETAIL)
+    if exchange:
+        if group == "person":
+            raise ValidationError("消息按来源统计，无人员分组。")
+        detail.pop("person")
+        detail.update(reference="消息号", category="来源", stage="反馈进度", external_ref="外部单号",
+                      revision="外部版本", business_number="业务单号", deliveries="反馈条数", attempts="投递次数")
+    if topic in CARRIERS:
+        if group == "person":
+            raise ValidationError("载具观测不按操作员分组。")
+        detail.pop("person")
+        detail.update(reference="载具", category="动作")
+        if topic == "carrier":
+            detail.update(stage="关联容器", origin="原仓库", previous_location="原库位", location_code="观测库位")
+    if not exchange and topic not in ("loss", "accuracy", "carrier"):
+        detail.pop("stage")
+    if not book.materials:
+        detail.pop("sku")
+    if topic in ("customer", "supplier", "receipt", "production"):
+        detail.pop("person")
+    measure = {"unit": "分组单位", "planned": book.base, "actual": book.actual, "percent": "比例（%）"}
+    return detail, measure
+
+
 def _rows(facts, data):
     f = facts.c
     group = data["group"]
@@ -47,27 +74,7 @@ def _rows(facts, data):
     exchange = data["topic"] in EXCHANGES
     if group == "stage" and not exchange and data["topic"] not in ("accuracy", "loss", "carrier"):
         raise ValidationError("该主题没有环节或差异维度。")
-    detail = dict(DETAIL)
-    if exchange:
-        if group == "person":
-            raise ValidationError("消息按来源统计，无人员分组。")
-        detail.pop("person")
-        detail.update(reference="消息号", category="来源", stage="反馈进度", external_ref="外部单号",
-                      revision="外部版本", business_number="业务单号", deliveries="反馈条数", attempts="投递次数")
-    if data["topic"] in CARRIERS:
-        if group == "person":
-            raise ValidationError("载具观测不按操作员分组。")
-        detail.pop("person")
-        detail.update(reference="载具", category="动作")
-        if data["topic"] == "carrier":
-            detail.update(stage="关联容器", origin="原仓库", previous_location="原库位", location_code="观测库位")
-    if not exchange and data["topic"] not in ("loss", "accuracy", "carrier"):
-        detail.pop("stage")
-    if not book.materials:
-        detail.pop("sku")
-    if data["topic"] in ("customer", "supplier", "receipt", "production"):
-        detail.pop("person")
-    measure = {"unit": "分组单位", "planned": book.base, "actual": book.actual, "percent": "比例（%）"}
+    detail, measure = columns(data["topic"], group)
     elapsed = func.round(cast(f.seconds / 3600, Numeric), 2)
     if group == "detail":
         if data.get("drill"):

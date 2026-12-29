@@ -1,0 +1,52 @@
+import { expect,test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { buildWarehouse,login,selectWarehouse,selectOwner,stockOnShelf,switchUser,token } from './support/console';
+import { role,staff } from './support/staff';
+
+test('库存专岗按容器分组，下钻、改列和导出核对实际在手',async({page})=>{
+  await login(page);
+  const auth=await token(page);
+  const suffix=Date.now().toString(36).slice(-6).toUpperCase();
+  const f=await buildWarehouse(page,auth,suffix);
+  const person='design'+suffix;
+  await role(page,auth,person,'库存分析'+suffix,['stock.read','masterdata.read']);
+  await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
+  await stockOnShelf(page,auth,f,'13','RD');
+  await switchUser(page,person);
+  await page.goto('/app/reports');
+  await selectWarehouse(page,f.warehouseCode);
+  await selectOwner(page,'C3OWN'+suffix);
+  await page.getByRole('tab',{name:'报表设计'}).click();
+  const tab=page.getByRole('tabpanel',{name:'报表设计'});
+  const menu=page.locator('.ant-select-dropdown:visible');
+  async function pick(label:string,value:string){
+    await tab.getByRole('combobox',{name:label}).click({force:true});
+    await menu.getByText(value,{exact:true}).click();
+    await page.keyboard.press('Escape');
+  }
+  await expect(tab.getByText('实时库存结构').first()).toBeVisible();
+  await pick('展示方式','交叉表');
+  const groups=tab.getByRole('combobox',{name:'分组维度'});
+  await groups.focus();
+  await groups.press('Backspace');
+  await groups.fill('容器');
+  await expect(menu.getByText('容器',{exact:true})).toBeVisible();
+  await menu.getByText('容器',{exact:true}).click();
+  await page.keyboard.press('Escape');
+  await tab.getByText('自定义列名').click();
+  await tab.getByLabel('重命名在手').fill('现场在库');
+  await tab.getByText('自定义列名').click();
+  await tab.getByRole('button',{name:'运行报表'}).click();
+  await expect(tab.getByText('实时库存结构 · 1 行')).toBeVisible();
+  await expect(tab.getByText('物料 × 容器 · 现场在库（EA）')).toBeVisible();
+  const download=page.waitForEvent('download');
+  await tab.getByRole('button',{name:'完整 CSV'}).click();
+  const file=await readFile(await (await download).path(),'utf8');
+  expect(file).toContain('物料,容器,现场在库,单位');
+  expect(Number(file.split('\r\n')[1]!.split(',')[2])).toBe(13);
+  await page.screenshot({path:'../docs/evidence/p0009/run/designer.png',fullPage:true});
+  await tab.getByRole('button',{name:'下钻'}).click();
+  const drawer=page.getByRole('dialog');
+  await expect(drawer.getByText('实时库存结构 · 1 行')).toBeVisible();
+  await expect(drawer.getByRole('cell',{name:/^13(\.0+)?$/})).toBeVisible();
+});
