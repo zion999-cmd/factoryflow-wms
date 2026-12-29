@@ -615,10 +615,10 @@ export async function loadPicker(
   token: string | null,
   kind: PickerKind,
   options: { search?: string; warehouseId?: number | null; ownerId?: number | null; limit?: number;
-    offset?: number; objectId?: number } = {},
+    offset?: number; objectId?: number; scan?: string } = {},
 ): Promise<PickerRow[]> {
   const envelope = await invokeRead<{ kind: string; rows: PickerRow[] }>(token, 'CAP-WEB-008', {
-    kind,
+    kind, scan: options.scan,
     search: options.search || undefined,
     warehouse_id: options.warehouseId ?? undefined,
     owner_id: options.ownerId ?? undefined,

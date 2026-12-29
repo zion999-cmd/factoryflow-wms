@@ -69,7 +69,17 @@ export interface OnboardingTemplate {
   areas: { code: string; name: string; kind: string; description: string }[];
 }
 
+export type OperatingMode = 'standalone' | 'integrated' | 'automation';
+export type Encoding = 'raw' | 'warehouse';
+export interface SiteProfile {
+  version:number; mode: OperatingMode|null; encoding: Encoding; template:string|null;
+}
+export interface ProfileChange {
+  expected_version:number; mode: OperatingMode; encoding: Encoding; reason:string;
+}
 export interface TemplatePreview {
+  inputs?: {profile?: {before:SiteProfile;after:Omit<SiteProfile,'version'>;
+    labels:{total:number;invalid:number;examples:string[];sample?:string}}};
   template: { code: string; name: string; version: number };
   warehouse: { id: number; code: string; name: string };
   objects: { entity: string; code: string; name: string; kind: string; action: string }[];
@@ -86,6 +96,8 @@ export interface WarehouseCheck {
 }
 
 export interface WarehouseCheckReport {
+  profile: SiteProfile;
+  profile_history: {rows:(SiteProfile & {reason:string;at:string})[];more:boolean};
   warehouse: { id: number; code: string; name: string };
   checks: WarehouseCheck[];
   summary: { blockers: number; warnings: number; unknown: number; ready: boolean };
@@ -226,10 +238,10 @@ export function loadTemplates(token: string | null) {
 }
 
 export function previewTemplate(token: string | null, templateCode: string,
-                                warehouseId: number, areaCodes?: string[]) {
+                                warehouseId: number, areaCodes?: string[], profile?:ProfileChange) {
   return invokeRead<TemplatePreview>(token, 'CAP-CFG-005', {
     action: 'preview', template_code: templateCode, warehouse_id: warehouseId,
-    area_codes: areaCodes?.length ? areaCodes : undefined,
+    area_codes: areaCodes, profile,
   });
 }
 

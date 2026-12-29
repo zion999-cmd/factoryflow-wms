@@ -2080,7 +2080,7 @@
   {
     "capability_id": "CAP-CFG-005",
     "name": "Initialisation templates and checks",
-    "description": "List structural templates, preview the zones a template would create in a real warehouse, and check whether a warehouse can start operating. Read-only.",
+    "description": "List structural templates, preview the zones a template would create in a real warehouse, preview its optional operating profile and label rules, and check launch readiness. Read-only.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2095,6 +2095,15 @@
             "preview",
             "check"
           ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
         },
         "template_code": {
           "type": "string",
@@ -2112,6 +2121,42 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "encoding",
+            "expected_version",
+            "reason"
+          ],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "standalone",
+                "integrated",
+                "automation"
+              ]
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "raw",
+                "warehouse"
+              ]
+            },
+            "expected_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
           }
         }
       }
@@ -2149,7 +2194,7 @@
   {
     "capability_id": "CAP-CFG-006",
     "name": "Apply an initialisation template",
-    "description": "Create the selected functional zones in a real warehouse from a previewed digest. It creates no locations, capacity or stock: the Designer still draws the real warehouse.",
+    "description": "Create the selected functional zones in a real warehouse and optionally publish the site profile from a previewed digest. It creates no locations, capacity or stock: the Designer still draws the real warehouse.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2175,6 +2220,42 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "encoding",
+            "expected_version",
+            "reason"
+          ],
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "standalone",
+                "integrated",
+                "automation"
+              ]
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "raw",
+                "warehouse"
+              ]
+            },
+            "expected_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
           }
         },
         "command_ref": {
@@ -5265,7 +5346,7 @@
   {
     "capability_id": "CAP-DSN-008",
     "name": "Location labels",
-    "description": "Code 128 labels for real location codes: the encoded value is the location code itself, so a scanned label identifies the same object the API does. Select by explicit codes, or by zone/rack to label a whole shelf in one batch.",
+    "description": "Code 128 labels for real location codes: the site profile chooses raw or warehouse-qualified labels, so a scanned label identifies the same object the API does. Select by explicit codes, or by zone/rack to label a whole shelf in one batch.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -26197,7 +26278,7 @@
   {
     "capability_id": "CAP-WEB-008",
     "name": "Business object picker",
-    "description": "Bounded, scope-correct option lists for the console pickers (product, owner, unit, lot, serial, location, HU, document). Read-only.",
+    "description": "Bounded, scope-correct option lists for the console pickers (product, owner, unit, lot, serial, location, HU, document). Exact scan for location or product. Read-only.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -26220,6 +26301,11 @@
             "outbound",
             "zone"
           ]
+        },
+        "scan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
         },
         "search": {
           "type": "string"

@@ -143,6 +143,8 @@ export interface DxfParsed {
 export interface LabelRow {
   code: string;
   barcode: string;
+  profile_version: number;
+  encoding: 'warehouse' | 'raw';
   symbology: string;
   svg: string;
   copies: number;

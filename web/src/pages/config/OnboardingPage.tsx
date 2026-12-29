@@ -9,6 +9,7 @@
 import { Alert, Button, Card, Checkbox, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { SiteProfileCard } from './SiteProfileCard';
 import { Opening } from './Opening';
 import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
@@ -48,8 +49,10 @@ function WarehouseSetup() {
   const [templateCode, setTemplateCode] = useState<string | null>(null);
   const [areas, chooseAreas] = useState<string[]>();
   const [preview, setPreview] = useState<TemplatePreview | null>(null);
+  const [profilePage,turn]=useState(1);
   const check = useCapabilityRead<WarehouseCheckReport>('CAP-CFG-005', scope.warehouseId ? {
     action:'check', warehouse_id:scope.warehouseId, owner_id:scope.ownerId ?? undefined,
+    limit:10,offset:(profilePage-1)*10,
   } : null);
   const report = check.loading ? null : check.data;
   const [error, setError] = useState<string | null>(null);
@@ -145,8 +148,8 @@ function WarehouseSetup() {
         {session?.permissions.includes('admin.identity')&&<Link to="/admin">配置岗位与人员</Link>}
         {session?.permissions.includes('designer.read')&&<Link to="/designer">维护库位和容量</Link>}
         {session?.permissions.includes('config.manage')&&<Link to="/approvals">配置审批规则</Link>}
-        {(mode==='企业集成'||mode==='自动化协同')&&session?.permissions.includes('integration.read')&&
-          <Link to="/integration">{mode} · 核对映射及服务身份</Link>}
+        {report?.profile.mode && report.profile.mode!=='standalone' && session?.permissions.includes('integration.read')&&
+          <Link to="/integration">核对本仓映射及服务身份</Link>}
       </Space>
       {!warehouseId && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
@@ -205,6 +208,9 @@ function WarehouseSetup() {
         </Card>
       )}
 
+      {report && current && <SiteProfileCard key={current.code+'-'+report.profile.version}
+        report={report} templates={templates} selected={current} mode={mode} canApply={!!canApply}
+        page={profilePage} turn={turn} reload={check.reload}/>}
       {session?.permissions.includes('masterdata.write') && (
         <MasterImport key={scope.ownerId ?? 'all'} onDone={check.reload} />
       )}

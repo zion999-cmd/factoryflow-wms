@@ -2065,13 +2065,14 @@ def labels(session: Session, *, scope, warehouse_id: int, codes: list[str] | Non
            copies: int = 1, zone_id: int | None = None, rack_id: int | None = None) -> dict[str, Any]:
     """Code 128 labels for real location codes (encoded, never retyped by hand).
 
-    The barcode value *is* the location code, so a scanned label identifies the same business
-    object the API does; nothing is derived or abbreviated.
+    The profile selects the literal code or its warehouse-qualified FF1 representation.
     """
     from barcode import Code128
     from barcode.writer import SVGWriter
 
-    _require_active_warehouse(session, warehouse_id, scope)
+    from factoryflow.services import site_profile
+    site = _require_active_warehouse(session, warehouse_id, scope)
+    profile = site_profile.current(session, warehouse_id)
     if codes is None:
         # Batch by region or rack: the operator selects a shelf and prints everything on it.
         filters = [Location.warehouse_id == warehouse_id]
@@ -2094,13 +2095,23 @@ def labels(session: Session, *, scope, warehouse_id: int, codes: list[str] | Non
     if missing:
         raise ValidationError(f"unknown location code(s): {missing[:10]}")
 
+    values = {code: site_profile.barcode(site.code, code, profile["encoding"]) for code in codes}
+    from sqlalchemy import or_
+    encoded = set(values.values())
+    for entry in session.scalars(select(Location).where(
+            Location.warehouse_id == warehouse_id, Location.active.is_(True),
+            or_(Location.code.in_(list(values.values())), Location.barcode.in_(list(values.values()))))):
+        for candidate in (entry.code, entry.barcode):
+            if candidate in encoded and values.get(entry.code) != candidate:
+                raise ValidationError("标签与其他库位编码或登记条码冲突，请核对后生成。")
     out = []
     for code in codes:
         buffer = io.BytesIO()
-        Code128(code, writer=SVGWriter()).write(buffer)
+        Code128(values[code], writer=SVGWriter()).write(buffer)
         out.append({
             "code": code,
-            "barcode": code,
+            "barcode": values[code],
+            "profile_version": profile["version"], "encoding": profile["encoding"],
             "symbology": "code128",
             "svg": buffer.getvalue().decode("utf-8"),
             "copies": copies,

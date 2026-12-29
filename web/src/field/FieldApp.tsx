@@ -118,16 +118,18 @@ function Station({name,children}:{name:string;children:React.ReactNode}) {
 
 function Scanner({ label, onCode }: { label: string; onCode: (code: string) => void }) {
   const [text, setText] = useState('');
+  const oversized = text.trim().length > 180;
   function submit(e: FormEvent) {
     e.preventDefault();
     const code = text.trim();
-    if (!code) return;
+    if (!code || oversized) return;
     onCode(code);
     setText('');
   }
   return <form className="fieldScan" onSubmit={submit}>
     <Input aria-label={label} prefix={<BarcodeOutlined/>} autoComplete="off" placeholder={label}
-      value={text} maxLength={180} onChange={e => setText(e.target.value)}/>
+      value={text} onChange={e => setText(e.target.value)}/>
+    {oversized && <Alert type="warning" message="编码超过 180 字符，请核实标签。"/>}
     <Button htmlType="submit" type="primary">识别</Button>
   </form>;
 }
@@ -154,11 +156,10 @@ function FindStock() {
     if (!scope.warehouseId) return setError('请先选择作业仓库。');
     try {
       if (mode === 'location' || mode === 'product') {
-        const rows = await loadPicker(token, mode, { ...scope, search: code, limit: 100 });
+        const exact = await loadPicker(token, mode, { ...scope, scan: code, limit: 2 });
         if (seqNow !== seq.current) return;
-        const exact = rows.filter(r => r.code === code);
-        if (!exact[0] || exact.length !== 1 || rows.length === 100) return setError('无法唯一定位，请检查完整编码和货主。');
-        setMatch({ code, field: mode + '_id', value: exact[0].id });
+        if (!exact[0] || exact.length !== 1) return setError('无法唯一定位，请检查完整编码和货主。');
+        setMatch({ code:exact[0].code, field: mode + '_id', value: exact[0].id });
       } else setMatch({code, field: mode, value: code});
     } catch (e) { if (seqNow === seq.current) setError(describeError(e)); }
   }
@@ -249,9 +250,8 @@ function FieldLine({ task, line, reload }: {task:TaskRow;line:TaskRow['lines'][n
       const payload: Record<string,unknown> = { task_id: task.id, line_no: line.line_no, qty,
         evidence: [{kind:'scan',value:scan}] };
       if (!pick) {
-        const rows = await loadPicker(token, 'location', {warehouseId:scope.warehouseId, search:scan,limit:100});
-        const exact = rows.filter(r => r.code === scan);
-        if (!exact[0] || exact.length !== 1 || rows.length === 100) return setReason('请核对唯一的实际目标位。');
+        const exact = await loadPicker(token, 'location', {warehouseId:scope.warehouseId,scan,limit:2});
+        if (!exact[0] || exact.length !== 1) return setReason('请核对唯一的实际目标位。');
         payload.to_location_id = exact[0].id;
       }
       const outcome = await write.write(pick?'CAP-OUT-004':'CAP-TASK-010', payload);

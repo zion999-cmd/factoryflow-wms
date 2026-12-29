@@ -82,3 +82,15 @@
 - `./wms browser --build e2e/p0009-quality.spec.ts e2e/p0007-inspection.spec.ts e2e/p0009-config.spec.ts e2e/p0007-foundation.spec.ts`，7 项通过，1.5 分钟，退出 0。仅单仓单货主、质量与主数据读权的人员在预览时 SQL 版本 0，确认后为 1。原有比例抽检、全检隔离和配置入口一并复测。
 - 追加实际转换分页后，`./wms test -vv --tb=short tests/test_p0009_quality_policy.py tests/test_p00055_freeze_quality.py tests/test_p0007_inspection.py tests/test_p0009_roles.py`，39 项通过，46.36 秒，退出 0。先后按两个版本各执行一次送检，按一条一页核实第 2 版与第 1 版、完整记录和结束标识。
 - `./wms browser --build e2e/p0009-quality.spec.ts` 复测 1 项通过，13.4 秒，退出 0。在正式入库上架 5 EA 后发布第 1 版，质量岗实际转待检 2 EA。[岗位回读](quality-policy.png)核对物料、库位、方向和实际采用版本。全页截屏右下助手覆盖版本尾字，浏览器断言核对完整文本，后续全局交互检查保留此情形。
+
+## 实施档案、设计器与现场定位
+
+起点 ac2c820，统一 TEST 0079。现有配置与策略运行记录保存版本，未增加迁移。原始标签按当前仓库识别，带仓格式使用打印中心的编码和解码函数。仅在 PDA 查库位、查物料和上架扫码选位使用精确模式，普通模糊选项保留。
+
+- `./wms test -vv --tb=short tests/test_p0009_site_profile.py tests/test_p0009_configuration.py tests/test_p0007_printing.py` 首次收集因新测试从错误模块引用 Zone 而退出 2，修正为现有 masterdata 模型。重跑 11 项通过，15.77 秒，退出 0。
+- `./wms test -vv --tb=short tests/test_p0009_site_profile.py tests/test_p0009_configuration.py tests/test_p0007_printing.py tests/test_p00063_authz.py tests/test_p00063_query.py tests/test_p00062_designer.py tests/test_p0007_foundation.py tests/test_p0007_config_fields.py tests/test_p0009_roles.py tests/test_p0008_action_receipts.py` 166 项通过，104.95 秒，退出 0。包含 2,400 个库位设计、105 个相似候选下的精确识别、同名别码、跨仓、非规范编码、中文库位、版本恢复、越权及重放。并发用 pg_blocking_pids 证明等待后变更库位清单，原预览 409，未写区域与档案。
+- `./wms web-check && make capabilities docs-check lint` 类型、ESLint、83 项 Vitest、文档和契约检查退出 0。新增浏览器测试后 ESLint 发现两处浏览器全局变量未限定，退出 2，已限定为 globalThis。
+- `./wms browser --build e2e/p0009-labels.spec.ts e2e/field.spec.ts e2e/p0009-config.spec.ts`，4 通过 1 失败，退出 1。旧测试要求从配置中心选定企业集成后仍能找到对应模式的映射核对入口。恢复按当前选择显示的入口，保留原断言。
+- `./wms browser --build e2e/p0009-labels.spec.ts e2e/field.spec.ts e2e/p0009-config.spec.ts e2e/p0007-foundation.spec.ts` 9 项通过，1.7 分钟，退出 0。配置中心入口、基础配置、现场断网、拣货、上架、仓库标签均回归。修正解码测试的全局引用后，`./wms web-check && make capabilities docs-check lint` 及独立目录 `npm run build` 退出 0，83 项单测，仍有打包体积提示。候选与浏览器实际构建均为 index-D2ppdtUK.js。
+- DEV 确认 0079 和无活动业务事务，原 18800 进程属于本工作树。正常发送 TERM，旧进程退出 143，旧包保留在本机临时目录。未执行迁移。重启后 /health/ready 输出 ready 和 database ok，加载 index-D2ppdtUK.js。切换前后均为 3 个主体、18 个定义、0 行余额。
+- `./wms browser --build e2e/p0009-labels.spec.ts` 再次执行 1 项通过，13.1 秒，退出 0。先收货上架 8 EA，在[实施档案](site-profile.png)读回企业集成和带仓格式第 1 版。设计器整架输出四张，取页面中的实际 SVG 在浏览器绘制为 PNG，独立 ZXing 读取。错仓拒绝后在 390 × 844 的[现场页面](label-scan.png)用实读字符串查到原货主、物料、库位及 8 EA，前后库存流水总行数不变。未使用工业扫码枪或实体打印机。

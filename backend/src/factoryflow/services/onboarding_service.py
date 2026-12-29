@@ -188,7 +188,7 @@ def _warehouse(session: Session, scope, warehouse_id: int) -> Warehouse:
 
 def preview_template(session: Session, *, scope, template_code: str, warehouse_id: int,
                      owner_id: int | None = None,
-                     area_codes: list[str] | None = None) -> dict:
+                     area_codes: list[str] | None = None, profile: dict | None = None) -> dict:
     template = TEMPLATE_BY_CODE.get(template_code)
     if template is None:
         raise ValidationError(f"unknown template {template_code!r}",
@@ -204,7 +204,7 @@ def preview_template(session: Session, *, scope, template_code: str, warehouse_i
                                   or selected - {a.code for a in template.areas}):
         raise ValidationError("功能区含重复或不属于当前模板的编号，请重新选择。")
     areas = [area for area in template.areas if area.code in selected]
-    if not areas:
+    if not areas and profile is None:
         raise ValidationError("请至少选择一个功能区。")
     existing = {row.code: row for row in session.scalars(
         select(Zone).where(Zone.warehouse_id == warehouse.id)).all()}
@@ -223,11 +223,17 @@ def preview_template(session: Session, *, scope, template_code: str, warehouse_i
                         "action": "exists" if current is not None else "create"})
     inputs = {"template_code": template.code, "warehouse_id": warehouse.id,
               "area_codes": [area.code for area in areas], "owner_id": None}
+    if profile is not None:
+        from factoryflow.services import site_profile
+        inputs["profile"] = site_profile.preview(session, warehouse, template.code, profile)
+        if inputs["profile"]["labels"]["invalid"]:
+            conflicts.append({"area": "库位条码", "reason": "label_conflict"})
     return {"template": {"code": template.code, "name": template.name,
                          "version": _template_version(template)},
             "warehouse": {"id": warehouse.id, "code": warehouse.code, "name": warehouse.name},
             "objects": objects, "conflicts": conflicts,
-            "digest": digest_of({"inputs": inputs, "objects": objects}),
+            "digest": (digest_of(json.dumps([inputs, objects], sort_keys=True)) if profile is not None
+                       else digest_of({"inputs": inputs, "objects": objects})),
             "inputs": inputs}
 
 
@@ -238,7 +244,7 @@ def _template_version(template: Template) -> int:
 
 def apply_template(session: Session, *, scope, template_code: str, warehouse_id: int,
                    expected_digest: str, area_codes: list[str] | None,
-                   actor: str, context=None) -> dict:
+                   actor: str, context=None, profile: dict | None = None) -> dict:
     from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock, acquire_scope_lock
     from factoryflow.services.locked_access import require_current
 
@@ -252,7 +258,7 @@ def apply_template(session: Session, *, scope, template_code: str, warehouse_id:
         require_current(session, context, {"masterdata.write", "config.manage", "*.global"},
                         warehouse_id, None)
     preview = preview_template(session, scope=scope, template_code=template_code,
-                              warehouse_id=int(warehouse_id), area_codes=area_codes)
+                              warehouse_id=int(warehouse_id), area_codes=area_codes, profile=profile)
     if preview["conflicts"]:
         raise ConflictError("the template conflicts with the existing warehouse configuration",
                             details={"conflicts": preview["conflicts"]})
@@ -268,12 +274,16 @@ def apply_template(session: Session, *, scope, template_code: str, warehouse_id:
             kind=item["kind"])
         created.append({"code": zone.code, "kind": zone.kind, "id": zone.id})
     session.flush()
+    published = {}
+    if profile is not None:
+        from factoryflow.services import site_profile
+        published["profile"] = site_profile.publish(session, warehouse_id, preview["inputs"]["profile"], actor)
     audit_business(session, action="onboarding.template_applied", entity="warehouse",
                    entity_id=warehouse_id, actor=actor,
-                   metadata={"template": template_code,
+                   metadata={"template": template_code, **published,
                              "created": [item["code"] for item in created],
                              "digest": expected_digest})
-    return {"warehouse_id": warehouse_id, "template": template_code, "created": created,
+    return {"warehouse_id": warehouse_id, "template": template_code, "created": created, **published,
             "skipped": [item["code"] for item in preview["objects"]
                         if item["action"] == "exists"]}
 
@@ -284,7 +294,7 @@ def _check(code: str, name: str, status: str, detail: str, *, fix: str | None = 
     return {"code": code, "name": name, "status": status, "detail": detail, "fix": fix}
 
 
-def check_warehouse(session: Session, *, scope, warehouse_id: int,
+def check_warehouse(session: Session, *, scope, warehouse_id: int, offset: int = 0, limit: int = 10,
                     owner_id: int | None = None) -> dict:
     """A traceable checklist: blocker / warning / unknown / not_applicable / pass.
 
@@ -385,11 +395,21 @@ def check_warehouse(session: Session, *, scope, warehouse_id: int,
         else "物料单位都有定义",
         fix="补充计量单位" if missing_uom else None))
 
+    from factoryflow.services import site_profile
+    profile = site_profile.current(session, warehouse.id)
+    compatibility = site_profile.assess(warehouse.code, locations, profile["encoding"])
+    checks.append(_check(
+        "warehouse.labels", "设计器库位条码", "warning" if compatibility["invalid"] else
+        ("pass" if locations else "unknown"),
+        f"已检查 {len(locations)} 个库位，{compatibility['invalid']} 个不兼容",
+        fix="核对编码或改用带仓库标识的标签" if compatibility["invalid"] else None))
     checks.extend(_staffing_checks(session, warehouse.id, owner_ids))
 
     blockers = [item for item in checks if item["status"] == "blocker"]
     return {"warehouse": {"id": warehouse.id, "code": warehouse.code,
                           "name": warehouse.name},
+            "profile": profile,
+            "profile_history": site_profile.timeline(session, warehouse.id, offset, limit),
             "checks": checks,
             "summary": {"blockers": len(blockers),
                         "warnings": len([c for c in checks if c["status"] == "warning"]),

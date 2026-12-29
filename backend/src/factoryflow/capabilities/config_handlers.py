@@ -473,11 +473,12 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
                 session, scope=scope, template_code=payload["template_code"],
                 warehouse_id=int(payload["warehouse_id"]),
                 owner_id=payload.get("owner_id"),
-                area_codes=payload.get("area_codes"))}
+                area_codes=payload.get("area_codes"), profile=payload.get("profile"))}
         if action == "check":
             _assert_warehouse(payload.get("warehouse_id"))
             return {"action": action, **onboarding_service.check_warehouse(
                 session, scope=scope, warehouse_id=int(payload["warehouse_id"]),
+                offset=payload.get("offset", 0), limit=payload.get("limit", 10),
                 owner_id=payload.get("owner_id"))}
         raise ValidationError(f"unknown action {action!r}")
 
@@ -492,7 +493,8 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
             session, scope=scope, template_code=payload["template_code"],
             warehouse_id=int(payload["warehouse_id"]),
             expected_digest=str(payload["expected_digest"]),
-            area_codes=payload.get("area_codes"), actor=actor_id, context=context)}
+            area_codes=payload.get("area_codes"), actor=actor_id, context=context,
+            profile=payload.get("profile"))}
 
     # ---------------------------------------------------------------- CAP-CFG-007 partners
     def partners(payload: dict) -> dict:

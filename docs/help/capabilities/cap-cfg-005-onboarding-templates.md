@@ -11,9 +11,17 @@
 | 字段 | 说明 |
 |---|---|
 | `action` | `list_templates` / `preview` / `check` |
-| `template_code` | `flat-warehouse` / `rack-warehouse` / `manufacturing-support` |
+| `template_code` | `flat-warehouse` / `rack-warehouse` / `manufacturing-support` / `process-plant` / `discrete-plant` / `mixed-warehouse` |
 | `warehouse_id` / `owner_id` | 真实仓库与货主 |
 | `area_codes` | 选择要创建的功能区 |
+
+## 实施档案
+
+在「配置中心」选择工厂及运行模式，进入初始化向导，先在顶部核对仓库。选择结构模板后可分开预览功能区和仓库实施档案。档案中选择独立运行、企业集成或自动化协同，并核对设计器条码格式。填写理由，查看编码示例、影响数量和不兼容项。若不同仓库有同名库位，建议选带仓库标识。确认前先核实客户现有设备能否读取及标签尺寸。
+
+`preview` 可携带 `profile`，包含 `mode`（standalone、integrated 或 automation）、`encoding`（raw 或 warehouse）、`reason`、`expected_version`。仅设置档案须明确传空数组 `area_codes=[]`，省略该字段表示选中所有功能区。预览的 `inputs.profile` 包含发布前后选项和库位兼容性。若有冲突先处理再预览。
+
+`check` 返回 `profile` 当前版本和 `profile_history` 发布记录。历史支持 `offset`、`limit` 和 `more`。版本 0 表示未发布。运行模式供实施核查，连接器、设备、授予权限和责任边界须独立核实。
 
 ## 输出
 

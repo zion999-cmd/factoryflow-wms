@@ -4334,8 +4334,8 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             capability_id="CAP-DSN-008",
             name="Location labels",
             description=(
-                "Code 128 labels for real location codes: the encoded value is the location code "
-                "itself, so a scanned label identifies the same object the API does. Select by "
+                "Code 128 labels for real location codes: the site profile chooses raw or warehouse-qualified "
+                "labels, so a scanned label identifies the same object the API does. Select by "
                 "explicit codes, or by zone/rack to label a whole shelf in one batch."
             ),
             input_schema={
@@ -4483,7 +4483,7 @@ _PRODUCT_SURFACES: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
      ("task.read",), "help/capabilities/cap-web-007-movement-console.md"),
     ("CAP-WEB-008", "Business object picker",
      "Bounded, scope-correct option lists for the console pickers (product, owner, unit, lot, "
-     "serial, location, HU, document). Read-only.",
+     "serial, location, HU, document). Exact scan for location or product. Read-only.",
      ("stock.read",), "help/capabilities/cap-web-008-object-picker.md"),
     ("CAP-WEB-009", "Operational reports",
      "Report queries over authoritative facts (balance, ledger, documents, tasks, commands, "
@@ -4580,6 +4580,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                 "kind": {"type": "string",
                          "enum": list(__import__("factoryflow.services.query_service",
                                                  fromlist=["PICKER_KINDS"]).PICKER_KINDS)},
+                "scan": {"type":"string", "minLength":1, "maxLength":180},
                 "search": {"type": "string"},
                 "warehouse_id": {"type": "integer"},
                 "owner_id": {"type": "integer"},
@@ -4804,11 +4805,11 @@ _CONFIG_SURFACES: tuple[tuple[str, str, str, tuple[str, ...], SideEffect, str], 
      "help/capabilities/cap-cfg-004-impact-preview.md"),
     ("CAP-CFG-005", "Initialisation templates and checks",
      "List structural templates, preview the zones a template would create in a real warehouse, "
-     "and check whether a warehouse can start operating. Read-only.",
+     "preview its optional operating profile and label rules, and check launch readiness. Read-only.",
      ("masterdata.read",), SideEffect.READ,
      "help/capabilities/cap-cfg-005-onboarding-templates.md"),
     ("CAP-CFG-006", "Apply an initialisation template",
-     "Create the selected functional zones in a real warehouse from a previewed digest. It "
+     "Create the selected functional zones in a real warehouse and optionally publish the site profile from a previewed digest. It "
      "creates no locations, capacity or stock: the Designer still draws the real warehouse.",
      ("config.manage", "masterdata.write"), SideEffect.WRITE,
      "help/capabilities/cap-cfg-006-apply-template.md"),
@@ -4833,6 +4834,7 @@ _CONFIG_TEMPLATE = {"type": "integer", "minimum": 1}
 
 
 def _config_schemas() -> dict[str, dict]:
+    from factoryflow.services.site_profile import SCHEMA as profile
     from factoryflow.services.onboarding_service import DATASETS
 
     page = {"offset": {"type": "integer", "minimum": 0},
@@ -4910,10 +4912,12 @@ def _config_schemas() -> dict[str, dict]:
             "properties": {
                 "action": {"type": "string",
                            "enum": ["list_templates", "preview", "check"]},
+                **page,
                 "template_code": {"type": "string", "maxLength": 64},
                 "warehouse_id": {"type": "integer", "minimum": 1},
                 "owner_id": {"type": "integer", "minimum": 1},
                 "area_codes": {"type": "array", "items": {"type": "string"}},
+                "profile": profile,
             },
         },
         "CAP-CFG-006": {
@@ -4924,6 +4928,7 @@ def _config_schemas() -> dict[str, dict]:
                 "warehouse_id": {"type": "integer", "minimum": 1},
                 "expected_digest": {"type": "string", "maxLength": 128},
                 "area_codes": {"type": "array", "items": {"type": "string"}},
+                "profile": profile,
                 "command_ref": {"type": "string", "maxLength": 64},
             },
         },

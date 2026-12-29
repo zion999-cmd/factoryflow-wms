@@ -83,6 +83,7 @@ export function DesignerPage() {
   const [copyTarget, setCopyTarget] = useState('');
   const [copyX, setCopyX] = useState('0');
   const [copyY, setCopyY] = useState('0');
+  const labelRequest = useRef(0);
   const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -133,6 +134,8 @@ export function DesignerPage() {
     setPreviewHistory([null]);
     setPreviewIndex(0);
     setPage(0);
+    labelRequest.current++;
+    setLabels([]);
   }, [warehouseId, scope.ownerId]);
 
   // Switching warehouse invalidates anything selected from the previous one: a stale code would
@@ -316,11 +319,14 @@ export function DesignerPage() {
 
   async function generateLabels(selection: { codes?: string[]; zoneId?: number;
                                             rackId?: number }) {
-    if (!token || !warehouseId) return;
+    if (!token || !warehouseId || warehouseId !== loadedWarehouse) return;
+    const request = ++labelRequest.current;
+    setLabels([]);
     try {
-      setLabels((await loadLabels(token, warehouseId, selection, 1)).labels);
+      const result = await loadLabels(token, warehouseId, selection, 1);
+      if(request===labelRequest.current) setLabels(result.labels);
     } catch (cause) {
-      setError(describeError(cause));
+      if(request===labelRequest.current) setError(describeError(cause));
     }
   }
 
@@ -1255,7 +1261,8 @@ export function DesignerPage() {
                     <div key={label.code} style={{ border: '1px solid #eee', padding: 6,
                                                    textAlign: 'center' }}>
                       <div dangerouslySetInnerHTML={{ __html: label.svg }} />
-                      <Typography.Text style={{ fontSize: 12 }}>{label.code}</Typography.Text>
+                      <Typography.Text style={{ fontSize: 12 }}>{label.code} · {label.encoding==='warehouse'?'带仓库标识':'原库位码'}
+                        {label.profile_version?' · 档案第 '+label.profile_version+' 版':' · 默认'}</Typography.Text>
                     </div>
                   ))}
                 </Space>

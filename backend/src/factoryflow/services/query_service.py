@@ -1620,6 +1620,7 @@ def picker_options(
     limit: Any = 20,
     offset: int = 0,
     object_id: int | None = None,
+    scan: str | None = None,
 ) -> dict[str, Any]:
     """Bounded, scope-correct option lists for the business object pickers.
 
@@ -1630,6 +1631,16 @@ def picker_options(
         raise ValidationError(f"unknown picker kind {kind!r}")
     _scope_warehouse(scope, warehouse_id)
     start, size = _page(offset, limit)
+
+    if scan is not None:
+        if (kind not in ("location", "product") or not warehouse_id or search or start
+                or object_id is not None or not scan or scan != scan.strip()):
+            raise ValidationError("请选择仓库，并单独提交库位或物料的完整扫描值。")
+        wh = session.get(Warehouse, warehouse_id)
+        if not wh or not wh.active:
+            raise ValidationError("作业仓库不可用，请重新选择。")
+        if owner_id is not None:
+            scope.assert_owner(owner_id)
 
     def candidates(stmt, model, sort):
         if object_id is not None:
@@ -1645,6 +1656,8 @@ def picker_options(
             stmt = stmt.where(Product.owner_id == int(owner_id))
         elif not scope.is_global:
             stmt = stmt.where(Product.owner_id.in_(list(scope.owner_ids)))
+        if scan is not None:
+            stmt = stmt.where(Product.sku == scan)
         if pattern:
             stmt = stmt.where(or_(Product.sku.ilike(pattern, escape="\\"),
                                   Product.name.ilike(pattern, escape="\\")))
@@ -1736,11 +1749,22 @@ def picker_options(
         if pattern:
             stmt = stmt.where(or_(Location.code.ilike(pattern, escape="\\"),
                                   Location.name.ilike(pattern, escape="\\")))
+        if scan is not None:
+            from factoryflow.services.printing import decode_label
+            qualified = scan.startswith("FF1:")
+            code = decode_label(wh.code, "location", scan) if qualified else scan
+            # Check for ambiguous aliases and return the target from the same snapshot.
+            matches = session.scalars(stmt.where(or_(
+                Location.code.in_([code, scan]), Location.barcode == scan)).limit(2)).all()
+            if len(matches) > 1 or (qualified and matches and matches[0].code != code):
+                raise ValidationError("标签与本仓其他库位标识冲突，请核实后再扫。")
+        else:
+            matches = candidates(stmt, Location, Location.code)
         rows = [{"id": row.id, "code": row.code, "label": row.name,
                  "warehouse_id": row.warehouse_id, "kind": row.kind,
                  "zone_id": row.zone_id, "capacity": None if row.capacity is None
                  else str(row.capacity), "capacity_uom": row.capacity_uom}
-                for row in candidates(stmt, Location, Location.code)]
+                for row in matches]
         return {"kind": kind, "rows": rows}
 
     if kind == "hu":

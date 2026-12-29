@@ -13,9 +13,12 @@
 | `kind` | `product/owner/uom/lot/serial/location/hu/document/outbound/zone/receiving_dock` |
 | `object_id` | 在当前授权和筛选范围内重新核对已选对象 |
 | `offset` | 从零开始的偏移，按稳定排序连续读取 |
+| `scan` | 库位或物料完整扫描值，需选中有效仓库。不能叠加搜索、指定对象或翻页 |
 | `search` | 编码或名称前缀/模糊匹配 |
 | `warehouse_id` / `owner_id` | 收窄 |
 | `limit` | 返回数量上限（≤200） |
+
+在 PDA 查库位库存或任务确认目标位时，可使用本仓原始库位码、登记条码或打印的带仓标签。扫描会在当前仓库内精确检索启用库位，先拒绝歧义、标签类型或仓库不符，再由岗位核实实物。物料按授权内的完整 SKU 识别。选择器不写库存。
 
 ## 输出
 

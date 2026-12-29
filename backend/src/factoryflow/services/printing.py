@@ -139,6 +139,13 @@ def _label(warehouse, kind, code):
     return f"FF1:{kind}:{site}:{quote(code, safe='')}"
 
 
+def decode_label(site, kind, search):
+    raw = unquote(search.split(":", 3)[-1])
+    if not raw or search != _label(site, kind, raw):
+        raise ValidationError("标签类型或仓库不匹配，请重新选择。")
+    return raw
+
+
 def _access(db, context, wh, permission, write):
     if not context or context.delegation or context.principal.principal_type.value != "user":
         raise PermissionDenied("打印及预览仅限岗位人员本人。")
@@ -178,9 +185,7 @@ def execute(db, context, data, *, write=False):
     if "object_id" not in data:
         search = data.get("search", "").strip()
         if search.startswith("FF1:"):
-            raw = unquote(search.split(":", 3)[-1])
-            if search != _label(site, kind, raw):
-                raise ValidationError("标签类型或仓库不匹配，请重新选择。")
+            raw = decode_label(site, kind, search)
             q = q.where(code == raw)
         elif search:
             found = code.icontains(search, autoescape=True)

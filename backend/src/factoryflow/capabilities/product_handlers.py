@@ -186,7 +186,7 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
         if not isinstance(kind, str):
             raise ValidationError("kind is required")
         return query_service.picker_options(
-            session, scope=scope, kind=kind, search=_text(payload, "search"),
+            session, scope=scope, kind=kind, search=_text(payload, "search"), scan=payload.get("scan"),
             warehouse_id=_int(payload, "warehouse_id"), owner_id=_int(payload, "owner_id"),
             object_id=_int(payload, "object_id"), offset=payload.get("offset", 0),
             limit=payload.get("limit", 20))
