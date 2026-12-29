@@ -200,6 +200,9 @@
 | CAP-RPT-023 | 受控报表设计与查询 | stock.read | 查询 | 视数据集追加原主题全部权限 |
 | CAP-RPT-024 | 报表模板、运行证据与排程预演 | stock.read | 查询 | 仅 library。按数据集追加全部业务权限 |
 | CAP-RPT-025 | 维护报表、生成文件与管理排程 | report.design, stock.read | 人工 | 限本人，发布共享和排程需附加权限 |
+| CAP-RPT-026 | 企业对账查询、预览及导出 | masterdata.read, report.statement, return.read, stock.read | 查询 | 仅查伙伴、模板、批次和明细，按方向验读权 |
+| CAP-RPT-027 | 发布对账模板与导入对账单 | masterdata.read, report.statement, return.read, stock.read | 人工 | 按方向验读权，发布需共享权，导入需文件权 |
+| CAP-RPT-028 | 独立复核对账批次 | masterdata.read, report.statement, report.verify, return.read, stock.read | 人工 | 按方向验读权，导入人不得复核 |
 | CAP-TASK-002 | Task and document lifecycle | task.read | 查询 | 按授权只读 |
 | CAP-TASK-004 | Pause / resume / exception / takeover | task.execute | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-TASK-005 | Execution evidence, takeovers and loss handling | task.execute, task.read | 人工 | 现场确认、实际过账或实物处置 |

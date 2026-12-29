@@ -19,6 +19,9 @@ def qualifications(key, action):
 
     from factoryflow.capabilities.business_reasons import USES, usage_rights
 
+    if key in {"CAP-RPT-026","CAP-RPT-027","CAP-RPT-028"}:
+        from factoryflow.services.statements.service import rights
+        return {title:sorted(rights(action,side)) for title,side in (("客户","customer"),("供应商","supplier"))}
     if key in {"CAP-RPT-024","CAP-RPT-025"}:
         from factoryflow.services.report_library import rights, SOURCES, MANAGED
         result={d["title"]: sorted(rights(action,t)) for t,d in SOURCES.items() if action not in MANAGED or t!="review"}
@@ -155,6 +158,9 @@ LABELS = {
     "return.supplier": "采购退供",
     "return.write": "维护退货单据",
     "schedule.manage": "维护值守排程",
+    "report.statement": "查看伙伴对账与差异",
+    "report.import": "导入伙伴对账单",
+    "report.verify": "独立复核对账结果",
     "report.design": "维护个人报表与生成文件",
     "report.publish": "发布仓库与货主共享报表",
     "schedule.read": "查询与预演值守",

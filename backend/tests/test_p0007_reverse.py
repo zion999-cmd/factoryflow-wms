@@ -16,8 +16,8 @@ def filters(scene, kind):
     return dict(kind=kind, warehouse_id=scene["wh"].id, owner_id=scene["ox"].id)
 
 
-def shipped(db, c, auth, scene, qty=5):
-    order, binding = pick(db, scene, c, auth, _stage(db, scene), qty)
+def shipped(db, c, auth, scene, qty=5, *, partner=None, ordered=None):
+    order, binding = pick(db, scene, c, auth, _stage(db, scene), ordered or qty, partner=partner)
     code, _ = open_box(db, scene, c, auth)
     packed = ok(c, auth, "CAP-OUT-012", pack(code, order, binding.id, qty))
     ok(c, auth, "CAP-OUT-012", {"action": "seal", "code": code})

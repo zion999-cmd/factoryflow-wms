@@ -58,3 +58,27 @@ backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities
 backend/.venv/bin/python tools/wms-ops/permission_matrix.py && make capabilities docs-check lint && ./wms web-check
 ./wms browser --build e2e/p0009-design.spec.ts
 ```
+
+## 企业对账与 0083 在办升级
+
+基于 5474c573145e053f361063574c1645c35795b87c，使用统一实例与 TEST。下列数据来自合成业务。对账明细的差异为外部减内部，所有单据行按本身单位分别核对。原文件、影像及口令不入仓。
+
+- 采购原要求 10，实际 4 和 3，外部 5 箱按 1 箱 2 件换算，签收顺序相反。未交 3，履行净额 7。另报签收 8 时，差异 +1。改名沿用旧预览、相同快照改命令号重导、导入人自审、重复复核、另一货主导出均拒绝。撤销入库读权后导出回执及原命令重放均拒绝。对账前后库存流水逐条相同。
+- 文件含一组重复事件号、未知单位、未匹配订单和超过截止的行。两条重复记录都不累计，待核实结果不能确认一致。独立人员可留存异议。真实退供单经过审批、预占、拣货、发运，唯一来源按发运计 2。双行同身份的退供不分摊，原两行及退供凭证均标待核实，后者不标行号、物料或可用数量。
+- 旧代码用 git archive 取出 5474c57，在临时库迁至 0082 创建真实业务、共享报表和私人 CSV。升级 0083 前后逐项比较主体 2、角色授权 69、主体角色 2、命令 5、审计 27、来源 6、入库订单/收货确认/待上架/任务行/流水/余额/身份/报表版本/运行文件各 1，完全一致。旧账号无新增对账权，旧查询快照及收货回执可回读。上架后库存 6、流水 3，原私人 CSV 内容逐字节等价。临时库使用既有 fixture 结束回收。
+- 首次专项返回 1，客户退货测试读取了错误的响应键。改用实际 return_order_id 后四项通过。首次升级检查返回 1，另两项迁移回归通过。0082 操作员已具备设计权，不能沿用 0081 缺设计权的预期，改为比对完整角色授权、个人和共享可见性及新对账权限。独立升级复跑 1 项退出 0。首次 Web 检查返回 2，修复表行类型和格式检查错误后 make web-check 返回 0，含 Vitest 39 文件 88 项。接入 Web 后契约检查发现动作来源变化，按原生成器更新矩阵。
+
+后端定向回归 53 项退出 0。再强化销售为订 8、部分发 5、两次实退 1 和 2，未交 3，履行净额 2。并发用 pg_blocking_pids 与 Lock 证明确在发布事务后排队，旧预览导入及重复发布均为 409，没有生成批次。最后专项 6 项退出 0。契约、文档、编译和构建复跑退出 0，保留大分包提示。Chromium 两项退出 0，包括真实受限人员发布模板、导入采购累计文件、他人查原始行及独立复核、导出意见。另查 PostgreSQL 确认库存净变动 7、复核者与导入者不同。
+
+```sh
+./wms test -vs --tb=short tests/p0009_statement_upgrade.py
+./wms test -vv --tb=short tests/test_p0009_report_design.py tests/test_p0009_report_operations.py tests/test_p0009_events.py tests/test_p0009_report_library.py tests/test_p0009_roles.py tests/test_p0009_statements.py tests/test_p0009_partners.py tests/test_p0007_reverse.py tests/test_p0007_packing.py
+./wms test -v --tb=short tests/test_p0009_statements.py
+backend/.venv/bin/python tools/wms-ops/permission_matrix.py
+make capabilities docs-check lint
+make web-check
+(cd web && npm run build -- --outDir ../tmp/verified-stmt83)
+./wms browser --build e2e/p0009-statements.spec.ts e2e/p0009-design.spec.ts
+```
+
+测试以专用合成文件为对端。真实伙伴格式、客户现场数据及设备未经验证。综合验收仍需同版验证跨来源需求、对账冲销、权限、连续运营与大批量导出，不能用本节替代。

@@ -1,6 +1,6 @@
 # AI Capability Eligibility（P0005-B1，R1～R5 收口）
 
-> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **219** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
+> 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **222** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 早期审计起点 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
@@ -16,7 +16,7 @@
 > 这**不表示**业务上永久必须人工操作。若后续提供 P-01（无副作用提案契约）与 P-02（提案-执行参数绑定），
 > 该类别可升为 `PROPOSAL_ONLY`。业务上确需人工决策的项（如报废审批、接管决定）无论是否提供提案路径都保持人工决策。
 
-> 全部 219 项就绪度均为 `NOT_READY`：仅按冻结期静态规则评估，实际准入见文末。资格不替代人员权限与操作审批。
+> 全部 222 项就绪度均为 `NOT_READY`：仅按冻结期静态规则评估，实际准入见文末。资格不替代人员权限与操作审批。
 
 ## 二、历史 B-F01 与当前边界
 
@@ -31,7 +31,7 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | 只读契约 `CAP-HU-007`：仅按 `hu_code` 全局查找 | `query_hu_contents` 用 `HandlingUnit.code == payload['hu_code']` 直接查 | 任一货主可读他人 HU 内容与位置 |
 | `authorise()` 仅校验权限字符串 | `capabilities/__init__.py::authorise` 只做 `permissions - granted`；`CallContext` 仅含 `user_id/service_id/session_id` | 无仓库/货主作用域，无行级过滤 |
 
-## 三、219 项逐项审计
+## 三、222 项逐项审计
 
 | Contract | 业务能力 | 操作 | Side Effect | Permissions | Approval | Identity & Scope | AI Eligibility | Readiness | Blockers | Verification |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -117,6 +117,9 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | `CAP-RPT-023` | CAP-RPT-023 | 受控报表设计与查询 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 按数据集追加读权，运行时按表准入 | `backend/tests/test_p0009_report_design.py` |
 | `CAP-RPT-024` | CAP-RPT-024 | 报表模板、运行证据与排程预演 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 委托仅可查当前有效模板 | `backend/tests/test_p0009_report_library.py` |
 | `CAP-RPT-025` | CAP-RPT-025 | 维护报表、生成文件与管理排程 | write | report.design, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 发布与文件生成限本人 | `backend/tests/test_p0009_report_library.py` |
+| `CAP-RPT-026` | CAP-RPT-026 | 企业对账查询、预览及导出 | read | masterdata.read, report.statement, return.read, stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅查伙伴、模板、批次和明细，按方向验读权 | `backend/tests/test_p0009_statements.py` |
+| `CAP-RPT-027` | CAP-RPT-027 | 发布对账模板与导入对账单 | write | masterdata.read, report.statement, return.read, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 按方向验读权，发布需共享权，导入需文件权 | `backend/tests/test_p0009_statements.py` |
+| `CAP-RPT-028` | CAP-RPT-028 | 独立复核对账批次 | write | masterdata.read, report.statement, report.verify, return.read, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 按方向验读权，导入人不得复核 | `backend/tests/test_p0009_statements.py` |
 | `CAP-RPT-015` | CAP-RPT-015 | 库存健康与载具绑定 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_stock_history.py` |
 | `CAP-RPT-005` | CAP-RPT-005 | 入库与收货达成 | read | inbound.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_metrics.py` |
 | `CAP-RPT-006` | CAP-RPT-006 | 出库履约 | read | outbound.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_metrics.py` |
@@ -259,19 +262,19 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 
 | AI Eligibility | 数量 |
 |---|---:|
-| `READ_ONLY_ELIGIBLE` | 100 |
+| `READ_ONLY_ELIGIBLE` | 101 |
 | `APPROVAL_REQUIRED` | 34 |
-| `HUMAN_ONLY` | 85 |
+| `HUMAN_ONLY` | 87 |
 | `PROPOSAL_ONLY` | 0 |
 | `NOT_EXPOSED` | 0 |
 
-| **合计** | **219** |
+| **合计** | **222** |
 
 | Readiness | 数量 |
 |---|---:|
 | READY | 0 |
 | PARTIAL | 0 |
-| NOT_READY | 219 |
+| NOT_READY | 222 |
 | NOT_APPLICABLE | 0 |
 
 > 与上一版摘要（10/23/12）不一致的原因：上一版按人工判断逐项标注，未由规则复算；
@@ -283,7 +286,7 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 1. 可信主体与代理链；2. 仓库/货主作用域由服务端校验（含行级过滤）；3. 只读能力只返回范围内数据且有越权测试；
 4. 写能力具备审批绑定字段且审批平台可发行/核销；5. 结果核验（读回真实业务事实）；6. 逐契约明确幂等或恢复语义。
 
-当前 219 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
+当前 222 项均未同时满足 → `READY = 0`（Designer、控制台与基础配置契约同样未向 AI 开放）。
 
 ## 六、只读与提案层候选（不新增 CAP、不改 75 分母）
 
@@ -324,4 +327,4 @@ human 不提供模型工具。未列出、新增及混合契约不自动开放�
 
 ## D0034 策略分离
 
-上段为 D0033 的 187 项截面。现行 219 项，87 查询、35 提案、2 独立审批、95 人工或服务专属（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。
+上段为 D0033 的 187 项截面。现行 222 项，88 查询、35 提案、2 独立审批、97 人工或服务专属（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。
