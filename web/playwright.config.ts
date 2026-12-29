@@ -16,6 +16,9 @@ const device={ ...devices['Desktop Chrome'],hasTouch:process.env.FFWMS_FIELD_TES
 // The installed shell is verified before any warehouse exists. Business scenarios share
 // the same database afterwards, including workflows which create the first warehouse.
 const fresh=/ui-cleanliness\.spec\.ts$/;
+// The first-install journey creates EA, verifies the first owner and checks the
+// first stock sample. Keep its data for the remaining journeys.
+const installation=/web-console\.spec\.ts$/;
 
 export default defineConfig({
   testDir: './e2e',
@@ -38,7 +41,8 @@ export default defineConfig({
   },
   projects: [
     {name:'empty-site',use:device,testMatch:fresh},
-    {name:'chromium',use:device,testIgnore:fresh,dependencies:['empty-site']},
+    {name:'installation',use:device,testMatch:installation,dependencies:['empty-site']},
+    {name:'chromium',use:device,testIgnore:[fresh,installation],dependencies:['installation']},
   ],
   webServer: {
     env: { FFWMS_DATABASE_URL: DB_URL, FFWMS_AUTH: "database" },

@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from uuid import uuid4
 
 from factoryflow.capabilities.contracts import build_registry
-from factoryflow.config import settings
 from factoryflow.identity import DatabaseCredentialVerifier, create_principal, create_role, grant_role, login
 from factoryflow.security import ADMITTED_CAPABILITIES
 
@@ -40,7 +38,9 @@ def client_and_headers(db):
     db.commit()
     token = login(db, code=code, password=PASSWORD)["access_token"]
     db.commit()
-    engine = create_engine(settings.database_url)
+    # Hundreds of parameterized calls need separate authentication sessions,
+    # not a new connection pool for every capability and payload.
+    engine = db.get_bind().engine
     app = create_app()
     app.state.credential_verifier = DatabaseCredentialVerifier(
         sessionmaker(bind=engine, expire_on_commit=False)
