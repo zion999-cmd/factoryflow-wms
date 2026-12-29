@@ -473,7 +473,8 @@ def preview_change(session: Session, *, scope, entity: str, entity_id: int,
 
 # --------------------------------------------------------------------------- bulk import
 
-DATASETS = ("product", "partner", "uom", "category")
+DICTIONARIES = definition_service.DICTIONARIES
+DATASETS = ("product", "partner", "uom", *DICTIONARIES)
 
 
 def _normalise_rows(dataset: str, rows: list[dict]) -> list[dict]:
@@ -492,7 +493,7 @@ def _normalise_rows(dataset: str, rows: list[dict]) -> list[dict]:
 
 
 #: Datasets whose rows are shared vocabulary, not owner-scoped master data.
-SHARED_DATASETS = frozenset({"uom", "category"})
+SHARED_DATASETS = frozenset({"uom", *DICTIONARIES})
 
 
 def _assert_dataset_authority(scope, permissions: set[str] | None, dataset: str) -> None:
@@ -579,8 +580,8 @@ def _import_digest(session: Session, *, dataset: str, rows: list[dict],
             record = session.scalar(select(Partner).where(Partner.code == code))
         elif dataset == "uom":
             record = session.scalar(select(Uom).where(Uom.code == code))
-        elif dataset == "category":
-            record = session.scalar(select(DefinitionItem).filter_by(group_code="product.category", code=code))
+        elif dataset in DICTIONARIES:
+            record = session.scalar(select(DefinitionItem).filter_by(group_code=DICTIONARIES[dataset], code=code))
         targets.append({"impact": item.get("impact"), "row": item["row"], "action": item["action"], "code": code,
                         "id": getattr(record, "id", None),
                         "version": getattr(record, "version", None),
@@ -621,14 +622,18 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
                   seen: set[str]) -> dict:
     key = str(values.get("code") or values.get("sku") or "").strip()
     max_code, max_name = {"product": (64, 255), "partner": (64, 200),
-                          "category": (64, 120), "uom": (16, 64)}[dataset]
+                          "uom": (16, 64)}.get(dataset, (64, 120))
     if not key or len(key) > max_code:
         raise ValidationError(f"请填写不超过 {max_code} 字符的编码。")
     if len(str(values.get("name") or "")) > max_name:
         raise ValidationError(f"名称不能超过 {max_name} 字符。")
-    if dataset == "category":
+    if dataset in DICTIONARIES:
         if not key.replace("_", "").replace("-", "").replace(".", "").isalnum():
             raise ValidationError("分类编码只能包含文字、数字、下划线、短横线和点。")
+        if set(values) - {"code", "name", "description", "update"}:
+            raise ValidationError("字典导入仅支持编码、名称、说明及更新标记。")
+        if values.get("name") is not None:
+            definition_service._clean_name(values["name"], field="名称")
         definition_service._clean_description(values.get("description"))
     values["code"] = key
     for field in ("update", "batch_tracked", "serial_controlled", "decimals_allowed"):
@@ -713,24 +718,15 @@ def _classify_row(session: Session, *, scope, dataset: str, values: dict,
         if (existing and update and values.get("decimals_allowed") is not None
                 and values["decimals_allowed"] != existing.decimals_allowed):
             raise ValidationError("不可通过导入变更已有单位的小数规则。")
-    elif dataset == "category":
-        existing = definition_service.describe(
-            session, group="product.category", code=key) if _category_exists(
-                session, key) else None
+    elif dataset in DICTIONARIES:
+        existing = session.scalar(select(DefinitionItem).filter_by(
+            group_code=DICTIONARIES[dataset], code=key))
     if existing is not None:
         if not update:
             raise ConflictError(f"{key} already exists")
         return {"action": "update", "values": values, "impact": impact,
                 "record_id": getattr(existing, "id", None) or existing.get("id")}
     return {"action": "create", "values": values}
-
-
-def _category_exists(session: Session, code: str) -> bool:
-    from factoryflow.domain.definitions import DefinitionItem
-
-    return session.scalar(select(DefinitionItem).where(
-        DefinitionItem.group_code == "product.category",
-        DefinitionItem.code == code)) is not None
 
 
 def _require_owner(session: Session, scope, owner_id: int | None) -> int:
@@ -784,9 +780,9 @@ def _create_row(session: Session, *, scope, dataset: str, values: dict, actor: s
             name=str(values.get("name") or values["code"]),
             decimals_allowed=bool(values.get("decimals_allowed")))
         return
-    if dataset == "category":
+    if dataset in DICTIONARIES:
         definition_service.create_item(
-            session, group="product.category", code=str(values["code"]),
+            session, group=DICTIONARIES[dataset], code=str(values["code"]),
             name=str(values.get("name") or values["code"]),
             description=str(values.get("description") or ""), actor=actor)
         return
@@ -826,10 +822,10 @@ def _update_row(session: Session, *, scope, dataset: str, values: dict,
         if values.get("name"):
             uom.name = str(values["name"])
         return
-    if dataset == "category":
-        row = definition_service.describe(session, group="product.category", code=key)
+    if dataset in DICTIONARIES:
+        row = definition_service.describe(session, group=DICTIONARIES[dataset], code=key)
         definition_service.update_item(
-            session, group="product.category", code=key,
+            session, group=DICTIONARIES[dataset], code=key,
             expected_version=int(row["version"]), name=values.get("name"),
             description=values.get("description"), actor=actor)
         return
@@ -852,13 +848,11 @@ def export_rows(session: Session, *, scope, dataset: str) -> list[dict]:
                  else str(row.unit_volume_l)}
                 for row in session.scalars(stmt.order_by(Product.sku)).all()]
     if dataset == "partner":
-        return partner_service.list_partners(
-            session, scope=scope, offset=0, limit=200)["rows"]
+        return partner_service.export_partners(session, scope=scope)
     if dataset == "uom":
         return [{"code": row.code, "name": row.name,
                  "decimals_allowed": row.decimals_allowed}
                 for row in session.scalars(select(Uom).order_by(Uom.code)).all()]
-    if dataset == "category":
-        return definition_service.list_items(
-            session, group="product.category", offset=0, limit=200)["rows"]
+    if dataset in DICTIONARIES:
+        return list(definition_service.export_items(session, group=DICTIONARIES[dataset]))
     raise ValidationError(f"unknown dataset {dataset!r}")

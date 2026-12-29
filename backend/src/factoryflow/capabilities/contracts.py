@@ -4817,6 +4817,8 @@ _CONFIG_TEMPLATE = {"type": "integer", "minimum": 1}
 
 
 def _config_schemas() -> dict[str, dict]:
+    from factoryflow.services.onboarding_service import DATASETS
+
     page = {"offset": {"type": "integer", "minimum": 0},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100}}
     return {
@@ -4826,6 +4828,7 @@ def _config_schemas() -> dict[str, dict]:
             "properties": {
                 "action": {"type": "string",
                            "enum": ["list_groups", "list_items", "describe", "my_uses"]},
+                "download": {"const": True},
                 "group": {"type": "string", "maxLength": 64},
                 "code": {"type": "string", "maxLength": 64},
                 "search": {"type": "string", "maxLength": 120},
@@ -4936,7 +4939,7 @@ def _config_schemas() -> dict[str, dict]:
             "required": ["dataset"],
             "oneOf": [{"required": ["rows"]}, {"required": ["workbook"]}, {"required": ["template"]}],
             "properties": {
-                "dataset": {"type": "string", "enum": ["product", "partner", "uom", "category"]},
+                "dataset": {"type": "string", "enum": list(DATASETS)},
                 "template": {"const": True},
                 "workbook": {"type": "string", "minLength": 1, "maxLength": 1398104},
                 "owner_id": {"type": "integer", "minimum": 1},
@@ -4948,7 +4951,7 @@ def _config_schemas() -> dict[str, dict]:
             "type": "object", "additionalProperties": False,
             "required": ["dataset", "rows", "expected_digest"],
             "properties": {
-                "dataset": {"type": "string", "enum": ["product", "partner", "uom", "category"]},
+                "dataset": {"type": "string", "enum": list(DATASETS)},
                 "rows": {"type": "array", "items": {"type": "object"}},
                 "expected_digest": {"type": "string", "maxLength": 128},
                 "command_ref": {"type": "string", "maxLength": 64},

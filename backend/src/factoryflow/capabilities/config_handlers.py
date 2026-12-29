@@ -147,6 +147,14 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         action = payload["action"]
         if action in ("list_items", "describe") and not payload.get("group"):
             raise ValidationError("请选择定义组")
+        if payload.get("download"):
+            if action != "list_items" or "offset" in payload or "limit" in payload:
+                raise ValidationError("导出使用完整筛选，请不要传页码。")
+            from factoryflow.services.master_workbook import dictionary_file
+
+            rows = definition_service.export_items(
+                session, group=payload["group"], search=payload.get("search"), active=payload.get("active"))
+            return {"action": action, "group": payload["group"], **dictionary_file(rows)}
         if action == "my_uses":
             from factoryflow.capabilities.business_reasons import my_uses
 
@@ -536,6 +544,15 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
 
     def import_apply(payload: dict) -> dict:
         _require("masterdata.write")
+        if payload["dataset"] in onboarding_service.SHARED_DATASETS and context is not None:
+            from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock
+            from factoryflow.services.locked_access import require_grants
+
+            acquire_admin_lock(session)
+            acquire_config_lock(session)
+            session.expire_all()
+            require_grants(session, context, {"config.manage", "masterdata.write", "*.global"},
+                           set(), set())
         return {"action": "apply", **onboarding_service.apply_import(
             session, scope=scope, dataset=payload["dataset"], rows=payload["rows"],
             expected_digest=str(payload["expected_digest"]), actor=actor_id,

@@ -125,6 +125,11 @@ GROUPS: tuple[Group, ...] = (
 )
 
 GROUP_BY_CODE = {group.code: group for group in GROUPS}
+# Category retains its original import key. Fixed vocabulary is never importable.
+DICTIONARIES = {
+    ("category" if g.code == "product.category" else g.code): g.code
+    for g in GROUPS if g.kind == "configurable"
+}
 
 
 def _assert_group(code: str) -> Group:
@@ -418,3 +423,20 @@ def evidence(session, *, scope, group, code, offset, limit):
         result.update(products=page(products, [Product.sku]),
                       locations=page(locations, [Warehouse.code, Location.code]))
     return result
+
+
+def export_items(session, *, group: str, search=None, active=None):
+    """One ordered query. Export the same filter, without a UI page limit."""
+    meta = _assert_group(group)
+    if meta.kind == "fixed":
+        for item in meta.items:
+            if active is not None and active != item.active:
+                continue
+            if search and search.strip().lower() not in f"{item.code} {item.name}".lower():
+                continue
+            yield _item_row(group, item, editable=False)
+        return
+    stmt = _item_query(group, search=search, active=active).order_by(
+        DefinitionItem.sort_order, DefinitionItem.code)
+    for row in session.scalars(stmt.execution_options(yield_per=500)):
+        yield _item_row(group, _as_item(row), editable=True)

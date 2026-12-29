@@ -6,6 +6,7 @@ from zipfile import ZipFile
 from openpyxl import Workbook, load_workbook
 
 from factoryflow.errors import ValidationError
+from factoryflow.services.definition_service import DICTIONARIES
 from factoryflow.services.designer_service import EXCEL_MAX_BYTES, EXCEL_MAX_UNCOMPRESSED_BYTES
 
 COMMON = {"编码": "code", "名称": "name", "更新已有": "update"}
@@ -15,7 +16,7 @@ FIELDS = {
                 "单位净重千克": "unit_net_weight_kg", "单位体积升": "unit_volume_l"},
     "partner": {"角色": "roles"},
     "uom": {"允许小数": "decimals_allowed"},
-    "category": {"说明": "description"},
+    **{key: {"说明": "description"} for key in DICTIONARIES},
 }
 MAX_BYTES = min(EXCEL_MAX_BYTES, 1024 * 1024)
 
@@ -88,3 +89,34 @@ def _rows(sheet, dataset, owner):
                 row["linked_owner_ids"] = [owner]
         rows.append(row)
     return rows
+
+
+def dictionary_file(rows):
+    """Operational inventory of settings. Keep leading zeros and formula-like labels as text."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "标准定义"
+    sheet.freeze_panes = "A2"
+    sheet.append(["编码", "名称", "说明", "状态", "版本", "排序", "来源"])
+    for i, width in enumerate([27, 35, 60, 12, 12, 12, 18], start=1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    total = 0
+    for total, row in enumerate(rows, 1):
+        if total >= 1048576:
+            raise ValidationError("超过工作表容量，请缩小查询范围分开导出。")
+        values = [row["code"], row["name"], row["description"], "启用" if row["active"] else "停用",
+                  row["version"], row["sort_order"], "企业维护" if row["editable"] else "系统固定"]
+        for column, value in enumerate(values, 1):
+            if isinstance(value, str) and ILLEGAL_CHARACTERS_RE.search(value):
+                raise ValidationError(f"第 {total} 项含工作表无法表示的控制字符，请核实定义。")
+            cell = sheet.cell(total+1, column, value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+                cell.number_format = "@"
+    sheet.auto_filter.ref = sheet.dimensions
+    raw = BytesIO()
+    book.save(raw)
+    return {"workbook": b64encode(raw.getvalue()).decode("ascii"), "total": total}

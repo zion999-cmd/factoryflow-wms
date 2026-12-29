@@ -1748,6 +1748,9 @@
             "my_uses"
           ]
         },
+        "download": {
+          "const": true
+        },
         "group": {
           "type": "string",
           "maxLength": 64
@@ -2353,7 +2356,16 @@
             "product",
             "partner",
             "uom",
-            "category"
+            "category",
+            "reason",
+            "reason.freeze",
+            "reason.receipt",
+            "reason.exception",
+            "reason.cancel",
+            "reason.count",
+            "reason.return",
+            "reason.production",
+            "reason.disposition"
           ]
         },
         "template": {
@@ -2442,7 +2454,16 @@
             "product",
             "partner",
             "uom",
-            "category"
+            "category",
+            "reason",
+            "reason.freeze",
+            "reason.receipt",
+            "reason.exception",
+            "reason.cancel",
+            "reason.count",
+            "reason.return",
+            "reason.production",
+            "reason.disposition"
           ]
         },
         "rows": {

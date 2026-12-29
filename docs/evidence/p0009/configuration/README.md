@@ -31,3 +31,13 @@
 - 前端首次类型检查发现组件可选回调直接调用，退出 2。修正后 80 过，补充动作匹配测试后 `./wms web-check && make capabilities docs-check` 82 过，退出 0。能力 216，新增本人使用查询后顶层动作 468。
 - 浏览器首次 2 过 1 失败，退出 1。选择框已选文本覆盖内层输入，定位器等待超时。核实 18801 已退出，TEST 会话和等待锁为零。改用可见选择区域，无强制点击。复跑 `./wms browser --build e2e/p0007-protection.spec.ts e2e/p0009-reasons.spec.ts e2e/p0009-config.spec.ts` 3 过，退出 0。按真实业务和数据库核对在手 10，冻结 3，按原命令读取原因版本 1。
 - 调整分类选项显示宽度后复跑相同前端和契约检查，82 过，退出 0。扩大浏览器回归 `./wms browser --build e2e/p0007-protection.spec.ts e2e/p0009-reasons.spec.ts e2e/p0009-config.spec.ts e2e/p0007-{receipt,putaway,counting,production,reverse,incidents}.spec.ts`，11 过，退出 0。覆盖配置、[冻结引用](business-reason.png)、收货、上架、盘点、生产单、逆向、异常换装及审批业务。其余七类原因的逐项选用、回读和重放由 HTTP 验证，未将普通浏览器业务通过计作逐项选用证明。
+
+## 配置工作簿
+
+2ca0a0b 后的字典批量维护提交，0078。TEST 串行执行。
+
+- `./wms test -vv --tb=short tests/test_p0009_dictionary_workbook.py tests/test_p0007_master_import.py tests/test_p0008_action_receipts.py tests/test_p0007_foundation.py tests/test_p0007_config_fields.py tests/test_p0007_review_guards.py tests/test_p0009_roles.py tests/test_p0009_configuration.py tests/test_p0009_business_reasons.py tests/test_p0008_receipt_access.py`，119 过，退出 0。实测 208 条导入成功，停用 1 条后逐项核对 207 条导出编码。名称 `=1+1` 保持文本。校验跨组变更、预览后停用、非全局维护、撤销配置权限后的原预览和应用回执。陈旧预览提交被拒，同行新增未生效。
+- 生成权限目录后运行 `make capabilities docs-check && ./wms web-check`，退出 0，包含 82 项前端单测。
+- 浏览器初跑 6 过 1 失败，退出 1。提交后按钮卸载导致弹窗焦点丢失，Esc 未关闭，遮挡导出操作。核实 TEST 等待锁与残留连接为零、18801 已释放。增加可见返回按钮，完成后恢复焦点。首次复查 ESLint 的 no-undef 拒绝 DOM 全局类型，退出 2，改为从按钮推导引用类型。
+- `./wms browser --build e2e/p0009-dictionary.spec.ts e2e/p0007-foundation.spec.ts e2e/p0009-config.spec.ts e2e/p0009-reasons.spec.ts` 7 过，退出 0。验证下载、上传、预览零写入、整批落地 27 行、焦点、键盘退出和跨页工作簿逐项核对。再次执行前端检查、能力、文档及生产构建，全部退出 0，82 项单测通过。Vite 仍提示主包较大。
+- 18800 只切换本工作树与本次管理的 DEV 服务。旧服务按计划接受 TERM，退出 143。无数据库迁移，切换前 0078、3 个账号、18 项定义、0 行库存。新版本 index-CJZfoVZN.js，/health/ready 数据库 ok，TEST 无会话，等待锁为零。

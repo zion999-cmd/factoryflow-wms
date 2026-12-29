@@ -8,7 +8,10 @@
  */
 import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Table, Tabs, Tag,
   Typography, message } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
+import { saveBlob } from '../../api/workbook';
+import { invokeRead } from '../../api/commands';
+import { MasterImport } from './MasterImport';
 import { Page } from '../../components/Page';
 import { useSession } from '../../app/session-context';
 import { useSubmission } from '../../api/submission';
@@ -36,6 +39,9 @@ export function DefinitionsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<DefinitionItemRow | null>(null);
+  const closeImport=useRef<ComponentRef<typeof Button>>(null);
+  const [importing,setImporting]=useState(false);
+  const [exporting,setExporting]=useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ code: '', name: '', description: '' });
 
@@ -74,6 +80,22 @@ export function DefinitionsPage() {
     void loadDefinitionGroups(token)
       .then((result) => setGroups(result.result.groups))
       .catch(() => undefined);
+  };
+
+  const download = async () => {
+    if (!current) return;
+    setExporting(true);
+    try {
+      const {result}=await invokeRead<{workbook:string;total:number}>(token,'CAP-CFG-001',{
+        action:'list_items', group, search:search||undefined, active:activeOnly||undefined, download:true,
+      });
+      saveBlob(result.workbook,current.name+'-定义清单.xlsx');
+      message.success('已导出'+current.name+' '+result.total+' 项');
+    } catch (cause) {
+      message.error(describeError(cause));
+    } finally {
+      setExporting(false);
+    }
   };
 
   const write = async (payload: Record<string, unknown>, label: string) => {
@@ -132,6 +154,17 @@ export function DefinitionsPage() {
   return (
     <Page title="标准定义" breadcrumb={['基础配置', '标准定义']}
       description="系统固定词汇与客户可维护分类的唯一来源。固定词汇的代码直接决定校验与容量规则，不可修改；可维护分类只影响标签与筛选。">
+      {importing && current?.editable && canWrite && session?.permissions.includes('masterdata.write') &&
+        <Modal open title="批量维护定义"
+          footer={<Button ref={closeImport} onClick={()=>setImporting(false)}>返回定义清单</Button>} width={840} onCancel={()=>setImporting(false)}>
+          <MasterImport key={scopeGeneration+':'+group}
+            dictionary={{code:group==='product.category'?'category':group,name:current.name}}
+            onDone={async()=>{
+              setPage(1);setSearch('');reload();
+              // 已提交按钮会被移除，恢复弹窗焦点，保留键盘退出能力。
+              closeImport.current?.focus();
+            }}/>
+        </Modal>}
       {selected&&<DefinitionHistory key={scopeGeneration} row={selected} close={()=>setSelected(undefined)}/>}
       {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Card size="small">
@@ -160,6 +193,9 @@ export function DefinitionsPage() {
               setForm({ code: '', name: '', description: '' });
             }}>新增分类</Button>
           )}
+          {canWrite && current?.editable && session?.permissions.includes('masterdata.write') &&
+            <Button onClick={()=>setImporting(true)}>批量维护</Button>}
+          <Button disabled={!current} loading={exporting} onClick={()=>void download()}>导出筛选结果</Button>
           <Typography.Text type="secondary">共 {total} 项</Typography.Text>
         </Space>
         {current && !current.editable && (

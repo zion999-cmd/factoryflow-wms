@@ -53,7 +53,17 @@ def authorize(db, record, ctx, contract, *, payload=None):
         _proof(classified == ("business_reason" in payload))
     usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
              and record.result.get("action") == "my_uses")
-    if not classified and not usage and not key.startswith("CAP-SCH-") and key not in {
+    shared_import = False
+    if key in {"CAP-CFG-008", "CAP-CFG-009"}:
+        from factoryflow.services.onboarding_service import SHARED_DATASETS, DATASETS
+
+        _proof(isinstance(record.result, dict) and record.result.get("dataset") in DATASETS)
+        dataset = record.result["dataset"]
+        template = key == "CAP-CFG-008" and record.result.get("action") == "template"
+        if payload is not None:
+            _proof(dataset == payload.get("dataset") and template == bool(payload.get("template")))
+        shared_import = not template and dataset in SHARED_DATASETS
+    if not (classified or usage or shared_import) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -65,6 +75,9 @@ def authorize(db, record, ctx, contract, *, payload=None):
     legacy_notice = set()
     if classified:
         required.add("masterdata.read")
+    elif shared_import:
+        required.add("config.manage")
+        _proof(record.global_scope is True and ctx.global_scope)
     elif usage:
         from factoryflow.capabilities.business_reasons import usage_rights
 

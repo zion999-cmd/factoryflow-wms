@@ -19,6 +19,8 @@ def qualifications(key, action):
 
     from factoryflow.capabilities.business_reasons import USES, usage_rights
 
+    if key in {"CAP-CFG-008", "CAP-CFG-009"}:
+        return {"共享字典及单位预览与提交": ("config.manage", "*.global")}
     if key in USES and USES[key][2] in (None, action):
         return {"引用企业原因分类": ("masterdata.read",)}
     if key == "CAP-CFG-001" and action == "my_uses":

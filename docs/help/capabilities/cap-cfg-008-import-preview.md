@@ -10,14 +10,18 @@
 
 | 字段 | 说明 |
 |---|---|
-| `dataset` | `product` / `partner` / `uom` / `category` |
-| `rows` | 规整后的行（上限 500 行；前端负责 Excel 解析与列映射） |
+| `dataset` | 物料 product、伙伴 partner、单位 uom、物料分类 category 或可维护的业务字典组代码 |
+| `template` | 传 true 下载模板 |
+| `rows` 或 `workbook` | 提交规整后的行或由服务端解析的单表 Excel 文件，最多 500 行，与模板下载互斥 |
+| `owner_id` | 导入物料、伙伴工作簿时选择的货主 |
 
 ## 输出
 
 `{dataset,rows:[{row,action,reason?}],summary:{create,update,conflict,invalid,total},digest}`
 
 ## 规则
+
+- 单位与共享字典的导入预览还需全局配置权限。标准定义中的导出清单仅供核对，批量修改请下载导入模板。
 
 - 预览的严格程度与写入一致：货主越权、分类不存在或已停用、伙伴缺少角色或货主关联都会让该行 `invalid`。
 - 同文件内重复代码判 `invalid`，不猜测保留哪一行。

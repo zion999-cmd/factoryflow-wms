@@ -12,16 +12,19 @@ type Batch = ImportPreview & { input_rows: Record<string, unknown>[] };
 const datasets = { product: '物料', partner: '业务伙伴', category: '物料分类', uom: '计量单位' };
 const labels = { create: '新增', update: '更新', invalid: '无效', conflict: '冲突' };
 
-export function MasterImport({ onDone }: { onDone: () => Promise<void> }) {
+export function MasterImport({ onDone, dictionary }: {
+  onDone: () => Promise<void>; dictionary?: { code:string; name:string };
+}) {
   const { session, can, token, scope } = useSession();
   const submit = useSubmission();
-  const [dataset, setDataset] = useState<keyof typeof datasets>('product');
+  const [choice, setDataset] = useState<keyof typeof datasets>('product');
+  const dataset = dictionary?.code ?? choice;
   const [owner, setOwner] = useState<number | null>(scope.ownerId);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Batch>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const shared = dataset === 'uom' || dataset === 'category';
+  const shared = !!dictionary || dataset === 'uom' || dataset === 'category';
   const reset = () => { setPreview(undefined); setError(''); setNotice(''); };
 
   async function run(action: () => Promise<void>) {
@@ -33,7 +36,7 @@ export function MasterImport({ onDone }: { onDone: () => Promise<void> }) {
   }
   async function download() {
     const file = await invokeRead<{ workbook: string }>(token, 'CAP-CFG-008', { dataset, template: true });
-    saveBlob(file.result.workbook, datasets[dataset] + '导入模板.xlsx');
+    saveBlob(file.result.workbook, (dictionary?.name ?? datasets[choice]) + '导入模板.xlsx');
   }
   async function inspect(file: File) {
     if (file.size > 1024 * 1024) { setError('文件超过 1 MiB，请拆分后预览。'); return; }
@@ -63,11 +66,12 @@ export function MasterImport({ onDone }: { onDone: () => Promise<void> }) {
         {dataset === 'partner' && '角色填写 SUPPLIER、CUSTOMER 或 CARRIER，多项用英文逗号分隔。'}
       </Typography.Text>
       <Space wrap>
-        <Select aria-label="导入类型" value={dataset} disabled={busy} style={{ width: 130 }}
+        {dictionary ? <strong>导入至 {dictionary.name}</strong> :
+        <Select aria-label="导入类型" value={choice} disabled={busy} style={{ width: 130 }}
           options={Object.entries(datasets).filter(([key]) =>
             ['product', 'partner'].includes(key) || (can('config.manage') && session?.global_scope))
             .map(([value, label]) => ({ value, label }))}
-          onChange={(next) => { setDataset(next); reset(); }} />
+          onChange={(next) => { setDataset(next); reset(); }} />}
         {!shared && <ObjectPicker kind="owner" placeholder="选择导入货主" value={owner}
           disabled={busy || !!scope.ownerId} style={{ width: 240 }}
           onChange={(id) => { setOwner(id); reset(); }} />}

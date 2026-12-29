@@ -90,6 +90,20 @@ def list_partners(session: Session, *, scope, search: str | None = None,
                   limit: int = DEFAULT_LIMIT) -> dict:
     if offset < 0 or limit < 1 or limit > 200:
         raise ValidationError("offset must be >= 0 and limit between 1 and 200")
+    stmt = _filtered(scope, search, owner_id, active, roles)
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = list(session.scalars(
+        stmt.order_by(Partner.code, Partner.id).offset(offset).limit(limit)).all())
+    return {"total": int(total), "offset": offset, "limit": limit,
+            "rows": [_row(session, partner, scope) for partner in rows]}
+
+
+def export_partners(session, *, scope):
+    stmt = _filtered(scope, None, None, None, None).order_by(Partner.code, Partner.id)
+    return [_row(session, partner, scope) for partner in session.scalars(stmt)]
+
+
+def _filtered(scope, search, owner_id, active, roles):
     owners = _scope_owners(scope)
     if owners is not None and owner_id is not None and int(owner_id) not in owners:
         raise PermissionDenied("owner outside the authorised scope")
@@ -118,11 +132,7 @@ def list_partners(session: Session, *, scope, search: str | None = None,
                                       details={"allowed": list(PARTNER_ROLES)})
         stmt = stmt.where(Partner.id.in_(
             select(PartnerRole.partner_id).where(PartnerRole.role.in_(roles))))
-    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = list(session.scalars(
-        stmt.order_by(Partner.code, Partner.id).offset(offset).limit(limit)).all())
-    return {"total": int(total), "offset": offset, "limit": limit,
-            "rows": [_row(session, partner, scope) for partner in rows]}
+    return stmt
 
 
 def describe_partner(session: Session, *, scope, partner_id: int | None = None,

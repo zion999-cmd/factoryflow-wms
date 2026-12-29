@@ -2,7 +2,7 @@
 
 ## 1. 适用范围
 
-首批支持四个数据集：物料（product）、业务伙伴（partner）、计量单位（uom）、物料分类（category）。
+支持物料、业务伙伴、计量单位、物料分类和企业维护的业务字典。
 导入是**预览 → 应用**两步：预览给出每行判定与摘要，应用必须携带同一摘要，整批或全回滚。
 
 ## 2. 行格式
@@ -12,7 +12,7 @@
 | product | `code`（SKU）、`name`、`uom`、`owner_id` | `category`、`batch_tracked`、`serial_controlled`、`decimals_allowed`、`unit_net_weight_kg`、`unit_volume_l`、`update` |
 | partner | `code`、`name`、`roles`、`linked_owner_ids` | `update` |
 | uom | `code` | `name`、`decimals_allowed` |
-| category | `code` | `name`、`description` |
+| category 或可维护的业务字典组 | `code` | `name`、`description`、`update` |
 
 `roles` 取值 `SUPPLIER`/`CUSTOMER`/`CARRIER`；`linked_owner_ids` 必须是数组（或逗号分隔字符串）。
 
@@ -46,3 +46,9 @@
 物料新增默认单位 EA，默认关闭批次、序列和小数。伙伴角色填英文角色，多项用英文逗号分隔。
 更新不可通过导入更换物料货主、单位、追踪方式或伙伴关联。修改共享物理参数及分类需全局范围。
 单位、分类数据集需要全局范围及配置管理权限。
+
+## 在标准定义批量维护
+
+进入「基础配置 → 标准定义」，选择物料分类或业务原因。选择业务原因时先确认适用业务。点击「批量维护」下载空模板，填入编码、名称、更新已有和说明。核对弹窗中的目标和预览汇总，再确认整批导入。每次只处理一种用途。缺少全局范围、主数据维护或配置管理权限时不可办理。
+
+「导出筛选结果」按当前定义组、搜索词和启用筛选输出所有匹配项，包括当前页以外的记录。清单含当时版本和启用状态。导入请使用空模板，不能通过上传清单启停字典。

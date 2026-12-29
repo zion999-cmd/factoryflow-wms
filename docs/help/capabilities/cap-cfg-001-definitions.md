@@ -14,6 +14,7 @@
 | `group` | 定义组代码（`zone.kind`、`location.kind`、`product.category`、`reason` 等） |
 | `code` | 具体定义项代码（`describe`、`my_uses` 必填） |
 | `search` / `active` | 名称或代码过滤、启用状态过滤 |
+| `download` | 在 `list_items` 取完整筛选清单时传 true，省略分页，返回工作簿和总数 |
 | `offset` / `limit` | 分页（`limit` ≤ 100） |
 
 ## 输出
