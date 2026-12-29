@@ -166,6 +166,9 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
             result = definition_service.list_items(
                 session, group=payload["group"], search=payload.get("search"),
                 active=payload.get("active"), offset=offset, limit=limit)
+            from factoryflow.capabilities.business_reasons import GROUPS, preview
+            if payload["group"] in GROUPS:
+                result["requirement"] = preview(session, payload["group"])
             return {"action": action, **result}
         if action == "describe":
             if not payload.get("code"):
@@ -199,6 +202,9 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
             acquire_config_lock(session)
             session.expire_all()
             require_grants(session, context, {"config.manage", "*.global"}, set(), set())
+        if action == "set_requirement":
+            from factoryflow.capabilities.business_reasons import set_requirement
+            return {"action": action, "item": set_requirement(session, context, payload)}
         if action == "create":
             if not payload.get("name"):
                 raise ValidationError("请填写定义名称")

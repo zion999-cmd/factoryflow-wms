@@ -237,3 +237,7 @@ P0007 D0029 直接复用 D0027 服务身份、路由版本、事务发件箱和�
 ## P0009 · 本机环境与角色配置（2026-12-29）
 
 DIRECT_REUSE — 现有 Alembic 链、system_init、PostgreSQL 16、pytest、Playwright、角色模板、IAM 复核与审计。ADAPT — 测试守卫、运行入口和现有权限矩阵按新任务书补入实例核实、套件互斥与角色目录。未复制第三方源码，未增加运行依赖。
+
+### P0009 定点整改（D0060）
+
+企业原因复用本项目共享定义、版本、StrategyConfig 和网关回执。仓储策略复用企业流程、独立签核、ApprovalRequest 和 StrategyRun，适配预览及正式发布两动作。未移植第三方源码或新增依赖。

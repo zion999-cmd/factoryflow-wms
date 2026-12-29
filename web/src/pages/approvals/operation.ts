@@ -1,6 +1,7 @@
 import type {ApprovalSummary} from '../../api/types';
 
 export function operation(row: Partial<ApprovalSummary>) {
+  if (row.capability_id === 'CAP-RES-015') return '仓储策略发布';
   if (row.capability_id === 'CAP-OPEN-002') return '期初建账';
   if (row.capability_id === 'CAP-KIT-002') return '组拆套转换';
   if (row.capability_id === 'CAP-MV-002') return '移库或调拨补偿';

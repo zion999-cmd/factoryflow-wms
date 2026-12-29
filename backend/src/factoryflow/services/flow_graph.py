@@ -9,6 +9,7 @@ TOPICS = {
     "scrap": ("库存报废", "CAP-RET-004"),
     "adjust": ("盘点差异调整", "CAP-CNT-009"),
     "opening": ("期初建账", "CAP-OPEN-002"),
+    "strategy": ("仓储策略发布", "CAP-RES-015"),
     "access": ("敏感授权复核", "IAM-REVIEW"),
     "receipt": ("收货后续", "CAP-IN-008"),
 }
@@ -19,6 +20,7 @@ FIELDS = {
     "receipt": COMMON | {"inspection", "quality"},
     "adjust": COMMON | {"variance", "state"},
     "opening": {"warehouse", "owner", "risk"},
+    "strategy": {"warehouse", "owner", "risk", "policy"},
     "scrap": COMMON | {"risk"},
     "access": {"change"},
 }
@@ -26,6 +28,7 @@ ENUMS = {
     "variance": ("gain", "loss"),
     "quality": ("AVAILABLE", "QUARANTINE", "BLOCKED"),
     "risk": ("high", "standard"),
+    "policy": ("set_route", "set_config"),
     "state": ("open", "reviewed", "approved", "rejected", "closed", "superseded"),
     "change": (
         "grant",

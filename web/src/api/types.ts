@@ -73,7 +73,17 @@ export interface ApprovalFlow {
   history: { title: string; actor: string; action: string; at: string; note?: string | null }[];
 }
 
+interface StrategyState {
+  enabled: boolean; version: number | null; sku?: string; weights?: Record<string,number>;
+  putaway_zone?: {code:string} | null; pick_zone?: {code:string} | null;
+}
+export interface StrategyImpact {
+  warehouse:string; owner:string; action:string; rule_version:number;
+  before:StrategyState; after:StrategyState;
+}
+
 export interface ApprovalDetail extends ApprovalSummary {
+  strategy_impact?: StrategyImpact;
   flow?: ApprovalFlow;
   scope_digest: string;
   expires_at?: string | null;

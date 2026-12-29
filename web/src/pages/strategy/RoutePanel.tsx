@@ -29,6 +29,7 @@ export function RoutePanel() {
   </Space>;
 }
 
+import { StrategyOperation } from './StrategyOperation';
 import { PolicyHistory } from './PolicyHistory';
 
 function RuleEditor({site,product}:{site:Site;product:number}) {
@@ -44,7 +45,7 @@ function RuleEditor({site,product}:{site:Site;product:number}) {
     <Space wrap>
       <Button onClick={query.reload}>刷新路由</Button>
       <PolicyHistory site={base}/>
-      {can('strategy.manage') && <OperationForm key={rule.version} capabilityId="CAP-RES-015"
+      {can('strategy.manage') && <StrategyOperation key={rule.version} capabilityId="CAP-RES-015"
         buttonLabel="设置优先区" title="启用物料路由" base={{...command,enabled:true}}
         description={rule.sku+' · 保存会替换这两项设置。至少选择一项，清空的一项沿用原排序。'}
         fields={(['putaway_zone','pick_zone'] as const).map(name => ({
@@ -52,7 +53,7 @@ function RuleEditor({site,product}:{site:Site;product:number}) {
           render:() => <ObjectPicker kind="zone" warehouseId={site.warehouse_id} allowClear/>}))}
         payload={v => ({putaway_zone:v.putaway_zone || undefined,pick_zone:v.pick_zone || undefined})}
         onDone={query.reload}/>}
-      {rule.enabled && can('strategy.manage') && <OperationForm capabilityId="CAP-RES-015"
+      {rule.enabled && can('strategy.manage') && <StrategyOperation capabilityId="CAP-RES-015"
         buttonLabel="停用物料路由" title="停用物料路由" fields={[]} base={{...command,enabled:false}}
         description={rule.sku+' · 保留配置，后续新任务使用原排序。'} onDone={query.reload}/>}
     </Space>

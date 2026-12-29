@@ -46,10 +46,8 @@ export function StrategyPage() {
   );
 }
 
-const weightLabels: Record<string, string> = {
-  distance: '距离', utilization: '利用率', abc_match: 'ABC 匹配', empty_location: '空库位',
-  pick_sequence: '拣选顺序', fixed_assignment: '固定库位', same_product: '同物料', same_lot: '同批次',
-};
+import {weightLabels} from './weights';
+import {StrategyOperation} from './StrategyOperation';
 type Policy = { warehouse_id: number; owner_id: number;
   strategy: { version: number | null; weights: Record<string, number>; enabled: boolean } };
 function SlottingPanel() {
@@ -86,7 +84,7 @@ function SlottingPanel() {
     <Space direction="vertical" style={{ width: '100%' }} size={12}>
       <Card size="small" title="上架策略配置"
         extra={current && canAll(['strategy.manage', 'stock.read']) && (
-          <OperationForm
+          <StrategyOperation
             key={[scope.warehouseId, owner, current.version].join('-')}
             capabilityId="CAP-RES-015"
             title="更新上架策略"

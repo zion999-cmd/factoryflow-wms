@@ -271,6 +271,12 @@ def decide(
 
                 if not task_proof_matches(session, row):
                     raise ConflictError("申请所依据的在途实绩已改变，请重新申请。")
+            if row.capability_id == "CAP-RES-015":
+                from factoryflow.services.strategy_review import subject
+                from factoryflow.services.locks import acquire_scope_lock
+                acquire_scope_lock(session, row.warehouse_id)
+                if subject(session, recheck_payload) != row.scope:
+                    raise ConflictError("审批所依据的策略已变更，请重新申请。")
             if row.capability_id == "CAP-IN-012":
                 from factoryflow.services.inbound_service import lock_receipt
                 from factoryflow.services.receipt_settlement import authorize, subject

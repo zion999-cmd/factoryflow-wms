@@ -33,15 +33,20 @@ def _action(name, fields=None, required=()):
 
 
 def register(registry):
+    from factoryflow.services.strategy_review import BIND
+
     def add(key, name, variants, output, events=()):
         registry.register(CapabilityContract(
-            capability_id=key, name=name, description=name + "，按仓库与货主核实权限。",
+            capability_id=key, name=name, description=name + "，按仓库与货主核实权限。" + (
+                "先用策略查询预览。启用仓储策略流程后，须提交一致的版本、摘要及已批准凭证。"
+                if key == "CAP-RES-015" else ""),
             contract_version="1.0.0" if events else "2.0.0",
             input_schema={"type": "object", "oneOf": variants},
             output_schema={"type": "object", "required": ["action"],
                            "properties": {"action": {"type": "string"}, **output}},
             preconditions=(("本人操作，命令号必填，按当前版本核对范围。" if events
                             else "只读操作，指定仓库及货主。"),),
+            approval_scope_fields=BIND if key == "CAP-RES-015" else (),
             permissions=WRITE if events else ("stock.read",),
             effects=("write:masterdata",) if events else (),
             side_effect_level=SideEffect.WRITE if events else SideEffect.READ,
@@ -76,10 +81,6 @@ def register(registry):
         _action(key, {**paging, "product_id": ID}, ["product_id"])
         for key in evidence.EVENTS if key != "score_history"
     ]
-    add("CAP-RES-013", "查询上架策略、路由、版本、业务引用、工位及推荐合法库位",
-        [get, recommend, route, stations, *histories], {
-        "route": {"type": "object"}, **listing, "total": {"type": "integer"},
-        **strategy, "recommended": {"type": ["object", "null"]}, "candidates": {"type": "array"}})
     update = _action("set_config", {
         "expected_version": {"type": "integer", "minimum": 0},
         "weights": {"type": "object", "minProperties": 1, "additionalProperties": False,
@@ -91,6 +92,17 @@ def register(registry):
         "product_id": ID, "putaway_zone": ID, "pick_zone": ID, "enabled": {"type": "boolean"},
         "expected_version": {"type": "integer", "minimum": 0}},
         ["product_id", "enabled", "expected_version"])
+    from copy import deepcopy
+    preview = _action("preview_change", {"change": {"oneOf": deepcopy([update, set_route])}}, ["change"])
+    add("CAP-RES-013", "查询上架策略、路由、版本、业务引用、工位及推荐合法库位",
+        [get, recommend, route, stations, preview, *histories], {
+        "impact": {"type": "object"}, "impact_digest": {"type": "string"}, "rule_version": {"type": "integer"},
+        "route": {"type": "object"}, **listing, "total": {"type": "integer"},
+        **strategy, "recommended": {"type": ["object", "null"]}, "candidates": {"type": "array"}})
+    for form in (update, set_route):
+        form["properties"].update(rule_version={"type": "integer", "minimum": 0},
+                                   impact_digest={"type": "string", "pattern": "^[0-9a-f]{64}$"})
+        form["dependentRequired"] = {"rule_version": ["impact_digest"], "impact_digest": ["rule_version"]}
     add("CAP-RES-015", "按版本修改上架评分和库区路由", [update, set_route],
         {**strategy, "route": {"type": "object"}}, ("slotting.config_set", "warehouse.route_changed"))
     add("CAP-ANA-001", "查询 ABC 分类与周转依据", [
@@ -146,6 +158,14 @@ def handlers(session, scope, context, authorize_hu):
 
     def slotting(data):
         ids = check(data)
+        if data["action"] == "preview_change":
+            from factoryflow.services import strategy_review
+
+            change = data["change"]
+            if any(change[k] != v for k, v in ids.items()):
+                raise ScopeViolation("预览范围与策略对象不一致。")
+            return dict(action="preview_change", **ids, **strategy_review.preview(
+                session, change, strategy_review.active_version(session)))
         if data["action"] in evidence.EVENTS:
             return evidence.read(session, context, scope, data, ids)
         if data["action"] == "route":
@@ -184,9 +204,15 @@ def handlers(session, scope, context, authorize_hu):
 
     def configure(data):
         ids = check(data, True)
+        from factoryflow.services.strategy_review import active_version
+        grant = data.get("_approval_grant")
+        if not grant and (data.get("rule_version") or active_version(session)):
+            raise ConflictError("请先完成仓储策略审批。")
+        proof = (dict(approval=grant.grant_id, impact_digest=grant.scope["impact_digest"],
+                      rule_version=grant.scope["rule_version"]) if grant else {})
         if data["action"] == "set_route":
             return {"action": "set_route", "route": warehouse_route.configure(
-                session, ids, context.principal.principal_id, data)}
+                session, ids, context.principal.principal_id, data, proof=proof)}
         before = slot.config_of(session, **ids)
         if (before["version"] or 0) != data["expected_version"]:
             raise ConflictError("上架策略已变化，请重新读取后提交。")
@@ -194,11 +220,11 @@ def handlers(session, scope, context, authorize_hu):
                               enabled=data.get("enabled", before["enabled"] if before["version"] else True))
         audit_business(session, action="slotting.config_set", entity="strategy_config",
                        entity_id=str(row.id), actor=context.principal.principal_id,
-                       metadata={**ids, "previous_version": before["version"], "version": row.version,
+                       metadata={**ids, **proof, "previous_version": before["version"], "version": row.version,
                                  "enabled": row.enabled, "weights": row.params["weights"]})
         after = slot.config_of(session, **ids)
         evidence.record(session, "score_history", ids, context.principal.principal_id,
-                        {"previous": before}, after)
+                        {"previous": before, **proof}, after)
         return {"action": data["action"], "strategy": after}
 
     def classes(data):

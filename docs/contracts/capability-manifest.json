@@ -1946,9 +1946,47 @@
       "additionalProperties": false,
       "required": [
         "action",
-        "group",
-        "code"
+        "group"
       ],
+      "if": {
+        "properties": {
+          "action": {
+            "const": "set_requirement"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "required",
+          "expected_version",
+          "impact_digest",
+          "change_reason"
+        ],
+        "propertyNames": {
+          "enum": [
+            "action",
+            "group",
+            "required",
+            "expected_version",
+            "impact_digest",
+            "change_reason",
+            "command_ref"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "expected_version": {
+            "minimum": 1
+          },
+          "required": false,
+          "impact_digest": false,
+          "change_reason": false
+        }
+      },
       "properties": {
         "action": {
           "type": "string",
@@ -1956,8 +1994,21 @@
             "create",
             "update",
             "disable",
-            "enable"
+            "enable",
+            "set_requirement"
           ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "impact_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "change_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
         },
         "group": {
           "type": "string",
@@ -1980,7 +2031,7 @@
         },
         "expected_version": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "command_ref": {
           "type": "string",
@@ -3027,7 +3078,7 @@
         },
         "business_reason": {
           "title": "盘点差异原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -3070,7 +3121,7 @@
         },
         "business_reason": {
           "title": "盘点差异原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -4137,6 +4188,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4180,6 +4232,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4239,6 +4292,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4279,6 +4333,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4440,6 +4495,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4502,6 +4558,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -4544,6 +4601,7 @@
                 "scrap",
                 "adjust",
                 "opening",
+                "strategy",
                 "access",
                 "receipt"
               ]
@@ -6546,7 +6604,7 @@
         },
         "business_reason": {
           "title": "库存冻结原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -6608,7 +6666,7 @@
         },
         "business_reason": {
           "title": "库存冻结原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -8895,7 +8953,7 @@
         },
         "business_reason": {
           "title": "收货差异原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -8941,7 +8999,7 @@
         },
         "business_reason": {
           "title": "收货差异原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -10061,7 +10119,7 @@
         },
         "business_reason": {
           "title": "异常判定原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -10129,7 +10187,7 @@
         },
         "business_reason": {
           "title": "异常判定原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -16764,7 +16822,7 @@
             },
             "business_reason": {
               "title": "生产退料原因分类",
-              "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+              "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -16863,7 +16921,7 @@
         },
         "business_reason": {
           "title": "生产退料原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -18240,6 +18298,175 @@
           "required": [
             "action",
             "warehouse_id",
+            "owner_id",
+            "change"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "preview_change"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "change": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "warehouse_id",
+                    "owner_id",
+                    "expected_version"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "const": "set_config"
+                    },
+                    "warehouse_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "owner_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "expected_version": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "weights": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "additionalProperties": false,
+                      "properties": {
+                        "fixed_assignment": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "same_product": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "same_lot": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "empty_location": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "abc_match": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "distance": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "pick_sequence": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "utilization": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        }
+                      }
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "required": [
+                        "enabled"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "weights"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "warehouse_id",
+                    "owner_id",
+                    "product_id",
+                    "enabled",
+                    "expected_version"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "const": "set_route"
+                    },
+                    "warehouse_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "owner_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "product_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "putaway_zone": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "pick_zone": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "expected_version": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
             "owner_id"
           ],
           "additionalProperties": false,
@@ -18400,6 +18627,15 @@
         "action": {
           "type": "string"
         },
+        "impact": {
+          "type": "object"
+        },
+        "impact_digest": {
+          "type": "string"
+        },
+        "rule_version": {
+          "type": "integer"
+        },
         "route": {
           "type": "object"
         },
@@ -18541,7 +18777,7 @@
   {
     "capability_id": "CAP-RES-015",
     "name": "按版本修改上架评分和库区路由",
-    "description": "按版本修改上架评分和库区路由，按仓库与货主核实权限。",
+    "description": "按版本修改上架评分和库区路由，按仓库与货主核实权限。先用策略查询预览。启用仓储策略流程后，须提交一致的版本、摘要及已批准凭证。",
     "input_schema": {
       "type": "object",
       "oneOf": [
@@ -18621,6 +18857,14 @@
             },
             "enabled": {
               "type": "boolean"
+            },
+            "rule_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "impact_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           },
           "anyOf": [
@@ -18634,7 +18878,15 @@
                 "weights"
               ]
             }
-          ]
+          ],
+          "dependentRequired": {
+            "rule_version": [
+              "impact_digest"
+            ],
+            "impact_digest": [
+              "rule_version"
+            ]
+          }
         },
         {
           "type": "object",
@@ -18682,7 +18934,23 @@
             "expected_version": {
               "type": "integer",
               "minimum": 0
+            },
+            "rule_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "impact_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
+          },
+          "dependentRequired": {
+            "rule_version": [
+              "impact_digest"
+            ],
+            "impact_digest": [
+              "rule_version"
+            ]
           }
         }
       ]
@@ -18729,7 +18997,15 @@
     "documentation_ref": "help/capabilities/cap-res-013-slotting.md",
     "contract_version": "1.0.0",
     "owner_scope": "standard",
-    "approval_scope_fields": []
+    "approval_scope_fields": [
+      "warehouse_id",
+      "owner_id",
+      "action",
+      "expected_version",
+      "rule_version",
+      "impact_digest",
+      "impact"
+    ]
   },
   {
     "capability_id": "CAP-RET-001",
@@ -18802,7 +19078,7 @@
         },
         "business_reason": {
           "title": "客户退货原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -18845,7 +19121,7 @@
         },
         "business_reason": {
           "title": "客户退货原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -27667,7 +27943,7 @@
         },
         "business_reason": {
           "title": "任务异常原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -27733,7 +28009,7 @@
         },
         "business_reason": {
           "title": "任务异常原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -27990,7 +28266,7 @@
         },
         "business_reason": {
           "title": "任务取消原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -28036,7 +28312,7 @@
         },
         "business_reason": {
           "title": "任务取消原因分类",
-          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
           "type": "object",
           "additionalProperties": false,
           "required": [

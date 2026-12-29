@@ -4,17 +4,21 @@
 
 ## 用途
 
-维护**承载不了业务行为**的分类与原因码（物料分类、业务原因）。固定词汇没有可写路径。
+维护物料分类和业务原因，并按用途明确管理企业原因必选要求。固定词汇没有可写路径。
 
 ## 输入
 
 | 字段 | 说明 |
 |---|---|
-| `action` | `create` / `update` / `disable` / `enable` |
+| `action` | `create` / `update` / `disable` / `enable` / `set_requirement` |
 | `group` / `code` | 目标定义项（代码创建后不可改） |
 | `name` / `description` / `sort_order` | 可维护的属性 |
 | `expected_version` | `update`/`disable`/`enable` 必填，用于并发保护 |
 | `command_ref` | 幂等提交引用 |
+
+在「标准定义 → 业务原因」选择适用业务，核实启用数量与岗位读权，点「设为必选」或「改为可选」，填写变更理由并确认。变更覆盖全企业。停用全部选项仍会拦截缺少分类的新操作。
+
+切换时本人还需主数据读取权。使用 `set_requirement`，提交 group、required、expected_version、impact_digest、change_reason 及信封命令号。版本和摘要取自查询的 requirement，不传单项代码。发生冲突须刷新后重新核对。
 
 ## 输出
 

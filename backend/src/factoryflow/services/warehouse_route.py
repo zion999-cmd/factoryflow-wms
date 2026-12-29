@@ -55,7 +55,7 @@ def view(db, ids, product_id):
     return result
 
 
-def configure(db, ids, actor, data):
+def preview(db, ids, data):
     product_id = data["product_id"]
     row = _stored(db, **ids, product_id=product_id)
     before = view(db, ids, product_id)
@@ -64,7 +64,7 @@ def configure(db, ids, actor, data):
     if not data["enabled"]:
         if not row or not row.enabled or any(k in data for k in KEYS):
             raise ValidationError("停用只针对当前有效路由，原区域保留。")
-        row.enabled = False
+        params = dict(row.params)
     else:
         if not db.get(Product, product_id).active or not any(k in data for k in KEYS):
             raise ValidationError("请选择启用物料和至少一种优先区。")
@@ -78,16 +78,28 @@ def configure(db, ids, actor, data):
             if not zone.active or not zone.promisable:
                 raise ConflictError("请核实区域启用状态和可分配属性。")
             params[key] = zone.id
-        if row is None:
-            row = StrategyConfig(**ids, code=f"warehouse-route:{product_id}")
-            db.add(row)
-        row.params = params
-        row.enabled = True
-    row.version = before["version"] + 1
+    after = dict(before, enabled=data["enabled"], version=before["version"] + 1)
+    if data["enabled"]:
+        for key in KEYS:
+            zone = db.get(Zone, params[key]) if key in params else None
+            after[key] = dict(id=zone.id, code=zone.code, active=True) if zone else None
+    return before, after, params
+
+
+def configure(db, ids, actor, data, *, proof=None):
+    product_id = data["product_id"]
+    before, after, params = preview(db, ids, data)
+    row = _stored(db, **ids, product_id=product_id)
+    if row is None:
+        row = StrategyConfig(**ids, code=f"warehouse-route:{product_id}")
+        db.add(row)
+    row.params = params
+    row.enabled = after["enabled"]
+    row.version = after["version"]
     db.flush()
     result = view(db, ids, product_id)
     from factoryflow.services import strategy_evidence
-    strategy_evidence.record(db, "route_history", ids, actor, {"previous": before},
+    strategy_evidence.record(db, "route_history", ids, actor, {"previous": before, **(proof or {})},
                              result, product_id=product_id)
     audit_business(
         db,
@@ -95,7 +107,7 @@ def configure(db, ids, actor, data):
         entity="strategy_config",
         entity_id=str(row.id),
         actor=actor,
-        metadata={"before": before, "after": result},
+        metadata={"before": before, "after": result, **(proof or {})},
     )
     return result
 

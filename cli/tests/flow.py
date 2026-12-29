@@ -20,6 +20,10 @@ async def external(scope):
     async with stdio_client(StdioServerParameters(command=str(BIN / "ffwms-mcp"), env=env)) as (r,w):
         async with ClientSession(r,w) as client:
             await client.initialize()
+            tools = await client.list_tools()
+            names = {tool.name for tool in tools.tools}
+            assert "CAP-WEB-003" in names
+            assert names.isdisjoint({"CAP-RES-015", "CAP-CFG-002", "CAP-PROD-005"})
             response = await client.call_tool("CAP-WEB-003", {"payload": scope})
             assert not response.isError
             return response.structuredContent["result"]["rows"]
@@ -131,9 +135,30 @@ def run():
     step("004",action="reserve")
     piece=step("006")["positions"][0]["piece_id"]
     task=step("005",action="prepare",piece_id=piece,qty="6",event_no=code("PRE"))["task_id"]
+    group = "reason.production"
+    reason = dict(group=group, code=code("RET"))
+    invoke("CAP-CFG-002", action="create", name="生产余料", **reason)
+
+    def requirement(required):
+        state = invoke("CAP-CFG-001", action="list_items", group=group, limit=1)["requirement"]
+        result = invoke("CAP-CFG-002", action="set_requirement", group=group,
+                        expected_version=state["version"], impact_digest=state["digest"],
+                        required=required, change_reason="验证退料标准及在办接续")
+        assert result["item"]["required"] == required
+
+    requirement(True)
     for action,qty,options in [("deliver","6",dict(destination=line)),("handover","6",{}),
                               ("consume","4",{}),("return","2",dict(destination=shelf,note="余料"))]:
-        step("005",action=action,qty=qty,task_id=task,event_no=code("EV"),**options)
+        body = dict(action=action, qty=qty, task_id=task, event_no=code("EV"), **options)
+        if action == "return":
+            bad = cli("invoke", "CAP-PROD-005", data=dict(key, **body), code=3)
+            assert bad["http"] == 409 and total(raw) == 6
+            assert len(step("006")["feeds"][0]["events"]) == 4
+            body["business_reason"] = dict(reason, version=1)
+        result = step("005", **body)
+        if action == "return":
+            assert result["business_reason"] == dict(reason, name="生产余料", version=1)
+            requirement(False)
         assert total(raw)==(6 if action in ("consume","return") else 10)
     assert len(step("006")["feeds"][0]["events"])==5
     print("C",key["order_id"],task,total(raw),flush=True)

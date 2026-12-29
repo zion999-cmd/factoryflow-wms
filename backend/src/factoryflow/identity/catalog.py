@@ -51,6 +51,8 @@ def qualifications(key, action):
         return {"共享字典及单位预览与提交": ("config.manage", "*.global")}
     if key in USES and USES[key][2] in (None, action):
         return {"引用企业原因分类": ("masterdata.read",)}
+    if key == "CAP-CFG-002" and action == "set_requirement":
+        return {"企业原因必选要求": ("*.global", "masterdata.read")}
     if key == "CAP-CFG-001" and action == "my_uses":
         return {title: usage_rights(group)[1] for group, title, _ in USES.values()}
     if key.startswith("CAP-SCH-"):

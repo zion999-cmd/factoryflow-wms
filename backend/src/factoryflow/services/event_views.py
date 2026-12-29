@@ -793,7 +793,9 @@ def integration():
 def approvals():
     ctes = [
         """requests AS (
-        SELECT a.*,coalesce(a.subject_facts->>'order_no',a.subject_facts->>'plan_no',
+        SELECT a.*,coalesce(CASE WHEN a.capability_id='CAP-RES-015'
+           THEN coalesce(a.scope->'impact'->'after'->>'sku','上架评分') END,
+           a.subject_facts->>'order_no',a.subject_facts->>'plan_no',
            a.subject_facts->>'doc_no',a.subject_facts->>'reference','审批事项') AS subject
         FROM approval_request a WHERE a.warehouse_ids::jsonb=jsonb_build_array(CAST(:wh AS integer))
         AND a.owner_ids::jsonb=jsonb_build_array(CAST(:own AS integer))
@@ -847,6 +849,15 @@ def approvals():
             group,
             suffix="_revoked",
             parent="'approval_request:'||a.id",
+        ),
+        fact(
+            "strategy_run", "r", "仓储策略正式发布", "r.created_at",
+            """requests a JOIN strategy_run r ON r.warehouse_id=:wh AND r.owner_id=:own
+            AND r.source='policy' AND r.code IN ('route.version','slotting.version')
+            AND r.params->>'approval'=a.approval_id AND r.params->>'impact_digest'=a.scope->>'impact_digest'
+            WHERE a.capability_id='CAP-RES-015' AND a.status='consumed'""",
+            "a.subject", group, actor="r.actor", parent="'approval_request_consumed:'||a.id",
+            info="jsonb_build_object('version',r.result->'version','enabled',r.result->'enabled','digest',r.params->>'impact_digest')",
         ),
         fact(
             "flow_event",

@@ -526,7 +526,11 @@ class CapabilityClient:
             raise
 
         grant = None
-        if contract.side_effect_level == SideEffect.HIGH_RISK:
+        if capability_id == "CAP-RES-015":
+            from factoryflow.services.strategy_review import require_approval
+            if require_approval(self.session, self.context, payload, approval):
+                grant = self._require_approval(contract, payload, approval)
+        elif contract.side_effect_level == SideEffect.HIGH_RISK:
             # A payload asking to be "authorized_by" someone is only a claim.
             grant = self._require_approval(contract, payload, approval)
 
@@ -549,11 +553,10 @@ class CapabilityClient:
             call_payload["approved_mismatch_count"] = grant.scope.get("mismatch_count")
 
         try:
-            reason = None
-            if "business_reason" in call_payload:
-                from factoryflow.capabilities.business_reasons import resolve
+            from factoryflow.capabilities.business_reasons import resolve
 
-                reason = resolve(self.session, self.context, contract, call_payload)
+            reason = resolve(self.session, self.context, contract, call_payload)
+            if reason is not None:
                 del call_payload["business_reason"]
             if contract.side_effect_level == SideEffect.READ and self.context is not None:
                 with _read_boundary(self.session):

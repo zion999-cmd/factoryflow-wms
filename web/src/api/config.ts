@@ -133,10 +133,13 @@ export function loadDefinitionGroups(token: string | null) {
     { action: 'list_groups' });
 }
 
+export type ReasonRequirement = {
+  group:string; required:boolean; version:number; available:number; digest:string;
+};
 export function loadDefinitionItems(token: string | null, group: string,
                                     options: { search?: string; active?: boolean;
                                       offset?: number; limit?: number } = {}) {
-  return invokeRead<{ group: string; kind: DefinitionKind; editable: boolean; total: number;
+  return invokeRead<{ group: string; requirement?:ReasonRequirement; kind: DefinitionKind; editable: boolean; total: number;
     offset: number; limit: number; rows: DefinitionItemRow[] }>(token, 'CAP-CFG-001', {
     action: 'list_items', group, search: options.search || undefined,
     active: options.active, offset: options.offset ?? 0, limit: options.limit ?? 50,

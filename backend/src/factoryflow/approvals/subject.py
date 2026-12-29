@@ -22,6 +22,9 @@ def resolve_approval_scope(
     """The binding facts of `capability_id` for this payload (server-derived)."""
     if not isinstance(payload, dict) or not payload:
         raise ValidationError("a high-risk capability needs its business payload")
+    if capability_id == "CAP-RES-015":
+        from factoryflow.services.strategy_review import subject
+        return subject(session, payload)
     if capability_id == "CAP-OPEN-002":
         from factoryflow.services.opening import subject
         return subject(payload)

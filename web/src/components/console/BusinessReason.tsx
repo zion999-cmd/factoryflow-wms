@@ -1,6 +1,6 @@
 import { Alert, Button, Form, Pagination, Select } from 'antd';
 import { useState } from 'react';
-import type { DefinitionItemRow } from '../../api/config';
+import type { DefinitionItemRow, ReasonRequirement } from '../../api/config';
 import type { CapabilityDescription } from '../../api/describe';
 import { useCapabilityRead } from './useCapabilityRead';
 
@@ -26,20 +26,23 @@ export function DefinitionPicker({value,onChange,group,title}:{value?: Choice; o
   group:string;title:string}) {
   const [search,setSearch]=useState('');
   const [page,setPage]=useState(1);
-  const {data,loading,error,reload}=useCapabilityRead<{rows:Choice[]; total:number}>(
+  const {data,loading,error,reload}=useCapabilityRead<{rows:Choice[]; total:number; requirement?:ReasonRequirement}>(
     'CAP-CFG-001',{action:'list_items',group,active:true,search,offset:(page-1)*limit,limit});
   const rows=data?.rows ?? [];
   const total=data?.total ?? 0;
-  if (!value && !error && !search && !total) return null;
+  const policy=data?.requirement;
+  const required=policy?.group===group && policy.required;
+  if (!required && !value && !error && !search && !total) return null;
   return <>
     {error && <Alert type="error" message={error}
       action={<Button onClick={()=>void reload()}>重新读取</Button>}/>}
     <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:6}}>
-      <span>{title}</span>
+      <span>{title}{required && '（必选）'}</span>
       <Button type="link" size="small" onClick={()=>void reload()}>刷新分类</Button>
     </div>
+    {required && !policy.available && <Alert type="error" message="暂无有效原因，请联系配置人员启用后刷新。"/>}
     <Select style={{width:'100%'}} showSearch allowClear filterOption={false} labelInValue aria-label={title}
-      placeholder="选择企业分类（可选）" loading={loading}
+      placeholder={required?'请选择有效的企业分类（必选）':'选择企业分类（可选）'} loading={loading}
       value={value ? {value:key(value),label:label(value)} : undefined}
       options={loading?[]:rows.map(r=>({value:key(r),label:label(r)}))}
       onSearch={term=>{setSearch(term);setPage(1);}}

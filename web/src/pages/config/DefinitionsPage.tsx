@@ -23,7 +23,11 @@ import {
 
 import { DefinitionHistory } from './DefinitionHistory';
 
+import { OperationForm } from '../../components/console/OperationForm';
+import type { ReasonRequirement } from '../../api/config';
+
 export function DefinitionsPage() {
+  const [policy,setPolicy]=useState<ReasonRequirement>();
   const { token, session, scopeGeneration } = useSession();
   const [selected,setSelected]=useState<DefinitionItemRow>();
   const submit = useSubmission();
@@ -62,6 +66,7 @@ export function DefinitionsPage() {
       .then(({ result }) => {
         if (!current) return;
         setRows(result.rows);
+        setPolicy(result.requirement);
         setTotal(result.total);
         setPage(Math.min(page, Math.max(1, Math.ceil(result.total / 25))));
         setError(null);
@@ -174,6 +179,22 @@ export function DefinitionsPage() {
           items={groups.filter(r=>!r.code.startsWith('reason.'))
             .sort((a,b)=>Number(b.editable)-Number(a.editable)).map((row) => ({ key: row.code, label: row.name }))}
         />
+        {policy && policy.group===group && <Alert style={{marginBottom:12}}
+          type={policy.required && !policy.available ? 'error' : 'info'}
+          message={current?.name+' · '+(policy.required?'必选':'可选')+' · 可用 '+policy.available+' 项 · 版本 '+policy.version}
+          description={policy.required && !policy.available
+            ? '所有原因均已停用，对应新操作将被拒绝。请启用有效原因或明确调整要求。'
+            : '对全企业此用途的新操作生效，包括在办单据的下一次办理。说明和现场凭据仍须按原要求填写。'}
+          action={canWrite && <OperationForm key={policy.digest} capabilityId="CAP-CFG-002"
+            title={current?.name+' · '+(policy.required?'改为可选':'设为必选')}
+            buttonLabel={policy.required?'改为可选':'设为必选'}
+            buttonProps={{disabled:loading||!!error||(!policy.required&&!policy.available)}}
+            base={{action:'set_requirement',group,required:!policy.required,
+              expected_version:policy.version,impact_digest:policy.digest}}
+            description={'本次将改变所有仓库及货主的新操作要求。当前可用 '+policy.available+' 项。'+
+              (policy.required?'改为可选后允许省略分类。':'所有办理人员须有主数据读取权。停用最后一项不会解除必选。')}
+            fields={[{name:'change_reason',label:'变更理由',rules:[{required:true,whitespace:true}],
+              render:()=> <Input.TextArea maxLength={300}/>}]} onDone={reload}/>}/>}
         <Space wrap style={{ marginBottom: 12 }}>
           {(group==='reason'||group.startsWith('reason.'))&&
             <Select aria-label="适用业务" value={group} style={{width:185}}

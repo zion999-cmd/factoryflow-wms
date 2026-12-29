@@ -73,6 +73,8 @@ def _subject(db, row, topic):
             variance="gain" if v.delta > 0 else "loss",
             state=v.state,
         )
+    elif topic == "strategy":
+        facts.update(risk="high", policy=row.scope["action"])
     elif topic == "scrap":
         items = (row.subject_facts or {}).get("lines", [])
         facts.update(
@@ -201,6 +203,8 @@ def bind(db, row):
     if not topic or topic == "receipt":
         return
     rev = flow_rules.latest(db, topic, published=True)
+    if topic == "strategy" and (not rev or rev.version != row.scope.get("rule_version")):
+        raise ConflictError("仓储策略审批流程已变化，请重新预览。")
     if not rev:
         return
     facts = _subject(db, row, topic)

@@ -98,12 +98,55 @@ def test_personal_usage_filtered_before_count_even_for_cached_queries(db, scene)
     assert stock(db, data) == (10, 9, 0, [])
 
 
+def global_editor(db):
+    from factoryflow import identity
+    from test_p00051_capability_http_matrix import PASSWORD
+    code, role = uniq("director"), uniq("policy")
+    identity.create_principal(db, code=code, kind="user", password=PASSWORD)
+    identity.create_role(db, code=role, permissions={"config.manage", "*.global", "masterdata.read"})
+    identity.grant_role(db, code=code, role_code=role)
+    db.commit()
+    token = identity.login(db, code=code, password=PASSWORD)["access_token"]
+    db.commit()
+    return {"Authorization": "Bearer " + token}
+
+
+def policy(c, h, group, required):
+    state = accepted(c, h, "CAP-CFG-001", dict(action="list_items", group=group, limit=1), uniq("rules"))
+    current = state["requirement"]
+    return dict(action="set_requirement", group=group, required=required,
+                expected_version=current["version"], impact_digest=current["digest"],
+                change_reason="岗位执行要求")
+
+
 def classified(db, client, auth, capability, suffix, **body):
     key = dict(group="reason." + suffix, code=uniq("R"))
     definitions.create_item(db, **key, name="专项复核", actor="setup")
     db.commit()
     payload = dict(body, business_reason=dict(key, version=1))
-    result = accepted(client, auth, capability, payload, uniq("apply"))
+    cfg = global_editor(db)
+    mode = "CAP-CFG-002"
+    group = key["group"]
+    accepted(client, cfg, mode, policy(client, cfg, group, True), uniq("on"))
+    try:
+        missing = uniq("omission")
+        assert post(client, auth, capability, body, missing).status_code == 409
+        assert lookup_command(db, missing) is None
+        if suffix == "exception":
+            accepted(client, cfg, mode, dict(key, action="disable",expected_version=1), uniq("off"))
+            state = accepted(client, cfg, "CAP-CFG-001",
+                             dict(action="list_items",group=group,active=True), uniq("list"))
+            assert state["requirement"]["required"] and state["total"] == 0
+            ref = uniq("nochoice")
+            assert post(client, auth, capability, body, ref).status_code == 409
+            assert lookup_command(db, ref) is None
+            assert post(client, auth, capability, payload, uniq("retired")).status_code == 409
+            key = dict(group=group, code=uniq("NEW"))
+            accepted(client, cfg, mode, dict(key, action="create", name="专项复核"), uniq("replace"))
+            payload = dict(body, business_reason=dict(key, version=1))
+        result = accepted(client, auth, capability, payload, uniq("apply"))
+    finally:
+        accepted(client, cfg, mode, policy(client, cfg, group, False), uniq("reset"))
     assert result["business_reason"] == dict(key, name="专项复核", version=1)
     return result
 

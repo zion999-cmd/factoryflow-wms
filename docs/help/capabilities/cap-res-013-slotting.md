@@ -2,7 +2,7 @@
 
 查询契约 2.0.0，独立写入契约 1.0.0。
 
-在「策略与优化 → 上架策略」选择仓库、货主或物料。013 v2 支持 get_config、recommend、route、stations 四种查询。
+在「策略与优化 → 上架策略」选择仓库、货主或物料。013 v2 支持 get_config、recommend、route、stations、版本历史及 preview_change 变更预览。
 选择实物身份时按本仓正余额校验物料、货主、单位与批次。旧仓级记录保留只读。实际评分按仓库和货主读取。
 修改时使用 015 v1 的 set_config，提供明确仓库、货主及 expected_version（首次 0）。只改指定的权重或启停状态。
 停用保留版本，恢复后沿用权重。版本冲突请重读当前策略。推荐结果不构成授权或实际作业凭据。
@@ -45,3 +45,9 @@
 查询需要 stock.read 和明确的 warehouse_id、owner_id。score_history 查询评分版本。route_history、putaway_references、allocation_references 还需提供 product_id。使用 offset 和 limit 分页，每页最多 50 条。上架使用明细另需 task.read，出库使用明细另需 outbound.read。未授权的单据不会计入总数。历史回读也要保留相应权限。
 
 上架记录显示任务行形成时采用的建议库位，请另在任务详情核对实际目的地。分配记录显示本次经普通排序产生的分配数量，不代表已预占或已发运。两者都展示原业务当前状态。只读推荐不会生成使用记录。
+
+## 需要独立审批时
+
+先在配置中心的「企业流程」发布「仓储策略发布」。经办人核对仓库和货主，编辑物料优先区或上架评分，核对前后版本、区域和权重后提交独立审批。审查人在审批中心核对变更，批准后由原经办人在本人申请中选择「按原审批发布」。审批通过时仓库仍使用原策略。退回、拒绝或版本冲突时核实当前值，再预览和申请。
+
+接口预览使用 preview_change，change 内传完整拟发布的 set_route 或 set_config，外层仓库和货主须一致。原变更加预览所得 rule_version、impact_digest 再申请。启用流程时发布须使用相同参数，并在命令信封传 approval_token。发布结果不明时查原命令和原申请。

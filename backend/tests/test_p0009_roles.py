@@ -21,7 +21,12 @@ def test_directory_matches_registry_and_real_access(db, admin):
     assert {r["code"] for r in data["permissions"]} == known_permissions()
     assert all(r["name"] != r["code"] for r in data["permissions"])
     assert {r["key"] for r in data["actions"]} == set(ADMITTED_CAPABILITIES)
-    assert len(data["actions"]) == 507
+    assert len(data["actions"]) == 509
+    actions = {(r["key"], r["action"]): r for r in data["actions"]}
+    # Some contracts have multiple schema branches for one verb.
+    assert sum(r["action"] in {"preview_change", "set_requirement"} for r in data["actions"]) == 2
+    assert set(actions["CAP-CFG-002", "set_requirement"]["extra"]["企业原因必选要求"]) == {"*.global", "masterdata.read"}
+    assert ("CAP-RES-013", "preview_change") in actions
     report = {x["action"]: x["extra"] for x in data["actions"] if x["key"]=="CAP-RPT-023"}
     assert set(report)=={"catalog","query"} and not report["catalog"]
     assert report["query"]["收货实绩"]==["inbound.read"]

@@ -39,7 +39,7 @@
 | CAP-AUD-003 | Business status and execution history | stock.read | 查询 | 按授权只读 |
 | CAP-AUD-004 | Original and compensating command trace | stock.read | 查询 | 按授权只读 |
 | CAP-CFG-001 | Business definitions (read) | masterdata.read | 查询 | 按授权只读 |
-| CAP-CFG-002 | Business definitions (maintain) | config.manage | 人工 | 安全配置、权限或系统治理 |
+| CAP-CFG-002 | Business definitions (maintain) | config.manage | 人工 | 安全配置、权限或系统治理，必选策略只允许全局配置人员本人变更 |
 | CAP-CFG-003 | Master data query | masterdata.read | 查询 | 按授权只读 |
 | CAP-CFG-004 | Configuration impact preview | masterdata.write | 查询 | 按授权只读 |
 | CAP-CFG-005 | Initialisation templates and checks | masterdata.read | 查询 | 按授权只读 |
@@ -164,8 +164,8 @@
 | CAP-RES-012 | Warehouse space model and distances | masterdata.write | 人工 | 设计资源、图纸或文件需人工核验 |
 | CAP-RES-013 | 查询上架策略、路由、工位及推荐合法库位 | stock.read | 查询 | get_config, recommend, route, stations |
 | CAP-RES-014 | Layout optimisation and relocation planning | task.write | 人工 | 设计资源、图纸或文件需人工核验 |
-| CAP-RES-015 | 按版本修改上架评分和库区路由 | stock.read, strategy.manage | 人工 | 配置变更须本人核实 |
-| CAP-RET-001 | Create customer return (against a shipment) | return.write | 数字提案 | 确认计划后执行 |
+| CAP-RES-015 | 按版本修改上架评分和库区路由 | stock.read, strategy.manage | 人工 | 配置变更须本人核实，本人按原方案发布，启用企业流程时另须独立审批 |
+| CAP-RET-001 | Create customer return (against a shipment) | return.write | 数字提案 | 确认计划后执行，确认执行时重新核实企业原因要求及所选版本 |
 | CAP-RET-002 | Create and post a supplier return | return.supplier | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RET-003 | Receive a customer return into quarantine | return.receive | 人工 | 现场确认、实际过账或实物处置 |
 | CAP-RET-004 | Scrap stock (authorised) | return.scrap | 独立审批 | 仅 post=false，不报废过账 |

@@ -27,7 +27,7 @@ export interface OperationField {
   label: string;
   /** render a custom control; receives the form instance for dependent fields */
   render?: (form: FormInstance) => ReactNode;
-  rules?: FormProps['requiredMark'] extends never ? never : { required?: boolean; message?: string }[];
+  rules?: FormProps['requiredMark'] extends never ? never : { required?: boolean; message?: string; whitespace?: boolean }[];
   initialValue?: unknown;
   help?: string;
 }
@@ -41,6 +41,8 @@ export interface OperationFormProps {
   /** transform form values into the capability payload */
   payload?: (values: Record<string, unknown>) =>
     Record<string, unknown> | Promise<Record<string, unknown>>;
+  /** Resolve a current server preview. null hands the proposal off to independent approval. */
+  preview?: (data: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   /** extra payload requiring an approval token */
   approvalToken?: string;
   onDone?: (result: unknown) => void;
@@ -54,9 +56,10 @@ export interface OperationFormProps {
 
 export function OperationForm({
   capabilityId, title, fields, base, payload, approvalToken, onDone, buttonLabel = '执行',
-  buttonProps, description, clearOnClose,
+  buttonProps, description, clearOnClose, preview,
 }: OperationFormProps) {
   const [open, setOpen] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [form] = Form.useForm();
   const { write, busy } = useSubmission();
   const { session, can, scopeGeneration } = useSession();
@@ -75,9 +78,21 @@ export function OperationForm({
     let body: Record<string, unknown>;
     try {
       body = payload ? await payload(values) : { ...values };
+      if (preview) {
+        setPreparing(true);
+        const reviewed = await preview({...base, ...body});
+        if (!reviewed) {
+          setOpen(false);
+          form.resetFields();
+          return;
+        }
+        body = reviewed;
+      }
     } catch (cause) {
       setFailure(describeError(cause));
       return;
+    } finally {
+      setPreparing(false);
     }
     const merged = { ...(base ?? {}), ...body } as Record<string, unknown>;
     if (choice && reason) {
@@ -130,7 +145,9 @@ export function OperationForm({
         onCancel={() => setOpen(false)}
         onOk={() => void submit()}
         okText="提交"
-        confirmLoading={busy}
+        confirmLoading={busy || preparing}
+        closable={!preparing} maskClosable={!preparing} keyboard={!preparing}
+        cancelButtonProps={{disabled:preparing}}
         destroyOnClose
         width={640}
       >

@@ -1,3 +1,5 @@
+import { StrategyFacts } from '../strategy/StrategyOperation';
+import { OperationForm } from '../../components/console/OperationForm';
 import {operation} from './operation';
 import { Alert, Button, Descriptions, Drawer, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
@@ -214,7 +216,9 @@ export function ApprovalListPage() {
                 </Descriptions>
                 {!detail.task_review.covered && ['requested', 'approved'].includes(detail.status)
                   && <Alert type="warning" showIcon message="原申请与任务仓库或当前在途实绩不符。请撤销或驳回，核实后重新申请。" />}
-              </> : detail.capability_id === 'CAP-IN-012' && detail.subject
+              </> : detail.strategy_impact
+                ? <StrategyFacts impact={detail.strategy_impact}/>
+                : detail.capability_id === 'CAP-IN-012' && detail.subject
                 ? <ShortEvidence facts={detail.subject as unknown as Evidence} />
                 : detail.capability_id === 'CAP-OPEN-002' && detail.subject
                 ? <OpeningFacts facts={detail.subject} />
@@ -237,7 +241,15 @@ export function ApprovalListPage() {
                 </Space>
               </Space>
             )}
-            {detail.capability_id === 'CAP-OPEN-002'
+            {detail.strategy_impact ? <>
+              {detail.subject && detail.executable && detail.status==='approved'
+                && detail.approved_for===session?.principal_id && can('strategy.manage') && can('stock.read') &&
+                <OperationForm key={detail.approval_id} title="正式发布仓储策略" buttonLabel="按原审批发布"
+                  capabilityId="CAP-RES-015" base={detail.subject} fields={[]} approvalToken={detail.approval_id}
+                  description={<StrategyFacts impact={detail.strategy_impact}/>}
+                  onDone={()=>void resync(detail.approval_id,'已回读策略审批状态')}/>}
+              <Link to="/strategy">返回策略与优化</Link>
+            </> : detail.capability_id === 'CAP-OPEN-002'
               ? <Link to="/config/onboarding">返回初始化向导核实期初</Link>
               : detail.task_review
               ? <Link to={detail.capability_id === 'CAP-MV-002' ? '/operations' : '/tasks?search=' + encodeURIComponent(detail.task_review.task_no ?? '')}>返回原作业核实</Link>

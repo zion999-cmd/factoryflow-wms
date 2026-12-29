@@ -85,9 +85,13 @@ def authorize(db, record, ctx, contract, *, payload=None):
         shared_import = not template and dataset in SHARED_DATASETS
     flow = (key in {"CAP-DOC-005", "CAP-DOC-006"} and isinstance(record.result,dict)
             and str(record.result.get("action","")).startswith("flow_"))
+    policy = (key == "CAP-CFG-002" and isinstance(record.result, dict)
+              and record.result.get("action") == "set_requirement")
+    if policy:
+        _proof(payload is None or payload.get("action") == "set_requirement")
     if flow:
         _proof(payload is None or record.result["action"] == payload.get("action"))
-    if not (classified or usage or binding or shared_import or evidence_right or flow or events) and not key.startswith("CAP-SCH-") and key not in {
+    if not (classified or usage or binding or shared_import or evidence_right or flow or policy or events) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-RPT-023", "CAP-RPT-024", "CAP-RPT-025",
         "CAP-RPT-026", "CAP-RPT-027", "CAP-RPT-028",
         "CAP-OPEN-001",
@@ -137,7 +141,9 @@ def authorize(db, record, ctx, contract, *, payload=None):
         _proof(record.receipt_basis == {"topic": data["topic"]})
         required.update(business_events.authorize(db, ctx, data["topic"],
                                                   record.warehouse_id, record.owner_id))
-    elif flow:
+    elif flow or policy:
+        if policy:
+            required.add("masterdata.read")
         _proof(record.global_scope is True and ctx.global_scope and not ctx.delegation
                and ctx.principal.principal_type.value == "user")
         required.add("*.global")

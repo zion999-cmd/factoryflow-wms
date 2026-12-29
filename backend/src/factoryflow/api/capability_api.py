@@ -264,6 +264,9 @@ def invoke_capability(
     if capability_id in {"CAP-SCH-002", "CAP-SCH-004","CAP-SCH-005"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="排程操作必须提供命令号。")
 
+    if capability_id == "CAP-CFG-002" and body.payload.get("action") == "set_requirement" and not (body.command_ref or "").strip():
+        raise HTTPException(422, "切换原因要求必须提供命令号。")
+
     if "business_reason" in body.payload and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="引用企业原因分类时必须提供命令号。")
 
@@ -1200,6 +1203,9 @@ def prepare_approval(body, context, db):
             raise HTTPException(422, "审批申请不接受执行凭据")
         iam.locked_person(db, context, contract.permissions)
     _validate_payload_against_contract(contract, body.payload)
+    if body.capability_id == "CAP-RES-015":
+        from factoryflow.services.strategy_review import lock_change
+        lock_change(db, context, body.payload)
     from factoryflow.services.flow_graph import BY_CAP
     if body.capability_id in BY_CAP:
         from factoryflow.services.locks import acquire_admin_lock
@@ -1400,6 +1406,8 @@ def _present_approval(db, row: ApprovalRequestRow, now: datetime) -> dict:
 
     presented["status"] = _approval_status(row, now)
     presented["executable"] = presented["status"] == "approved"
+    if row.capability_id == "CAP-RES-015":
+        presented["strategy_impact"] = row.scope["impact"]
     if row.capability_id in TASK_APPROVALS:
         from factoryflow.domain.models import Warehouse
 

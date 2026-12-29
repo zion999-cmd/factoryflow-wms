@@ -16,6 +16,77 @@ USES = {
 }
 
 
+GROUPS = {group for group, _, _ in USES.values()}
+
+
+def _policy(db, group):
+    from sqlalchemy import select
+    from factoryflow.domain.masterdata import StrategyConfig
+    from factoryflow.errors import ConflictError, ValidationError
+
+    if group not in GROUPS:
+        raise ValidationError("只能按业务用途配置八类企业原因。")
+    # NULL warehouse and owner denote the shared, enterprise-wide dictionary.
+    # Never pick one of two contradictory records. All writers hold the config lock.
+    rows = db.scalars(select(StrategyConfig).filter_by(
+        code="mandatory." + group, warehouse_id=None, owner_id=None
+    ).execution_options(populate_existing=True).limit(2)).all()
+    if len(rows) > 1:
+        raise ConflictError("企业原因要求存在重复记录，须先核实配置。")
+    return rows[0] if rows else None
+
+
+def preview(db, group):
+    from sqlalchemy import select
+    from factoryflow.approvals import digest_scope
+    from factoryflow.domain.definitions import DefinitionItem as Item
+
+    policy = _policy(db, group)
+    items = db.execute(select(Item.code, Item.version).filter_by(
+        group_code=group, active=True).order_by(Item.code))
+    values = [list(pair) for pair in items]
+    result = dict(group=group, required=bool(policy and policy.enabled),
+                  version=policy.version if policy else 0, available=len(values))
+    return dict(result, digest=digest_scope(dict(result, options=values)))
+
+
+def set_requirement(db, context, data):
+    from factoryflow.audit.security import audit_business
+    from factoryflow.domain.masterdata import StrategyConfig
+    from factoryflow.errors import ConflictError, ValidationError
+    from factoryflow.security import PermissionDenied
+    from factoryflow.services.locked_access import require_grants
+
+    if not context or context.delegation or context.principal.principal_type.value != "user":
+        raise PermissionDenied("原因要求只能由企业配置人员本人变更。")
+    rights = {"config.manage", "masterdata.read", "*.global"}
+    context.require_permissions(rights)
+    require_grants(db, context, rights, set(), set())
+    group, required = data["group"], data["required"]
+    reason = data["change_reason"].strip()
+    before = preview(db, group)
+    if before["version"] != data["expected_version"] or before["digest"] != data["impact_digest"]:
+        raise ConflictError("要求或可用选项已变化，请重新核对。")
+    if not reason or required == before["required"]:
+        raise ValidationError("请变更必选状态并说明理由。")
+    if required and not before["available"]:
+        raise ConflictError("启用必选前请先建立至少一个有效原因。")
+    row = _policy(db, group)
+    if row is None:
+        row = StrategyConfig(code="mandatory." + group, warehouse_id=None, owner_id=None)
+        db.add(row)
+    actor = context.principal.principal_id
+    row.version = before["version"] + 1
+    row.enabled = required
+    row.params = dict(group=group, reason=reason, actor=actor)
+    db.flush()
+    result = dict(group=group, required=required, version=row.version)
+    audit_business(db, action="definition.requirement_changed", entity="strategy_config",
+                   entity_id=str(row.id), actor=actor,
+                   metadata=dict(before=before, after=result, reason=reason))
+    return result
+
+
 def register(registry, contract):
     if contract.capability_id not in USES:
         return registry.register(contract)
@@ -29,7 +100,7 @@ def register(registry, contract):
     }
     ref = {
         "title": title + "原因分类",
-        "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+        "description": "按用途查询标准定义的 requirement.required。必选时不得省略，须有主数据读取权和命令号。保留原始说明与证据。",
         "type": "object", "additionalProperties": False,
         "required": list(fields), "properties": fields,
     }
@@ -61,11 +132,24 @@ def resolve(db, context, contract, payload):
     from factoryflow.services.locked_access import require_grants
     from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock
 
-    if context is None or contract.capability_id not in USES:
+    if contract.capability_id not in USES:
+        return None
+    group, title, action = USES[contract.capability_id]
+    if action and payload.get("action") != action:
+        if "business_reason" in payload:
+            raise ValidationError("此动作不能引用该原因。")
+        return None
+    if "business_reason" not in payload:
+        # Serialise the absence check with policy changes BEFORE business locks.
+        # A successful command replay has already returned via receipt_access.
+        acquire_admin_lock(db)
+        if (policy := _policy(db, group)) and policy.enabled:
+            raise ConflictError(f"{title}必须选择已启用的企业原因分类。没有可选项请联系配置人员。")
+        return None
+    if context is None:
         raise PermissionDenied("请使用有权读取业务原因的账号。")
-    group, _, action = USES[contract.capability_id]
     ref = payload["business_reason"]
-    if ref["group"] != group or (action and payload.get("action") != action):
+    if ref["group"] != group:
         raise ValidationError("请选择适用于当前操作的原因分类。")
     required = {*contract.permissions, "masterdata.read"}
     context.require_permissions(required)
