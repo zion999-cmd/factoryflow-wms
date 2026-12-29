@@ -53,6 +53,8 @@ def authorize(db, record, ctx, contract, *, payload=None):
         _proof(classified == ("business_reason" in payload))
     usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
              and record.result.get("action") == "my_uses")
+    events = (key == "CAP-AUD-003" and isinstance(record.result, dict)
+              and record.result.get("action") == "events")
     evidence_right = None
     if key == "CAP-DOC-004" and isinstance(record.result, dict) and record.result.get("action") == "handover":
         _proof(not ctx.delegation and ctx.principal.principal_type.value == "user")
@@ -85,7 +87,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
             and str(record.result.get("action","")).startswith("flow_"))
     if flow:
         _proof(payload is None or record.result["action"] == payload.get("action"))
-    if not (classified or usage or binding or shared_import or evidence_right or flow) and not key.startswith("CAP-SCH-") and key not in {
+    if not (classified or usage or binding or shared_import or evidence_right or flow or events) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -95,7 +97,22 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if flow:
+    if events:
+        from factoryflow.services import business_events
+
+        data = record.result.get("result")
+        _proof(isinstance(data, dict) and isinstance(data.get("topic"), str)
+               and data["topic"] in business_events.TOPICS)
+        _proof(type(record.warehouse_id) is int and type(record.owner_id) is int
+               and record.warehouse_id == data.get("warehouse_id")
+               and record.owner_id == data.get("owner_id"))
+        if payload is not None:
+            _proof(payload["action"] == "events" and payload["topic"] == data["topic"])
+            record.receipt_basis = {"topic": data["topic"]}
+        _proof(record.receipt_basis == {"topic": data["topic"]})
+        required.update(business_events.authorize(db, ctx, data["topic"],
+                                                  record.warehouse_id, record.owner_id))
+    elif flow:
         _proof(record.global_scope is True and ctx.global_scope and not ctx.delegation
                and ctx.principal.principal_type.value == "user")
         required.add("*.global")

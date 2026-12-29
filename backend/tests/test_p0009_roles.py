@@ -21,7 +21,7 @@ def test_directory_matches_registry_and_real_access(db, admin):
     assert {r["code"] for r in data["permissions"]} == known_permissions()
     assert all(r["name"] != r["code"] for r in data["permissions"])
     assert {r["key"] for r in data["actions"]} == set(ADMITTED_CAPABILITIES)
-    assert len(data["actions"]) == 481
+    assert len(data["actions"]) == 482
     assert {r["action"] for r in data["actions"]
             if r["extra"].get("企业流程定义") == ["*.global"]} == {
         "flow_read", "flow_choices", "flow_preview", "flow_simulate", "flow_save",

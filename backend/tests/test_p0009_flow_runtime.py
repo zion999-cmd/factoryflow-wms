@@ -189,6 +189,10 @@ def test_independent_access_review_cannot_skip_seats(db, scene, designer, jobs):
 
 
 def test_adjustment_only_posts_after_independent_vote(db, world, designer):
+    approved_count(db, world, designer)
+
+
+def approved_count(db, world, designer):
     c = counting.http(db)
     d = designer("adjust")
     manager, _ = counting._staff(db, world, "mgr", counting.MANAGER_PERMS)

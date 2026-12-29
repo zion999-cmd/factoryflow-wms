@@ -25,7 +25,7 @@ from factoryflow.capabilities import (
 )
 from factoryflow.domain.masterdata import ZONE_KINDS
 from factoryflow.errors import ValidationError
-from factoryflow.services import hu_service, inventory_service, masterdata_service
+from factoryflow.services import business_events, hu_service, inventory_service, masterdata_service
 
 # ------------------------------------------------------------------ schemas
 _LOCATION_ID = {"type": "integer", "minimum": 1}
@@ -3688,23 +3688,26 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "line executions and evidence, takeover steps, and the append-only audit trail. "
                 "Reads stored facts only; a missing link is reported as unknown."
             ),
-            input_schema={
-                "type": "object",
-                "required": ["action", "warehouse_id", "owner_id"],
-                "additionalProperties": False,
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["task_history", "identity_history", "document_history"],
+            input_schema={"type": "object", "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["action", "warehouse_id", "owner_id"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["task_history", "identity_history", "document_history"],
+                        },
+                        "warehouse_id": {"type": "integer"},
+                        "owner_id": {"type": "integer"},
+                        "task_id": {"type": "integer"},
+                        "identity_id": {"type": "integer"},
+                        "document_type": {"type": "string", "maxLength": 32},
+                        "document_id": {"type": ["integer", "string"], "maxLength": 64},
                     },
-                    "warehouse_id": {"type": "integer"},
-                    "owner_id": {"type": "integer"},
-                    "task_id": {"type": "integer"},
-                    "identity_id": {"type": "integer"},
-                    "document_type": {"type": "string", "maxLength": 32},
-                    "document_id": {"type": ["integer", "string"], "maxLength": 64},
                 },
-            },
+                business_events.schema(),
+            ]},
             output_schema={
                 "type": "object",
                 "required": ["action"],
@@ -5864,6 +5867,8 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         scope.assert_warehouse(payload["warehouse_id"])
         scope.assert_owner(payload["owner_id"])
         action = payload["action"]
+        if action == "events":
+            return business_events.read(session, context, payload)
         if action == "task_history":
             result = audit_trace_service.task_history(
                 session, warehouse_id=payload["warehouse_id"],

@@ -54,6 +54,28 @@ def test_partial_inspection_and_two_posts(db, scene, designer):
             command_ref=uniq("check"),
         ),
     )
+    from decimal import Decimal
+
+    trail = ok(
+        c,
+        h,
+        "CAP-AUD-003",
+        dict(
+            action="events",
+            topic="inbound",
+            warehouse_id=scene["wh"].id,
+            owner_id=scene["ox"].id,
+            verify_set=True,
+        ),
+    )
+    assert trail["result"]["signature"]
+    (change,) = [x for x in trail["rows"] if x["source"] == "quality_transition"]
+    assert change["detail"]["quality"] == "AVAILABLE"
+    assert sorted(
+        Decimal(x["detail"]["change"])
+        for x in trail["rows"]
+        if x["parent_key"] == change["event_key"]
+    ) == [-4, 4]
     released, pending = queue(db, receipt)
     assert info(c, h, released)["ready"] and not info(c, h, pending)["ready"]
     assert (

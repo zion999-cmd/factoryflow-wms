@@ -1,0 +1,63 @@
+import {expect,test} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
+import {buildWarehouse,login,token,business,selectWarehouse,selectOwner,sql,relogin} from './support/console';
+import {role,staff} from './support/staff';
+
+test('授权收货岗位按流水回查凭证和本人回执，导出全部匹配事件',async({page,browser})=>{
+  test.setTimeout(150000);
+  await login(page);
+  const tag=Date.now().toString(36).slice(-6).toUpperCase();
+  const f=await buildWarehouse(page,await token(page),tag);
+  await relogin(page);
+  const auth=await token(page);
+  const person='operator'+tag;
+  await role(page,auth,person,'收货追溯'+tag,['stock.read','inbound.read','inbound.receive','task.read','masterdata.read']);
+  await staff(page,auth,person,person,{warehouses:[f.warehouseId],owners:[f.ownerId]});
+  const doc='PUR'+tag;
+  const order=await business(page,auth,'CAP-IN-006',{order_no:doc,warehouse_id:f.warehouseId,owner_id:f.ownerId,dispatch:true,
+    lines:[{product_id:f.productId,expected_qty:'6',uom:'EA'}]});
+  const receipt=await business(page,auth,'CAP-IN-007',{receipt_no:'RCV'+tag,inbound_order_id:order.inbound_order_id,dock_location_id:f.dock.id});
+  const reader=await browser.newPage({viewport:{width:1500,height:950}});
+  await login(reader,person);
+  const job=await token(reader);
+  for(let i=0;i<5;i++){
+    await business(reader,job,'CAP-IN-008',{receipt_id:receipt.receipt_id,line_no:1,qty:'1'});
+  }
+  expect(sql('select sum(qty_change)::int from stock_ledger where warehouse_id='+f.warehouseId)).toBe('5');
+  await reader.goto('/app/reports');
+  await selectWarehouse(reader,f.warehouseCode);
+  await selectOwner(reader,'C3OWN'+tag);
+  await reader.getByRole('tab',{name:'业务事件'}).click();
+  await expect(reader.getByText('业务时间线 · 10 条')).toBeVisible();
+  const proof=reader.locator('.ant-timeline-item').filter({hasText:'库存过账'}).first();
+  await proof.getByRole('button',{name:'追溯凭证'}).click();
+  const drawer=reader.locator('.ant-drawer-content');
+  await expect(drawer.getByRole('button',{name:/过账指令/})).toBeVisible();
+  const received=reader.waitForEvent('download');
+  await drawer.getByRole('button',{name:'下载本人原始回执'}).click();
+  const original=JSON.parse(await readFile(await (await received).path(),'utf8'));
+  expect(original.capability_id).toBe('CAP-IN-008');
+  expect(original.status).toBe('succeeded');
+  await drawer.locator('.ant-select').filter({hasText:'按此流水查来源'}).click();
+  await reader.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'入库上架'}).click();
+  await expect(reader.getByText('业务时间线 · 1 条')).toBeVisible();
+  await reader.getByRole('button',{name:'追溯凭证'}).click();
+  await expect(drawer.getByRole('button',{name:/现场收货/})).toBeVisible();
+  await drawer.getByRole('button',{name:'同一业务全过程'}).click();
+  await expect(reader.getByText('业务时间线 · 17 条')).toBeVisible();
+  await expect(reader.getByRole('button',{name:'查找事件'})).toHaveCount(1);
+  const exported=reader.waitForEvent('download');
+  await reader.getByRole('button',{name:'导出全部匹配'}).click();
+  const text=await readFile(await (await exported).path(),'utf8');
+  expect(text.split('\r\n')).toHaveLength(18);
+  expect(text.split(doc)).toHaveLength(18);
+  await reader.locator('.ant-pagination-item-2').last().click();
+  await expect(reader.getByText('入库单建立',{exact:true})).toBeVisible();
+  await reader.getByRole('button',{name:'追溯凭证'}).last().click();
+  await expect(drawer.getByText('当前身份没有可回读的原命令凭据。')).toBeVisible();
+  await expect(drawer.getByRole('button',{name:/建立收货单/})).toBeVisible();
+  await drawer.getByRole('button',{name:/建立收货单/}).click();
+  await expect(drawer.getByRole('button',{name:/现场收货/}).first()).toBeVisible();
+  await reader.screenshot({path:'../docs/evidence/p0009/run/events.png'});
+  await reader.close();
+});

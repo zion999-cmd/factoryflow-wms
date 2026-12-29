@@ -19,6 +19,9 @@ def qualifications(key, action):
 
     from factoryflow.capabilities.business_reasons import USES, usage_rights
 
+    if key == "CAP-AUD-003" and action == "events":
+        from factoryflow.services.business_events import TOPICS
+        return {label: extra for label, _, extra in TOPICS.values() if extra}
     if key == "CAP-DOC-004" and action == "handover":
         return {"收货核实": ("inbound.read",)}
     if key in {"CAP-DOC-005","CAP-DOC-006"} and (action or "").startswith("flow_"):

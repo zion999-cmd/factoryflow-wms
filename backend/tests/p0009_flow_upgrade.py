@@ -124,7 +124,16 @@ def test_0079_flow_upgrade(temp_databases, tmp_path):
         _migrate(url, "0080")
         assert facts() == original and _snapshot(url) == stock
         print({k: len(v) for k, v in (original | stock).items()})
-        run(BACKEND, "0080", AFTER)
-        run(BACKEND, "0080", RESTART)
+        # 固定两端代码，后续迁移不应在旧库运行新网关。
+        target = tmp_path / "target"
+        target.mkdir()
+        subprocess.run(
+            ["git", "archive", "-o", str(archive), "55267e08631a3e9c2bdc0ea4b0ea735c89df087b",
+             "backend/src", "backend/tests"], cwd=BACKEND.parent, check=True,
+        )
+        with tarfile.open(archive) as source:
+            source.extractall(target, filter="data")
+        run(target / "backend", "0080", AFTER)
+        run(target / "backend", "0080", RESTART)
     finally:
         engine.dispose()

@@ -403,7 +403,10 @@ def invoke_capability(
             from hashlib import sha256
             ref = body.command_ref
             payload["command_ref"] = ref if len(ref) <= 64 else sha256(ref.encode()).hexdigest()
-        result = client.invoke(capability_id, payload, approval=token)
+        from factoryflow.services.event_origin import capture
+
+        with capture(db, claimed, payload, context, capability_id):
+            result = client.invoke(capability_id, payload, approval=token)
         # Consume inside the business transaction: approval consumption, business facts
         # and audit commit together or not at all (decision 3 closes the old window).
         client.finalise_approval()

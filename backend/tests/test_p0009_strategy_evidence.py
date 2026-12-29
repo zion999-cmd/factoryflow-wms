@@ -78,6 +78,16 @@ def test_scoped_policy_history_and_actual_decisions(db, scene):  # noqa: F811
         0
     ]["result"]["enabled"]
     assert ok(c, manager, query, dict(area, action="score_history"))["total"] == 1
+    events = ok(c, user, "CAP-AUD-003", dict(area, action="events", topic="strategy"))[
+        "rows"
+    ]
+    published = {r["event_key"]: r for r in events if "发布" in r["title"]}
+    uses = [r for r in events if r["title"] == "策略实际采用"]
+    assert len(published) == 3 and len(uses) == 2
+    for item in uses:
+        assert published[item["parent_key"]]["detail"]["version"] == 1
+        if item["task"]:
+            assert published[item["detail"]["score_parent"]]["title"] == "评分版本发布"
     for key in ("putaway_references", "allocation_references"):
         req = dict(sku, action=key)
         ref = uniq("scope")

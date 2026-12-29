@@ -1581,45 +1581,175 @@
     "description": "The life of a business object: task state transitions with their timestamps, line executions and evidence, takeover steps, and the append-only audit trail. Reads stored facts only; a missing link is reported as unknown.",
     "input_schema": {
       "type": "object",
-      "required": [
-        "action",
-        "warehouse_id",
-        "owner_id"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "action": {
-          "type": "string",
-          "enum": [
-            "task_history",
-            "identity_history",
-            "document_history"
-          ]
-        },
-        "warehouse_id": {
-          "type": "integer"
-        },
-        "owner_id": {
-          "type": "integer"
-        },
-        "task_id": {
-          "type": "integer"
-        },
-        "identity_id": {
-          "type": "integer"
-        },
-        "document_type": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "document_id": {
-          "type": [
-            "integer",
-            "string"
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id"
           ],
-          "maxLength": 64
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "task_history",
+                "identity_history",
+                "document_history"
+              ]
+            },
+            "warehouse_id": {
+              "type": "integer"
+            },
+            "owner_id": {
+              "type": "integer"
+            },
+            "task_id": {
+              "type": "integer"
+            },
+            "identity_id": {
+              "type": "integer"
+            },
+            "document_type": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "document_id": {
+              "type": [
+                "integer",
+                "string"
+              ],
+              "maxLength": 64
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "topic"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "events"
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "strategy",
+                "incident",
+                "counting",
+                "approval",
+                "production",
+                "outbound",
+                "stock",
+                "inbound",
+                "messages_production",
+                "releases_production",
+                "messages_supply",
+                "releases_supply",
+                "messages_snapshot",
+                "releases_snapshot",
+                "messages_device",
+                "releases_device"
+              ]
+            },
+            "term": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "document": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "actor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "task": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "hu": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "identity_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "ledger_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "chain": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "event_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "parent_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "verify_set": {
+              "type": "boolean"
+            },
+            "since": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "until": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "duty": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          }
         }
-      }
+      ]
     },
     "output_schema": {
       "type": "object",
