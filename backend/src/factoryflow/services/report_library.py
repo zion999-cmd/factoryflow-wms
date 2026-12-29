@@ -31,10 +31,10 @@ def rights(action, topic, share=False):
     return need
 
 
-def authorize(db, ctx, p):
+def authorize(db, ctx, p, *, private=False):
     wh, own = p["warehouse_id"], p["owner_id"]
     action = p["action"]
-    if action != "library" and (
+    if action != "library" and not private and (
         ctx.delegation or ctx.principal.principal_type.value != "user"
     ):
         raise PermissionDenied("模板维护与运行证据限本人岗位。")
@@ -101,7 +101,7 @@ def describe(row):
     )
 
 
-def save(db, p, actor):
+def save(db, p, actor, *, delegate=None):
     title = p["title"].strip()
     check(title and not any(ord(c) < 32 for c in title), "请输入有效报表名称。")
     old = latest(db, p, actor, title)
@@ -139,7 +139,8 @@ def save(db, p, actor):
         entity_id=row.id,
         actor_type="user",
         actor_id=actor,
-        metadata=dict(version=row.version, shared=row.shared, archived=row.archived),
+        metadata=dict(version=row.version, shared=row.shared, archived=row.archived,
+                      **({"executed_by":delegate} if delegate else {})),
     )
     return describe(row)
 
@@ -217,12 +218,21 @@ def handle(db, ctx, p):
 
     action = p["action"]
     actor = ctx.principal.principal_id
-    authorize(db, ctx, p)
+    delegate = None
+    if ctx.delegation and action == "save":
+        from factoryflow.api.tool_policy import confirmed_delegator
+
+        owner = confirmed_delegator(ctx, WRITE, p)
+        if not owner:
+            raise PermissionDenied("新个人方案须由本人确认。")
+        delegate, actor = actor, owner
+
+    authorize(db, ctx, p, private=bool(delegate))
     if action in CHANGES:
         if action == "generate":
             data = produce(db, version(db, p, actor, own=False), actor, p["format"])
         lock(db, p["warehouse_id"])
-        authorize(db, ctx, p)
+        authorize(db, ctx, p, private=bool(delegate))
     if action == "library":
         result = duty.page(
             db, visible(p, actor).order_by(Edition.id.desc()), p, describe
@@ -235,7 +245,7 @@ def handle(db, ctx, p):
             describe,
         )
     elif action == "save":
-        result = save(db, p, actor)
+        result = save(db, p, actor, delegate=delegate)
     elif action == "generate":
         version(db, p, actor, own=False)
         result = persist(db, data)
@@ -257,7 +267,7 @@ def handle(db, ctx, p):
             result = duty.page(db, q.order_by(ReportRun.id.desc()), p, receipt)
     else:
         result = report_jobs.manage(db, ctx, p, actor)
-    authorize(db, ctx, p)
+    authorize(db, ctx, p, private=bool(delegate))
     return dict(**duty.bound(p), action=action, topic=p["topic"], data=result)
 
 
@@ -288,7 +298,16 @@ def recheck(db, record, ctx, payload):
         record.receipt_basis = p
     if record.receipt_basis != p:
         raise PermissionDenied("缺少原始授权依据。")
-    need = authorize(db, ctx, p)
+    private = False
+    if ctx.delegation and action == "save":
+        data = result["data"]
+        private = (ctx.principal.principal_type.value == "agent"
+                   and record.delegation_id == ctx.delegation.delegation_id
+                   and record.delegated_by == data.get("author") == ctx.delegation.delegator_id
+                   and data.get("version") == 1 and data.get("archived") is False and not p["shared"])
+        if not private:
+            raise PermissionDenied("无法核实受托人或方案归属。")
+    need = authorize(db, ctx, p, private=private)
     if action == "library":
         ids = {r["revision_id"] for r in result["data"]["rows"]}
         if (

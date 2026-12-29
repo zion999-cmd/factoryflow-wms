@@ -116,6 +116,32 @@ def owned(db, ctx, key, lock=False):
     return thread
 
 
+def evidence_visible(db, ctx, run):
+    """A shared definition or partner link can disappear without a change in grants."""
+    from factoryflow.api.capability_api import get_command
+    from factoryflow.errors import AppError
+
+    for event in run.events:
+        if event.get("kind") != "tool" or event.get("key") not in {"CAP-RPT-024", "CAP-RPT-026"}:
+            continue
+        if not event.get("has_receipt") or not event.get("ref"):
+            return False
+        try:
+            receipt = get_command(event["ref"],ctx,db)
+        except (HTTPException, AppError):
+            return False
+        if (receipt["status"] != "succeeded" or receipt["capability_id"] != event["key"]
+                or receipt["result"] != event.get("result")):
+            return False
+    return True
+
+
+def visible_run(db,ctx,run):
+    if not evidence_visible(db,ctx,run):
+        raise HTTPException(403,"原始证据已不可见，请核实当前授权并重新查询。")
+    return run
+
+
 def accessible(db, ctx, key, lock=False):
     stmt = (
         select(Run)
@@ -127,7 +153,7 @@ def accessible(db, ctx, key, lock=False):
         raise HTTPException(404, "未找到任务")
     if run.boundary != boundary(ctx):
         raise HTTPException(403, "授权已变化，旧任务不可访问。请新建任务。")
-    return run
+    return visible_run(db,ctx,run)
 
 
 def view(run):

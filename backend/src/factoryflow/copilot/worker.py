@@ -14,7 +14,7 @@ from .plans import advance, confirmed, install, receipts, matches, steps, limit
 from .recipes import TEMPLATES
 from factoryflow.db import get_engine
 from factoryflow.errors import AppError
-from .models import Run, boundary, audit, uid, account
+from .models import Run, boundary, audit, uid, account, evidence_visible
 from . import publication, preflight
 from .provider import ProviderError, minimize, SECRET
 from .tools import catalog, search, validate, prompt, checklist
@@ -41,6 +41,8 @@ def fresh(db, verify, run):
         raise ProviderError("登录已失效，请重新认证。") from None
     if boundary(ctx) != run.boundary:
         raise ProviderError("当前授权已发生变化，停止后续动作。")
+    if not evidence_visible(db, ctx, run):
+        raise ProviderError("原业务凭据已撤回，请重新核实。")
     return ctx
 
 
@@ -323,7 +325,7 @@ def drive(key, version, verify):
                 [
                     h
                     for h in history
-                    if publication.binding(h) == publication.binding(run)
+                    if publication.binding(h) == publication.binding(run) and evidence_visible(db,ctx,h)
                 ]
                 if level == "history"
                 else []

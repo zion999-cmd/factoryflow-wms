@@ -301,7 +301,16 @@ def test_policy_inventory_and_action_boundaries():
 
     registry = {c.capability_id: c for c in _registry().all()}
     counts = Counter(mode(c) for c in registry.values())
-    assert counts == dict(query=85, proposal=35, approval=2, human=94)
+    assert counts == dict(query=88, proposal=36, approval=2, human=96)
+    split = {f"CAP-RPT-{n:03d}":level for n,level in enumerate(
+        ("query","query","proposal","query","human","human"),23)}
+    assert {k:mode(registry[k]) for k in split} == split
+    assert Counter(mode(c) for k,c in registry.items() if k not in split) == dict(
+        query=85, proposal=35, approval=2, human=94)
+    assert ACTIONS["CAP-RPT-025"] == {"save"}
+    assert ACTIONS["CAP-RPT-026"] == {"partners","rules","batches","detail"}
+    for action in ("generate","publish","pause","resume","review"):
+        assert not allowed_action("CAP-RPT-025", {"action":action})
     for k, c in registry.items():
         if mode(c) != "human":
             assert k in ADMITTED_CAPABILITIES

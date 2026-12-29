@@ -116,7 +116,7 @@ query_hu_contents 使用 data_scope.apply，stock_by_product 在 SQL 限定范�
 | `CAP-RPT-022` | CAP-RPT-022 | 物料综合档案 | read | stock.read, production.read, inbound.read, outbound.read, task.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅授权范围，运行时未接入 | `backend/tests/test_p0007_profile.py` |
 | `CAP-RPT-023` | CAP-RPT-023 | 受控报表设计与查询 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 按数据集追加读权，运行时按表准入 | `backend/tests/test_p0009_report_design.py` |
 | `CAP-RPT-024` | CAP-RPT-024 | 报表模板、运行证据与排程预演 | read | stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 委托仅可查当前有效模板 | `backend/tests/test_p0009_report_library.py` |
-| `CAP-RPT-025` | CAP-RPT-025 | 维护报表、生成文件与管理排程 | write | report.design, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 发布与文件生成限本人 | `backend/tests/test_p0009_report_library.py` |
+| `CAP-RPT-025` | CAP-RPT-025 | 维护报表、生成文件与管理排程 | write | report.design, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 共享与文件生成限本人。D0059 仅开放新个人方案确认提案 | `backend/tests/test_p0009_report_library.py` |
 | `CAP-RPT-026` | CAP-RPT-026 | 企业对账查询、预览及导出 | read | masterdata.read, report.statement, return.read, stock.read | 否 | 仓库及货主 | READ_ONLY_ELIGIBLE | **NOT_READY** | 仅查伙伴、模板、批次和明细，按方向验读权 | `backend/tests/test_p0009_statements.py` |
 | `CAP-RPT-027` | CAP-RPT-027 | 发布对账模板与导入对账单 | write | masterdata.read, report.statement, return.read, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 按方向验读权，发布需共享权，导入需文件权 | `backend/tests/test_p0009_statements.py` |
 | `CAP-RPT-028` | CAP-RPT-028 | 独立复核对账批次 | write | masterdata.read, report.statement, report.verify, return.read, stock.read | 否 | 仓库及货主 | HUMAN_ONLY | **NOT_READY** | 按方向验读权，导入人不得复核 | `backend/tests/test_p0009_statements.py` |
@@ -327,4 +327,4 @@ human 不提供模型工具。未列出、新增及混合契约不自动开放�
 
 ## D0034 策略分离
 
-上段为 D0033 的 187 项截面。现行 222 项，88 查询、35 提案、2 独立审批、97 人工或服务专属（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。
+上段为 D0033 的 187 项截面。现行 222 项，88 查询、36 提案、2 独立审批、96 人工或服务专属（含越库、组合与增值作业）。详情见[运行时表](P0006-runtime-eligibility.md)。

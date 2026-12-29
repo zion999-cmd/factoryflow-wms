@@ -22,7 +22,7 @@ from .models import (
     audit,
     boundary,
     owned,
-    view,
+    view, evidence_visible, visible_run,
 )
 from .provider import SECRET, ProviderError
 from .plans import confirm, digest, install, steps
@@ -116,7 +116,13 @@ def history(key: str, before: str | None = None, ctx=USER, db=DB):
         if earlier.thread_id != key:
             raise HTTPException(404, "任务不属于本会话")
         stmt = stmt.where(Run.created_at < earlier.created_at)
-    rows = list(db.scalars(stmt.order_by(Run.created_at.desc()).limit(21)))
+    rows = []
+    while len(rows) < 21:
+        batch = list(db.scalars(stmt.order_by(Run.created_at.desc()).limit(21)))
+        rows.extend(row for row in batch if evidence_visible(db, ctx, row))
+        if len(batch) < 21:
+            break
+        stmt = stmt.where(Run.created_at < batch[-1].created_at)
     return dict(jobs=[view(row) for row in reversed(rows[:20])], more=len(rows) > 20)
 
 
@@ -157,7 +163,7 @@ def ask(
             existing.boundary,
         ) != (body.goal, page, boundary(ctx)):
             raise HTTPException(409, "任务标识已占用。")
-        return view(existing)
+        return view(visible_run(db,ctx,existing))
     check_busy(db, key)
     job = Run(
         thread_id=key,
@@ -319,7 +325,7 @@ def offer(
     if previous:
         if previous.boundary != boundary(ctx) or previous.page["offer"] != fingerprint:
             raise HTTPException(409, "计划引用已使用，请核实原计划。")
-        return view(previous)
+        return view(visible_run(db,ctx,previous))
     thread = Thread(user_id=actor, title=body.goal[:72])
     db.add(thread)
     db.flush()

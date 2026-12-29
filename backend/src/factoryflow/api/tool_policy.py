@@ -37,6 +37,7 @@ ACTIONS = {
     "CAP-" + key: frozenset(verbs.split())
     for key, verbs in {
         "RPT-024": "library",
+        "RPT-025": "save",
         "RPT-026": "partners rules batches detail",
         "MD-012": "create",
         "MD-013": "create",
@@ -81,6 +82,9 @@ def authorized_step(context, step):
 def allowed_action(key, data):
     if key in ACTIONS and data.get("action") not in ACTIONS[key]:
         return False
+    if key == "CAP-RPT-025":
+        return (data.get("shared") is False and data.get("archived") is False
+                and data.get("version") == 0)
     return key != "CAP-RET-004" or data.get("post") is False
 
 
@@ -165,6 +169,10 @@ def model_schema(contract):
             ]
         else:
             schema["properties"]["action"]["enum"] = sorted(allowed)
+    if contract.capability_id == "CAP-RPT-025":
+        for item in schema["oneOf"]:
+            for k,v in (("version",0),("shared",False),("archived",False)):
+                item["properties"][k]={"const":v}
     if contract.capability_id == "CAP-RET-004":
         schema["properties"]["post"] = {"const": False}
         schema["required"] = sorted(set(schema.get("required", ())) | {"post"})
