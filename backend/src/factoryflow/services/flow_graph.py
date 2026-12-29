@@ -151,9 +151,17 @@ def _node(topic, n, *, draft):
         for seat in seats:
             check(
                 isinstance(seat, dict)
-                and set(seat) <= {"role_id", "person_id"}
+                and set(seat) <= {"role_id", "person_id", "backup_id"}
                 and _id(seat.get("role_id"))
-                and ("person_id" not in seat or _id(seat["person_id"])),
+                and ("person_id" not in seat or _id(seat["person_id"]))
+                and (
+                    "backup_id" not in seat
+                    or (
+                        _id(seat["backup_id"])
+                        and seat.get("person_id")
+                        and seat["person_id"] != seat["backup_id"]
+                    )
+                ),
                 "请使用有效岗位和人员。",
             )
         check(
@@ -277,6 +285,11 @@ def validate(topic, graph, *, draft=False):
             if key == end:
                 check(state == "done", "每条路径必须等待原凭证实际消费。")
         else:
+            if k == "manual":
+                check(
+                    state in ("pending", "inspected"),
+                    "人工核实应放在待执行的后续作业之前。",
+                )
             if k in ("execute", "suggest"):
                 check(state in ("pending", "inspected"), "请先等待上一项真实作业完成。")
                 if n["target"] == "putaway":

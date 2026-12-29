@@ -15,6 +15,8 @@
  * and `ApprovalAction` polls its state until it is executable (or refused/expired).
  */
 import { Alert, Button, Modal, Popconfirm, Space, Tag, Timeline, Typography, message } from 'antd';
+import { Link } from 'react-router-dom';
+import { FlowProgress } from './FlowProgress';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSession } from '../../app/session-context';
 import { describeError } from '../../api/errors';
@@ -139,7 +141,7 @@ export function useApproval(capabilityId: string, payload: Record<string, unknow
     if (!approval) return;
     setBusy(true);
     try {
-      await decideApproval(token, approval.approval_id, approve, note);
+      await decideApproval(token, approval.approval_id, approve, note, approval.flow?.version);
       await refresh(approval.approval_id);
     } catch (cause) {
       setError(describeError(cause));
@@ -207,6 +209,7 @@ export function ApprovalAction({
 
   return (
     <Space direction="vertical" size={6} style={{ width: '100%' }}>
+      <FlowProgress flow={approval?.flow} />
       <Space wrap>
         <Tag color={phase === 'approved' ? 'green' : phase === 'requested' ? 'gold'
           : phase === 'consumed' ? 'purple' : phase === 'refused' ? 'red' : 'default'}>
@@ -227,7 +230,9 @@ export function ApprovalAction({
             {executeLabel}
           </Button>
         )}
-        {phase === 'requested' && approval?.requested_by !== session?.principal_id && (
+        {phase === 'requested' && approval?.flow && approval.requested_by !== session?.principal_id &&
+          <Link to={'/approvals/'+approval.approval_id}>查看签核依据并处理</Link>}
+        {phase === 'requested' && !approval?.flow && approval?.requested_by !== session?.principal_id && (
           <>
             <Button size="small" type="primary" loading={busy}
               onClick={() => void decide(true)}>批准</Button>

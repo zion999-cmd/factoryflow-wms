@@ -189,6 +189,8 @@ def request_approval(
     )
     session.add(row)
     session.flush()
+    from factoryflow.services.flow_runtime import bind
+    bind(session, row)
     audit_business(session, action="approval.requested", entity="approval_request",
                    entity_id=row.approval_id, actor=requested_by,
                    metadata={"capability_id": capability_id,
@@ -207,6 +209,7 @@ def decide(
     approver_owner_ids: frozenset[int] | set[int] | None = None,
     approved_for: str | None = None,
     data_scope=None,
+    flow_version=None, send_back=False, seat_index=None,
 ) -> ApprovalRequest:
     """Approve or reject. Approval authority is the approver's *own* scope.
 
@@ -276,11 +279,17 @@ def decide(
                 lock_receipt(session, receipt, data_scope)
                 if subject(session, recheck_payload) != row.scope:
                     raise ConflictError("收货事实已变化，请重新核实。")
-    return record_decision(session, row, approver, approve, note, approved_for)
+    return record_decision(session, row, approver, approve, note, approved_for,
+                           flow_version=flow_version, send_back=send_back, seat_index=seat_index)
 
 
-def record_decision(session, row, approver, approve, note, approved_for):
+def record_decision(session, row, approver, approve, note, approved_for, *,
+                    flow_version=None, send_back=False, seat_index=None):
     """Only after locking and verifying the relevant business or identity subject."""
+    from factoryflow.services.flow_runtime import participate
+    if not participate(session, row, approver, approve, note, version=flow_version,
+                       send_back=send_back, seat_index=seat_index):
+        return row
     row.status = "approved" if approve else "rejected"
     row.approved_for = approved_for if approve else None
     row.decided_by = approver
@@ -299,6 +308,8 @@ def revoke(session: Session, *, approval_id: str, actor: str) -> ApprovalRequest
         raise ConflictError(f"approval {approval_id} was already consumed")
     if row.status not in ("requested", "approved"):
         raise ConflictError(f"approval {approval_id} is {row.status}")
+    from factoryflow.services.flow_runtime import finish
+    finish(session, row, actor, revoked=True)
     row.status = "revoked"
     row.revoked_at = _now()
     audit_business(session, action="approval.revoked", entity="approval_request",
@@ -312,7 +323,7 @@ def revoke(session: Session, *, approval_id: str, actor: str) -> ApprovalRequest
 def _row(session: Session, approval_id: str, *, lock: bool = False) -> ApprovalRequest:
     stmt = select(ApprovalRequest).where(ApprovalRequest.approval_id == approval_id)
     if lock:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     row = session.scalar(stmt)
     if row is None:
         raise ValidationError(f"unknown approval {approval_id}")
@@ -403,6 +414,10 @@ class DatabaseApprovalVerifier:
                 f"approval {grant.grant_id} could not be consumed "
                 "(already used, revoked or not approved)"
             )
+        from factoryflow.services.flow_graph import BY_CAP
+        if grant.capability_id in BY_CAP:
+            from factoryflow.services.flow_runtime import finish
+            finish(self._session, _row(self._session, grant.grant_id), executor)
         audit_business(self._session, action="approval.consumed",
                        entity="approval_request", entity_id=grant.grant_id,
                        actor=executor,

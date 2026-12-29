@@ -15,6 +15,7 @@ import { PasswordPage } from '../pages/account/PasswordPage';
 import { ApprovalListPage } from '../pages/approvals/ApprovalListPage';
 import { ApprovalExecutePage } from '../pages/approvals/ApprovalExecutePage';
 import { DefinitionsPage } from '../pages/config/DefinitionsPage';
+import { Designer as FlowDesigner } from '../pages/config/flows/Designer';
 import { QualityRules } from '../pages/config/QualityRules';
 import { ConfigurationCenter } from '../pages/config/ConfigurationCenter';
 import { OnboardingPage } from '../pages/config/OnboardingPage';
@@ -80,6 +81,7 @@ export function App() {
               <Route path="/account/password" element={<PasswordPage />} />
               <Route path="/designer" element={<DesignerPage />} />
               <Route path="/config/definitions" element={<DefinitionsPage />} />
+              <Route path="/config/flows" element={<FlowDesigner />} />
               <Route path="/config/quality" element={<QualityRules />} />
               <Route path="/config/partners" element={<PartnersPage />} />
               <Route path="/config" element={<ConfigurationCenter />} />

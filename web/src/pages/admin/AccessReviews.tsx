@@ -4,11 +4,15 @@ import { request } from '../../api/http';
 import { describeError } from '../../api/errors';
 import { useSession } from '../../app/session-context';
 
+import type { ApprovalFlow } from '../../api/types';
+import { FlowProgress } from '../../components/console/FlowProgress';
+
 type Person = {
   code: string; kind: string; delegator?: string; status: string;
   permissions: string[]; warehouses: number[]; owners: number[];
 };
 type Review = {
+  flow?: ApprovalFlow;
   id: string; requested_by: string; decided_by?: string; note?: string; status: string;
   expires_at: string; people: Person[];
   change: { action: string; target: string; role?: string; permissions?: string[];
@@ -47,16 +51,16 @@ export function AccessReviews() {
     return () => controller.abort();
   }, [page, token, revision]);
 
-  async function decide(approve: boolean) {
+  async function decide(approve: boolean, send_back=false) {
     if (!target || busy || !note.trim()) return;
     setBusy(true);
     try {
-      await request('/v1/admin/access-reviews/' + target.id + '/decide',
-        { method: 'POST', token, body: { approve, note: note.trim() } });
-      message.success(approve ? '复核已通过，等待原申请人提交' : '申请已退回');
+      const {data}=await request<{status:string}>('/v1/admin/access-reviews/' + target.id + '/decide',
+        { method: 'POST', token, body: { approve, note: note.trim(), flow_version: target.flow?.version, send_back } });
+      message.success(data.status==='requested'?'已记录意见，等待其他岗位':target.flow && !approve && !send_back?'已拒绝':approve ? '复核已通过，等待原申请人提交' : '申请已退回');
       setTarget(null);
       reload();
-    } catch (cause) { message.error(describeError(cause)); } finally { setBusy(false); }
+    } catch (cause) { message.error(describeError(cause)); setTarget(null); reload(); } finally { setBusy(false); }
   }
 
   const deciding = can('admin.authorize') && target?.status === 'requested';
@@ -72,16 +76,18 @@ export function AccessReviews() {
       {title:'事项', render:(_,r)=>actions[r.change.action]},
       {title:'对象', render:(_,r)=>r.change.target},
       {title:'角色', render:(_,r)=>r.role?.code ?? '—'},
-      {title:'状态', render:(_,r)=><Tag>{states[r.status]}</Tag>},
+      {title:'状态', render:(_,r)=><Tag>{r.flow?.state==='rejected'?'已拒绝':states[r.status]}{r.flow?.overdue?' · 已超时':''}</Tag>},
       {title:'有效期至', render:(_,r)=>new Date(r.expires_at).toLocaleString()},
       {title:'操作', render:(_,r)=><Button onClick={()=>{setNote('');setTarget(r);}}>核对详情</Button>},
     ]} />
     <Modal title="授权影响核对" width={740} open={!!target} onCancel={()=>setTarget(null)}
       footer={deciding ? <Space>
-        <Button disabled={!note.trim()} loading={busy} onClick={()=>void decide(false)}>退回申请</Button>
+        <Button disabled={!note.trim()} loading={busy} onClick={()=>void decide(false,!!target?.flow)}>退回申请</Button>
+        {target?.flow && <Button danger disabled={!note.trim()} loading={busy} onClick={()=>void decide(false)}>拒绝</Button>}
         <Button type="primary" disabled={!note.trim()} loading={busy} onClick={()=>void decide(true)}>通过复核</Button>
       </Space> : null}>
       {target && <>
+        <FlowProgress flow={target.flow} />
         <Descriptions bordered size="small" column={1}>
           <Descriptions.Item label="申请">{target.requested_by} · {actions[target.change.action]} · {target.change.target}</Descriptions.Item>
           {target.role && <Descriptions.Item label="角色及当前权限">{target.role.code} · 第 {target.role.version} 版 · {target.role.permissions.join('、')}</Descriptions.Item>}

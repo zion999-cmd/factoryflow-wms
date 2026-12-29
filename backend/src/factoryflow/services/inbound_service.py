@@ -832,9 +832,10 @@ def confirm_receipt_line(
                 f"being received at {receipt.dock_location_id}"
             )
 
+    pieces = []
     for alloc in allocations:
         _record_allocation(session, line, alloc)
-        session.add(
+        pieces.append(
             PutawayDemand(
                 receipt_id=receipt.id,
                 receipt_line_id=line.id,
@@ -848,6 +849,7 @@ def confirm_receipt_line(
             )
         )
 
+    session.add_all(pieces)
     session.add(
         ReceiptConfirmation(
             command_ref=command_ref,
@@ -875,6 +877,8 @@ def confirm_receipt_line(
     _apply_to_order(session, receipt, line, accepted_now, demand_line)
 
     session.flush()
+    from factoryflow.services.flow_receipts import bind
+    bind(session, receipt, pieces, actor)
     record_audit(
         session,
         action="receipt.confirmed",
@@ -1362,7 +1366,8 @@ def adjudicate_variance(
             quality_status=variance.quality_status,
         )
         _record_allocation(session, line, alloc)
-        session.add(
+        pieces = []
+        pieces.append(
             PutawayDemand(
                 receipt_id=receipt.id,
                 receipt_line_id=line.id,
@@ -1375,6 +1380,10 @@ def adjudicate_variance(
                 state="pending",
             )
         )
+        session.add_all(pieces)
+        session.flush()
+        from factoryflow.services.flow_receipts import bind
+        bind(session, receipt, pieces, actor)
         action = "variance.accept"
     else:
         variance.state = "rejected"

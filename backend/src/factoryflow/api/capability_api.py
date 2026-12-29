@@ -544,6 +544,12 @@ class ApprovalRequestIn(BaseModel):
 class ApprovalDecisionIn(BaseModel):
     approve: bool
     note: str | None = None
+    flow_version: int | None = Field(None, strict=True, ge=1)
+    send_back: bool = Field(False, strict=True)
+    seat_index: int | None = Field(None, strict=True, ge=0, le=7)
+
+    def flow_options(self):
+        return dict(flow_version=self.flow_version, send_back=self.send_back, seat_index=self.seat_index)
 
 
 ADMIN_PERMISSION = "admin.identity"
@@ -561,6 +567,7 @@ def _require_admin(context: AuthorizationContext) -> None:
 def access_reviews(context: AuthorizationContext = Depends(get_context),
                    db: Session = Depends(get_session), offset: int = Query(0, ge=0),
                    limit: int = Query(30, ge=1, le=100)) -> dict:
+    from factoryflow.services.flow_runtime import describe as flow_detail
     actor = iam.locked_person(db, context, (iam.REVIEW, iam.ADMIN))
     stmt = select(ApprovalRequestRow).where(ApprovalRequestRow.capability_id == iam.IDENTITY_REVIEW)
     if set(context.permissions) != {iam.REVIEW}:
@@ -581,7 +588,7 @@ def access_reviews(context: AuthorizationContext = Depends(get_context),
         {"id": r.approval_id, "status": ("expired" if r.status == "requested" and r.expires_at <= now
                                          else _approval_status(r, now)), "requested_by": r.requested_by,
          "decided_by": r.decided_by, "note": r.decision_note, "expires_at": r.expires_at,
-         "warehouse_names": warehouses, "owner_names": owners,
+         "warehouse_names": warehouses, "owner_names": owners, "flow": flow_detail(db,r),
          "change": r.scope["change"], "role": r.scope["role"], "people": r.scope["people"]}
         for r in rows]}
 
@@ -590,7 +597,7 @@ def access_reviews(context: AuthorizationContext = Depends(get_context),
 def decide_access_review(approval_id: str, body: ApprovalDecisionIn,
                          context: AuthorizationContext = Depends(get_context),
                          db: Session = Depends(get_session)) -> dict:
-    return iam.decide(db, context, approval_id, body.approve, body.note)
+    return iam.decide(db, context, approval_id, body.approve, body.note, **body.flow_options())
 
 
 @router.post("/v1/admin/principals")
@@ -1146,7 +1153,10 @@ def list_approvals(
         visible.append(row)
 
     total = len(visible)
-    page = [_present_approval(db, row, now) for row in visible[offset:offset + limit]]
+    from factoryflow.services.flow_runtime import summaries
+    selected = visible[offset:offset + limit]
+    page = [_present_approval(db, row, now) for row in selected]
+    summaries(db, list(zip(selected, page)))
     return {"count": len(page), "total": total, "limit": limit, "offset": offset,
             "approvals": page}
 
@@ -1187,6 +1197,11 @@ def prepare_approval(body, context, db):
             raise HTTPException(422, "审批申请不接受执行凭据")
         iam.locked_person(db, context, contract.permissions)
     _validate_payload_against_contract(contract, body.payload)
+    from factoryflow.services.flow_graph import BY_CAP
+    if body.capability_id in BY_CAP:
+        from factoryflow.services.locks import acquire_admin_lock
+        acquire_admin_lock(db)
+        db.expire_all()
     if body.capability_id == "CAP-OPEN-002":
         from factoryflow.services.opening import rights
         if not rights(body.payload).issubset(context.permissions):
@@ -1202,6 +1217,13 @@ def prepare_approval(body, context, db):
         requester_delegator=getattr(context.delegation, "delegator_id", None),
         requester_delegation_id=getattr(context.delegation, "delegation_id", None),
     )
+    if body.capability_id in BY_CAP:
+        from factoryflow.services.locked_access import require_grants
+        required = set(contract.permissions)
+        if body.capability_id == "CAP-OPEN-002":
+            required.update(rights(body.payload))
+        require_grants(db, context, required, set(row.warehouse_ids or []),
+                       set(row.owner_ids or []))
     return row
 
 
@@ -1287,6 +1309,19 @@ def decide_approval(
     row = approval_describe(db, approval_id)          # 404 for an unknown id
     _ = row
     row = approval_request_row(db, approval_id)
+    from factoryflow.services.flow_graph import BY_CAP
+    if row.capability_id in BY_CAP:
+        from factoryflow.services.locks import acquire_admin_lock
+        from factoryflow.services.locked_access import require_grants
+        acquire_admin_lock(db)
+        db.expire_all()
+        if context.delegation or context.principal.principal_type.value != "user":
+            from factoryflow.security import PermissionDenied
+            raise PermissionDenied("须由独立人员本人处理。")
+        if not _scope_covers_row(db, row, context):
+            raise HTTPException(status_code=404, detail="not found")
+        require_grants(db, context, {ADMIN_PERMISSION_APPROVAL},
+                       set(row.warehouse_ids or []), set(row.owner_ids or []))
     _assert_separation_of_duties(row, context)
     if not _scope_covers_row(db, row, context):
         # Deciding *anything* (approve or reject) is an action on the object.
@@ -1302,6 +1337,7 @@ def decide_approval(
         approver_owner_ids=None if global_scope else context.owner_ids,
         approved_for=row.approved_for,
         data_scope=DataScope.from_context(context) if body.approve else None,
+        **body.flow_options(),
     )
     db.commit()
     return {"approval_id": decided.approval_id, "status": decided.status,
@@ -1391,7 +1427,11 @@ def get_approval(
     described = _present_approval(db, row, datetime.now(timezone.utc))
     # 审批依据: the facts the grant binds, so an approver decides on evidence rather than on
     # a label. They are shown only to a caller that may view this approval at all.
+    from factoryflow.services.flow_runtime import describe as flow_detail
     described["subject"] = row.subject_facts or {}
+    flow = flow_detail(db,row)
+    if flow:
+        described["flow"] = flow
     described["warehouse_id"] = row.warehouse_id
     described["owner_id"] = row.owner_id
     described["approved_for"] = row.approved_for

@@ -127,10 +127,11 @@ export async function decideApproval(
   approvalId: string,
   approve: boolean,
   note?: string,
+  flow_version?: number, send_back = false,
 ): Promise<{ approval_id: string; status: string }> {
   const { data } = await request<{ approval_id: string; status: string }>(
     `/v1/approvals/${approvalId}/decide`,
-    { method: 'POST', body: { approve, note }, token },
+    { method: 'POST', body: { approve, note, flow_version, send_back }, token },
   );
   return data;
 }

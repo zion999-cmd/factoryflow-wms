@@ -139,11 +139,19 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-DOC-003 出库单送审、撤回和催办|submit|outbound.write|outbound-planner|对象/账号|write|pages/approvals/DocumentReview|—|本人|提案|
 |CAP-DOC-003 出库单送审、撤回和催办|withdraw|outbound.write|outbound-planner|对象/账号|write|pages/approvals/DocumentReview|—|本人|提案|
 |CAP-DOC-003 出库单送审、撤回和催办|remind|outbound.write|outbound-planner|对象/账号|write|pages/approvals/DocumentReview|—|本人|提案|
-|CAP-DOC-004 当前步骤的本人签核|approve|approval.decide|independent-approver|对象/账号|write|pages/approvals/DocumentReview|—|本人|岗位|
-|CAP-DOC-004 当前步骤的本人签核|reject|approval.decide|independent-approver|对象/账号|write|pages/approvals/DocumentReview|—|本人|岗位|
-|CAP-DOC-005 审批岗位、条件及规则变更预览|read|config.manage|configuration-manager|WO|read|pages/approvals/ReviewRules|—|本人|岗位|
-|CAP-DOC-005 审批岗位、条件及规则变更预览|preview|config.manage|configuration-manager|WO|read|pages/approvals/ReviewRules|—|本人|岗位|
-|CAP-DOC-006 按已核对的影响应用审批规则|直接|config.manage|configuration-manager|WO|write|pages/approvals/ReviewRules|—|本人|岗位|
+|CAP-DOC-004 当前步骤的本人签核|approve|approval.decide|independent-approver|对象/账号|write|pages/approvals/DocumentReview pages/inbound/PutawayPage|PutawayPage|本人|岗位|
+|CAP-DOC-004 当前步骤的本人签核|reject|approval.decide|independent-approver|对象/账号|write|pages/approvals/DocumentReview pages/inbound/PutawayPage|PutawayPage|本人|岗位|
+|CAP-DOC-004 当前步骤的本人签核|handover|approval.decide|independent-approver|WO|write|pages/approvals/DocumentReview pages/inbound/PutawayPage|PutawayPage|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|read|config.manage|configuration-manager|WO|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|preview|config.manage|configuration-manager|WO|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|flow_read|config.manage|configuration-manager|对象/账号|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|flow_choices|config.manage|configuration-manager|对象/账号|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|flow_preview|config.manage|configuration-manager|对象/账号|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-005 审批岗位、条件及规则变更预览|flow_simulate|config.manage|configuration-manager|对象/账号|read|pages/approvals/ReviewRules pages/config/flows/model|—|本人|岗位|
+|CAP-DOC-006 按已核对的影响应用审批规则|直接|config.manage|configuration-manager|WO|write|pages/approvals/ReviewRules pages/config/flows/Designer|—|本人|岗位|
+|CAP-DOC-006 按已核对的影响应用审批规则|flow_save|config.manage|configuration-manager|对象/账号|write|pages/approvals/ReviewRules pages/config/flows/Designer|—|本人|岗位|
+|CAP-DOC-006 按已核对的影响应用审批规则|flow_publish|config.manage|configuration-manager|对象/账号|write|pages/approvals/ReviewRules pages/config/flows/Designer|—|本人|岗位|
+|CAP-DOC-006 按已核对的影响应用审批规则|flow_retire|config.manage|configuration-manager|对象/账号|write|pages/approvals/ReviewRules pages/config/flows/Designer|—|本人|岗位|
 |CAP-DOC-007 入库单签核进度与历史|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|对象/账号|read|pages/approvals/DocumentReview|—|本人|查询|
 |CAP-DOC-007 入库单签核进度与历史|直接|inbound.read|auditor dock-planner inbound-clerk quality-controller receiving-reviewer supply-analyst warehouse-supervisor|对象/账号|read|pages/approvals/DocumentReview|—|本人|查询|
 |CAP-DOC-008 出库单签核进度与历史|直接|outbound.read|auditor cycle-manager cycle-service dispatch-recovery dock-planner outbound-planner shipping-clerk supply-analyst warehouse-supervisor|对象/账号|read|pages/approvals/DocumentReview|—|本人|查询|
@@ -713,6 +721,14 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-CFG-008 直接|共享字典及单位预览与提交|*.global config.manage|
 |CAP-CFG-009 直接|共享字典及单位预览与提交|*.global config.manage|
 |CAP-CNT-003 直接|引用企业原因分类|masterdata.read|
+|CAP-DOC-004 handover|收货核实|inbound.read|
+|CAP-DOC-005 flow_read|企业流程定义|*.global|
+|CAP-DOC-005 flow_choices|企业流程定义|*.global|
+|CAP-DOC-005 flow_preview|企业流程定义|*.global|
+|CAP-DOC-005 flow_simulate|企业流程定义|*.global|
+|CAP-DOC-006 flow_save|企业流程定义|*.global|
+|CAP-DOC-006 flow_publish|企业流程定义|*.global|
+|CAP-DOC-006 flow_retire|企业流程定义|*.global|
 |CAP-IE-001 create_rule|补货|strategy.manage|
 |CAP-IE-001 set_rule_enabled|补货|strategy.manage|
 |CAP-IE-001 list_rules|补货|stock.read task.read|
@@ -946,4 +962,4 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-TASK-004 exception|引用企业原因分类|masterdata.read|
 |CAP-TASK-009 直接|引用企业原因分类|masterdata.read|
 
-共 54 个模板，70 项权限，216 个契约，473 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 54 个模板，70 项权限，216 个契约，481 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。

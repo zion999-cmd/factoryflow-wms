@@ -2,7 +2,8 @@ import { Alert, Button, Descriptions, Drawer, Input, Segmented, Space, Table, Ta
 import { useCallback, useEffect, useState } from 'react';
 import { ShortEvidence, type Evidence } from '../inbound/ShortClose';
 import { ReviewCenter } from './DocumentReview';
-import { Link } from 'react-router-dom';
+import { FlowProgress } from '../../components/console/FlowProgress';
+import { Link, useParams } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 import { decideApproval, getApproval, listApprovals, revokeApproval } from '../../api/client';
 import type { ApprovalDetail, ApprovalSummary } from '../../api/types';
@@ -34,6 +35,8 @@ function operation(row: ApprovalSummary) {
 
 export function ApprovalListPage() {
   const { token, can, session } = useSession();
+  const [page,setPage]=useState(1);
+  const [total,setTotal]=useState(0);
   const [view, setView] = useState<View>('pending');
   const [rows, setRows] = useState<ApprovalSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -46,7 +49,9 @@ export function ApprovalListPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await listApprovals(token, { view, limit: 100 });
+      const data = await listApprovals(token, { view, limit: 20,offset:20*(page-1) });
+      setTotal(data.total);
+      if(!data.approvals.length&&page>1)setPage(Math.max(1,Math.ceil(data.total/20)));
       setRows(data.approvals);
     } catch (cause) {
       setError(describeError(cause));
@@ -54,7 +59,7 @@ export function ApprovalListPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, view]);
+  }, [token, view,page]);
 
   useEffect(() => {
     void load();
@@ -66,14 +71,18 @@ export function ApprovalListPage() {
     return () => window.removeEventListener('ffwms:reload', handler);
   }, [load]);
 
-  async function open(approvalId: string) {
+  const {approvalId: initialId} = useParams();
+  const open = useCallback(async (approvalId: string) => {
+    setNote('');
     if (!token) return;
     try {
       setDetail(await getApproval(token, approvalId));
     } catch (cause) {
       message.error(describeError(cause));
     }
-  }
+  }, [token]);
+
+  useEffect(() => { if (initialId) void open(initialId); }, [initialId,open]);
 
   /**
    * Re-read the object after a decision attempt.
@@ -87,17 +96,16 @@ export function ApprovalListPage() {
     const fresh = await getApproval(token, approvalId);
     setDetail(fresh);
     await load();
-    if (fresh.status === 'approved' || fresh.status === 'rejected') message.success(okText);
-    else message.warning(`当前状态仍为「${fresh.status}」：决定尚未生效，请核对后重试。`);
+    message.success(okText);
   }
 
-  async function decide(approve: boolean) {
+  async function decide(approve: boolean, sendBack=false) {
     if (!token || !detail) return;
     const approvalId = detail.approval_id;
     try {
-      await decideApproval(token, approvalId, approve, note || undefined);
+      const result = await decideApproval(token, approvalId, approve, note.trim() || undefined, detail.flow?.version,sendBack);
       setNote('');
-      await resync(approvalId, approve ? '已批准' : '已拒绝');
+      await resync(approvalId, result.status==='requested' ? '本次意见已记录，等待其他岗位' : sendBack ? '已退回申请' : approve ? '已批准' : '已拒绝');
     } catch (cause) {
       message.error(describeError(cause));
       // Even a network failure leaves the object readable: show what the server actually says.
@@ -137,21 +145,22 @@ export function ApprovalListPage() {
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
           message="当前账号可以查看本人申请，不能审批他人请求。" />
       )}
+      {session?.global_scope && can('config.manage') && <Link to="/config/flows">配置企业流程</Link>}
       <div className="ffwms-toolbar">
         <Segmented<View>
           value={view}
-          onChange={(value) => setView(value)}
+          onChange={(value) => {setPage(1);setView(value);}}
           options={[
             { label: '待处理', value: 'pending' },
             { label: '我提交的', value: 'mine' },
             { label: '全部可见', value: 'all' },
           ]}
         />
-        <Tag>{rows.length} 条（仅统计你可见的）</Tag>
+        <Tag>{total} 条（仅统计你可见的）</Tag>
       </div>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Table size="small" rowKey="approval_id" loading={loading} dataSource={rows}
-        pagination={{ pageSize: 20, hideOnSinglePage: true }}
+        pagination={{ total,current:page,onChange:setPage,pageSize:20,showSizeChanger:false,hideOnSinglePage:true }}
         locale={{ emptyText: <EmptyState text="没有符合条件的审批" /> }}
         columns={[
           {
@@ -164,7 +173,14 @@ export function ApprovalListPage() {
           },
           { title: '业务操作', dataIndex: 'capability_id',
             render: (_, row) => operation(row) },
-          { title: '状态', render: (_, row) => <StatusTag state={row.status} /> },
+          { title: '状态', render: (_, row) => <><StatusTag state={row.status} />
+            {row.flow_step&&<div>
+              {row.flow_step.overdue&&<Tag color="red">已超时</Tag>}
+              {row.flow_step.state==='returned'?'退回修改':row.flow_step.title}
+              {row.flow_step.pending.map(p=><div key={p.index}>{p.role} {p.person}
+                {row.flow_step?.overdue&&p.backup&&' · 可接管 '+p.backup}</div>)}
+            </div>}
+          </> },
           {
             title: '可执行',
             render: (_, row) => (row.executable ? <Tag color="green">是</Tag> : <Tag>否</Tag>),
@@ -186,6 +202,7 @@ export function ApprovalListPage() {
         destroyOnClose>
         {detail && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <FlowProgress flow={detail.flow} />
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="审批号">{detail.approval_id}</Descriptions.Item>
               <Descriptions.Item label="业务操作">{operation(detail)}</Descriptions.Item>
@@ -221,12 +238,13 @@ export function ApprovalListPage() {
             </div>
             {['requested', 'approved'].includes(detail.status) && (canDecide||detail.requested_by===session?.principal_id||detail.decided_by===session?.principal_id) && (
               <Space direction="vertical" style={{ width: '100%' }}>
-                {detail.status==='requested'&&canDecide&&detail.requested_by!==session?.principal_id&&<Input.TextArea rows={2} placeholder="审批意见（可选）" value={note}
+                {detail.status==='requested'&&canDecide&&detail.requested_by!==session?.principal_id&&<Input.TextArea rows={2} maxLength={200} placeholder={detail.flow?'填写本步处理意见':'审批意见（可选）'} value={note}
                   onChange={(event) => setNote(event.target.value)} />}
                 <Space>
                   {detail.status === 'requested' && canDecide && detail.requested_by!==session?.principal_id && <>
-                    <Button type="primary" disabled={detail.task_review?.covered === false} onClick={() => void decide(true)}>批准</Button>
-                    <Button danger onClick={() => void decide(false)}>拒绝</Button>
+                    <Button type="primary" disabled={detail.task_review?.covered === false || (!!detail.flow && !note.trim())} onClick={() => void decide(true)}>批准</Button>
+                    <Button danger disabled={!!detail.flow && !note.trim()} onClick={() => void decide(false)}>拒绝</Button>
+                    {detail.flow && <Button disabled={!note.trim()} onClick={()=>void decide(false,true)}>退回修改</Button>}
                   </>}
                   {(detail.requested_by===session?.principal_id||detail.decided_by===session?.principal_id)&&
                     <Button onClick={() => void revoke()}>撤销</Button>}

@@ -216,6 +216,10 @@ def change(session, scope, actor, body):
         raise ValidationError("请填写处理说明与凭据。")
     if action == "report":
         case = _open(session, scope, actor, body)
+        if "demand_id" in body:
+            from factoryflow.services.flow_receipts import report
+            session.flush()
+            report(session, scope, body, actor, case)
     else:
         case = _locked(session, scope, Case.id == body["incident_id"])
         decision = action in ("restore", "scrap", "reject", "repack")
@@ -246,6 +250,9 @@ def change(session, scope, actor, body):
                 case.scrap_no = f"{PREFIX}{case.version + 1}-{uuid4().hex}"
             elif action == "reject":
                 case.scrap_no = None
+            if action == "close":
+                from factoryflow.services.flow_receipts import closed
+                closed(session, case, actor, case.state)
             case.state = target
         case.version += 1
     return _record(session, case, actor, action, note, evidence)

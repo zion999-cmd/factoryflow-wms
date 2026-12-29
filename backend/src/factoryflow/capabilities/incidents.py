@@ -23,6 +23,9 @@ QUERY = schema({"warehouse_id": ID, "owner_id": ID, "incident_id": ID, "category
 REPORT = schema({"action": {"const": "report"}, "warehouse_id": ID, "owner_id": ID, "reference": CODE,
                  "stage": STAGE, "category": CATEGORY, "identity_id": ID, "location_id": ID,
                  "qty": {"type": "string", "pattern": r"^[0-9]{1,16}([.][0-9]{1,4})?$"}, **EVIDENCE})
+REPORT["properties"].update(demand_id=ID, flow_version=ID)
+REPORT["if"] = {"anyOf": [{"required": ["demand_id"]}, {"required": ["flow_version"]}]}
+REPORT["then"] = {"required": ["demand_id", "flow_version"], "properties": {"stage": {"const": "receiving"}}}
 WORK = ["take", "investigate", "recover", "dispose", "close"]
 DECIDE = ["restore", "scrap", "reject", "repack"]
 PACK = schema({**KEY, "target_id": ID, "target": CODE, "source": CODE,

@@ -54,6 +54,9 @@ def authorize(db, record, ctx, contract, *, payload=None):
     usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
              and record.result.get("action") == "my_uses")
     evidence_right = None
+    if key == "CAP-DOC-004" and isinstance(record.result, dict) and record.result.get("action") == "handover":
+        _proof(not ctx.delegation and ctx.principal.principal_type.value == "user")
+        evidence_right = "inbound.read"
     if key == "CAP-RES-013":
         from factoryflow.services.strategy_evidence import EVENTS
         action = record.result.get("action") if isinstance(record.result, dict) else None
@@ -78,7 +81,11 @@ def authorize(db, record, ctx, contract, *, payload=None):
         if payload is not None:
             _proof(dataset == payload.get("dataset") and template == bool(payload.get("template")))
         shared_import = not template and dataset in SHARED_DATASETS
-    if not (classified or usage or binding or shared_import or evidence_right) and not key.startswith("CAP-SCH-") and key not in {
+    flow = (key in {"CAP-DOC-005", "CAP-DOC-006"} and isinstance(record.result,dict)
+            and str(record.result.get("action","")).startswith("flow_"))
+    if flow:
+        _proof(payload is None or record.result["action"] == payload.get("action"))
+    if not (classified or usage or binding or shared_import or evidence_right or flow) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -88,7 +95,11 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if evidence_right:
+    if flow:
+        _proof(record.global_scope is True and ctx.global_scope and not ctx.delegation
+               and ctx.principal.principal_type.value == "user")
+        required.add("*.global")
+    elif evidence_right:
         required.add(evidence_right)
         _proof(type(record.warehouse_id) is int and type(record.owner_id) is int)
         _proof(record.warehouse_id == record.result.get("warehouse_id")

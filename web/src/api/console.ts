@@ -238,6 +238,7 @@ export interface OutboundOrderRow {
 }
 
 export interface PutawayDemandRow {
+  flow?:import('./types').ApprovalFlow;
   warehouse_id: number;
   line_no: number;
   hu_code: string | null;

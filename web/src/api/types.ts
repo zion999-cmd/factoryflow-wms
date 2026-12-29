@@ -49,6 +49,7 @@ export interface CommandLookup {
 }
 
 export interface ApprovalSummary {
+  flow_step?:Pick<ApprovalFlow,'title'|'revision'|'state'|'overdue'|'pending'>;
   approval_id: string;
   capability_id: string;
   status: string;
@@ -64,7 +65,16 @@ export interface ApprovalSummary {
     restore_location?: string | null; restore_qty?: string | null; quantities: { qty: string; uom: string }[] };
 }
 
+export interface ApprovalFlow {
+  target?:string; ready?:boolean;
+  version: number; revision: number; title: string; state: string; kind: string;
+  join?: string; overdue: boolean; due_at?: string | null;
+  pending: { index: number; role: string; backup?:string | null; person?: string | null }[];
+  history: { title: string; actor: string; action: string; at: string; note?: string | null }[];
+}
+
 export interface ApprovalDetail extends ApprovalSummary {
+  flow?: ApprovalFlow;
   scope_digest: string;
   expires_at?: string | null;
   consumed_at?: string | null;

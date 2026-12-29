@@ -218,7 +218,7 @@ def _review_roles():
     return select(AppRolePermission.role_id).where(AppRolePermission.permission == REVIEW)
 
 
-def decide(db, context, approval_id, approve, note):
+def decide(db, context, approval_id, approve, note, **flow):
     actor = locked_person(db, context, (REVIEW,))
     row = db.scalar(select(ApprovalRequest).where(ApprovalRequest.approval_id == approval_id,
                     ApprovalRequest.capability_id == IDENTITY_REVIEW).with_for_update())
@@ -235,6 +235,6 @@ def decide(db, context, approval_id, approve, note):
             raise ConflictError("人员、范围或角色已变化，请退回并重新提出申请")
     if not note or not note.strip() or len(note) > 200:
         raise ValidationError("请提供 1 到 200 字的复核意见")
-    record_decision(db, row, actor, approve, note, row.requested_by)
+    record_decision(db, row, actor, approve, note, row.requested_by, **flow)
     db.commit()
     return {"status": row.status}

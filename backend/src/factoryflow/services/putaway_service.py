@@ -28,6 +28,8 @@ def split_pending(session: Session, row: PutawayDemand, *, keep: Decimal,
                  entity_id=row.id, actor_id=actor,
                  metadata={"remaining_id": remainder.id, "remaining_qty": str(remainder.qty),
                            "keep": str(keep), "receipt_line_id": row.receipt_line_id})
+    from factoryflow.services.flow_receipts import split
+    split(session, row, remainder, actor)
     return remainder
 
 
@@ -78,6 +80,8 @@ def apply_quality(session: Session, plan: list[tuple[PutawayDemand, Decimal, Tas
             split_pending(session, row, keep=portion, actor=actor)
         original = row.identity_id
         row.identity_id = positive.identity_id
+        from factoryflow.services.flow_receipts import quality
+        quality(session, row, actor, original, result.command_id)
         if line is not None:
             line.identity_id = row.identity_id
             line.suggested_location_id = None

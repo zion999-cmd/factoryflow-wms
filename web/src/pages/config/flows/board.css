@@ -1,0 +1,9 @@
+.ff-flow-layout {display:grid;grid-template-columns:minmax(0,1fr) 305px;gap:16px;align-items:start}
+.ff-flow-board {overflow:auto;height:clamp(400px,53vh,700px);background:radial-gradient(#c9d6df 1px,transparent 1px) 0 0 /16px 16px,#f6f9fb;border:1px solid #d6e0eb;border-radius:10px}
+.ff-flow-node {position:absolute;touch-action:none;cursor:grab;width:164px;height:76px;border:1px solid #8298ac;border-radius:10px;background:white;box-shadow:0 4px 6px #172f510a;text-align:left;padding:0 14px;color:#152e4e;font-size:15px}
+.ff-flow-node small {color:#436480}
+.ff-flow-node b {display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ff-flow-node[data-route=true]{background:#dcf7ed;border-color:#13825d}
+.ff-flow-node[aria-pressed=true]{outline:3px solid #1865c3;outline-offset:2px}
+.ff-flow-node:active{cursor:grabbing}
+@media(max-width:1000px){.ff-flow-layout{grid-template-columns:1fr}}

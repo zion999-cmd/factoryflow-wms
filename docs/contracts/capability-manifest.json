@@ -3792,39 +3792,85 @@
     "description": "当前步骤的本人签核。按单据及真实仓库、货主授权，不签发强制审批令牌。",
     "input_schema": {
       "type": "object",
-      "properties": {
-        "review_id": {
-          "type": "integer",
-          "minimum": 1
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "review_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "step": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "reject"
+              ]
+            },
+            "note": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "review_id",
+            "step",
+            "digest",
+            "action",
+            "note"
+          ],
+          "additionalProperties": false
         },
-        "step": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "digest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "action": {
-          "type": "string",
-          "enum": [
-            "approve",
-            "reject"
-          ]
-        },
-        "note": {
-          "type": "string",
-          "maxLength": 500
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "handover"
+              ]
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "demand_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "flow_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "action",
+            "warehouse_id",
+            "owner_id",
+            "demand_id",
+            "flow_version",
+            "note"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "review_id",
-        "step",
-        "digest",
-        "action",
-        "note"
-      ],
-      "additionalProperties": false
+      ]
     },
     "output_schema": {
       "type": "object",
@@ -3864,84 +3910,291 @@
     "description": "审批岗位、条件及规则变更预览。按单据及真实仓库、货主授权，不签发强制审批令牌。",
     "input_schema": {
       "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "inbound",
-            "outbound",
-            "production"
-          ]
-        },
-        "warehouse_id": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "owner_id": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "role_ids": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "minimum": 1
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "inbound",
+                "outbound",
+                "production"
+              ]
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "role_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxItems": 5
+            },
+            "min_lines": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            "min_qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "read",
+                "preview"
+              ]
+            }
           },
-          "maxItems": 5
-        },
-        "min_lines": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "uom": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 16
-        },
-        "min_qty": {
-          "type": "string",
-          "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
-        },
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100
-        },
-        "offset": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "search": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "action": {
-          "type": "string",
-          "enum": [
-            "read",
-            "preview"
-          ]
-        }
-      },
-      "required": [
-        "kind",
-        "warehouse_id",
-        "owner_id",
-        "action"
-      ],
-      "additionalProperties": false,
-      "if": {
-        "properties": {
-          "action": {
-            "const": "preview"
+          "required": [
+            "kind",
+            "warehouse_id",
+            "owner_id",
+            "action"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "action": {
+                "const": "preview"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "role_ids"
+            ]
           }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_read"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "action",
+            "topic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_choices"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "role",
+                "person",
+                "owner",
+                "warehouse",
+                "category",
+                "unit"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "search": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "role_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "selected_id": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "source"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_preview"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "retire": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "version",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_simulate"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "graph": {
+              "type": "object",
+              "properties": {
+                "nodes": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "edges": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "nodes",
+                "edges"
+              ],
+              "additionalProperties": false
+            },
+            "facts": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "version",
+            "graph",
+            "facts"
+          ],
+          "additionalProperties": false
         }
-      },
-      "then": {
-        "required": [
-          "role_ids"
-        ]
-      }
+      ]
     },
     "output_schema": {
       "type": "object",
@@ -3977,67 +4230,218 @@
     "description": "按已核对的影响应用审批规则。按单据及真实仓库、货主授权，不签发强制审批令牌。",
     "input_schema": {
       "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "enum": [
-            "inbound",
-            "outbound",
-            "production"
-          ]
-        },
-        "warehouse_id": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "owner_id": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "role_ids": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "minimum": 1
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "inbound",
+                "outbound",
+                "production"
+              ]
+            },
+            "warehouse_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "role_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxItems": 5
+            },
+            "min_lines": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "uom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            },
+            "min_qty": {
+              "type": "string",
+              "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 500
+            }
           },
-          "maxItems": 5
+          "required": [
+            "kind",
+            "warehouse_id",
+            "owner_id",
+            "role_ids",
+            "version",
+            "digest",
+            "reason"
+          ],
+          "additionalProperties": false
         },
-        "min_lines": {
-          "type": "integer",
-          "minimum": 1
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_save"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "graph": {
+              "type": "object",
+              "properties": {
+                "nodes": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "edges": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "nodes",
+                "edges"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "version",
+            "reason",
+            "graph"
+          ],
+          "additionalProperties": false
         },
-        "uom": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 16
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_publish"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "version",
+            "reason",
+            "digest"
+          ],
+          "additionalProperties": false
         },
-        "min_qty": {
-          "type": "string",
-          "pattern": "^[0-9]{1,16}([.][0-9]{1,4})?$"
-        },
-        "version": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "digest": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "reason": {
-          "type": "string",
-          "maxLength": 500
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "flow_retire"
+              ]
+            },
+            "topic": {
+              "type": "string",
+              "enum": [
+                "scrap",
+                "adjust",
+                "opening",
+                "access",
+                "receipt"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "action",
+            "topic",
+            "version",
+            "reason",
+            "digest"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "kind",
-        "warehouse_id",
-        "owner_id",
-        "role_ids",
-        "version",
-        "digest",
-        "reason"
-      ],
-      "additionalProperties": false
+      ]
     },
     "output_schema": {
       "type": "object",
@@ -9332,6 +9736,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 120
+            },
+            "demand_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "flow_version": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
@@ -9347,7 +9759,32 @@
             "note",
             "evidence"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "demand_id"
+                ]
+              },
+              {
+                "required": [
+                  "flow_version"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "demand_id",
+              "flow_version"
+            ],
+            "properties": {
+              "stage": {
+                "const": "receiving"
+              }
+            }
+          }
         },
         {
           "type": "object",

@@ -7,6 +7,9 @@
  * that is the state in which a stock error is usually introduced.
  */
 import { TaskExecutor, accountPayload } from '../operations/TaskExecutor';
+import { Link } from 'react-router-dom';
+import { ReportIncident } from '../inventory/IncidentsPage';
+import { FlowProgress } from '../../components/console/FlowProgress';
 import { Crossdock } from './Crossdock';
 import { PickConfirmation } from '../outbound/PickConfirmation';
 import { shortReasons } from '../outbound/pickEvidence';
@@ -99,10 +102,25 @@ function PutawayWork() {
               if (size !== queue.pageSize) queue.setPageSize(size);
               else queue.setPage(page - 1);
             } }}
-          rowSelection={{ selectedRowKeys: ids, onChange: keys => setIds(keys.map(Number)) }}
+          rowSelection={{ selectedRowKeys: ids, onChange: keys => setIds(keys.map(Number)),
+            getCheckboxProps:r=>({disabled:r.flow?.ready===false}) }}
+          expandable={demands?.rows.some(r=>r.flow)?{rowExpandable:r=>!!r.flow,
+            expandedRowRender:r=><Space direction="vertical" style={{width:'100%'}}>
+              <FlowProgress flow={r.flow}/>
+              {r.flow?.state==='pending' && can('approval.decide') &&
+                <OperationForm clearOnClose title="核实收货交接" buttonLabel="核实收货交接" capabilityId="CAP-DOC-004"
+                  description={r.receipt_no+' · '+r.sku+' · '+r.qty+' '+r.uom}
+                  base={{action:'handover',demand_id:r.id,flow_version:r.flow.version,warehouse_id:r.warehouse_id,owner_id:r.owner_id}}
+                  fields={[{name:'note',label:'核实依据',rules:[{required:true}],render:()=><Input maxLength={200}/>}]} onDone={()=>void queue.reload()}/>}
+              {r.flow?.target==='inspected'&&<Link to="/inbound/inspection">核对实际检验与放行</Link>}
+              {r.flow?.target==='investigated' && (r.flow.history.some(e=>e.action==='incident')?
+                <Link to="/incidents">跟踪异常结案</Link>:<ReportIncident row={r} done={()=>void queue.reload()}/>)}
+            </Space>}:undefined}
           columns={[
             { title: '收货单', dataIndex: 'receipt_no', width: 170 },
             { title: '行', dataIndex: 'line_no', width: 60 },
+            ...(demands?.rows.some(r=>r.flow)?[{title:'后续流程',width:152,render:(_:unknown,row:PutawayDemandRow)=>
+              row.flow?<Tag color={row.flow.overdue?'red':row.flow.ready?'green':'orange'}>{row.flow.overdue?'已超时 · ':''}{row.flow.title}</Tag>:'—'}]:[]),
             { title: '批次 / 序列号', render: (_, row) => [row.lot_code, row.serial_no].filter(Boolean).join(' / ') || '—' },
             { title: '物料', width: 200,
               render: (_: unknown, row) => row.sku ?? '未知物料' },

@@ -37,6 +37,33 @@ PREVIEW.update({"if": {"properties": {"action": {"const": "preview"}}},
 APPLY = _input({**RULE, "version": VERSION, "digest": HASH, "reason": NOTE},
                RULE_KEYS + ["role_ids", "version", "digest", "reason"])
 
+def _flows():
+    from factoryflow.services.flow_graph import TOPICS
+    from factoryflow.services.flow_rules import SOURCES
+
+    def action(verb, props, optional=None):
+        fields={"action":_enum(verb),"topic":_enum(*TOPICS),**props}
+        return _input({**fields,**(optional or {})}, list(fields))
+
+    drawing=_input({"nodes":{"type":"array","maxItems":64,"items":{"type":"object"}},
+                    "edges":{"type":"array","maxItems":128,"items":{"type":"object"}}})
+    basis={"version":VERSION,"reason":{"type":"string","minLength":1,"maxLength":255}}
+    return (
+        {"type":"object","oneOf":[PREVIEW,
+            action("flow_read",{},{**PAGE,"revision":ID}),
+            action("flow_choices",{"source":_enum("role","person",*SOURCES)},
+                   {**PAGE,"role_id":ID,"selected_id":ID}),
+            action("flow_preview",basis,{"retire":{"type":"boolean"}}),
+            action("flow_simulate",{"version":VERSION,"graph":drawing,"facts":{"type":"object"}})]},
+        {"type":"object","oneOf":[APPLY,
+            action("flow_save",{**basis,"graph":drawing}),
+            action("flow_publish",{**basis,"digest":HASH}),
+            action("flow_retire",{**basis,"digest":HASH})]},
+    )
+
+
+CONFIG_READ,CONFIG_WRITE=_flows()
+
 SPECS = {
     "CAP-DOC-001": ("业务审批待办与已处理记录", "approval.read", "read:document_review",
                     _input({**PAGE, "view": _enum("pending", "mine", "processed"), "kind": KIND},
@@ -46,12 +73,17 @@ SPECS = {
     "CAP-DOC-003": ("出库单送审、撤回和催办", "outbound.write", "write:document_review",
                     START, ["id", "state", "revision"]),
     "CAP-DOC-004": ("当前步骤的本人签核", "approval.decide", "write:document_review",
-                    _input({"review_id": ID, "step": ID, "digest": HASH,
-                            "action": _enum("approve", "reject"), "note": NOTE}), ["id", "state"]),
+                    {"type": "object", "oneOf": [
+                        _input({"review_id": ID, "step": ID, "digest": HASH,
+                                "action": _enum("approve", "reject"), "note": NOTE}),
+                        _input({"action": _enum("handover"), "warehouse_id": ID, "owner_id": ID,
+                                "demand_id": ID, "flow_version": ID,
+                                "note": {"type": "string", "minLength": 1, "maxLength": 200}}),
+                    ]}, ["id", "state"]),
     "CAP-DOC-005": ("审批岗位、条件及规则变更预览", "config.manage", "read:document_review",
-                    PREVIEW, ["version"]),
+                    CONFIG_READ, ["version"]),
     "CAP-DOC-006": ("按已核对的影响应用审批规则", "config.manage", "write:configuration",
-                    APPLY, ["version", "digest"]),
+                    CONFIG_WRITE, ["version", "digest"]),
     "CAP-DOC-007": ("入库单签核进度与历史", "inbound.read", "read:document_review",
                     READ, []),
     "CAP-DOC-009": ("生产需求送审、撤回和催办", "production.write", "write:document_review",
@@ -89,8 +121,14 @@ def handlers(session, scope, context):
         if cid == "CAP-DOC-001":
             return service.inbox(session, scope, actor, body)
         if cid == "CAP-DOC-004":
+            if body["action"] == "handover":
+                from factoryflow.services.flow_receipts import handover
+                return handover(session,scope,context,body)
             return service.decide(session, scope, actor, body)
         if cid in ("CAP-DOC-005", "CAP-DOC-006"):
+            if body.get("action","").startswith("flow_"):
+                from factoryflow.services.flow_rules import configure
+                return configure(session,context,body)
             return service.configure(session, scope, actor, body, apply=cid == "CAP-DOC-006")
         kind = "inbound" if cid in ("CAP-DOC-002", "CAP-DOC-007") else "outbound"
         if cid in ("CAP-DOC-009", "CAP-DOC-010"):

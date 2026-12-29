@@ -1802,6 +1802,10 @@ def ship(session: Session, shipment_id: int, *, actor: str = "system", scope=Non
         allocation.shipped_qty = _dec(allocation.shipped_qty) + qty
         if _dec(allocation.shipped_qty) >= _dec(allocation.qty):
             allocation.state = "shipped"
+            if allocation.dock_demand_id:
+                from factoryflow.domain.inbound import PutawayDemand
+                from factoryflow.services.flow_receipts import routed
+                routed(session, session.get(PutawayDemand, allocation.dock_demand_id), actor, allocation)
         out_line = session.get(OutboundLine, binding.outbound_line_id)
         out_line.shipped_qty = _dec(out_line.shipped_qty) + qty
         out_line.state = (

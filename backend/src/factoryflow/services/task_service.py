@@ -441,6 +441,8 @@ def create_putaway_tasks(
     if requested is not None and len(requested) != len(demands):
         raise ConflictError("部分需求重复或已不在当前待上架队列，请刷新后重新选择。")
 
+    from factoryflow.services.flow_receipts import check_work
+    check_work(session, demands)
     by_receipt: dict[int, list[PutawayDemand]] = {}
     for demand in demands:
         by_receipt.setdefault(demand.receipt_id, []).append(demand)
@@ -1276,6 +1278,8 @@ def _mark_line_posted(
                 from factoryflow.services.putaway_service import split_pending
                 split_pending(session, demand, keep=qty, actor=actor)
             demand.state = "done"
+            from factoryflow.services.flow_receipts import stored
+            stored(session, demand, actor, line)
     return {
         "line_no": line.line_no,
         "qty": str(qty),

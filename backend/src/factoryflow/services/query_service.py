@@ -534,6 +534,8 @@ def putaway_queue(
             "suggested_reason": ("按上架策略及容量、混放条件筛选" if suggestion.reason.startswith("strategy:")
                                  else "按可用容量、占用及库位顺序筛选") if suggestion else None,
         })
+    from factoryflow.services.flow_receipts import attach
+    attach(session, rows)
     return {"total": int(total), "offset": start, "limit": size, "rows": rows}
 
 

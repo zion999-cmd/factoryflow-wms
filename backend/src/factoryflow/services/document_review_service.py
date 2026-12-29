@@ -158,6 +158,11 @@ def _role_members(session, role_id, warehouse, owner):
 def _route(session, roles, warehouse, owner, excluded):
     # 不能用同一人同时覆盖多级。最多五级，增广路径匹配避免穷举所有人员组合。
     choices = [_role_members(session, role, warehouse, owner) - excluded for role in roles]
+    ensure_distinct(choices)
+
+
+def ensure_distinct(choices):
+    """验证每个必经席位均有不同的合格人员。"""
     assignment = {}
 
     def place(index, seen):
@@ -170,7 +175,7 @@ def _route(session, roles, warehouse, owner, excluded):
                 return True
         return False
 
-    if not all(place(index, set()) for index in range(len(roles))):
+    if not all(place(index, set()) for index in range(len(choices))):
         raise ConflictError("审批岗位缺少有权限的独立人员，请维护岗位、数据范围和审批人员。")
 
 

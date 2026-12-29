@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Link, useSearchParams, useLocation } from 'react-router-dom';
 import { useSession } from '../../app/session-context';
 import { invokeRead } from '../../api/commands';
-import type { StockRow } from '../../api/console';
+import type { StockRow, PutawayDemandRow } from '../../api/console';
 import { useSubmission } from '../../api/submission';
 import { describeError } from '../../api/errors';
 import { Page } from '../../components/Page';
@@ -26,20 +26,22 @@ const evidence = (label: string) => [
 ];
 const time = (value: string) => new Date(value).toLocaleString();
 
-export function ReportIncident({ row, done }: { row: StockRow; done: () => void }) {
+export function ReportIncident({ row, done }: { row: StockRow | PutawayDemandRow; done: () => void }) {
   const { canAll } = useSession();
-  if (!canAll(work) || !row.owner_id || !(Number(row.on_hand) > 0)) return null;
+  const receiving='flow' in row && row.flow?.target==='investigated'?row:undefined;
+  if (!canAll(work) || !row.owner_id || !(Number('on_hand' in row?row.on_hand:receiving?.qty) > 0)) return null;
   return <OperationForm clearOnClose title="登记异常" buttonLabel="登记异常" capabilityId={write}
     buttonProps={{ size: 'small' }}
     description={<>{row.owner_code} · {row.sku} · {row.location_code} · 批次 {row.lot_code ?? '无'} ·
       序列 {row.serial_no ?? '无'} · 容器 {row.hu_code ?? '散件'}。提交将冻结影响数量，在手不变。请到库存异常跟进。</>}
     base={{ action: 'report', warehouse_id: row.warehouse_id, owner_id: row.owner_id,
-      location_id: row.location_id, identity_id: row.identity_id }}
+      location_id: row.location_id, identity_id: row.identity_id,
+      ...(receiving?{demand_id:receiving.id,flow_version:receiving.flow?.version}:{}) }}
     fields={[
       { name: 'reference', label: '发现单号', rules, render: () => <Input maxLength={64} /> },
-      { name: 'stage', label: '发现环节', rules, render: () => <Select options={options(stages)} /> },
+      { name: 'stage', label: '发现环节', rules, initialValue:receiving?'receiving':undefined, render: () => <Select disabled={!!receiving} options={options(stages)} /> },
       { name: 'category', label: '异常类别', rules, render: () => <Select options={options(categories)} /> },
-      { name: 'qty', label: '影响数量', rules, render: () => <Input addonAfter={row.uom} /> },
+      { name: 'qty', label: '影响数量', rules, initialValue:receiving?.qty, render: () => <Input readOnly={!!receiving} addonAfter={row.uom} /> },
       ...evidence('发现情况'),
     ]} onDone={done} />;
 }

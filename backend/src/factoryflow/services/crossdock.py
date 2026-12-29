@@ -174,6 +174,8 @@ def write(db, scope, actor, data, *, undo):
     if undo:
         return unbind(db, order, actor, data)
     row = source(db, scope, data)
+    from factoryflow.services.flow_receipts import check_work
+    check_work(db, [row])
     line = next((l for l in order.lines if l.line_no == data["line_no"]), None)
     amount = Decimal(data["qty"])
     if (
@@ -324,6 +326,8 @@ def reconcile_demand(db, allocation, actor):
             row.state = "pending"
     else:
         row.state = "done" if allocation.picked_qty == row.qty else "claimed"
+    from factoryflow.services.flow_receipts import routed
+    routed(db, row, actor, allocation)
     db.flush()
 
 

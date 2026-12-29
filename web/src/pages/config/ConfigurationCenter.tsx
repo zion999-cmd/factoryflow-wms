@@ -24,6 +24,8 @@ const destinations:Destination[]=[
     depends:'已有仓库与功能区',outcome:'配置库位、容量、承重、混放与标签'},
   {name:'权限与岗位',route:'/admin',required:['admin.identity'],
     depends:'仓库与货主明确',outcome:'复制岗位、分配人员与范围，敏感授权交由独立岗位复核'},
+  {name:'企业流程',route:'/config/flows',required:['config.manage','*.global'],
+    depends:'拥有全局配置权限，已设立独立岗位',outcome:'编排审批及收货步骤，模拟条件分支，按版本发布'},
   {name:'单据审核路径',route:'/approvals',required:['config.manage'],
     depends:'已建立审批岗位',outcome:'进入审批规则，选择仓库、货主与单据类型，核对生效影响'},
   {name:'作业规则与排程',route:'/strategy',required:['stock.read'],
