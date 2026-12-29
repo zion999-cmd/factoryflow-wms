@@ -42,3 +42,13 @@
 ```zsh
 ./wms test -vv --tb=short tests/test_p0009_{rework,business_reasons,roles,configuration,partners,dictionary_workbook,flow_graph,flow_rules,flow_runtime,flow_receipts,strategy_evidence,quality_policy,events,assistant}.py tests/test_p0008_{route,strategy,receipt_access}.py tests/test_p00051_{approvals,approval_authorization,http_contract}.py tests/test_p00065_rework.py tests/test_p0007_inventory_protection.py
 ```
+
+## 完整 CI 与 DEV 交接
+
+2026-12-30，以产品提交 `09fb1da74987d3511db28dcd914435bda412f081` 在原工作树独占 TEST 执行 `./wms ci`，由本地工具核验实例及目标后调用完整 `make ci`。退出 0，无失败。契约 83 通过（0.90 秒），后端 2843 通过（2408.36 秒）。契约有一条测试客户端弃用提示。后端有 12 条 TestAdmissionClient 工具类收集警告和一条健康检查 OpenAPI 操作名重复提示。未调整历史警告或放宽断言。能力清单复验后无未提交变化。
+
+18800 使用 factoryflow-local 的 DEV。0083 不变。核实原进程、版本、无在执业务连接后由 `./wms backup` 生成本机私有备份 factoryflow_dev-20261230-034547.dump，pg_restore 目录校验成功，未做本次备份的实际恢复演练。原服务经 `./wms stop` 正常请求停止，旧进程返回 143。切入同版已验证构建，以 `./wms dev --local-model` 启动。服务持续运行，无退出码。
+
+在切换前及切换后首次登录前，以只读可重复读事务逐表取行的 JSONB 文本，排序后比较行数及内容摘要。12 表均一致。余额 2 行合计 72，流水 2，库存身份 2，审批 9，策略配置和运行各 1，命令 21。冻结、预占分配、任务、入库单、出库单各 0。DEV 切换前后库存不变量检查均退出 0，违规 0。核对实际首页和 index-DnV7uSxB.js 与本地构建逐字节相同，健康检查 200。配置岗位 demo-setup 实际登录读取八种用途和仓储策略流程，核验后注销。DEV 未预设必选要求，流程未启用，不替体验人员选择企业规则。账号密码留在本机私有文件。
+
+本轮没有改动受保护分支、试用库、历史验收库或待核实回收对象。未建立 PROD。保留产品验收和技术复审边界。
