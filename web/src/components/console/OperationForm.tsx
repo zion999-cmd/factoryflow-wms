@@ -19,6 +19,7 @@ import { ApiError, describeError } from '../../api/errors';
 import { useSubmission } from '../../api/submission';
 import { commandRefInPayload, useCapabilityDescription } from '../../api/describe';
 import { newCommandRef, pendingRefFor, pendingRefForIgnoringRef } from '../../api/commands';
+import { BusinessReason, classification } from './BusinessReason';
 import { useSession } from '../../app/session-context';
 
 export interface OperationField {
@@ -58,15 +59,17 @@ export function OperationForm({
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
   const { write, busy } = useSubmission();
-  const { session } = useSession();
+  const { session, can, scopeGeneration } = useSession();
   const description_ = useCapabilityDescription(capabilityId);
+  const reason = can('masterdata.read') && description_?.capability_id === capabilityId
+    ? classification(description_, base?.action) : undefined;
   const [failure, setFailure] = useState<string | null>(null);
   const [unknown, setUnknown] = useState<string | null>(null);
 
   const submit = async () => {
     setFailure(null);
     setUnknown(null);
-    const values = await form.validateFields();
+    const {business_reason: choice, ...values} = await form.validateFields();
     // A payload may need a server round-trip first (an impact preview, for instance); a refusal
     // it raises is shown as the failure and nothing is submitted.
     let body: Record<string, unknown>;
@@ -77,6 +80,9 @@ export function OperationForm({
       return;
     }
     const merged = { ...(base ?? {}), ...body } as Record<string, unknown>;
+    if (choice && reason) {
+      merged.business_reason = { group: choice.group, code: choice.code, version: choice.version };
+    }
     const principal = session?.principal_id ?? 'anonymous';
     // Contracts that take the reference inside the payload must receive the *same* reference as
     // the envelope, and a retry must reuse it - otherwise a lost response would be re-posted as a
@@ -140,6 +146,7 @@ export function OperationForm({
               {field.render ? field.render(form) : <input className="ant-input" />}
             </Form.Item>
           ))}
+          {reason && <BusinessReason key={scopeGeneration + ':' + reason.group} {...reason}/>}
         </Form>
         {failure && <Alert type="error" showIcon message="操作被拒绝" description={failure} />}
         {unknown && (

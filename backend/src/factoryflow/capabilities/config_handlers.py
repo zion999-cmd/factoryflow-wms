@@ -147,6 +147,10 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         action = payload["action"]
         if action in ("list_items", "describe") and not payload.get("group"):
             raise ValidationError("请选择定义组")
+        if action == "my_uses":
+            from factoryflow.capabilities.business_reasons import my_uses
+
+            return my_uses(session, context, payload, *_paging(payload))
         if action == "list_groups":
             return {"action": action, "groups": definition_service.list_groups(session)}
         if action == "list_items":

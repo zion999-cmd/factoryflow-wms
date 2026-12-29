@@ -46,7 +46,14 @@ def _schedule(record, ctx, n, payload):
 def authorize(db, record, ctx, contract, *, payload=None):
     """Same policy after successful execution and before disclosing any cached result."""
     key = record.capability_id
-    if not key.startswith("CAP-SCH-") and key not in {
+    from factoryflow.capabilities.business_reasons import USES
+
+    classified = key in USES and isinstance(record.result, dict) and "business_reason" in record.result
+    if payload is not None and key in USES:
+        _proof(classified == ("business_reason" in payload))
+    usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
+             and record.result.get("action") == "my_uses")
+    if not classified and not usage and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -56,7 +63,15 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if key.startswith("CAP-SCH-"):
+    if classified:
+        required.add("masterdata.read")
+    elif usage:
+        from factoryflow.capabilities.business_reasons import usage_rights
+
+        group = record.result.get("group")
+        _proof(group in {namespace for namespace, _, _ in USES.values()})
+        required.update(usage_rights(group)[1])
+    elif key.startswith("CAP-SCH-"):
         required.update(_schedule(record, ctx, int(key[-1]), payload))
     elif key in {"CAP-OPEN-001", "CAP-OPEN-002"}:
         from factoryflow.services import opening

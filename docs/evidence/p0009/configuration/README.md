@@ -19,3 +19,15 @@
 ## DEV 切换
 
 在本轮实例中停止原 DEV，./wms migrate 退出 0，生成私有备份 factoryflow_dev-20261229-113133.dump，并核对归档目录。升级前后 3 个账号、18 条定义、0 行库存余额。18 条留存记录的身份、代码、分组、名称、说明、顺序、启用状态及版本逐列相等，原操作者未知。启动 18800，/health/ready 数据库 ok，/app/config 指向 index-DmPFJ7vu.js。TEST 零连接，无临时库或等待锁。未使用试用库或原验收站。
+
+## 企业原因使用与回执
+
+基于 7918b95 的下一次原因分类提交，数据库 0078。以下均使用统一 TEST 按套串行验证。
+
+- 初跑新增专项 2 过 1 失败，退出 1。错误组、伪造显示名和错误动作在契约校验返回 400，原新增用例误期望 422。修正为精确 400，缺命令号仍须 422，停用、过期、库存不足须 409。加上配置与回执回归共 26 过，退出 0。
+- 本人使用记录首次测试 3 过 1 失败，退出 1。原作用域不再覆盖的命令应隐藏存在性，按既有访问规则断言回读和重放均为 404，新查询按现行范围返回 0。原范围内仅撤销操作权限则为 403。
+- `./wms test -x -vv --tb=short tests/test_p0009_business_reasons.py tests/test_p0009_roles.py tests/test_p0009_configuration.py tests/test_p0007_inventory_protection.py tests/test_p0008_receipt_access.py` 32 过，退出 0。该次含 4 个原因用例。观察连接通过 pg_blocking_pids 和实际 advisory lock 等待证明冻结与停用交错，冻结获锁后整项拒绝，未生成成功回执或占用。
+- 追加 6 个业务用例后 `./wms test -vv --tb=short tests/test_p0009_business_reasons.py` 10 过，退出 0。覆盖八个入口，所有分类成功写均查询回执并幂等重放。核收 12 件拒超量后实际 10，取消上架后原收货 4 仍在，客户退货申请不入账，生产交接 10 消耗 3 退回 2 后在手与预占均为 7。异常判定后仍冻结 4，盘点复核保留差额 -1 及独立说明。
+- 前端首次类型检查发现组件可选回调直接调用，退出 2。修正后 80 过，补充动作匹配测试后 `./wms web-check && make capabilities docs-check` 82 过，退出 0。能力 216，新增本人使用查询后顶层动作 468。
+- 浏览器首次 2 过 1 失败，退出 1。选择框已选文本覆盖内层输入，定位器等待超时。核实 18801 已退出，TEST 会话和等待锁为零。改用可见选择区域，无强制点击。复跑 `./wms browser --build e2e/p0007-protection.spec.ts e2e/p0009-reasons.spec.ts e2e/p0009-config.spec.ts` 3 过，退出 0。按真实业务和数据库核对在手 10，冻结 3，按原命令读取原因版本 1。
+- 调整分类选项显示宽度后复跑相同前端和契约检查，82 过，退出 0。扩大浏览器回归 `./wms browser --build e2e/p0007-protection.spec.ts e2e/p0009-reasons.spec.ts e2e/p0009-config.spec.ts e2e/p0007-{receipt,putaway,counting,production,reverse,incidents}.spec.ts`，11 过，退出 0。覆盖配置、[冻结引用](business-reason.png)、收货、上架、盘点、生产单、逆向、异常换装及审批业务。其余七类原因的逐项选用、回读和重放由 HTTP 验证，未将普通浏览器业务通过计作逐项选用证明。

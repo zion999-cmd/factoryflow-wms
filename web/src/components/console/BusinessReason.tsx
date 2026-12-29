@@ -1,0 +1,60 @@
+import { Alert, Button, Form, Pagination, Select } from 'antd';
+import { useState } from 'react';
+import type { DefinitionItemRow } from '../../api/config';
+import type { CapabilityDescription } from '../../api/describe';
+import { useCapabilityRead } from './useCapabilityRead';
+
+type Choice = Pick<DefinitionItemRow,'group'|'version'|'name'|'code'>;
+type Schema = {title?:string; 'x-action'?:string; properties?:{group?:{const?:string}}};
+
+export function classification(description: Pick<CapabilityDescription,'input_schema'> | null, action: unknown) {
+  const schema = description?.input_schema;
+  for (const branch of schema?.oneOf ?? [schema]) {
+    const ref = branch?.properties?.business_reason as Schema | undefined;
+    const group = ref?.properties?.group?.const;
+    if (group && (!ref?.['x-action'] || ref['x-action'] === action)) {
+      return {group, title:ref?.title ?? '业务原因分类'};
+    }
+  }
+}
+
+const limit=15;
+const label=(r:Choice)=>r.name+' · '+r.code+' · 版本 '+r.version;
+
+function Picker({value,onChange,group,title}:{value?: Choice; onChange?:(r?:Choice)=>void;
+  group:string;title:string}) {
+  const [search,setSearch]=useState('');
+  const [page,setPage]=useState(1);
+  const {data,loading,error,reload}=useCapabilityRead<{rows:Choice[]; total:number}>(
+    'CAP-CFG-001',{action:'list_items',group,active:true,search,offset:(page-1)*limit,limit});
+  const rows=data?.rows ?? [];
+  const total=data?.total ?? 0;
+  if (!value && !error && !search && !total) return null;
+  return <>
+    {error && <Alert type="error" message={error}
+      action={<Button onClick={()=>void reload()}>重新读取</Button>}/>}
+    <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:6}}>
+      <span>{title}</span>
+      <Button type="link" size="small" onClick={()=>void reload()}>刷新分类</Button>
+    </div>
+    <Select style={{width:'100%'}} showSearch allowClear filterOption={false} labelInValue aria-label={title}
+      placeholder="选择企业分类（可选）" loading={loading}
+      value={value ? {value:value.code,label:label(value)} : undefined}
+      options={loading?[]:rows.map(r=>({value:r.code,label:label(r)}))}
+      onSearch={term=>{setSearch(term);setPage(1);}}
+      onChange={v=>{
+        onChange?.(rows.find(r=>r.code===v?.value));
+        setSearch('');setPage(1);
+      }}
+      dropdownRender={menu=><>{menu}{total>limit&&<div onMouseDown={e=>e.preventDefault()}>
+        <Pagination size="small" current={page} pageSize={limit} total={total}
+          onChange={setPage} showSizeChanger={false}/>
+      </div>}</>}/>
+  </>;
+}
+
+export function BusinessReason({group,title}:{group:string;title:string}) {
+  return <Form.Item name="business_reason" preserve={false} noStyle>
+    <Picker group={group} title={title}/>
+  </Form.Item>;
+}

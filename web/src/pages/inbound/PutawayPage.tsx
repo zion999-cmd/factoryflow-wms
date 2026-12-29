@@ -323,11 +323,10 @@ export function TaskOperations({ task, onChanged }: { task: TaskRow; onChanged: 
           title={`登记异常 ${task.task_no}`}
           buttonLabel="异常"
           buttonProps={{ size: 'small', danger: true }}
-          base={{ task_id: task.id }}
+          base={{ task_id: task.id, action: 'exception' }}
           fields={[
             { name: 'reason', label: '异常原因', rules: [{ required: true, message: '需要原因' }] },
           ]}
-          payload={(values) => ({ action: 'exception', ...values })}
           onDone={onChanged}
         />
       )}

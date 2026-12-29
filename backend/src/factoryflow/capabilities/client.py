@@ -543,11 +543,19 @@ class CapabilityClient:
             call_payload["approved_mismatch_count"] = grant.scope.get("mismatch_count")
 
         try:
+            reason = None
+            if "business_reason" in call_payload:
+                from factoryflow.capabilities.business_reasons import resolve
+
+                reason = resolve(self.session, self.context, contract, call_payload)
+                del call_payload["business_reason"]
             if contract.side_effect_level == SideEffect.READ and self.context is not None:
                 with _read_boundary(self.session):
                     result = handler(call_payload)
             else:
                 result = handler(call_payload)
+            if reason is not None:
+                result = {**result, "business_reason": reason}
             validate_output(contract, result)
         except SecurityError as refusal:
             # Object authorisation refused inside the handler: same evidence.

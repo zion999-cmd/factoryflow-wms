@@ -9,7 +9,7 @@
  * Nothing here changes on-hand quantity: a quality decision is a *conserving* status transition
  * (`CAP-RET-005`), recorded in `quality_transition`.
  */
-import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Select, Space, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { Page } from '../../components/Page';
 import { StatusTag } from '../../components/StatusTag';
@@ -221,8 +221,9 @@ function QualityDecisionPanel({ row, onChanged }: { row: StockRow; onChanged: ()
           fields={[
             { name: 'qty', label: '冻结数量', initialValue: row.on_hand,
               rules: [{ required: true, message: '需要数量' }] },
-            { name: 'reason_code', label: '原因代码', initialValue: 'quality',
-              rules: [{ required: true, message: '需要原因' }] },
+            { name: 'reason_code', label: '冻结原因', initialValue: 'quality',
+              render: () => <Select options={[{value:'quality',label:'质量不合格'},
+                {value:'inspection',label:'待核查'}]}/> },
             { name: 'responsible', label: '责任人', rules: [{ required: true, message: '需要责任人' }] },
           ]}
           payload={(values) => ({ ...values, qty: String(values.qty), action: 'freeze',

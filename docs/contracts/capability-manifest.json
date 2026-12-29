@@ -1744,7 +1744,8 @@
           "enum": [
             "list_groups",
             "list_items",
-            "describe"
+            "describe",
+            "my_uses"
           ]
         },
         "group": {
@@ -2766,6 +2767,31 @@
         },
         "accept": {
           "type": "boolean"
+        },
+        "business_reason": {
+          "title": "盘点差异原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.count"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       }
     },
@@ -2784,6 +2810,36 @@
         },
         "delta": {
           "type": "string"
+        },
+        "business_reason": {
+          "title": "盘点差异原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.count"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
@@ -5826,8 +5882,53 @@
         },
         "include_released": {
           "type": "boolean"
+        },
+        "business_reason": {
+          "title": "库存冻结原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.freeze"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "x-action": "freeze"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "business_reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "const": "freeze"
+              }
+            }
+          }
+        }
+      ]
     },
     "output_schema": {
       "type": "object",
@@ -5843,6 +5944,37 @@
         },
         "result": {
           "type": "object"
+        },
+        "business_reason": {
+          "title": "库存冻结原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.freeze"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "x-action": "freeze"
         }
       }
     },
@@ -8055,6 +8187,31 @@
         "note": {
           "type": "string",
           "maxLength": 500
+        },
+        "business_reason": {
+          "title": "收货差异原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.receipt"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       }
     },
@@ -8076,6 +8233,36 @@
         },
         "state": {
           "type": "string"
+        },
+        "business_reason": {
+          "title": "收货差异原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.receipt"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
@@ -9133,6 +9320,31 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "business_reason": {
+          "title": "异常判定原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.disposition"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       },
       "required": [
@@ -9176,6 +9388,36 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "business_reason": {
+          "title": "异常判定原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.disposition"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
@@ -15762,6 +16004,32 @@
             "serial": {
               "type": "string",
               "maxLength": 128
+            },
+            "business_reason": {
+              "title": "生产退料原因分类",
+              "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "group",
+                "code",
+                "version"
+              ],
+              "properties": {
+                "group": {
+                  "const": "reason.production"
+                },
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "x-action": "return"
             }
           },
           "required": [
@@ -15774,7 +16042,26 @@
             "destination",
             "note"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "business_reason"
+                ]
+              },
+              "then": {
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "const": "return"
+                  }
+                }
+              }
+            }
+          ]
         }
       ]
     },
@@ -15816,6 +16103,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "business_reason": {
+          "title": "生产退料原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.production"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "x-action": "return"
         }
       }
     },
@@ -17570,6 +17888,31 @@
               }
             }
           }
+        },
+        "business_reason": {
+          "title": "客户退货原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.return"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       }
     },
@@ -17588,6 +17931,36 @@
         },
         "state": {
           "type": "string"
+        },
+        "business_reason": {
+          "title": "客户退货原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.return"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },
@@ -23719,8 +24092,53 @@
         "to_actor": {
           "type": "string",
           "maxLength": 64
+        },
+        "business_reason": {
+          "title": "任务异常原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.exception"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "x-action": "exception"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "business_reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "const": "exception"
+              }
+            }
+          }
+        }
+      ]
     },
     "output_schema": {
       "type": "object",
@@ -23740,6 +24158,37 @@
             "string",
             "null"
           ]
+        },
+        "business_reason": {
+          "title": "任务异常原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.exception"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "x-action": "exception"
         }
       }
     },
@@ -23966,6 +24415,31 @@
         },
         "release_demand": {
           "type": "boolean"
+        },
+        "business_reason": {
+          "title": "任务取消原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.cancel"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       }
     },
@@ -23987,6 +24461,36 @@
             "string",
             "null"
           ]
+        },
+        "business_reason": {
+          "title": "任务取消原因分类",
+          "description": "引用当前启用的企业定义，需主数据读取权及命令号。保留原始说明与证据。",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "group",
+            "code",
+            "version",
+            "name"
+          ],
+          "properties": {
+            "group": {
+              "const": "reason.cancel"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
       }
     },

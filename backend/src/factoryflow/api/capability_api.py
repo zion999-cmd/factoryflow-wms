@@ -264,6 +264,9 @@ def invoke_capability(
     if capability_id in {"CAP-SCH-002", "CAP-SCH-004","CAP-SCH-005"} and not (body.command_ref or "").strip():
         raise HTTPException(status_code=422, detail="排程操作必须提供命令号。")
 
+    if "business_reason" in body.payload and not (body.command_ref or "").strip():
+        raise HTTPException(status_code=422, detail="引用企业原因分类时必须提供命令号。")
+
     reserved = RESERVED & set(body.payload)
     if reserved:
         raise HTTPException(

@@ -1,4 +1,4 @@
-import { Alert, Drawer, Pagination, Space, Table, Tag } from 'antd';
+import { Alert, Button, Drawer, Pagination, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 import type { DefinitionItemRow } from '../../api/config';
 import { useCapabilityRead } from '../../components/console/useCapabilityRead';
@@ -27,6 +27,7 @@ export function DefinitionHistory({row,close}:{row:DefinitionItemRow;close:()=>v
         {data.products.rows.map(r=><div key={r.sku}>{r.sku} · {r.name}</div>)}
         {data.locations?.rows.map(r=><div key={r.warehouse+':'+r.code}>{r.warehouse} / {r.code} · {r.active?'生效':'停用'}</div>)}
       </section>}
+      {row.group.startsWith('reason.')&&<Usage key={row.group+':'+row.code} row={row}/>}
       <Table rowKey="version" size="small" pagination={false} dataSource={data.history.rows} columns={[
         {title:'版本',dataIndex:'version',width:55},
         {title:'变更',render:(_,r)=><>{ops[r.operation]}<div>{new Date(r.recorded_at).toLocaleString()}</div></>},
@@ -35,4 +36,24 @@ export function DefinitionHistory({row,close}:{row:DefinitionItemRow;close:()=>v
       <Pagination current={page} hideOnSinglePage showSizeChanger={false} total={count} pageSize={size} onChange={setPage}/>
     </Space>}
   </Drawer>;
+}
+
+
+function Usage({row}:{row:DefinitionItemRow}) {
+  const [page,setPage]=useState(0);
+  const {data,error,loading}=useCapabilityRead<List<{name:string;at:string;version:number}>>(
+    'CAP-CFG-001',page?{action:'my_uses',group:row.group,code:row.code,offset:(page-1)*size,limit:size}:null);
+  return <section>
+    <Button size="small" loading={loading} onClick={()=>setPage(page?0:1)}>
+      {page?'收起记录':'查看本人使用记录'}
+    </Button>
+    {page>0&&error&&<Alert type="warning" message={error}
+      description="仅限本人在原授权范围内核实，需持有办理该业务的权限。"/>}
+    {page>0&&data&&<div>
+      <strong>本人在当前授权范围内使用 {data.total} 次</strong>
+      {data.rows.map((r,i)=><div key={i}>{new Date(r.at).toLocaleString()} · {r.name} · 版本 {r.version}</div>)}
+      <Pagination current={page} hideOnSinglePage showSizeChanger={false} total={data.total}
+        pageSize={size} onChange={setPage}/>
+    </div>}
+  </section>;
 }

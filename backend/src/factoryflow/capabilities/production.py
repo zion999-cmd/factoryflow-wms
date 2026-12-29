@@ -1,4 +1,5 @@
 """标准生产物流。查询与写入分开，不允许经工单接口直接写在手。"""
+from factoryflow.capabilities import business_reasons
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
 from factoryflow.services import production_settlement as settlement
@@ -94,7 +95,7 @@ def register(registry):
         if action in ("return", "withdraw"):
             props["note"] = {"type": "string", "minLength": 1, "maxLength": 200}
         forms.append(schema({**props, "serial": {"type": "string", "maxLength": 128}}, list(props)))
-    registry.register(CapabilityContract(
+    business_reasons.register(registry, CapabilityContract(
         capability_id="CAP-PROD-005", name="按工单备料、送达、交接、消耗与退料",
         description="按真实工单占用和现场凭据分批执行，仓管线边在消耗时出账，制造接管在交接时出账。",
         input_schema={"type": "object", "oneOf": forms},

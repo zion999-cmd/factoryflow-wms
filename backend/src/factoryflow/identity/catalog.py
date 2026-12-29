@@ -17,6 +17,12 @@ def variants(c):
 def qualifications(key, action):
     from factoryflow.services import alert_service, integration_gateway, risk_facts
 
+    from factoryflow.capabilities.business_reasons import USES, usage_rights
+
+    if key in USES and USES[key][2] in (None, action):
+        return {"引用企业原因分类": ("masterdata.read",)}
+    if key == "CAP-CFG-001" and action == "my_uses":
+        return {title: usage_rights(group)[1] for group, title, _ in USES.values()}
     if key.startswith("CAP-SCH-"):
         from factoryflow.services.duty import rights, KINDS
 

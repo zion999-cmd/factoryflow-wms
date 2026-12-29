@@ -21,7 +21,9 @@ def test_directory_matches_registry_and_real_access(db, admin):
     assert {r["code"] for r in data["permissions"]} == known_permissions()
     assert all(r["name"] != r["code"] for r in data["permissions"])
     assert {r["key"] for r in data["actions"]} == set(ADMITTED_CAPABILITIES)
-    assert len(data["actions"]) == 467
+    assert len(data["actions"]) == 468
+    assert any(r["key"] == "CAP-CFG-001" and r["action"] == "my_uses"
+               and r["extra"]["库存冻结"] == ["count.write"] for r in data["actions"])
     assert all(r["entries"] for r in data["actions"])
     assert all(r["entries"] == ["服务接口"] for r in data["actions"] if r["key"] == "CAP-SCH-003")
     assert any("PDA" in r["entries"] for r in data["actions"])

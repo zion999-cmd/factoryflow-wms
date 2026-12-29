@@ -8,7 +8,7 @@
  * state, not a local state machine.
  */
 import {
-  Alert, Button, Card, Drawer, Form, Input, InputNumber, Space, Table, Tabs, Tag,
+  Alert, Button, Card, Drawer, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag,
   Typography,
 } from 'antd';
 import { useState } from 'react';
@@ -628,7 +628,12 @@ function VarianceDecision({ variance, onChanged }:
       buttonProps={{ size: 'small', type: 'link' }}
       base={{ variance_id: varianceId }}
       fields={[
-        { name: 'reason_code', label: '原因代码', rules: [{ required: true, message: '需要原因' }] },
+        { name: 'reason_code', label: '差异原因', rules: [{ required: true, message: '请选择原因' }],
+          render: () => <Select options={[
+            {value:'supplier_short',label:'供货不足'}, {value:'transit_damage',label:'运输损坏'},
+            {value:'quantity_error',label:'数量不符'}, {value:'quality_rejected',label:'质量拒收'},
+            {value:'other',label:'其他（请在说明中补充）'},
+          ]}/> },
         { name: 'note', label: '说明（可选）' },
       ]}
       onDone={onChanged}

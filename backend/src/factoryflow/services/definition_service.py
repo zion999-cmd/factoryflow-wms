@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from factoryflow.capabilities.business_reasons import USES
 from factoryflow.domain.definitions import DefinitionGroup, DefinitionItem, DefinitionRevision
 from factoryflow.services.equipment_service import POLICIES as HU_MIXING_POLICIES
 from factoryflow.domain.masterdata import LOCATION_KINDS, QUALITY_STATUSES, ZONE_KINDS
@@ -118,6 +119,9 @@ GROUPS: tuple[Group, ...] = (
         code="reason", name="业务原因", kind="configurable",
         description="业务操作可选的原因代码；系统事件原因不可由用户维护。",
     ),
+    *(Group(code, name + "原因", "configurable",
+            "仅供" + name + "归类。仍需按业务要求提供说明和现场证据。")
+      for code, name, _ in USES.values()),
 )
 
 GROUP_BY_CODE = {group.code: group for group in GROUPS}

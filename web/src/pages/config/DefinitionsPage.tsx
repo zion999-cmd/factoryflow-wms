@@ -6,7 +6,7 @@
  * categories can be maintained, with a stable code and an explicit version. Nothing here lets a
  * user invent behaviour — only labels.
  */
-import { Alert, Button, Card, Input, Modal, Space, Switch, Table, Tabs, Tag,
+import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Table, Tabs, Tag,
   Typography, message } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { Page } from '../../components/Page';
@@ -136,11 +136,18 @@ export function DefinitionsPage() {
       {error && <Alert type="warning" showIcon message={error} style={{ marginBottom: 12 }} />}
       <Card size="small">
         <Tabs
-          activeKey={group}
+          activeKey={group.startsWith('reason.') ? 'reason' : group}
           onChange={(key) => { setPage(1); setGroup(key); setSearch(''); }}
-          items={groups.map((row) => ({ key: row.code, label: row.name }))}
+          items={groups.filter(r=>!r.code.startsWith('reason.'))
+            .sort((a,b)=>Number(b.editable)-Number(a.editable)).map((row) => ({ key: row.code, label: row.name }))}
         />
         <Space wrap style={{ marginBottom: 12 }}>
+          {(group==='reason'||group.startsWith('reason.'))&&
+            <Select aria-label="适用业务" value={group} style={{width:185}}
+              options={groups.filter(r=>r.code==='reason'||r.code.startsWith('reason.')).map(r=>({
+                value:r.code,label:r.code==='reason'?'通用业务原因':r.name,
+              }))}
+              onChange={g=>{setGroup(g);setPage(1);setSearch('');}}/>}
           <Input.Search allowClear placeholder="搜索代码或名称" style={{ width: 240 }}
             value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} />
           <Space size={4}>

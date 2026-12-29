@@ -95,9 +95,10 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-AUD-003 Business status and execution history|document_history|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|待核|—|本人|查询|
 |CAP-AUD-004 Original and compensating command trace|command_pair|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|待核|—|本人|查询|
 |CAP-AUD-004 Original and compensating command trace|task_compensations|stock.read|auditor carrier-operator count-posting cycle-manager cycle-service dispatch-recovery dock-planner duty-manager duty-service incident-clerk incident-reviewer inventory-controller kit-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner production-clerk production-supervisor quality-controller reservation-recovery returns-clerk risk-scheduler risk-service scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|WO|read|待核|—|本人|查询|
-|CAP-CFG-001 Business definitions (read)|list_groups|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config pages/config/DefinitionHistory|—|本人|查询|
-|CAP-CFG-001 Business definitions (read)|list_items|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config pages/config/DefinitionHistory|—|本人|查询|
-|CAP-CFG-001 Business definitions (read)|describe|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config pages/config/DefinitionHistory|—|本人|查询|
+|CAP-CFG-001 Business definitions (read)|list_groups|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config components/console/BusinessReason pages/config/DefinitionHistory|—|本人|查询|
+|CAP-CFG-001 Business definitions (read)|list_items|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config components/console/BusinessReason pages/config/DefinitionHistory|—|本人|查询|
+|CAP-CFG-001 Business definitions (read)|describe|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config components/console/BusinessReason pages/config/DefinitionHistory|—|本人|查询|
+|CAP-CFG-001 Business definitions (read)|my_uses|masterdata.read|alert-coordinator alert-manager auditor carrier-operator configuration-manager count-approver count-posting counter cycle-manager dispatch-recovery dock-planner duty-manager inbound-clerk incident-clerk incident-reviewer independent-approver integration-manager integration-operator inventory-controller kit-operator label-operator masterdata-manager movement-posting movement-recovery opening-operator outbound-planner platform-admin production-clerk production-supervisor quality-controller receiving-reviewer reservation-recovery returns-clerk risk-scheduler scrap-requester shipping-clerk stock-reconciler strategy-manager supplier-return supply-analyst vas-operator vas-planner warehouse-designer warehouse-operator warehouse-supervisor|对象/账号|read|api/config components/console/BusinessReason pages/config/DefinitionHistory|—|本人|查询|
 |CAP-CFG-002 Business definitions (maintain)|create|config.manage|configuration-manager|对象/账号|write|pages/config/DefinitionsPage|—|本人|岗位|
 |CAP-CFG-002 Business definitions (maintain)|update|config.manage|configuration-manager|对象/账号|write|pages/config/DefinitionsPage|—|本人|岗位|
 |CAP-CFG-002 Business definitions (maintain)|disable|config.manage|configuration-manager|对象/账号|write|pages/config/DefinitionsPage|—|本人|岗位|
@@ -692,11 +693,21 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-ALR-004 verify|exchange_snapshot|integration.read stock.read|
 |CAP-ALR-004 verify|exchange_device|integration.read task.read|
 |CAP-ALR-004 verify|loss|incident.read stock.read|
+|CAP-CFG-001 my_uses|库存冻结|count.write|
+|CAP-CFG-001 my_uses|收货差异|inbound.decide|
+|CAP-CFG-001 my_uses|任务异常|task.execute|
+|CAP-CFG-001 my_uses|任务取消|task.write|
+|CAP-CFG-001 my_uses|盘点差异|count.review|
+|CAP-CFG-001 my_uses|客户退货|return.write|
+|CAP-CFG-001 my_uses|生产退料|production.write stock.read task.execute task.post task.write|
+|CAP-CFG-001 my_uses|异常判定|incident.decide incident.read stock.read|
+|CAP-CNT-003 直接|引用企业原因分类|masterdata.read|
 |CAP-IE-001 create_rule|补货|strategy.manage|
 |CAP-IE-001 set_rule_enabled|补货|strategy.manage|
 |CAP-IE-001 list_rules|补货|stock.read task.read|
 |CAP-IE-001 confirm_task|补货|stock.read task.execute task.post task.read|
 |CAP-IE-001 list_tasks|补货|stock.read task.read|
+|CAP-IE-002 freeze|引用企业原因分类|masterdata.read|
 |CAP-IGW-002 services|production|integration.configure production.read|
 |CAP-IGW-002 services|supply|inbound.read integration.configure|
 |CAP-IGW-002 services|snapshot|integration.configure stock.read|
@@ -749,6 +760,11 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IGW-004 verify|supply|inbound.read inbound.receive|
 |CAP-IGW-004 verify|snapshot|stock.read|
 |CAP-IGW-004 verify|device|task.read|
+|CAP-IN-010 直接|引用企业原因分类|masterdata.read|
+|CAP-INC-003 restore|引用企业原因分类|masterdata.read|
+|CAP-INC-003 scrap|引用企业原因分类|masterdata.read|
+|CAP-INC-003 reject|引用企业原因分类|masterdata.read|
+|CAP-INC-003 repack|引用企业原因分类|masterdata.read|
 |CAP-KB-002 直接|本人管理|*.global|
 |CAP-KB-003 直接|本人管理|*.global|
 |CAP-OPEN-001 直接|销售预占|outbound.read|
@@ -760,6 +776,8 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-OUT-014 generate_zone_tasks|波次|task.write|
 |CAP-OUT-014 work_groups|波次|task.read|
 |CAP-OUT-014 cancel|波次|outbound.cancel outbound.reserve task.write|
+|CAP-PROD-005 return|引用企业原因分类|masterdata.read|
+|CAP-RET-001 直接|引用企业原因分类|masterdata.read|
 |CAP-SCH-001 list|本人replenish|stock.read task.read task.write|
 |CAP-SCH-001 list|本人cycle|count.read outbound.read stock.read|
 |CAP-SCH-001 list|本人risk.expiry, 本人risk.quarantine, 本人risk.idle, 本人risk.short, 本人risk.surplus|alert.read alert.scan stock.read|
@@ -910,5 +928,7 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-SCH-004 直接|限定服务risk.exchange_snapshot|alert.read alert.scan integration.read stock.read|
 |CAP-SCH-004 直接|限定服务risk.exchange_device|alert.read alert.scan integration.read task.read|
 |CAP-SCH-004 直接|限定服务risk.loss|alert.read alert.scan incident.read stock.read|
+|CAP-TASK-004 exception|引用企业原因分类|masterdata.read|
+|CAP-TASK-009 直接|引用企业原因分类|masterdata.read|
 
-共 54 个模板，70 项权限，216 个契约，467 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 54 个模板，70 项权限，216 个契约，468 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。

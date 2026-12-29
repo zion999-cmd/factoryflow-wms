@@ -10,9 +10,9 @@
 
 | 字段 | 说明 |
 |---|---|
-| `action` | `list_groups` / `list_items` / `describe` |
+| `action` | `list_groups` / `list_items` / `describe` / `my_uses` |
 | `group` | 定义组代码（`zone.kind`、`location.kind`、`product.category`、`reason` 等） |
-| `code` | 具体定义项代码（`describe` 必填） |
+| `code` | 具体定义项代码（`describe`、`my_uses` 必填） |
 | `search` / `active` | 名称或代码过滤、启用状态过滤 |
 | `offset` / `limit` | 分页（`limit` ≤ 100） |
 
@@ -21,6 +21,15 @@
 - `list_groups`：`{groups:[{code,name,kind,editable,description,item_count}]}`
 - `list_items`：`{group,kind,editable,total,offset,limit,rows:[...]}`
 - 每行：`code/name/description/sort_order/active/version/editable/source`
+
+- `describe` 返回当前项，可维护项附可核实的版本记录。物料分类另附授权范围内物料和库位限制。
+- `my_uses` 按专用原因组和代码查询本人办理的业务，仅显示时间、当时名称及版本。沿用办理所需权限及原仓库、货主、委托和账号边界。查询其他人的操作须使用相应的业务或审计入口。
+
+## 选择业务原因
+
+在「标准定义」选择「业务原因」，切换适用业务后维护。库存冻结、收货差异、任务异常、任务取消、盘点差异、客户退货、生产退料和异常判定各有独立的适用组。只显示已启用的选项。若提交前版本发生变化，刷新后重新选择并核对原单状态。
+
+带分类的业务命令使用 `business_reason` 传组、代码和版本（`group`、`code`、`version`），须有命令号、主数据读取权和原操作权限。名称由服务端核实并写入回执。实盘数量、判定说明、责任人、交接证据及系统差异类型仍按原业务要求填报。通用原因不能替代特定业务分类。
 
 ## 规则
 

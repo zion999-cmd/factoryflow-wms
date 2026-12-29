@@ -97,6 +97,8 @@ def _variance_query_schema() -> dict[str, Any]:
 # ------------------------------------------------------------------ registry
 def build_registry(session_factory=None) -> CapabilityRegistry:
     """Build the registry of contracts that exist in this phase."""
+    from factoryflow.capabilities import business_reasons
+
     registry = CapabilityRegistry()
 
     registry.register(
@@ -1105,7 +1107,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
             documentation_ref="help/capabilities/cap-res-014-optimization.md",
         )
     )
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-IE-002",
             name="Stock freeze and unfreeze",
@@ -1840,7 +1842,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-IN-010",
             name="Decide a receipt variance",
@@ -2128,7 +2130,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-TASK-009",
             name="Cancel a warehouse task",
@@ -2372,7 +2374,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-TASK-004",
             name="Pause / resume / exception / takeover",
@@ -2948,7 +2950,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
         )
     )
 
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-CNT-003",
             name="Review a variance",
@@ -3324,7 +3326,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
     )
 
     # ---------------------------------------------------------- reverse logistics
-    registry.register(
+    business_reasons.register(registry,
         CapabilityContract(
             capability_id="CAP-RET-001",
             name="Create customer return (against a shipment)",
@@ -4823,7 +4825,7 @@ def _config_schemas() -> dict[str, dict]:
             "required": ["action"],
             "properties": {
                 "action": {"type": "string",
-                           "enum": ["list_groups", "list_items", "describe"]},
+                           "enum": ["list_groups", "list_items", "describe", "my_uses"]},
                 "group": {"type": "string", "maxLength": 64},
                 "code": {"type": "string", "maxLength": 64},
                 "search": {"type": "string", "maxLength": 120},

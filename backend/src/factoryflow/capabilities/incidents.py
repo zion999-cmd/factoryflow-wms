@@ -1,4 +1,5 @@
 """库存异常读取、经办和判定。核销仍用强制审批。"""
+from factoryflow.capabilities import business_reasons
 from factoryflow.capabilities import CapabilityContract, Completion, SideEffect
 from factoryflow.security import PermissionDenied
 from factoryflow.services import incident_service as service
@@ -45,7 +46,7 @@ def register(registry):
         ("CAP-INC-003", "独立判定异常恢复、换装、报废或退回重查", service.DECIDE,
          schema({"action": {"enum": DECIDE}, **KEY}), ("write:incident",), DECIDE),
     ):
-        registry.register(CapabilityContract(
+        business_reasons.register(registry, CapabilityContract(
             capability_id=cid, name=name, description=name + "。判定与核销分开，核销后须确认实物去向。",
             input_schema=inputs, output_schema={"type": "object",
                 "required": ["id", "version", "state", "reference"] if actions else ["rows", "total"],
