@@ -12,7 +12,7 @@ from factoryflow.api.capability_api import _registry
 from factoryflow.api.tool_policy import mode, allowed_action
 from factoryflow.identity.permissions import ROLE_TEMPLATES, known_permissions
 from factoryflow.security import ADMITTED_CAPABILITIES
-from factoryflow.services import alert_service, integration_gateway, risk_facts
+from factoryflow.identity.catalog import variants, qualifications
 
 TARGET = ROOT / "docs/product/P0008-permissions.md"
 WEB = ROOT / "web/src"
@@ -39,50 +39,28 @@ def surface():
     return found
 
 
-def variants(c):
-    schema = c.input_schema
-    for shape in schema.get("oneOf", [schema]):
-        fields = {**schema.get("properties", {}), **shape.get("properties", {})}
-        verb = fields.get("action", {})
-        if verb and not ("const" in verb or "enum" in verb):
-            raise ValueError(c.capability_id)
-        for action in verb.get("enum", [verb.get("const")]):
-            yield action, fields
+ENTRIES = ROOT / "backend/src/factoryflow/identity/surfaces.json"
 
 
-def qualifications(key, action):
-    if key.startswith("CAP-SCH-"):
-        from factoryflow.services.duty import rights, KINDS
-        n=int(key[-1])
-        return {("限定服务" if n>2 else "本人")+kind: rights(n,dict(action=action,kind=kind))
-                for kind in KINDS if n!=5 or kind=="cycle"}
-    if key in {"CAP-KB-002","CAP-KB-003","CAP-AIM-001","CAP-AIM-002","CAP-AIM-003"}:
-        return {"本人管理": ("*.global",)}
-    if key == "CAP-AIM-004":
-        return {"远程发送需另行授权及确认": ("copilot.remote",)}
-    if key == "CAP-OPEN-001":
-        return {"销售预占": ("outbound.read",)}
-    if key == "CAP-OPEN-002":
-        from factoryflow.services.opening import rights
-        return {k: rights(dict(rows=[dict(order_no=order,freeze_ref=freeze)]))
-                for k,order,freeze in (("人工冻结","","F"),("销售预占","O",""))}
-    if key == "CAP-IE-001":
-        from factoryflow.services.replenishment_guard import rights
-        return {"补货": rights(action)}
-    if key == "CAP-OUT-014":
-        from factoryflow.services.wave_access import required
-        return {"波次": required(action)}
-    if key.startswith("CAP-IGW-"):
-        return {
-            k: integration_gateway.required(dict(action=action, kind=k))
-            for k in integration_gateway.SOURCE
-        }
-    if key.startswith("CAP-ALR-"):
-        return {
-            k: alert_service.required(dict(action=action, kind=k))
-            for k in risk_facts.CATALOG
-        }
-    return {}
+def entries():
+    """Generate module references, not permission grants."""
+    import json
+
+    ui = surface()
+    stations = (WEB / "field/FieldApp.tsx").read_text()
+    pages = set(re.findall(r"from '../(pages/[^']+)'", stations))
+    result = {}
+    for key in sorted(ADMITTED_CAPABILITIES):
+        paths = ui[key]
+        if key in {"CAP-SCH-003", "CAP-SCH-004", "CAP-IGW-001"}:
+            result[key] = ["服务接口"]
+            continue
+        result[key] = ["API", "CLI"]
+        if any(not path.startswith("field/") for path in paths):
+            result[key].append("Web")
+        if pages & paths or any(path.startswith("field/") for path in paths):
+            result[key].append("PDA")
+    return json.dumps(result, ensure_ascii=False, indent=2) + "\n"
 
 
 def render():
@@ -203,8 +181,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     body = render()
     if args.check:
-        if body != TARGET.read_text():
+        if body != TARGET.read_text() or not ENTRIES.exists() or ENTRIES.read_text() != entries():
             sys.exit("岗位及动作对照已变化，请重新生成并核对。")
     else:
         TARGET.write_text(body)
+        ENTRIES.write_text(entries())
     print(body.splitlines()[-1])

@@ -39,3 +39,11 @@ pytest 的文件名相对 backend，浏览器用例相对 web。浏览器在 188
 ## 备份和故障恢复
 
 `./wms backup` 生成自定义格式 DEV 备份，先写私有目录的 .partial，经 pg_restore -l 读取目录成功后改为 .dump。目录可读不能证明已恢复。停写截点另记当前 SHA、迁移、在办业务、外部回执和未决命令。不得把备份交给普通用户。对照[部署恢复说明](README.md)，先在全新短期库执行 pg_restore --exit-on-error --no-owner --no-acl，核查版本、原字段、序列、账实、命令、审计与在办接续后再确定回切方案。绝不能还原到在用 DEV、受保护试用库或验收站。异常退出后先核实目标和进程，检查 pg_stat_activity、pg_locks、残留短期库和临时服务，只处置本次创建且可证明归属的对象。旧环境见[盘点记录](../docs/evidence/p0009/environments.md)。
+
+### 浏览器与正在运行的 DEV
+
+开发验证建议执行 `./wms browser --build e2e/p0009-roles.spec.ts`。本次 Web 构建使用临时目录，测试结束即移除，DEV 继续提供上次正式构建。省略 --build 会直接使用现有 web/dist。变更体验站版本时，先正常停止本工作树 18800 的 DEV，确认迁移和构建结果后再执行 `./wms dev`。
+
+### CLI 与受托 MCP
+
+首次执行 `python3.12 -m venv cli/.venv` 和 `cli/.venv/bin/python -m pip install -e 'cli[mcp]'`。之后运行 `./wms clients`，与浏览器套件使用相同的 TEST 身份检查和互斥重置。专用 API 绑定本机 18605，客户端使用临时配置和测试岗位，退出后释放进程。不连接体验站或历史联调服务。

@@ -1,0 +1,13 @@
+.roleToolbar,.grantItem {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.roleDesk small,.roleEditor small {display:block;color:#53667b;font-weight:400}
+.roleDesk,.roleEditor,.grants {overflow-wrap:anywhere}
+.roleToolbar .ant-tabs-nav {margin:0}
+.roleToolbar {margin:0 0 16px}
+.roleEditor {display:grid;gap:14px;padding-top:12px}
+.grantColumns {display:grid;grid-template-columns:1fr 1fr;border:1px solid #d4dfe9;border-radius:8px;overflow:hidden}
+.grantColumns>div {min-width:0;height:clamp(220px,41vh,460px);overflow:auto}
+.grantColumns>div+div {padding:16px;background:#f5f8fb}
+.grantItem {padding:8px 10px;border-bottom:1px solid #edf0f4}
+.grantItem.current {background:#e4f1ff}
+.grantColumns article {padding:12px 0;border-top:1px solid #d4dfe9}
+@media (max-width:720px){.grantColumns{grid-template-columns:1fr}.grantColumns>div{height:200px}}

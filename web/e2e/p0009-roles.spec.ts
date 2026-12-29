@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test';
+import { api, buildWarehouse, login, relogin, token } from './support/console';
+import { signInAs } from './support/review';
+import { staff } from './support/staff';
+
+test('复制标准岗位、查看关联动作、调整权限并核实原会话及历史',async({page})=>{
+  test.setTimeout(150000);
+  await login(page);
+  const suffix=Date.now().toString(36).slice(-6).toUpperCase();
+  const a=await buildWarehouse(page,await token(page),suffix);
+  const b=await buildWarehouse(page,await token(page),'B'+suffix);
+  await relogin(page);
+  const auth=await token(page);
+  const code='ops'+suffix, user='reader'+suffix;
+  await page.goto('/app/admin');
+  const section=page.locator('.ant-segmented');
+  await section.getByText('角色',{exact:true}).click();
+  await page.getByRole('tab',{name:/标准模板/}).click();
+  await page.getByPlaceholder('搜索名称、角色或权限').fill('auditor');
+  await page.getByRole('row',{name:/审计员/}).getByRole('button',{name:/复制新建/}).click();
+  const modal=page.getByRole('dialog');
+  await modal.getByLabel('角色编码').fill(code);
+  await modal.getByLabel('角色名称').fill('库内稽核');
+  const findStock=async()=>{
+    await modal.getByPlaceholder('搜索权限、编码或业务动作').fill('stock.read');
+    return modal.getByRole('checkbox',{name:'查询库存及流水'});
+  };
+  await expect(await findStock()).toBeChecked();
+  await modal.getByRole('button',{name:'stock.read'}).click();
+  await expect(modal.getByText(/关联入口/).first()).toBeVisible();
+  await page.screenshot({path:'../docs/evidence/p0009/run/role-edit.png'});
+  await modal.getByRole('button',{name:'创建角色'}).click();
+  await expect(modal).toBeHidden();
+  const row=page.getByRole('row').filter({hasText:code});
+  await expect(row).toContainText('版本 1');
+  await staff(page,auth,user,code,{warehouses:[a.warehouseId],owners:[a.ownerId]});
+  const session=await signInAs(page,user);
+  const query=async(warehouse_id:number,owner_id:number)=>
+    (await api(page).call(session,'CAP-ANA-001',{action:'list',warehouse_id,owner_id})).status;
+  await expect(query(a.warehouseId,a.ownerId)).resolves.toBe(200);
+  // ScopeViolation deliberately conceals the existence of out-of-scope objects.
+  await expect(query(b.warehouseId,a.ownerId)).resolves.toBe(404);
+  await expect(query(a.warehouseId,b.ownerId)).resolves.toBe(404);
+  await row.getByRole('button',{name:'维护权限'}).click();
+  await expect(modal).toContainText(user);
+  await (await findStock()).uncheck();
+  await modal.getByRole('button',{name:'保存权限'}).click();
+  await expect(row).toContainText('版本 2');
+  // The gateway masks a missing contract grant as 404. Prove the same session is still valid.
+  await expect(query(a.warehouseId,a.ownerId)).resolves.toBe(404);
+  const me=await page.request.get('/v1/auth/me',{headers:{authorization:'Bearer '+session}});
+  expect(me.status()).toBe(200);
+  const permissions=(await me.json()).permissions;
+  expect(permissions).not.toContain('stock.read');
+  expect(permissions).toContain('count.read');
+  await row.getByRole('button',{name:/使用与历史/}).click();
+  const history=page.locator('.ant-drawer-content');
+  await expect(history).toContainText('创建角色 · 版本 1');
+  await expect(history).toContainText('调整权限 · 版本 2');
+  await history.locator('.ant-select').click();
+  await history.locator('input').fill('auditor');
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'标准 · 审计员'}).click();
+  await expect(history).toContainText('仅对比对象 · 查询库存及流水');
+  await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0);
+  await expect(page.locator('.ant-message-notice')).toHaveCount(0);
+  await page.screenshot({path:'../docs/evidence/p0009/run/role-diff.png'});
+  await page.keyboard.press('Escape');
+  await expect(history).toBeHidden();
+  await section.getByText('主体与权限',{exact:true}).click();
+  await page.getByPlaceholder('查找账号、姓名或岗位').fill(user);
+  await page.getByRole('row').filter({hasText:user}).getByRole('button',{name:'详情'}).click();
+  await expect(page.locator('.grants')).toContainText(code);
+  await expect(page.locator('.grants')).not.toContainText('stock.read');
+});

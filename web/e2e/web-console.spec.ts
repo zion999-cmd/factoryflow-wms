@@ -302,10 +302,26 @@ test('F. 系统管理：角色、凭证、委托与主体', async ({ page, reque
   // Roles: list with real permissions, then add one permission through the UI.
   await page.locator('.ant-segmented').getByText('角色', { exact: true }).click();
   await expect(page.getByRole('row', { name: /platform-admin/ })).toBeVisible();
-  await page.getByRole('row', { name: /platform-approver/ }).getByRole('button', { name: '维护权限' }).click();
-  await page.locator('.ant-modal').getByRole('textbox').fill('approval.decide\nstock.read');
-  await page.locator('.ant-modal-content').getByRole('button', { name: '保存权限' }).click();
+  // Edit a working copy so other scenarios keep the original independent approver.
+  const code = 'approval-copy-' + Date.now();
+  const original = page.getByRole('row', { name: /platform-approver/ });
+  await original.getByRole('button', { name: /复制新建/ }).click();
+  const roleDialog = page.getByRole('dialog');
+  await roleDialog.getByLabel('角色编码').fill(code);
+  const stock = roleDialog.getByRole('checkbox', { name: '查询库存及流水' });
+  await stock.uncheck();
+  await roleDialog.getByRole('button', { name: '创建角色' }).click();
+  const copy = page.getByRole('row').filter({ hasText: code });
+  await expect(copy).toContainText('版本 1');
+  await copy.getByRole('button', { name: '维护权限' }).click();
+  await expect(stock).not.toBeChecked();
+  await stock.check();
+  await roleDialog.getByRole('button', { name: '保存权限' }).click();
   await expect(page.getByText('角色权限已更新')).toBeVisible();
+  await expect(copy).toContainText('版本 2');
+  const impact = await request.get('/v1/admin/roles/' + code + '/impact', { headers: auth });
+  expect(impact.status()).toBe(200);
+  expect((await impact.json()).permissions).toEqual(expect.arrayContaining(['approval.decide','stock.read']));
 
   // Service credential: issued once, never recoverable afterwards.
   await page.locator('.ant-segmented').getByText('主体与权限', { exact: true }).click();

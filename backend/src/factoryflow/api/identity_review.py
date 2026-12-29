@@ -141,6 +141,15 @@ def _check_combination(person, perms):
         raise ValidationError("平台管理与授权复核只能由人员账号承担")
 
 
+def exclude_own_role(db, actor, code):
+    """Called under the administration lock, including for reductions and disable."""
+    if db.scalar(select(AppPrincipalRole.role_id)
+                 .join(AppPrincipal, AppPrincipal.id == AppPrincipalRole.principal_id)
+                 .join(AppRole, AppRole.id == AppPrincipalRole.role_id)
+                 .where(AppRole.code == code, AppPrincipal.code == actor)):
+        raise PermissionDenied("不能修改本人持有的角色，请由其他管理员操作")
+
+
 def edit(db, actor, code, version, *, proposed=None):
     role = db.scalar(select(AppRole).where(AppRole.code == code))
     if not role or version != role.version:

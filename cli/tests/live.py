@@ -114,6 +114,28 @@ async def run():
             denied = await client.call_tool(md, {"payload": payload})
             assert denied.isError
             print(result.protocolVersion, len(tools), "tools, stock verified, write refused")
+            # Exercise the same open CLI and stdio agent sessions across a role revision.
+            from ffwms.client import Client
+            os.environ.update(env)
+            operator = Client()
+            operator.token = operator.call("/auth/login", dict(code="admin", password=admin))["access_token"]
+            try:
+                path = "/admin/roles/" + role
+                def replace(version, permissions):
+                    update = operator.call(path, dict(expected_version=version, permissions=permissions),
+                                           method="PUT")
+                    assert update["version"] == version + 1 and update["permissions"] == permissions
+
+                replace(1, [])
+                assert cli("invoke", "CAP-WEB-003", data=args["payload"], code=3)["http"] == 404
+                assert (await client.call_tool("CAP-WEB-003", args)).isError
+                assert "stock.read" not in cli("auth", "whoami")["result"]["permissions"]
+                replace(2, ["stock.read"])
+                assert not (await client.call_tool("CAP-WEB-003", args)).isError
+                assert invoke("CAP-WEB-003", **args["payload"]) == query.structuredContent["result"]
+                print("CLI and MCP: live role revocation and restoration verified")
+            finally:
+                operator.call("/auth/logout", {})
             cli("auth", "logout")
             assert (await client.call_tool("CAP-WEB-003", args)).isError
 

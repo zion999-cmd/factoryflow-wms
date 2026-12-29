@@ -1,3 +1,4 @@
+import { RoleDesk, GrantExplanation } from './RoleDesk';
 import {
   Alert, Button, Card, Descriptions, Drawer, Form, Input, Modal, Segmented, Select, Space,
   Table, Tag, Typography, message,
@@ -13,7 +14,6 @@ import {
   listDelegations,
   listPrincipals,
   listRoles,
-  listPermissionCatalog,
   listSessions,
   revokeDelegation,
   revokeRole,
@@ -23,10 +23,8 @@ import {
   setPrincipalStatus,
   roleImpact,
   setRoleState,
-  updateRole,
   type DelegationRow,
   type PrincipalDetail,
-  type PermissionCatalogRow,
   type PrincipalRow,
   type RoleImpact,
   type RoleRow,
@@ -55,17 +53,15 @@ export function AdminPage() {
   const { token, can, warehouses, owners, session } = useSession();
   const [tab, setTab] = useState<Tab>(can('admin.identity') ? 'principals' : 'reviews');
   const [reset, setReset] = useState('');
+  const [staffFilter,setStaffFilter]=useState('');
   const [principals, setPrincipals] = useState<PrincipalRow[]>([]);
   const [roles, setRoles] = useState<RoleRow[]>([]);
-  const [permissionCatalog, setPermissionCatalog] = useState<PermissionCatalogRow[]>([]);
-  const [roleName, setRoleName] = useState('');
   const [sessions, setSessions] = useState<{ session_id: string; principal: string }[]>([]);
   const [delegations, setDelegations] = useState<DelegationRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<PrincipalDetail | null>(null);
   const [scopeTarget, setScopeTarget] = useState<PrincipalRow | null>(null);
-  const [roleTarget, setRoleTarget] = useState<RoleRow | null>(null);
   const [roleImpactRow, setRoleImpact] = useState<RoleImpact | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
   const [secret, setSecret] = useState<{ code: string; secret: string } | null>(null);
@@ -73,7 +69,6 @@ export function AdminPage() {
   const [form] = Form.useForm();
   const [serviceForm] = Form.useForm();
   const [scopeForm] = Form.useForm();
-  const [roleForm] = Form.useForm();
   const [delegationForm] = Form.useForm();
   const submit = useSubmission();
 
@@ -88,7 +83,6 @@ export function AdminPage() {
       }
       if (tab === 'roles') {
         setRoles(await listRoles(token));
-        setPermissionCatalog(await listPermissionCatalog(token));
       }
       if (tab === 'sessions') setSessions((await listSessions(token)).sessions);
       if (tab === 'delegations') setDelegations(await listDelegations(token));
@@ -155,22 +149,8 @@ export function AdminPage() {
     try {
       await setPrincipalScopes(token, scopeTarget.code, values.warehouse_ids ?? [],
         values.owner_ids ?? []);
-      message.success('作用域已更新（重新登录后生效）');
+      message.success('作用域已更新，下次请求按新范围校验。重新登录可刷新范围选项。');
       setScopeTarget(null);
-      await load();
-    } catch (cause) {
-      message.error(describeError(cause));
-    }
-  }
-
-  async function saveRole(values: { permissions: string[] }) {
-    if (!token || !roleTarget) return;
-    try {
-      // Replace, not merge: removing a permission is a real edit and must be possible.
-      await updateRole(token, roleTarget.code, values.permissions ?? [], roleTarget.version,
-        roleName || roleTarget.name);
-      message.success('角色权限已更新');
-      setRoleTarget(null);
       await load();
     } catch (cause) {
       message.error(describeError(cause));
@@ -283,6 +263,7 @@ export function AdminPage() {
         />
         {tab === 'principals' && (
           <Space>
+            <Input allowClear placeholder="查找账号、姓名或岗位" value={staffFilter} onChange={e=>setStaffFilter(e.target.value)}/>
             <Button type="primary" onClick={() => setCreating('new')}>新建主体</Button>
             <Button onClick={() => setCreating('service')}>签发服务/设备凭证</Button>
           </Space>
@@ -291,7 +272,8 @@ export function AdminPage() {
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
 
       {tab === 'principals' && (
-        <Table size="small" rowKey="code" loading={loading} dataSource={principals}
+        <Table size="small" rowKey="code" loading={loading} dataSource={principals.filter(row=>
+            [row.code,row.display_name,...(row.roles??[])].join(' ').toLowerCase().includes(staffFilter.trim().toLowerCase()))}
           pagination={{ pageSize: 20, hideOnSinglePage: true }}
           locale={{ emptyText: <EmptyState text="还没有主体" /> }}
           columns={[
@@ -341,50 +323,10 @@ export function AdminPage() {
       )}
 
       {tab === 'reviews' && <AccessReviews />}
-      {tab === 'roles' && (
-        <Table size="small" rowKey="code" loading={loading} dataSource={roles}
-          pagination={false}
-          locale={{ emptyText: <EmptyState text="还没有角色" /> }}
-          columns={[
-            { title: '角色', dataIndex: 'code', width: 190 },
-            { title: '名称', dataIndex: 'name', width: 160 },
-            { title: '主体数', dataIndex: 'principal_count', width: 80 },
-            { title: '状态', dataIndex: 'active', width: 90,
-              render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>
-                {value ? '启用' : '停用'}</Tag> },
-            {
-              title: '权限',
-              render: (_, row) => (
-                <span>
-                  {row.permissions.slice(0, 6).map((p) => <Tag key={p}>{p}</Tag>)}
-                  {row.permissions.length > 6 && <Tag>+{row.permissions.length - 6}</Tag>}
-                </span>
-              ),
-            },
-            {
-              title: '操作', width: 190,
-              render: (_, row) => (
-                <Space>
-                  <Button size="small" type="link" onClick={() => {
-                    setRoleTarget(row);
-                    setRoleName(row.name);
-                    roleForm.setFieldsValue({ permissions: row.permissions });
-                  }}>
-                    维护权限
-                  </Button>
-                  <Button size="small" type="link" danger={row.active}
-                    onClick={() => void toggleRole(row)}>
-                    {row.active ? '停用' : '启用'}
-                  </Button>
-                </Space>
-              ),
-            },
-          ]}
-        />
-      )}
+      {tab === 'roles' && <RoleDesk roles={roles} loading={loading} reload={load} toggle={toggleRole} />}
 
       <Modal open={Boolean(roleImpactRow)} title={`停用角色 ${roleImpactRow?.code ?? ''}`}
-        okText="确认停用" cancelText="取消" okButtonProps={{ danger: true, loading: roleBusy }}
+        okText="确认停用" cancelText="取消" okButtonProps={{ danger: true, loading: roleBusy, disabled: roleImpactRow?.blocked }}
         onCancel={() => setRoleImpact(null)} onOk={() => void confirmDisableRole()}>
         {roleImpactRow && (
           <Space direction="vertical" style={{ width: '100%' }}>
@@ -392,7 +334,7 @@ export function AdminPage() {
               该角色由 {roleImpactRow.principal_count} 个账号持有
               （其中 {roleImpactRow.active_principal_count} 个在用），
               授予 {roleImpactRow.permissions.length} 项权限。
-              停用后这些权限立即失效，已在进行的会话下次请求即被拒绝。
+              停用后下次请求按剩余启用角色重新授权，其他角色授予的相同权限仍可能有效。
             </Typography.Paragraph>
             {roleImpactRow.principals.length > 0 && (
               <Typography.Paragraph type="secondary" style={{ marginBottom: 0, fontSize: 12 }}>
@@ -572,36 +514,6 @@ export function AdminPage() {
         </Form>
       </Modal>
 
-      <Modal title={`角色权限 · ${roleTarget?.code ?? ''}`} open={roleTarget !== null}
-        onCancel={() => setRoleTarget(null)} footer={null} destroyOnClose width={720}>
-        <Form form={roleForm} layout="vertical" onFinish={(values) => void saveRole(values as {
-          permissions: string[];
-        })}>
-          <Form.Item label="角色名称">
-            <Input value={roleName} onChange={(event) => setRoleName(event.target.value)} />
-          </Form.Item>
-          <Form.Item name="permissions" label="权限"
-            getValueProps={(value: string[]) => ({ value: value ?? [] })}
-            getValueFromEvent={(value: string[]) => value}>
-            <Select mode="multiple" optionFilterProp="label" placeholder="按业务领域选择权限"
-              options={Array.from(new Set(permissionCatalog.map((row) => row.area)))
-                .map((area) => ({
-                  label: area,
-                  options: permissionCatalog.filter((row) => row.area === area)
-                    .map((row) => ({ value: row.code,
-                      label: `${row.description || row.code}（${row.code}）` })),
-                }))} />
-          </Form.Item>
-          <Alert type="warning" showIcon style={{ marginBottom: 12 }}
-            message="数据范围不由角色决定"
-            description="角色只决定能做什么；能看到哪个仓库与货主，由主体的授权范围决定。授予 *.global 需要你自己也拥有该范围。" />
-          <Alert type="info" showIcon style={{ marginBottom: 12 }}
-            message="保存会替换该角色的全部权限"
-            description={`当前版本 ${roleTarget?.version ?? '—'}；若在你编辑期间角色已被他人修改，系统会拒绝保存并提示重新加载。`} />
-          <Button type="primary" htmlType="submit" block>保存权限</Button>
-        </Form>
-      </Modal>
-
       <Drawer title={`主体详情 · ${detail?.code ?? ''}`} open={detail !== null}
         onClose={() => setDetail(null)} width={480} destroyOnClose>
         {detail && (
@@ -612,22 +524,16 @@ export function AdminPage() {
               <Descriptions.Item label="状态"><StatusTag state={detail.status} /></Descriptions.Item>
               <Descriptions.Item label="角色">
                 {(detail.roles ?? []).map((role) => (
-                  <Tag key={role} closable onClose={() => void removeRole(detail.code, role)}>
+                  <Tag key={role} closable onClose={e=>{e.preventDefault();void removeRole(detail.code, role);}}>
                     {role}
                   </Tag>
                 ))}
-              </Descriptions.Item>
-              <Descriptions.Item label="仓库/货主">
-                {detail.warehouse_ids?.join(', ') || '—'} / {detail.owner_ids?.join(', ') || '—'}
               </Descriptions.Item>
               <Descriptions.Item label="锁定至">
                 {detail.locked_until ?? '未锁定'}
               </Descriptions.Item>
             </Descriptions>
-            <Typography.Text type="secondary">
-              有效权限共 {(detail.permissions ?? []).length} 项：
-            </Typography.Text>
-            <div>{detail.permissions?.map((p) => <Tag key={p}>{p}</Tag>)}</div>
+            <GrantExplanation key={detail.code} detail={detail}/>
           </Space>
         )}
       </Drawer>

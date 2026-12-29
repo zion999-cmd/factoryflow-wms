@@ -208,6 +208,10 @@ export async function grantRole(
 }
 
 export interface PrincipalDetail extends PrincipalRow {
+  effective: {
+    permissions: string[]; origins: Record<string, string[]>; restriction: string;
+    warehouse_ids: number[]; owner_ids: number[]; delegator: string | null;
+  };
   roles: string[];
   permissions: string[];
   locked_until?: string | null;
@@ -243,7 +247,19 @@ export interface RoleRow {
   principal_count: number;
 }
 
+export interface RoleDirectory {
+  permissions: PermissionCatalogRow[];
+  templates: Array<{code:string; name:string; description:string; permissions:string[]}>;
+  actions: Array<{
+    key:string; name:string; action:string|null; required:string[];
+    extra:Record<string,string[]>; scope:string; approval:string[]; actor:string;
+    entries:string[]; effect:string; ai:'human'|'approval'|'proposal'|'query';
+  }>;
+}
+
 export interface PermissionCatalogRow {
+  name: string;
+  review: boolean;
   code: string;
   area: string;
   description: string;
@@ -287,6 +303,9 @@ export async function setRoleState(
 
 /** What disabling a role would do, before anyone confirms it (server computes the facts). */
 export interface RoleImpact {
+  assigned:{warehouses:number; owners:number};
+  history: Array<{at:string; actor:string; action:string; version:number|null;
+    permissions:string[]|null; name:string|null}>;
   code: string;
   name: string;
   version: number;
@@ -306,10 +325,13 @@ export async function roleImpact(token: string | null, code: string): Promise<Ro
   return data;
 }
 
-export async function listPermissionCatalog(token: string | null): Promise<PermissionCatalogRow[]> {
-  const { data } = await request<{ permissions: PermissionCatalogRow[] }>(
-    '/v1/admin/permissions', { token });
-  return data.permissions;
+export async function roleDirectory(token: string | null): Promise<RoleDirectory> {
+  const { data } = await request<RoleDirectory>('/v1/admin/permissions', { token });
+  return data;
+}
+
+export async function createCustomRole(token: string, code: string, name: string, permissions: string[]) {
+  await request('/v1/admin/roles', {method:'POST',token,body:{code,name,permissions}});
 }
 
 export async function revokeRole(

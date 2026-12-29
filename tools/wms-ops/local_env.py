@@ -194,6 +194,7 @@ def main():
             "test",
             "ci",
             "browser",
+            "clients",
             "web-check",
             "build",
             "credentials",
@@ -239,7 +240,7 @@ def main():
     if first:
         check(act == "init", "尚未安装")
         provision(cfg)
-    test = act in ("test", "browser", "ci")
+    test = act in ("test", "browser", "clients", "ci")
     url = target(cfg, test)
     env.update(
         FFWMS_DATABASE_URL=url,
@@ -252,7 +253,6 @@ def main():
             return run(["make", "ci"], env)
         if act == "test":
             return run([sys.executable, "-m", "pytest", *p.args], env, BACK)
-        from factoryflow.testing import exclusive_test_database
 
         env.update(
             FFWMS_E2E_DB=TEST,
@@ -264,11 +264,23 @@ def main():
             FFWMS_EVIDENCE="p0009/run",
         )
         env["FFWMS_E2E_PASSWORD"] = env["FFWMS_BOOTSTRAP_PASSWORD"]
-        os.environ["FFWMS_LOCAL_INSTANCE"] = cfg["instance"]
-        with exclusive_test_database(url, reset=True):
-            run(["make", "migrate"], env)
-            run([sys.executable, "web/e2e/accounts.py"], env)
-            run(["npm", "run", "e2e", "--", *p.args], env, ROOT / "web")
+        if act == "clients":
+            python = ROOT / "cli/.venv/bin/python"
+            check(python.exists(), "请先安装 cli/.venv 和 cli[mcp]")
+            env.update(FFWMS_PLANT_PYTHON=str(python),
+                       FFWMS_CLI_TEST_URL="http://127.0.0.1:18605",
+                       FFWMS_CLI_TEST_PASSWORD=env["FFWMS_BOOTSTRAP_PASSWORD"])
+            return run_suite(env, cfg, url, [sys.executable, "backend/tests/p0008_client.py"])
+        if p.args[:1] == ["--build"]:
+            # Never overwrite assets served to an already running DEV session.
+            from tempfile import TemporaryDirectory
+
+            with TemporaryDirectory(prefix="ffwms-web-") as dist:
+                run(["npm", "run", "build", "--", "--outDir", dist], env, ROOT / "web")
+                env.update(FFWMS_E2E_ISOLATED="1", FFWMS_WEB_DIST=dist)
+                run_suite(env, cfg, url, ["npm", "run", "e2e", "--", *p.args[1:]], ROOT / "web")
+            return
+        run_suite(env, cfg, url, ["npm", "run", "e2e", "--", *p.args], ROOT / "web")
         return
     if act in ("init", "status", "migrate"):
         target(cfg, True)
@@ -343,6 +355,16 @@ def main():
             ],
             env,
         )
+
+
+def run_suite(env, cfg, url, command, cwd=ROOT):
+    from factoryflow.testing import exclusive_test_database
+
+    os.environ["FFWMS_LOCAL_INSTANCE"] = cfg["instance"]
+    with exclusive_test_database(url, reset=True):
+        run(["make", "migrate"], env)
+        run([sys.executable, "web/e2e/accounts.py"], env)
+        run(command, env, cwd)
 
 
 def backup():

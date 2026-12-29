@@ -1,0 +1,1132 @@
+{
+  "CAP-AIM-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-AIM-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-AIM-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-AIM-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ALR-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ALR-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ALR-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ALR-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ANA-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-ANA-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-AUD-003": [
+    "API",
+    "CLI"
+  ],
+  "CAP-AUD-004": [
+    "API",
+    "CLI"
+  ],
+  "CAP-CFG-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CFG-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CNT-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-008": [
+    "API",
+    "CLI"
+  ],
+  "CAP-CNT-009": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-010": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-012": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-013": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-CNT-014": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-CNT-015": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-DOC-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DOC-010": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-DSN-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-HU-007": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-HU-008": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-HU-009": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IE-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IE-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IE-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IE-005": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IE-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IE-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IGW-001": [
+    "服务接口"
+  ],
+  "CAP-IGW-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IGW-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IGW-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IN-005": [
+    "API",
+    "CLI"
+  ],
+  "CAP-IN-006": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-007": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-008": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-009": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-010": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-IN-012": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IN-013": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IN-014": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-IN-015": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-INC-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INC-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INC-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INC-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INV-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-INV-008": [
+    "API",
+    "CLI"
+  ],
+  "CAP-INV-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INV-012": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INV-014": [
+    "API",
+    "CLI"
+  ],
+  "CAP-INV-015": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INV-016": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-INV-017": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-KB-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-KB-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-KB-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-KIT-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-KIT-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MD-001": [
+    "API",
+    "CLI"
+  ],
+  "CAP-MD-006": [
+    "API",
+    "CLI"
+  ],
+  "CAP-MD-008": [
+    "API",
+    "CLI"
+  ],
+  "CAP-MD-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MD-010": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MD-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-MD-012": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MD-013": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MV-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-MV-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-MV-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OPEN-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OPEN-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OPEN-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OPS-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OPS-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OPS-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OUT-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OUT-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OUT-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OUT-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-008": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-OUT-009": [
+    "API",
+    "CLI"
+  ],
+  "CAP-OUT-012": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-014": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-015": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-016": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-017": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-018": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-019": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-020": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-021": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-OUT-022": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PA-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PA-005": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PA-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PROD-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PROD-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PROD-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-PROD-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-PROD-010": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RES-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RES-009": [
+    "API",
+    "CLI"
+  ],
+  "CAP-RES-010": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-RES-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-RES-012": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RES-013": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RES-014": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RES-015": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-RET-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-RET-005": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-RET-006": [
+    "API",
+    "CLI"
+  ],
+  "CAP-RET-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RET-010": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-003": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-004": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-008": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-010": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-011": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-012": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-013": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-014": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-015": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-016": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-017": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-018": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-019": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-020": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-021": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-RPT-022": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-SCH-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-SCH-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-SCH-003": [
+    "服务接口"
+  ],
+  "CAP-SCH-004": [
+    "服务接口"
+  ],
+  "CAP-SCH-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-TASK-002": [
+    "API",
+    "CLI"
+  ],
+  "CAP-TASK-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-TASK-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-TASK-008": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-TASK-009": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-TASK-010": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-TASK-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-TASK-012": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-VAS-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-VAS-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-VAS-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-VAS-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-001": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-002": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-004": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-005": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-WEB-006": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-WEB-007": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-WEB-008": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-009": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-WEB-010": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-011": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-012": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-013": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-014": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-015": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-016": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ],
+  "CAP-WEB-017": [
+    "API",
+    "CLI"
+  ],
+  "CAP-XD-001": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-XD-002": [
+    "API",
+    "CLI",
+    "Web"
+  ],
+  "CAP-XD-003": [
+    "API",
+    "CLI",
+    "Web",
+    "PDA"
+  ]
+}

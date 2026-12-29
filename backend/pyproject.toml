@@ -61,3 +61,4 @@ addopts = "-q"
 
 [tool.setuptools.package-data]
 "factoryflow.copilot" = ["manual.json"]
+"factoryflow.identity" = ["surfaces.json"]

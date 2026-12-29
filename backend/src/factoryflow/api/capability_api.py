@@ -654,6 +654,8 @@ def admin_create_role(
 
     _require_admin(context)
     actor = iam.locked_person(db, context)
+    from factoryflow.identity.catalog import validate_role_fields
+    validate_role_fields(body.code, body.name)
 
     existing = db.scalar(_select(AppRole).where(AppRole.code == body.code))
     if existing is not None:
@@ -666,7 +668,7 @@ def admin_create_role(
                        permissions=set(body.permissions), is_admin=body.is_admin)
     record_audit(db, action="role.created", entity_type="app_role", entity_id=role.code,
                  actor_id=actor,
-                 metadata={"permissions": sorted(body.permissions)})
+                 actor_type="user", metadata={"permissions": sorted(set(body.permissions)), "name": role.name, "version": role.version})
     db.commit()
     return {"code": role.code, "name": role.name, "version": role.version,
             "permissions": sorted(body.permissions)}
@@ -700,12 +702,15 @@ def admin_replace_role(
 
     _require_admin(context)
     actor = iam.locked_person(db, context)
+    from factoryflow.identity.catalog import validate_role_fields
+    validate_role_fields(None, body.name)
     assert_known(set(body.permissions))
     assert_can_grant(set(context.permissions), set(body.permissions))
     # Serialise with every other administration change *before* reading the roles that decide
     # whether an administrator would remain (P0007 review §4).
 
     _guard_last_admin(db, code=code, requested=set(body.permissions))
+    iam.exclude_own_role(db, actor, code)
     iam.edit(db, actor, code, body.expected_version, proposed=set(body.permissions))
     role = replace_role_permissions(db, code=code, permissions=set(body.permissions),
                                     expected_version=body.expected_version,
@@ -713,7 +718,7 @@ def admin_replace_role(
                                     actor=actor)
     record_audit(db, action="role.permissions_replaced", entity_type="app_role",
                  entity_id=role.code, actor_id=actor,
-                 metadata={"permissions": sorted(role_permissions(db, role))})
+                 actor_type="user", metadata={"permissions": sorted(role_permissions(db, role)), "name": role.name, "version": role.version})
     db.commit()
     return {"code": role.code, "name": role.name, "version": role.version,
             "permissions": sorted(role_permissions(db, role))}
@@ -757,8 +762,10 @@ def admin_role_impact(
             _guard_last_admin(db, code=code, requested=permissions - {"admin.identity"})
         except AppError as error:
             blocked = getattr(error, "message", None) or str(error)
+    from factoryflow.identity.catalog import history, assigned_scope
     return {"code": role.code, "name": role.name, "version": role.version,
-            "active": role.active,
+            "active": role.active, "history": history(db, role),
+            "assigned": assigned_scope(db, role),
             "principal_count": len(holders),
             "active_principal_count": len(active_holders),
             "principals": [{"code": row.code, "status": row.status} for row in holders],
@@ -784,6 +791,7 @@ def admin_set_role_state(
 
     from factoryflow.identity.permissions import assert_can_grant, known_permissions
 
+    iam.exclude_own_role(db, actor, code)
     held = _role_permission_codes(db, code)
     if iam.REVIEW in held:
         raise HTTPException(403, "请通过持有人授权管理独立复核岗")
@@ -799,7 +807,8 @@ def admin_set_role_state(
                            actor=actor)
     record_audit(db, action=f"role.{'enabled' if body.active else 'disabled'}",
                  entity_type="app_role", entity_id=role.code,
-                 actor_id=actor, metadata={"active": body.active})
+                 actor_id=actor, actor_type="user", metadata={"active": body.active, "version": role.version,
+                     "name": role.name, "permissions": sorted(held)})
     db.commit()
     return {"code": role.code, "active": role.active, "version": role.version,
             "known_permissions": len(known_permissions())}
@@ -810,11 +819,10 @@ def admin_permission_catalog(
     context: AuthorizationContext = Depends(get_context),
 ) -> dict:
     """The permission catalog the role editor shows: code, area and description."""
-    from factoryflow.identity.permissions import permission_catalog
+    from factoryflow.identity.catalog import directory
 
     _require_admin(context)
-    rows = permission_catalog()
-    return {"count": len(rows), "permissions": rows}
+    return directory()
 
 
 def _role_permission_codes(db: Session, code: str) -> set[str]:
@@ -933,24 +941,23 @@ def admin_list_roles(
 ) -> dict:
     """Roles with the permissions they actually carry (management view, not discovery)."""
     _require_admin(context)
-    from factoryflow.identity import AppRole, AppRolePermission
+    from collections import defaultdict
+    from factoryflow.identity import AppRole, AppRolePermission, AppPrincipalRole
 
     rows = db.scalars(select(AppRole).order_by(AppRole.code)).all()
-    out = []
-    for role in rows:
-        permissions = db.scalars(select(AppRolePermission.permission).where(
-            AppRolePermission.role_id == role.id).order_by(
-                AppRolePermission.permission)).all()
-        out.append({"code": role.code, "name": role.name, "is_admin": role.is_admin,
-                    "version": role.version, "active": role.active,
-                    "permissions": list(permissions),
-                    "principal_count": db.scalar(
-                        select(func.count()).select_from(
-                            __import__("factoryflow.identity", fromlist=["AppPrincipalRole"])
-                            .AppPrincipalRole).where(
-                                __import__("factoryflow.identity",
-                                           fromlist=["AppPrincipalRole"]).AppPrincipalRole
-                                .role_id == role.id)) or 0})
+    grants = defaultdict(list)
+    for role_id, permission in db.execute(
+        select(AppRolePermission.role_id, AppRolePermission.permission)
+        .order_by(AppRolePermission.permission)
+    ):
+        grants[role_id].append(permission)
+    counts = dict(db.execute(select(AppPrincipalRole.role_id, func.count())
+                            .group_by(AppPrincipalRole.role_id)).all())
+    out = [
+        dict(code=r.code, name=r.name, is_admin=r.is_admin, version=r.version, active=r.active,
+             permissions=grants[r.id], principal_count=counts.get(r.id, 0))
+        for r in rows
+    ]
     return {"count": len(out), "roles": out}
 
 
@@ -1044,6 +1051,7 @@ def admin_describe_principal(
         raise HTTPException(status_code=404, detail="not found")
     from factoryflow.identity import AppPrincipalRole, AppRole
 
+    from factoryflow.identity.catalog import inspection
     warehouses, owners = principal_scopes(db, principal)
     roles = db.scalars(select(AppRole.code).join(
         AppPrincipalRole, AppPrincipalRole.role_id == AppRole.id).where(
@@ -1054,6 +1062,7 @@ def admin_describe_principal(
         "status": principal.status,
         "display_name": principal.display_name,
         "roles": list(roles),
+        "effective": inspection(db, principal),
         "permissions": sorted(principal_permissions(db, principal)),
         "warehouse_ids": sorted(warehouses),
         "owner_ids": sorted(owners),
@@ -1538,31 +1547,30 @@ def admin_list_principals(
     db: Session = Depends(get_session),
 ) -> dict:
     _require_admin(context)
-    from sqlalchemy import select
+    from collections import defaultdict
+    from factoryflow.identity import (
+        AppPrincipal, AppPrincipalRole, AppRole, AppWarehouseScope, AppOwnerScope,
+    )
 
-    from factoryflow.identity import AppPrincipal
+    def grouped(statement):
+        result = defaultdict(list)
+        for person, value in db.execute(statement):
+            result[person].append(value)
+        return result
 
     rows = db.scalars(select(AppPrincipal).order_by(AppPrincipal.id)).all()
+    warehouses = grouped(select(AppWarehouseScope.principal_id, AppWarehouseScope.warehouse_id)
+                         .order_by(AppWarehouseScope.warehouse_id))
+    owners = grouped(select(AppOwnerScope.principal_id, AppOwnerScope.owner_id)
+                     .order_by(AppOwnerScope.owner_id))
+    roles = grouped(select(AppPrincipalRole.principal_id, AppRole.code)
+                    .join(AppRole, AppPrincipalRole.role_id == AppRole.id).order_by(AppRole.code))
     return {
         "count": len(rows),
         "principals": [
-            {"code": row.code, "kind": row.kind, "status": row.status,
-             "display_name": row.display_name,
-             "warehouse_ids": sorted(principal_scopes(db, row)[0]),
-             "owner_ids": sorted(principal_scopes(db, row)[1],
-             ),
-             "roles": sorted(db.scalars(select(
-                 __import__("factoryflow.identity", fromlist=["AppRole"]).AppRole.code)
-                 .join(__import__("factoryflow.identity",
-                                 fromlist=["AppPrincipalRole"]).AppPrincipalRole,
-                       __import__("factoryflow.identity",
-                                  fromlist=["AppPrincipalRole"]).AppPrincipalRole.role_id
-                       == __import__("factoryflow.identity",
-                                     fromlist=["AppRole"]).AppRole.id)
-                 .where(__import__("factoryflow.identity",
-                                  fromlist=["AppPrincipalRole"]).AppPrincipalRole
-                        .principal_id == row.id)).all())}
-            for row in rows
+            dict(code=r.code, kind=r.kind, status=r.status, display_name=r.display_name,
+                 warehouse_ids=warehouses[r.id], owner_ids=owners[r.id], roles=roles[r.id])
+            for r in rows
         ],
     }
 

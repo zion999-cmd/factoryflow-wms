@@ -589,6 +589,35 @@ def _principal(session: Session, code: str, *, lock=False) -> AppPrincipal:
 
 
 # ---------------------------------------------------------------- credential verifier
+def effective_grants(session, principal):
+    """Use the same active roles and delegation bounds for verification and inspection."""
+    if principal.status != "active":
+        raise Unauthenticated("inactive account")
+    permissions = principal_permissions(session, principal)
+    warehouses, owners = principal_scopes(session, principal)
+    delegation: Delegation | None = None
+    active = active_delegation(session, agent_code=principal.code) \
+        if principal.kind == "agent" else None
+    if principal.kind == "agent" and active is None:
+        raise Unauthenticated("no active delegation for this agent")
+    if principal.delegator_code or active is not None:
+        delegator_code = active.delegator_code if active else principal.delegator_code
+        delegator = session.scalar(
+            select(AppPrincipal).where(AppPrincipal.code == delegator_code)
+        )
+        if delegator is None or delegator.status != "active":
+            raise Unauthenticated("delegation is no longer valid")
+        permissions = permissions & principal_permissions(session, delegator)
+        d_wh, d_owners = principal_scopes(session, delegator)
+        warehouses = warehouses & d_wh
+        owners = owners & d_owners
+        delegation = Delegation(
+            agent_id=principal.code, delegator_id=delegator.code,
+            delegation_id=active.id if active is not None else None,
+        )
+    return permissions, warehouses, owners, delegation
+
+
 class DatabaseCredentialVerifier:
     """Bearer token → verified context, from the database and nothing else.
 
@@ -616,28 +645,7 @@ class DatabaseCredentialVerifier:
             principal = session.get(AppPrincipal, record.principal_id)
             if principal is None or principal.status != "active":
                 raise Unauthenticated("invalid session")
-            permissions = principal_permissions(session, principal)
-            warehouses, owners = principal_scopes(session, principal)
-            delegation: Delegation | None = None
-            active = active_delegation(session, agent_code=principal.code) \
-                if principal.kind == "agent" else None
-            if principal.kind == "agent" and active is None:
-                raise Unauthenticated("no active delegation for this agent")
-            if principal.delegator_code or active is not None:
-                delegator_code = active.delegator_code if active else principal.delegator_code
-                delegator = session.scalar(
-                    select(AppPrincipal).where(AppPrincipal.code == delegator_code)
-                )
-                if delegator is None or delegator.status != "active":
-                    raise Unauthenticated("delegation is no longer valid")
-                permissions = permissions & principal_permissions(session, delegator)
-                d_wh, d_owners = principal_scopes(session, delegator)
-                warehouses = warehouses & d_wh
-                owners = owners & d_owners
-                delegation = Delegation(
-                    agent_id=principal.code, delegator_id=delegator.code,
-                    delegation_id=active.id if active is not None else None,
-                )
+            permissions, warehouses, owners, delegation = effective_grants(session, principal)
             record.last_seen_at = now
             session.commit()
             session_id, principal_code = record.session_id, principal.code

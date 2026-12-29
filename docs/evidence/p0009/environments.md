@@ -28,3 +28,16 @@
 - ./wms browser e2e/p0008-duty.spec.ts 首次父进程未收到实例标识，在重置前拒绝，退出 1。将已核实的标识传给持锁进程后，Chromium 值守授权、派工、重启复查、暂停 1 过，35.0 秒，退出 0。
 - 追加名称混淆和超长名称拒绝，执行 `./wms test -vv --tb=short tests/test_p0009_environment.py tests/test_config.py tests/test_testing_guard.py tests/test_p00051_migration_upgrade.py tests/p0008_receipts_live.py`。88 过，42.15 秒，退出 0。含两进程 HTTP 及跨版本迁移。自动化仅操作 TEST 与明确短期库。
 - ./wms backup 退出 0，DEV 归档可列目录。./wms dev 的 /health/ready、/app/ 均 200。三个独立人员账号登录、读取 /v1/auth/me、注销均成功。admin 只有全局范围、身份管理和主数据读权，reviewer 仅授权复核，approver 仅审批决定、审批读取和主数据读取。
+
+## P0008 同机性能对照
+
+2026-12-29，环境代码 91970bc。运行 `backend/.venv/bin/python tools/wms-ops/local_profile.py 2f46afad37d0375b50861e020e724ab9e6b4112e`，退出 0。原版代码取自 Git 归档，在同一实例的短期对照库实施。1000 库位、2000 物料、52000 个身份及过账，建样 1 项通过（14.79 秒）。建样期与 TEST 专项有重叠，负载测量期间该专项已结束。
+
+运行 7c3530904eeb4c07b9daea82b2eefcd6。两个 API 进程，12 个会话，47.979 秒完成 1200 个请求，25.01 次/秒，零异常。120 张取消单及库存余额、占用、流水对账通过。时延单位毫秒。
+
+|请求|数量|P50|P95|P99|最大|
+|---|---:|---:|---:|---:|---:|
+|读|960|553.20|788.82|870.18|1031.61|
+|写|240|182.07|339.19|557.10|709.62|
+
+子进程退出，临时库已删除。再次核实只剩 DEV 和 TEST，TEST 连接及锁均为零。此表仅是原版对照，最终候选仍需同机同数据复测。
