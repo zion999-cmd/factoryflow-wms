@@ -86,6 +86,8 @@ PACKING_UNIT_STATES = ("open", "sealed", "unpacked", "repacked", "shipped", "can
 class OutboundOrder(Base):
     __tablename__ = "outbound_order"
     __table_args__ = (
+        CheckConstraint("(partner_id IS NULL) = (partner_snapshot IS NULL)",
+                        name="ck_outbound_order_partner"),
         UniqueConstraint("order_no", name="uq_outbound_order_no"),
         CheckConstraint("dispatch_mode IN ('direct','checked')", name="ck_outbound_dispatch"),
         CheckConstraint("priority IN ('normal','urgent')", name="ck_outbound_priority"),
@@ -95,6 +97,8 @@ class OutboundOrder(Base):
         ),
     )
 
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey("partner.id"), index=True)
+    partner_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     id: Mapped[int] = mapped_column(primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), index=True)
     created_by: Mapped[str | None] = mapped_column(String(64))

@@ -117,7 +117,8 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
 
     def inbound_documents(payload: dict) -> dict:
         return query_service.inbound_documents(
-            session, scope=scope, warehouse_id=_int(payload, "warehouse_id"),
+            session, scope=scope, partner_id=_int(payload, "partner_id"),
+            warehouse_id=_int(payload, "warehouse_id"),
             owner_id=_int(payload, "owner_id"),
             order_status=_ids(payload, "order_status"),
             inbound_order_id=_int(payload, "inbound_order_id"),
@@ -129,7 +130,8 @@ def build_handlers(session: Session, *, scope, actor: Callable[[], str],
 
     def outbound_documents(payload: dict) -> dict:
         return query_service.outbound_documents(
-            session, scope=scope, order_id=_int(payload, "order_id"), warehouse_id=_int(payload, "warehouse_id"),
+            session, scope=scope, partner_id=_int(payload, "partner_id"),
+            order_id=_int(payload, "order_id"), warehouse_id=_int(payload, "warehouse_id"),
             owner_id=_int(payload, "owner_id"), status=_ids(payload, "status"),
             search=_text(payload, "search"), offset=payload.get("offset", 0),
             limit=payload.get("limit", query_service.DEFAULT_LIMIT))

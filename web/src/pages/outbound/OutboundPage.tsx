@@ -1,3 +1,4 @@
+import { PartnerPicker, PartnerFact, partnerRef } from '../../components/console/PartnerPicker';
 /**
  * Outbound console (P0006.3 §7).
  *
@@ -17,7 +18,7 @@ import { useState } from 'react';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag, stateLabel } from '../../components/StatusTag';
+import { StatusTag, documentLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
@@ -113,7 +114,7 @@ function OutboundOrders() {
                   query.apply({ status: next.length ? next : undefined,
                     search: search || undefined });
                 }}>
-                {value === 'open' ? '待分配' : stateLabel(value)}
+                {documentLabel(value,'outbound')}
               </Tag.CheckableTag>
             ))}
           </Space>
@@ -138,8 +139,9 @@ function OutboundOrders() {
       columns={[
         { title: '单号', dataIndex: 'order_no', width: 180 },
         { title: '状态', dataIndex: 'state', width: 130,
-          render: (value: string) => <StatusTag state={value} /> },
+          render: (value: string) => <StatusTag subject="outbound" state={value} /> },
         { title: '货主', dataIndex: 'owner_code', width: 100 },
+        { title: '客户', dataIndex: 'partner', width: 205, render: value => <PartnerFact value={value}/> },
         { title: '客户参考', dataIndex: 'customer_ref', width: 130,
           render: (value: string | null) => value ?? '—' },
         { title: '需求', dataIndex: 'demand_by_uom', width: 140,
@@ -163,7 +165,7 @@ function OutboundOrders() {
 }
 
 function CreateOutbound({ onDone }: { onDone: () => void }) {
-  const { scope } = useSession();
+  const { scope, session } = useSession();
   return (
     <OperationForm
       capabilityId="CAP-OUT-001"
@@ -177,6 +179,10 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
           render: () => <ObjectPicker kind="owner" /> },
         { name: 'staging_location_id', label: '暂存位',
           render: () => <ObjectPicker kind="location" placeholder="暂存库位" /> },
+        ...(session?.permissions.includes('masterdata.read') ? [{
+          name: 'partner', label: '客户（可选）',
+          render: () => <PartnerPicker role="CUSTOMER" />,
+        }] : []),
         { name: 'customer_ref', label: '客户参考（可选）' },
         { name: 'lines', label: '需求行',
           initialValue: [{ product_id: undefined, qty: 1, lot_code: '' }],
@@ -196,6 +202,7 @@ function CreateOutbound({ onDone }: { onDone: () => void }) {
         owner_id: values.owner_id,
         warehouse_id: scope.warehouseId ?? undefined,
         staging_location_id: values.staging_location_id || undefined,
+        partner: partnerRef(values),
         customer_ref: values.customer_ref || undefined,
         priority: values.priority, dispatch_mode: values.dispatch_mode,
         promised_at: (values.promised_at as Dayjs | undefined)?.toISOString(),
@@ -269,7 +276,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
   return (
     <>
       <StateFacts items={[
-        { label: '单据状态', value: <StatusTag state={row.state} /> },
+        { label: '单据状态', value: <StatusTag subject="outbound" state={row.state} /> },
         { label: '货主', value: row.owner_code ?? '未知' },
         { label: '优先级', value: row.priority === 'urgent' ? '紧急' : '普通' },
         { label: '发运要求', value: row.dispatch_mode === 'checked' ? '逐行复核装车' : '直接发运' },
@@ -398,7 +405,7 @@ function OutboundDetail({ row, onChanged }: { row: OutboundOrderRow; onChanged: 
             render: (_: unknown, line) => <Quantity value={line.remaining_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
             render: (value: string, line) => Number(line.waived_qty) > 0 ?
-              <Tag>余量已终止</Tag> : <StatusTag state={value} /> },
+              <Tag>余量已终止</Tag> : <StatusTag subject="outbound" state={value} /> },
           { title: '暂存', width: 90,
             render: (_: unknown, line) => (line.staged ?? []).length },
           { title: '包装单元', dataIndex: 'packing_units', width: 90,

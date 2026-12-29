@@ -4,7 +4,7 @@
 
 ## P0009 企业级配置、流程编排、报表与用户体验（DOING）
 
-2026-12-29，项目负责人授权从 2f46afa 在 p0009-enterprise 连续实施[七阶段](proposals/P0009.md)。[本机统一环境](../infra/local.md)已安装。DEV 与 TEST 互相隔离，未建 PROD，保留旧库。见[环境验证](evidence/p0009/environments.md)与[当前交接](handoffs/P0009.md)。阶段一[角色配置及实时授权验证](evidence/p0009/roles/README.md)已实施，阶段二[配置中心、三类模板和字典版本](evidence/p0009/configuration/README.md)首批落地，统一 DEV 已备份并升级 0078。已接入八类业务原因和本人使用记录（2ca0a0b），新增字典工作簿预览、提交和完整筛选导出。DEV 当前提供含字典工作簿的 0078 版本，后续变更先在 TEST 验证。下文均为历史状态。
+2026-12-29，项目负责人授权从 2f46afa 在 p0009-enterprise 连续实施[七阶段](proposals/P0009.md)。[本机统一环境](../infra/local.md)已安装。DEV 与 TEST 互相隔离，未建 PROD，保留旧库。见[环境验证](evidence/p0009/environments.md)与[当前交接](handoffs/P0009.md)。阶段一[角色配置及实时授权验证](evidence/p0009/roles/README.md)已实施，阶段二[配置中心、三类模板和字典版本](evidence/p0009/configuration/README.md)首批落地，统一 DEV 已备份并升级 0078。已接入八类业务原因和本人使用记录（2ca0a0b），字典工作簿支持预览、提交和完整筛选导出（03a84ad）。0079 增加[伙伴分类与原单](product/P0009-partners.md)，带库升级保留旧单与审批。统一 DEV 已备份升级至 0079，当前提供伙伴引用版本，后续变更先在 TEST 验证。下文均为历史状态。
 
 ## P0008 工程专项 CLOSED（技术验收 PASS）
 

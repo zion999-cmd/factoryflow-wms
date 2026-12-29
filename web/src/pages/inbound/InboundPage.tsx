@@ -1,3 +1,4 @@
+import { PartnerPicker, PartnerFact, partnerRef } from '../../components/console/PartnerPicker';
 /**
  * Inbound console (P0006.3 §5.1).
  *
@@ -19,7 +20,7 @@ import { ShortClose } from './ShortClose';
 import { DocumentReview } from '../approvals/DocumentReview';
 import { Page } from '../../components/Page';
 import { usePageBusinessContext } from '../../copilot/page-context';
-import { StatusTag, stateLabel } from '../../components/StatusTag';
+import { StatusTag, documentLabel } from '../../components/StatusTag';
 import { Quantity } from '../../components/Quantity';
 import { DocumentWorkbench, StateFacts } from '../../components/console/DocumentWorkbench';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
@@ -118,7 +119,7 @@ function InboundWork() {
                 });
               }}
             >
-              {stateLabel(value)}
+              {documentLabel(value,'inbound')}
             </Tag.CheckableTag>
           );
         })}
@@ -162,7 +163,7 @@ function InboundWork() {
                   { title: '单号', dataIndex: 'order_no', width: 190,
                     render: (value: string) => <Typography.Text copyable>{value}</Typography.Text> },
                   { title: '状态', dataIndex: 'state', width: 130,
-                    render: (value: string) => <StatusTag state={value} /> },
+                    render: (value: string) => <StatusTag subject="inbound" state={value} /> },
                   { title: '货主', dataIndex: 'owner_code', width: 110 },
                   { title: '类型', dataIndex: 'kind', width: 90 },
                   { title: '行数', dataIndex: 'line_count', width: 70 },
@@ -171,6 +172,7 @@ function InboundWork() {
                   { title: '已收数量', dataIndex: 'received_by_uom', width: 200,
                     render: (rows) => <QtyCell rows={rows} /> },
                   { title: '未完成行', dataIndex: 'open_lines', width: 90 },
+                  { title: '供应商', dataIndex: 'partner', width: 205, render: value => <PartnerFact value={value}/> },
                   { title: '供应商参考', dataIndex: 'supplier_ref', width: 150,
                     render: (value: string | null) => value ?? '—' },
                   { title: '创建时间', dataIndex: 'created_at', width: 170,
@@ -251,7 +253,7 @@ function InboundWork() {
 }
 
 function CreateInboundOrder({ onDone }: { onDone: () => void }) {
-  const { scope } = useSession();
+  const { scope, session } = useSession();
   return (
     <OperationForm
       capabilityId="CAP-IN-006"
@@ -264,6 +266,10 @@ function CreateInboundOrder({ onDone }: { onDone: () => void }) {
         { name: 'order_no', label: '入库单号', rules: [{ required: true, message: '需要单号' }] },
         { name: 'owner_id', label: '货主', rules: [{ required: true, message: '选择货主' }],
           render: () => <ObjectPicker kind="owner" /> },
+        ...(session?.permissions.includes('masterdata.read') ? [{
+          name: 'partner', label: '供应商（可选）',
+          render: () => <PartnerPicker role="SUPPLIER" />,
+        }] : []),
         { name: 'supplier_ref', label: '供应商参考（可选）' },
         { name: 'note', label: '备注（可选）' },
         {
@@ -278,6 +284,7 @@ function CreateInboundOrder({ onDone }: { onDone: () => void }) {
         order_no: values.order_no,
         owner_id: Number(values.owner_id),
         warehouse_id: scope.warehouseId ?? undefined,
+        partner: partnerRef(values),
         supplier_ref: values.supplier_ref || undefined,
         note: values.note || undefined,
         lines: ((values.lines as Record<string, unknown>[]) ?? []).map((line) => ({
@@ -349,7 +356,7 @@ function OrderFacts({ row, onChanged }: { row: InboundOrderRow; onChanged: () =>
   return (
     <>
       <StateFacts items={[
-        { label: '单据状态', value: <StatusTag state={row.state} /> },
+        { label: '单据状态', value: <StatusTag subject="inbound" state={row.state} /> },
         { label: '创建', value: row.created_at?.replace('T', ' ').slice(0, 19) },
         { label: '下发', value: row.dispatched_at?.replace('T', ' ').slice(0, 19) },
         { label: '货主', value: row.owner_code ?? row.owner_id },
@@ -374,7 +381,7 @@ function OrderFacts({ row, onChanged }: { row: InboundOrderRow; onChanged: () =>
           { title: '已收', width: 130,
             render: (_: unknown, line) => <Quantity value={line.received_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
-            render: (value: string) => <StatusTag state={value} /> },
+            render: (value: string) => <StatusTag subject="line" state={value} /> },
         ]}
       />
       <Space style={{ marginTop: 12 }} wrap>
@@ -488,7 +495,7 @@ function ReceiptFacts({ row, onChanged }: { row: ReceiptRow; onChanged: () => vo
             : '历史实绩不足' },
           { title: '本批短收', render: (_, line) => <Quantity value={line.short_qty} uom={line.uom} /> },
           { title: '状态', dataIndex: 'state', width: 110,
-            render: (value: string) => <StatusTag state={value} /> },
+            render: (value: string) => <StatusTag subject="line" state={value} /> },
           {
             title: '操作',
             width: 110, fixed: 'right',
@@ -665,7 +672,7 @@ function VarianceList({ receiptId, onChanged }: { receiptId: number; onChanged: 
           { title: '数量', dataIndex: 'qty', width: 100 },
           { title: '单位', dataIndex: 'uom', width: 80 },
           { title: '状态', dataIndex: 'state', width: 110,
-            render: (value: string) => <StatusTag state={value} /> },
+            render: (value: string) => <StatusTag subject="variance" state={value} /> },
           { title: '批次', dataIndex: 'lot_code', width: 110 },
           { title: '经办或审批人', dataIndex: 'decided_by', width: 130 },
           { title: '说明', dataIndex: 'note' },

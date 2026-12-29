@@ -44,7 +44,7 @@ def _scope_owners(scope) -> list[int] | None:
 
 def _partner_owner_ids(session: Session, partner_id: int) -> list[int]:
     return sorted(session.scalars(
-        select(PartnerOwner.owner_id).where(PartnerOwner.partner_id == partner_id)).all())
+        select(PartnerOwner.owner_id).where(PartnerOwner.partner_id == partner_id, PartnerOwner.active.is_(True))).all())
 
 
 def _visible(session: Session, scope, partner_id: int) -> bool:
@@ -79,6 +79,7 @@ def _row(session: Session, partner: Partner, scope) -> dict[str, Any]:
             select(Owner.id, Owner.code).where(Owner.id.in_(links))).all())
     return {"id": partner.id, "code": partner.code, "name": partner.name,
             "active": partner.active, "version": partner.version, "roles": roles,
+            "classification": partner.classification,
             "owner_ids": links,
             "owners": [{"id": owner_id, "code": codes.get(owner_id)}
                        for owner_id in links]}
@@ -112,11 +113,11 @@ def _filtered(scope, search, owner_id, active, roles):
     if owners is None:
         if owner_id is not None:
             stmt = stmt.where(Partner.id.in_(
-                select(PartnerOwner.partner_id).where(PartnerOwner.owner_id == int(owner_id))))
+                select(PartnerOwner.partner_id).where(PartnerOwner.owner_id == int(owner_id), PartnerOwner.active.is_(True))))
     else:
         # Scope is a SQL predicate: filter and count before paging.
         scoped = select(PartnerOwner.partner_id).where(
-            PartnerOwner.owner_id.in_(owners or [-1]))
+            PartnerOwner.owner_id.in_(owners or [-1]), PartnerOwner.active.is_(True))
         if owner_id is not None:
             scoped = scoped.where(PartnerOwner.owner_id == int(owner_id))
         stmt = stmt.where(Partner.id.in_(scoped))
@@ -182,7 +183,7 @@ def _assert_covers_links(scope, links: list[int]) -> None:
 
 
 def create_partner(session: Session, *, code: str, name: str, roles: list[str],
-                   owner_ids: list[int], actor: str, scope) -> dict:
+                   owner_ids: list[int], actor: str, scope, classification=None) -> dict:
     code = str(code or "").strip()
     name = str(name or "").strip()
     if not code or len(code) > 64:
@@ -200,7 +201,7 @@ def create_partner(session: Session, *, code: str, name: str, roles: list[str],
         _assert_owner_readable(session, scope, owner_id)
     if session.scalar(select(Partner).where(Partner.code == code)) is not None:
         raise ConflictError(f"partner {code!r} already exists")
-    partner = Partner(code=code, name=name, active=True, version=1)
+    partner = Partner(code=code, name=name, active=True, version=1, classification=classification)
     session.add(partner)
     try:
         session.flush()
@@ -213,7 +214,7 @@ def create_partner(session: Session, *, code: str, name: str, roles: list[str],
     session.flush()
     audit_business(session, action="partner.created", entity="partner",
                    entity_id=partner.id, actor=actor,
-                   metadata={"code": code, "roles": role_values,
+                   metadata={"code": code, "roles": role_values, "classification": classification,
                              "owner_ids": owner_values})
     return _row(session, partner, scope)
 
@@ -226,11 +227,13 @@ def _assert_version(partner: Partner, expected_version: int | None) -> None:
 
 def update_partner(session: Session, *, scope, partner_id: int, expected_version: int,
                    name: str | None = None, roles: list[str] | None = None,
-                   actor: str) -> dict:
+                   actor: str, classification=...) -> dict:
     _assert_covers_links(scope, _partner_owner_ids(session, partner_id))
     partner = _load(session, scope, partner_id)
     _assert_version(partner, expected_version)
-    before = {"name": partner.name}
+    before = {"name": partner.name, "classification": partner.classification}
+    if classification is not ...:
+        partner.classification = classification
     if name is not None:
         text = str(name).strip()
         if not text or len(text) > 200:
@@ -250,7 +253,8 @@ def update_partner(session: Session, *, scope, partner_id: int, expected_version
     session.flush()
     audit_business(session, action="partner.updated", entity="partner",
                    entity_id=partner.id, actor=actor,
-                   metadata={"before": before, "after": {"name": partner.name}})
+                   metadata={"before": before, "after": {"name": partner.name,
+                                                          "classification": partner.classification}})
     return _row(session, partner, scope)
 
 
@@ -278,8 +282,11 @@ def attach_owner(session: Session, *, scope, partner_id: int, owner_id: int,
     _assert_owner_readable(session, scope, owner_id)
     existing = session.scalar(select(PartnerOwner).where(
         PartnerOwner.partner_id == partner.id, PartnerOwner.owner_id == int(owner_id)))
-    if existing is None:
-        session.add(PartnerOwner(partner_id=partner.id, owner_id=int(owner_id), active=True))
+    if existing is None or not existing.active:
+        if existing is None:
+            session.add(PartnerOwner(partner_id=partner.id, owner_id=int(owner_id), active=True))
+        else:
+            existing.active = True
         partner.version += 1
         session.flush()
         audit_business(session, action="partner.owner_attached", entity="partner",
@@ -310,3 +317,59 @@ def detach_owner(session: Session, *, scope, partner_id: int, owner_id: int,
     audit_business(session, action="partner.owner_detached", entity="partner",
                    entity_id=partner.id, actor=actor, metadata={"owner_id": int(owner_id)})
     return _row(session, partner, scope)
+
+
+def lock_changes(session, context, rights):
+    """All partner changes and new document bindings share the configuration boundary."""
+    from factoryflow.services.locked_access import require_grants
+    from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock
+
+    if context is not None:
+        context.require_permissions(rights)
+        acquire_admin_lock(session)
+    acquire_config_lock(session)
+    session.flush()
+    session.expire_all()
+    if context is not None:
+        if context.global_scope:
+            rights = rights | {"*.global"}
+        require_grants(session, context, rights, set(context.warehouse_ids), set(context.owner_ids))
+
+
+def classify(session, ref):
+    if ref is None:
+        return None
+    from factoryflow.domain.definitions import DefinitionItem
+
+    item = session.scalar(select(DefinitionItem).filter_by(
+        group_code="partner.category", code=ref["code"]).with_for_update(read=True)
+        .execution_options(populate_existing=True))
+    if not item or not item.active or item.version != ref["version"]:
+        raise ConflictError("伙伴分类已变更或停用，请在业务伙伴页重新选择或解除分类。")
+    return dict(code=item.code, version=item.version, name=item.name)
+
+
+def bind_order(session, context, payload, role):
+    if "partner" not in payload:
+        return {}
+    if context is None:
+        raise PermissionDenied("关联伙伴须使用已授权账号。")
+    if role == "SUPPLIER" and payload.get("kind", "supplier") != "supplier":
+        raise ValidationError("供应商仅适用于采购入库需求。")
+    needed = "inbound.write" if role == "SUPPLIER" else "outbound.write"
+    lock_changes(session, context, {needed, "masterdata.read"})
+    ref = payload["partner"]
+    partner = session.scalar(select(Partner).join(PartnerOwner).join(
+        PartnerRole, PartnerRole.partner_id == Partner.id).where(
+            Partner.id == ref["id"], Partner.active.is_(True),
+            PartnerOwner.owner_id == payload["owner_id"], PartnerOwner.active.is_(True),
+            PartnerRole.role == role,
+        ).with_for_update(read=True).execution_options(populate_existing=True))
+    if partner is None:
+        raise NotFoundError("未找到该货主下具有相应角色的有效伙伴。")
+    _assert_version(partner, ref["version"])
+    category = classify(session, partner.classification)
+    return dict(partner_id=partner.id, partner_snapshot=dict(
+        code=partner.code, name=partner.name, version=partner.version, role=role,
+        classification=category,
+    ))

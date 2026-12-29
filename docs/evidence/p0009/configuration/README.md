@@ -41,3 +41,24 @@
 - 浏览器初跑 6 过 1 失败，退出 1。提交后按钮卸载导致弹窗焦点丢失，Esc 未关闭，遮挡导出操作。核实 TEST 等待锁与残留连接为零、18801 已释放。增加可见返回按钮，完成后恢复焦点。首次复查 ESLint 的 no-undef 拒绝 DOM 全局类型，退出 2，改为从按钮推导引用类型。
 - `./wms browser --build e2e/p0009-dictionary.spec.ts e2e/p0007-foundation.spec.ts e2e/p0009-config.spec.ts e2e/p0009-reasons.spec.ts` 7 过，退出 0。验证下载、上传、预览零写入、整批落地 27 行、焦点、键盘退出和跨页工作簿逐项核对。再次执行前端检查、能力、文档及生产构建，全部退出 0，82 项单测通过。Vite 仍提示主包较大。
 - 18800 只切换本工作树与本次管理的 DEV 服务。旧服务按计划接受 TERM，退出 143。无数据库迁移，切换前 0078、3 个账号、18 项定义、0 行库存。新版本 index-CJZfoVZN.js，/health/ready 数据库 ok，TEST 无会话，等待锁为零。
+
+## 伙伴分类与原单引用（0079）
+
+父提交 03a84ad，迁移和测试与本节同批交付。使用统一 TEST。伙伴和审批回归首次退出 1，24 项失败。新查询参数置于位置参数之前，导入处理器时报语法错误。调整参数顺序后同批 24 项全部通过，退出 0。随后将伙伴关联校验前移到物料和暂存位校验之前，补测配置使用范围，扩大回归。
+
+`./wms test -vv --tb=short tests/test_p0009_partners.py tests/test_p0008_action_receipts.py tests/test_p0007_document_review.py tests/test_p0007_review_concurrency.py tests/test_p0007_foundation.py tests/test_p0007_master_import.py tests/test_p0009_dictionary_workbook.py tests/test_p0009_business_reasons.py tests/test_p0009_roles.py tests/test_p00051_migration_upgrade.py tests/p0009_partner_upgrade.py`，82 项通过，99.17 秒，退出 0。
+
+- 原单、待审明细及分类使用清单均通过实际账号和 HTTP 验证。货主不同不返回关联数或伙伴，角色错误、版本冲突、停用、缺少关联都不能新增原单。撤销主数据读权后拒绝原命令重放和回执读取。
+- 两个会话并发编辑、关联同一伙伴，观察连接用 pg_blocking_pids 和真实事务锁等待证明提交顺序。编辑提交后，建单收到 409。未留下旧版单据。
+- 独立执行 `./wms test -svv --tb=short tests/p0009_partner_upgrade.py`，1 项通过，14.03 秒，退出 0。临时库 0078 加载 03a84ad 的旧代码，HTTP 入库、上架，建立一张在审采购入库单和一张客户单。两张原单都使用与伙伴代码相同的外部参考。0079 后不推断伙伴。逐行对账两张入库单、一张出库单、一个伙伴、一个货主关联、两个伙伴角色、一条规则、一条审核、一条动作、三个主体和 38 条审计。十张库存相关表中有 3 条流水、2 行余额、1 个身份和 1 项作业，其他六表为空。原审批人重新登录审批，原制单人下达成功，十表仍与升级前相等。
+- `./wms web-check`、`make capabilities docs-check` 退出 0。类型、ESLint、82 项 Vitest、216 契约和 468 个动作分支。另行 `npm run build -- --outDir ../tmp/parties79` 退出 0，保留现有包体警告。
+
+### 伙伴岗位实操
+
+首轮 `./wms browser --build e2e/p0009-partners.spec.ts e2e/p0007-foundation.spec.ts e2e/p0009-reasons.spec.ts e2e/p0007-review.spec.ts e2e/console-outbound.spec.ts`，7 过 1 失败，退出 1。选择窗口关闭后仍留有隐藏的对话框，提交脚本定位到该窗口。选择窗口关闭即卸载。保持提交和数据库对账断言，单独复测伙伴场景 1 项通过，退出 0。人工复核截图发现出库单 open 使用了容器状态「已开箱」。原单列表、筛选、详情和伙伴引用按单据含义显示，入库 open 为待收货，出库 open 为待分配。新增截图前的状态断言。
+
+修正后 `./wms web-check` 82 项 Vitest 通过，类型和 ESLint 通过。相同五个浏览器文件重建后 8 项通过，2.3 分钟，退出 0。对[同一伙伴的进出原单](partner-orders.png)人工核对出库「待分配」，两张单均标明伙伴第 2 版、钢材合作企业第 1 版。SQL 对比两张单的外部原文、实际伙伴和分类版本。测试包与 DEV 候选构建均为 index-CmyBcpHa.js。
+
+### DEV 接续
+
+确认 18800 进程的工作目录、本机专属实例、0078 和没有活动业务连接后停止本工作树旧服务。./wms migrate 在用户私有目录留存 factoryflow_dev-20261229-121940.dump，归档目录可读，升级退出 0。升级前后均有 3 个主体、18 条定义和 0 行余额。./wms dev 重启后检查 /health/ready 返回 ready 和 database ok，前端资源为 index-CmyBcpHa.js。./wms status 确认 TEST 无连接或等待锁。实例仅有默认 postgres 和统一 DEV、TEST 两个非模板业务库，所有当次临时库已回收。不涉及历史环境。

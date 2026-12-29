@@ -136,6 +136,7 @@ export interface TransitRow {
 }
 
 export interface InboundOrderRow {
+  partner?: import('./config').OrderPartner | null;
   id: number;
   order_no: string;
   warehouse_id: number;
@@ -207,6 +208,7 @@ export type PutbackLine = {
 };
 
 export interface OutboundOrderRow {
+  partner?: import('./config').OrderPartner | null;
   dispatch_mode: 'direct' | 'checked';
   dispositions: {
     actor: string; at: string; action: 'stop' | 'reopen' | 'discard_plan' | 'putback'; returns: PutbackLine[];

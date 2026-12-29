@@ -7,9 +7,8 @@ moves). One enterprise code per party, a fixed set of roles, and an explicit per
 authorisation: a partner with no owner link is a shared record that only enterprise
 configuration may manage, never something a single-site account can browse.
 
-The existing `supplier_ref` / `customer_ref` columns on documents stay exactly as they are. This
-batch adds the party record and its维护 surface; binding documents to partners belongs to the
-later business-document design and is deliberately not done here.
+The existing `supplier_ref` / `customer_ref` columns on documents stay exactly as they are. An
+explicit P0009 binding lives separately, with the original partner facts on the order.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    JSON,
     String,
     UniqueConstraint,
     func,
@@ -43,6 +43,7 @@ class Partner(Base):
     active: Mapped[bool] = mapped_column(default=True)
     #: Bumped on every change; a write must present the version it saw.
     version: Mapped[int] = mapped_column(Integer, default=1)
+    classification: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

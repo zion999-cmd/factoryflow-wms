@@ -63,8 +63,14 @@ export function stateLabel(state?: string | null): string {
   return LABELS[state] ?? state;
 }
 
+const OPEN = {inbound:'待收货',outbound:'待分配',variance:'待处理',line:'待收货'};
+type OpenSubject = keyof typeof OPEN;
+export function documentLabel(state:string,subject:OpenSubject) {
+  return state==='open'? OPEN[subject] : stateLabel(state);
+}
+
 /** One place decides how a business state looks; screens never invent their own colours. */
-export function StatusTag({ state }: { state?: string | null }) {
+export function StatusTag({ state, subject }: { state?: string | null; subject?:OpenSubject }) {
   if (!state) return <Tag>—</Tag>;
-  return <Tag color={COLOURS[state] ?? 'default'}>{stateLabel(state)}</Tag>;
+  return <Tag color={COLOURS[state] ?? 'default'}>{subject ? documentLabel(state,subject) : stateLabel(state)}</Tag>;
 }

@@ -499,17 +499,27 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
         """Partner maintenance only; reading a partner goes through CAP-CFG-003."""
         action = payload["action"]
         _require("masterdata.write")
+        extra = {}
+        rights = {"masterdata.write"}
+        if "classification" in payload:
+            if action not in {"create", "update"}:
+                raise ValidationError("仅新建和修改伙伴时可选择分类。")
+            rights.add("masterdata.read")
+            _require("masterdata.read")
+        partner_service.lock_changes(session, context, rights)
+        if "classification" in payload:
+            extra["classification"] = partner_service.classify(session, payload["classification"])
         if action == "create":
             return {"action": action, "row": partner_service.create_partner(
                 session, code=payload["code"], name=payload["name"],
                 roles=payload.get("roles") or [],
                 owner_ids=payload.get("linked_owner_ids") or [],
-                actor=actor_id, scope=scope)}
+                actor=actor_id, scope=scope, **extra)}
         if action == "update":
             return {"action": action, "row": partner_service.update_partner(
                 session, scope=scope, partner_id=int(payload["id"]),
                 expected_version=_version(payload), name=payload.get("name"),
-                roles=payload.get("roles"), actor=actor_id)}
+                roles=payload.get("roles"), actor=actor_id, **extra)}
         if action in ("enable", "disable"):
             return {"action": action, "row": partner_service.set_partner_active(
                 session, scope=scope, partner_id=int(payload["id"]),
@@ -544,6 +554,8 @@ def build_handlers(session: Session, *, scope, actor: str, permissions: set[str]
 
     def import_apply(payload: dict) -> dict:
         _require("masterdata.write")
+        if payload["dataset"] == "partner":
+            partner_service.lock_changes(session, context, {"masterdata.write"})
         if payload["dataset"] in onboarding_service.SHARED_DATASETS and context is not None:
             from factoryflow.services.locks import acquire_admin_lock, acquire_config_lock
             from factoryflow.services.locked_access import require_grants

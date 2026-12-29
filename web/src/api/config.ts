@@ -47,7 +47,11 @@ export interface MasterDataPage {
   rows: MasterDataRow[];
 }
 
+export type PartnerCategory = Pick<DefinitionItemRow,'version'|'name'|'code'>;
+export type OrderPartner = PartnerCategory & { role: 'SUPPLIER'|'CUSTOMER'; classification: PartnerCategory | null };
+
 export interface PartnerRow {
+  classification?: PartnerCategory | null;
   id: number;
   code: string;
   name: string;

@@ -13,13 +13,14 @@
 | `action` | `create` / `update` / `enable` / `disable` / `attach_owner` / `detach_owner` |
 | `id` | 伙伴稳定主键（除 `create` 外必填） |
 | `code` / `name` / `roles` | 代码（不可改）/ 名称 / `SUPPLIER`、`CUSTOMER`、`CARRIER` |
-| `owner_ids` / `owner_id` | 关联货主（创建时至少一个；关联需在自身授权范围内） |
+| `linked_owner_ids` / `linked_owner_id` | 关联货主（创建时至少一个；关联需在自身授权范围内） |
+| `classification` | 创建或编辑时选取启用的伙伴分类，提交代码 code 和版本 version。省略保留原分类，明确传 null 解除。引用和解除均需 masterdata.read |
 | `expected_version` | 并发保护 |
 | `command_ref` | 幂等提交引用 |
 
 ## 输出
 
-`{action,row:{id,code,name,active,version,roles,owner_ids,owners}}`；只披露调用者有权看到的货主关联。
+`{action,row:{id,code,name,active,version,roles,classification,owner_ids,owners}}`；只披露调用者有权看到的货主关联。
 
 ## 规则
 
@@ -28,6 +29,10 @@
 - **最后一个货主关联不可删除**：应停用伙伴而不是制造孤立记录。
 - 缩小共享伙伴的关联范围需要覆盖全部关联货主的授权或全局范围。
 - 角色是固定词汇，不是自由标签；本契约不涉及财务、采购或 CRM。
+
+## 关联原单
+
+在业务伙伴列表选择「关联原单」。按当前仓库、货主和入库或出库读取权限查看单号、业务状态、制单时的伙伴和分类版本。伙伴改名或停用后仍可查询原单。旧单仅有外部参考时不计入关联。分类版本变化后，编辑伙伴重新选取或解除分类，才能用于新单。
 
 ## 相关
 

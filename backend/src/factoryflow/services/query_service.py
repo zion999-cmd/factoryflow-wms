@@ -198,6 +198,7 @@ def inbound_documents(
     session: Session,
     *,
     scope,
+    partner_id: int | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     order_status: Sequence[str] | None = None,
@@ -223,6 +224,9 @@ def inbound_documents(
 
     order_stmt, receipt_stmt = _inbound_filters(scope, warehouse_id, owner_id, search, inbound_order_id,
                                                 receipt_id, order_status, receipt_status)
+    if partner_id is not None:
+        order_stmt = order_stmt.where(InboundOrder.partner_id == partner_id)
+        receipt_stmt = receipt_stmt.where(InboundOrder.partner_id == partner_id)
     order_total = session.scalar(
         select(func.count()).select_from(order_stmt.subquery())) or 0
     orders = session.scalars(
@@ -286,6 +290,7 @@ def inbound_documents(
             "kind": order.kind,
             "state": order.state,
             "supplier_ref": order.supplier_ref,
+            "partner": order.partner_snapshot,
             "note": order.note,
             "created_at": _time(order.created_at),
             "dispatched_at": _time(order.dispatched_at),
@@ -400,7 +405,7 @@ def inbound_documents(
         # "what arrived but is not on a shelf yet" is the inbound screen's own question.
         "demand_queue": putaway_queue(session, scope=scope, warehouse_id=warehouse_id,
                                       owner_id=owner_id, limit=queue_limit, offset=queue_offset,
-                                      search=queue_search, demand_id=demand_id),
+                                      search=queue_search, demand_id=demand_id, partner_id=partner_id),
     }
 
 
@@ -470,6 +475,7 @@ def putaway_queue(
     session: Session,
     *,
     scope,
+    partner_id: int | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
     limit: int = 200,
@@ -489,6 +495,11 @@ def putaway_queue(
             .outerjoin(Serial, and_(Serial.id == InventoryIdentity.serial_id, Serial.product_id == Product.id))
             .where(PutawayDemand.state == "pending", or_(PutawayDemand.hu_id.is_(None), and_(
                 HandlingUnit.warehouse_id == Receipt.warehouse_id, HandlingUnit.owner_id == Receipt.owner_id))))
+    if partner_id is not None:
+        stmt = stmt.where(select(InboundOrder.id).where(
+            InboundOrder.id == Receipt.inbound_order_id, InboundOrder.partner_id == partner_id,
+            InboundOrder.owner_id == Receipt.owner_id, InboundOrder.warehouse_id == Receipt.warehouse_id
+        ).exists())
     if warehouse_id is not None:
         stmt = stmt.where(PutawayDemand.warehouse_id == int(warehouse_id))
     if owner_id is not None:
@@ -531,6 +542,7 @@ def outbound_documents(
     session: Session,
     *,
     scope,
+    partner_id: int | None = None,
     order_id: int | None = None,
     warehouse_id: int | None = None,
     owner_id: int | None = None,
@@ -544,6 +556,8 @@ def outbound_documents(
     start, size = _page(offset, limit)
 
     stmt = _outbound_filters(scope, warehouse_id, owner_id, search, order_id, status)
+    if partner_id is not None:
+        stmt = stmt.where(OutboundOrder.partner_id == partner_id)
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     orders = session.scalars(
         stmt.order_by(OutboundOrder.created_at.desc(), OutboundOrder.id.desc())
@@ -700,6 +714,7 @@ def outbound_documents(
             "owner_id": order.owner_id,
             "owner_code": owners.get(order.owner_id).code if owners.get(order.owner_id) else None,
             "customer_ref": order.customer_ref,
+            "partner": order.partner_snapshot,
             "promised_at": order.promised_at.isoformat() if order.promised_at else None,
             "dispatch_mode": order.dispatch_mode,
             "priority": order.priority,

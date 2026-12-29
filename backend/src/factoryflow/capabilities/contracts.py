@@ -1665,6 +1665,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "warehouse_id": _LOCATION_ID,
                     "kind": {"type": "string", "maxLength": 16},
                     "supplier_ref": {"type": "string", "maxLength": 120},
+                    "partner": {"type": "object", "additionalProperties": False,
+                        "description": "按货主、角色及版本选择交易伙伴，需主数据读取权。",
+                        "required": ["id", "version"],
+                        "properties": {"id": _IDENTITY_ID, "version": {"type": "integer", "minimum": 1}}},
                     "note": {"type": "string", "maxLength": 500},
                     "dispatch": {"type": "boolean"},
                     "lines": _inbound_order_lines_schema(),
@@ -2503,6 +2507,10 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                     "warehouse_id": _LOCATION_ID,
                     "owner_id": _IDENTITY_ID,
                     "customer_ref": {"type": "string", "maxLength": 120},
+                    "partner": {"type": "object", "additionalProperties": False,
+                        "description": "按货主、角色及版本选择交易伙伴，需主数据读取权。",
+                        "required": ["id", "version"],
+                        "properties": {"id": _IDENTITY_ID, "version": {"type": "integer", "minimum": 1}}},
                     "staging_location_id": _LOCATION_ID,
                     "promised_at": {"type": "string", "minLength": 1, "maxLength": 48},
                     "priority": {"enum": ["normal", "urgent"]},
@@ -4511,6 +4519,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
     """Register the `CAP-WEB-*` console reads (P0006.3)."""
     schemas = {
         "CAP-WEB-001": _surface_schema({**_OWNER_FILTER,
+                                        "partner_id": _IDENTITY_ID,
                                         "receipt_id": _RECEIPT_ID,
                                         "inbound_order_id": _RECEIPT_ID,
                                         "demand_id": {"type": "integer", "minimum": 1},
@@ -4524,6 +4533,7 @@ def _register_product_surfaces(registry: CapabilityRegistry) -> None:
                                                            "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
         "CAP-WEB-002": _surface_schema({**_OWNER_FILTER,
+                                        "partner_id": _IDENTITY_ID,
                                         "order_id": {"type": "integer", "minimum": 1},
                                         "status": {"type": "array", "items": {"type": "string"}},
                                         "search": {"type": "string"}}),
@@ -4927,6 +4937,11 @@ def _config_schemas() -> dict[str, dict]:
                 "linked_owner_ids": {"type": "array",
                                      "items": {"type": "integer", "minimum": 1}},
                 "linked_owner_id": {"type": "integer", "minimum": 1},
+                "classification": {"type": ["object", "null"], "additionalProperties": False,
+                    "description": "伙伴分类，选择时需有主数据读取权。明确提交 null 解除分类。",
+                    "required": ["code", "version"],
+                    "properties": {"code": {"type": "string", "minLength": 1, "maxLength": 64},
+                                   "version": {"type": "integer", "minimum": 1}}},
                 "active": {"type": "boolean"},
                 "search": {"type": "string", "maxLength": 120},
                 "expected_version": {"type": "integer", "minimum": 1},
@@ -7657,6 +7672,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
         _require_scope().assert_owner(payload["owner_id"])
         from factoryflow.domain.models import Product
         from factoryflow.security import ScopeViolation
+        from factoryflow.services import partner_service
+
+        binding = partner_service.bind_order(session, context, payload, "SUPPLIER")
 
         ids = {line["product_id"] for line in payload["lines"]}
         products = session.scalars(select(Product).where(Product.id.in_(ids))).all()
@@ -7672,6 +7690,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             warehouse_id=payload["warehouse_id"],
             kind=payload.get("kind", "supplier"),
             supplier_ref=payload.get("supplier_ref"),
+            **binding,
             note=payload.get("note"),
             lines=[
                 InboundLineInput(
@@ -8295,6 +8314,9 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
 
         from factoryflow.domain.models import Location, Product
         from factoryflow.security import ScopeViolation
+        from factoryflow.services import partner_service
+
+        binding = partner_service.bind_order(session, context, payload, "CUSTOMER")
 
         if payload.get("staging_location_id"):
             location = session.get(Location, payload["staging_location_id"])
@@ -8313,6 +8335,7 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
             warehouse_id=payload["warehouse_id"],
             owner_id=payload["owner_id"],
             customer_ref=payload.get("customer_ref"),
+            **binding,
             staging_location_id=payload.get("staging_location_id"),
             promised_at=_parse_moment(payload.get("promised_at")),
             priority=payload.get("priority", "normal"),

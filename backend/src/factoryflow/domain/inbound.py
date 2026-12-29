@@ -30,6 +30,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    JSON,
     Index,
     Integer,
     Numeric,
@@ -70,12 +71,16 @@ class InboundOrder(Base):
 
     __tablename__ = "inbound_order"
     __table_args__ = (
+        CheckConstraint("(partner_id IS NULL) = (partner_snapshot IS NULL)",
+                        name="ck_inbound_order_partner"),
         UniqueConstraint("order_no", name="uq_inbound_order_no"),
         CheckConstraint(
             "state IN ('" + "','".join(ORDER_STATES) + "')", name="ck_inbound_order_state"
         ),
     )
 
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey("partner.id"), index=True)
+    partner_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     id: Mapped[int] = mapped_column(primary_key=True)
     order_no: Mapped[str] = mapped_column(String(64), index=True)
     created_by: Mapped[str | None] = mapped_column(String(64))

@@ -53,6 +53,14 @@ def authorize(db, record, ctx, contract, *, payload=None):
         _proof(classified == ("business_reason" in payload))
     usage = (key == "CAP-CFG-001" and isinstance(record.result, dict)
              and record.result.get("action") == "my_uses")
+    binding = False
+    if key in {"CAP-IN-006", "CAP-OUT-001", "CAP-CFG-007"}:
+        field = "classification" if key == "CAP-CFG-007" else "partner"
+        if payload is not None and field in payload:
+            record.receipt_basis = {"reference": field}
+        if record.receipt_basis is not None:
+            _proof(record.receipt_basis == {"reference": field})
+            binding = True
     shared_import = False
     if key in {"CAP-CFG-008", "CAP-CFG-009"}:
         from factoryflow.services.onboarding_service import SHARED_DATASETS, DATASETS
@@ -63,7 +71,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
         if payload is not None:
             _proof(dataset == payload.get("dataset") and template == bool(payload.get("template")))
         shared_import = not template and dataset in SHARED_DATASETS
-    if not (classified or usage or shared_import) and not key.startswith("CAP-SCH-") and key not in {
+    if not (classified or usage or binding or shared_import) and not key.startswith("CAP-SCH-") and key not in {
         "CAP-OPEN-001",
         "CAP-OPEN-002",
         "CAP-KB-001",
@@ -73,7 +81,7 @@ def authorize(db, record, ctx, contract, *, payload=None):
     _proof(record.principal_type == ctx.principal.principal_type.value)
     required = set(contract.permissions)
     legacy_notice = set()
-    if classified:
+    if classified or binding:
         required.add("masterdata.read")
     elif shared_import:
         required.add("config.manage")

@@ -8,6 +8,9 @@
 import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tag, Typography, message }
   from 'antd';
 import { useEffect, useState } from 'react';
+import { DefinitionPicker } from '../../components/console/BusinessReason';
+import { PartnerOrders } from './PartnerOrders';
+import type { PartnerCategory } from '../../api/config';
 import { Page } from '../../components/Page';
 import { ObjectPicker } from '../../components/console/ObjectPicker';
 import { useSession } from '../../app/session-context';
@@ -38,6 +41,8 @@ export function PartnersPage() {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PartnerRow | null>(null);
+  const [usage,setUsage] = useState<PartnerRow>();
+  const [category,setCategory] = useState<PartnerCategory|null>();
   const ownerLabel = (id: number) => {
     const row = owners.find((owner) => owner.id === id);
     return row ? `${row.code} · ${row.name}` : `#${id}`;
@@ -48,9 +53,10 @@ export function PartnersPage() {
 
   useEffect(() => {
     setPage(1);
+    setUsage(undefined);
     setOpen(false);
     setEditing(null);
-  }, [scope.ownerId, token]);
+  }, [scope.ownerId, scope.warehouseId, token]);
 
   useEffect(() => {
     if (!token) return;
@@ -98,6 +104,7 @@ export function PartnersPage() {
           {canWrite && (
             <Button type="primary" onClick={() => {
               setEditing(null);
+              setCategory(undefined);
               // One owner in scope means there is no choice to make; several means the
               // operator must say which owner this partner belongs to.
               setForm({ code: '', name: '', roles: ['SUPPLIER'],
@@ -117,6 +124,8 @@ export function PartnersPage() {
               render: (value: string[]) => <Space size={4}>
                 {value.map((role) => <Tag key={role}>{ROLE_LABEL[role] ?? role}</Tag>)}
               </Space> },
+            { title: '伙伴分类', render: (_,row) => row.classification
+              ? row.classification.name+' · 第'+row.classification.version+'版' : '—' },
             { title: '关联货主', dataIndex: 'owners',
               render: (value: PartnerRow['owners']) => value.length
                 ? value.map((owner) => owner.code ?? `#${owner.id}`).join('、')
@@ -124,12 +133,15 @@ export function PartnersPage() {
             { title: '状态', dataIndex: 'active', width: 90,
               render: (value: boolean) => <Tag color={value ? 'green' : 'default'}>
                 {value ? '启用' : '停用'}</Tag> },
+            { title: '业务引用', render: (_,row) => <Button size="small" type="link"
+              onClick={()=>setUsage(row)}>关联原单</Button> },
             ...(canWrite ? [{
               title: '操作', width: 240,
               render: (_: unknown, row: PartnerRow) => (
                 <Space wrap>
                   <Button size="small" onClick={() => {
                     setEditing(row);
+                    setCategory(undefined);
                     setForm({ code: row.code, name: row.name, roles: row.roles,
                       ownerIds: row.owner_ids });
                     setOpen(true);
@@ -146,15 +158,18 @@ export function PartnersPage() {
           ]} />
       </Card>
 
+      {usage && <PartnerOrders partner={usage} close={()=>setUsage(undefined)}/>}
       <Modal open={open} destroyOnClose title={editing ? `编辑 ${editing.code}` : '新建伙伴'}
         onCancel={() => { setOpen(false); setEditing(null); }}
         okText="提交" cancelText="取消"
         onOk={() => {
+          const changes=category===undefined ? {} : {classification:category
+            ? {code:category.code,version:category.version}:null};
           if (editing) {
-            void write({ action: 'update', id: editing.id, name: form.name,
+            void write({ ...changes, action: 'update', id: editing.id, name: form.name,
               roles: form.roles, expected_version: editing.version }, '保存伙伴');
           } else {
-            void write({ action: 'create', code: form.code, name: form.name,
+            void write({ ...changes, action: 'create', code: form.code, name: form.name,
               roles: form.roles, linked_owner_ids: form.ownerIds }, '新建伙伴');
           }
         }}>
@@ -170,6 +185,11 @@ export function PartnersPage() {
               options={ROLES}
               onChange={(value) => setForm({ ...form, roles: value })} />
           </div>
+          <DefinitionPicker group="partner.category" title="伙伴分类"
+            value={category ? {...category,group:'partner.category'}
+              : category===undefined && editing?.classification
+                ? {...editing.classification,group:'partner.category'} : undefined}
+            onChange={v=>setCategory(v??null)}/>
           {!editing && (
             <div>
               <Typography.Text type="secondary">

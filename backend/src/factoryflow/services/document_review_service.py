@@ -79,6 +79,8 @@ def _snapshot(kind, order):
             order.promised_at.astimezone(timezone.utc).isoformat() if order.promised_at else None)}
     if kind == "outbound" and order.dispatch_mode != "direct":
         commitment["dispatch_mode"] = order.dispatch_mode
+    if order.partner_id is not None:
+        commitment.update(partner_id=order.partner_id, partner=order.partner_snapshot)
     return {**commitment, "document_no": order.order_no, "warehouse_id": order.warehouse_id,
             "owner_id": order.owner_id, "kind": kind, "note": order.note,
             "creator": order.created_by, "responsible": order.responsible,
@@ -281,6 +283,7 @@ def _view(session, review):
             "rule_version": review.rule_version, "step": review.step, "state": review.state,
             "applicant": review.applicant, "creator": review.creator, "digest": review.digest,
             "role_names": _roles(session, review.role_ids), "history": _history(session, review),
+            "partner": review.snapshot.get("partner"),
             "dispatch_mode": review.snapshot.get("dispatch_mode", "direct") if review.kind == "outbound" else None,
             "priority": review.snapshot.get("priority", "normal") if review.kind in ("outbound", "production") else None,
             "promised_at": review.snapshot.get("promised_at"),

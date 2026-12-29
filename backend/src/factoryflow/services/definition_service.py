@@ -119,6 +119,8 @@ GROUPS: tuple[Group, ...] = (
         code="reason", name="业务原因", kind="configurable",
         description="业务操作可选的原因代码；系统事件原因不可由用户维护。",
     ),
+    Group("partner.category", "伙伴分类", "configurable",
+          "为客户、供应商和承运商分组。业务资格仍由伙伴角色和货主关联决定。"),
     *(Group(code, name + "原因", "configurable",
             "仅供" + name + "归类。仍需按业务要求提供说明和现场证据。")
       for code, name, _ in USES.values()),
@@ -409,6 +411,13 @@ def evidence(session, *, scope, group, code, offset, limit):
     result = dict(history=page(revisions, [r.version.desc()]))
     for row in result["history"]["rows"]:
         row["recorded_at"] = row["recorded_at"].isoformat()
+    if group == "partner.category":
+        from factoryflow.domain.partner import Partner
+        from factoryflow.services import partner_service
+        stmt = partner_service._filtered(scope, None, None, None, None).where(
+            Partner.classification["code"].as_string() == code,
+        ).with_only_columns(Partner.code, Partner.name, Partner.active, Partner.classification)
+        result["partners"] = page(stmt, [Partner.code])
     if group == "product.category":
         products = select(Product.sku, Product.name).where(Product.category == code)
         locations = (

@@ -7,7 +7,9 @@ import { ReviewRules } from './ReviewRules';
 import { canRelease, reviewLabels, type Progress } from './review';
 
 type Kind = 'inbound' | 'outbound' | 'production';
+import { PartnerFact } from '../../components/console/PartnerPicker';
 type Review = {
+  partner?: import('../../api/config').OrderPartner | null;
   id: number; kind: Kind; document_no: string; revision: number; rule_version: number;
   location?: string; required_at?: string; custody?: string; order_version?: number;
   dispatch_mode?: string | null; promised_at?: string | null; priority?: string | null;
@@ -28,6 +30,7 @@ const decisions: Record<string, string> = { submit: '送审', approve: '同意',
 function Trace({ item }: { item: Review }) {
   return <Space direction="vertical">
     <Typography.Text>第 {item.revision} 次申请 · 规则第 {item.rule_version} 版 · 制单人 {item.creator} · 申请人 {item.applicant}</Typography.Text>
+    {item.partner && <PartnerFact value={item.partner}/>}
     {item.kind === 'production' && <Typography.Text>
       工单第 {item.order_version} 版 · {item.priority === 'urgent' ? '紧急' : '普通'} · 供料点 {item.location}
       {' · '}{item.custody === 'wms' ? '仓库管理线边库存' : '交接后由制造系统管理'}

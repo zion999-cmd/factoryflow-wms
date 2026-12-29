@@ -2266,6 +2266,29 @@
           "type": "integer",
           "minimum": 1
         },
+        "classification": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "伙伴分类，选择时需有主数据读取权。明确提交 null 解除分类。",
+          "required": [
+            "code",
+            "version"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "active": {
           "type": "boolean"
         },
@@ -2358,6 +2381,7 @@
             "uom",
             "category",
             "reason",
+            "partner.category",
             "reason.freeze",
             "reason.receipt",
             "reason.exception",
@@ -2456,6 +2480,7 @@
             "uom",
             "category",
             "reason",
+            "partner.category",
             "reason.freeze",
             "reason.receipt",
             "reason.exception",
@@ -7789,6 +7814,25 @@
           "type": "string",
           "maxLength": 120
         },
+        "partner": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "按货主、角色及版本选择交易伙伴，需主数据读取权。",
+          "required": [
+            "id",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "note": {
           "type": "string",
           "maxLength": 500
@@ -12882,6 +12926,25 @@
         "customer_ref": {
           "type": "string",
           "maxLength": 120
+        },
+        "partner": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "按货主、角色及版本选择交易伙伴，需主数据读取权。",
+          "required": [
+            "id",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         },
         "staging_location_id": {
           "type": "integer",
@@ -25437,6 +25500,10 @@
         "owner_id": {
           "type": "integer"
         },
+        "partner_id": {
+          "type": "integer",
+          "minimum": 1
+        },
         "receipt_id": {
           "type": "integer",
           "minimum": 1
@@ -25532,6 +25599,10 @@
         },
         "owner_id": {
           "type": "integer"
+        },
+        "partner_id": {
+          "type": "integer",
+          "minimum": 1
         },
         "order_id": {
           "type": "integer",
