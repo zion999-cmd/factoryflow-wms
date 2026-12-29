@@ -230,9 +230,11 @@ def main():
                            capture_output=True, text=True)
             return found.returncode == 0 and found.stdout.strip() == str(pid)
         check(owns_listener(), "登记进程未监听 DEV 端口，未发送信号")
-        cwd = sp.check_output(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], text=True)
+        # Match the directory itself. lsof -Fn can escape non-ASCII path bytes.
+        cwd = sp.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-t", "--", str(BACK.resolve())],
+                     capture_output=True, text=True)
         command = sp.check_output(["ps", "-p", str(pid), "-o", "command="], text=True)
-        check("n" + str(BACK.resolve()) in cwd.splitlines() and command.strip().endswith(
+        check(cwd.returncode == 0 and cwd.stdout.strip() == str(pid) and command.strip().endswith(
             "-m uvicorn factoryflow.main:create_app --factory --host 127.0.0.1 --port 18800"
         ), "进程不属于当前工作树的 DEV")
         os.kill(pid, signal.SIGTERM)

@@ -3,6 +3,8 @@
 > 来源：`backend/src/factoryflow/capabilities/contracts.py` 实际注册表（脚本导出 **222** 项，含 P0007 经营情报 22 项、盘点闭环 4 项、P0006.2 Designer 契约 9 项、P0006.3 控制台契约 17 项、P0007 基础配置契约 9 项、业务审批 8 项、出库履约 2 项、余量处置 2 项、装卸复核 1 项、退拣 2 项、短收 2 项和到货预约 2 项），与 `docs/contracts/capability-manifest.json` 同源。
 > 早期审计起点 `6f447ce`。**分类＝业务性质；就绪度＝当前能否安全向 AI 开放。两者独立，结论：`READY = 0`。**
 
+当前 0083 的可调用动词与确认方式见[运行时逐项资格](P0006-runtime-eligibility.md)。下表保留历史静态审核口径。
+
 ## 一、分类规则（唯一口径，`docs-check` C25 按此逐行复算）
 
 | 序 | 条件 | 类别 |
