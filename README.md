@@ -1,5 +1,7 @@
 # FactoryFlow WMS
 
+> 本机开发、体验与回归优先使用[统一 DEV 与 TEST](infra/local.md)。历史验收站保留原版本。正式发布前不建立 PROD。
+
 面向制造型企业的仓储及厂内物流管理平台。
 
 > [V1 候选安装与恢复](infra/README.md) · [工厂上线与交班](docs/help/P0008-operations.md) · [产品地图](docs/product/FactoryFlow-product-map.md) · [当前岗位矩阵](docs/product/P0008-permissions.md)

@@ -16,7 +16,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # The development default is deliberately obvious; production refuses it.
-DEV_DATABASE_URL = "postgresql+psycopg://localhost:5433/factoryflow_dev"
+DEV_DATABASE_URL = "postgresql+psycopg://ff_dev@127.0.0.1:55680/factoryflow_dev"
 
 
 class Environment(StrEnum):
@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     # --- storage ----------------------------------------------------------
     # A development default is provided for local work; production refuses it.
     database_url: str = DEV_DATABASE_URL
-    test_database_url: str = "postgresql+psycopg://localhost:5433/factoryflow_test"
+    test_database_url: str = "postgresql+psycopg://ff_test@127.0.0.1:55680/factoryflow_test"
 
     # --- logging ----------------------------------------------------------
     log_level: str = "INFO"

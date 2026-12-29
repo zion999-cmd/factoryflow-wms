@@ -27,8 +27,13 @@ def instances(folder, *, client_check=False):
         from sqlalchemy.engine import make_url
 
         url = make_url(os.environ["FFWMS_DATABASE_URL"])
-        assert url.host == "127.0.0.1" and url.port == 55499 and not url.query
-        assert re.fullmatch("factoryflow_e2e_v1_cli[a-z0-9]+", url.database)
+        assert url.host == "127.0.0.1" and not url.query
+        if url.database == "factoryflow_test":
+            assert url.username == "ff_test" and url.port == 55680
+            assert os.getenv("FFWMS_LOCAL_INSTANCE")
+        else:
+            assert url.port == 55499
+            assert re.fullmatch("factoryflow_e2e_v1_cli[a-z0-9]+", url.database)
         assert url.database == os.environ["FFWMS_E2E_DB"]
     else:
         database()

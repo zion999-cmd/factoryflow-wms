@@ -44,9 +44,10 @@ from test_p00065_runtime import ROOT
 def database():
     url = os.environ["FFWMS_TEST_DATABASE_URL"]
     assert os.environ["FFWMS_DATABASE_URL"] == url
-    assert assert_safe_test_database(make_url(url).database).startswith(
-        "factoryflow_test_v1_plant"
-    )
+    name = assert_safe_test_database(make_url(url).database)
+    local = (name == "factoryflow_test" and make_url(url).username == "ff_test"
+             and make_url(url).port == 55680 and os.getenv("FFWMS_LOCAL_INSTANCE"))
+    assert local or name.startswith("factoryflow_test_v1_plant")
     assert make_url(url).host == "127.0.0.1"
     return url
 

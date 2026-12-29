@@ -9,9 +9,8 @@ import { defineConfig, devices } from '@playwright/test';
  * because inbound operation screens belong to P0006.3.
  */
 const PORT = Number(process.env.FFWMS_E2E_PORT ?? 8011);
-const DB_URL =
-  process.env.FFWMS_E2E_DATABASE_URL ??
-  'postgresql+psycopg://factoryflow:factoryflow@localhost:5433/factoryflow_e2e';
+const DB_URL = process.env.FFWMS_E2E_DATABASE_URL;
+if (!DB_URL) throw new Error('请使用 ./wms browser 或显式指定独立浏览器测试库');
 
 export default defineConfig({
   testDir: './e2e',
@@ -34,10 +33,10 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], hasTouch: process.env.FFWMS_FIELD_TEST === '1' } }],
   webServer: {
+    env: { FFWMS_DATABASE_URL: DB_URL, FFWMS_AUTH: "database" },
     command: [
       'cd ../backend &&',
-      'FFWMS_DATABASE_URL=' + DB_URL,
-      'FFWMS_AUTH=database',
+
       process.env.FFWMS_E2E_ISOLATED === '1' ? 'FFWMS_WEB_DIST="${FFWMS_WEB_DIST:?missing isolated Web build}"' : 'FFWMS_WEB_DIST=../web/dist',
       `.venv/bin/uvicorn factoryflow.main:create_app --factory --host 127.0.0.1 --port ${PORT}`,
     ].join(' '),

@@ -11,7 +11,11 @@ if url != os.environ["FFWMS_DATABASE_URL"]:
     raise SystemExit("E2E URL mismatch")
 with Session(create_engine(url)) as db, db.begin():
     name = db.scalar(text("select current_database()"))
-    if not re.fullmatch("factoryflow_e2e(_[a-z0-9_]+)?", name) or db.scalar(select(AppPrincipal.id)):
+    local = (name == "factoryflow_test"
+             and os.environ.get("FFWMS_E2E_DB") == name
+             and db.scalar(text("select current_user")) == "ff_test"
+             and os.environ.get("FFWMS_LOCAL_INSTANCE") == db.scalar(text("show cluster_name")))
+    if not (local or re.fullmatch("factoryflow_e2e(_[a-z0-9_]+)?", name)) or db.scalar(select(AppPrincipal.id)):
         raise SystemExit("Requires a fresh E2E database")
     for name in ("admin", "approver"):
         code = os.environ.get("FFWMS_BOOTSTRAP_" + name.upper(), name)

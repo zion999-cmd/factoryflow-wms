@@ -38,10 +38,18 @@ install: venv
 	tools/rcs-mock/.venv/bin/pip install -e "tools/rcs-mock[dev]"
 
 migrate:
+ifdef FFWMS_DATABASE_URL
 	cd backend && ../$(ALEMBIC) upgrade head
+else
+	./wms migrate
+endif
 
 test:
+ifdef FFWMS_TEST_DATABASE_URL
 	cd backend && ../$(PYTEST)
+else
+	./wms test
+endif
 
 contract:
 	PYTHONPATH=tools/rcs-mock tools/rcs-mock/.venv/bin/pytest tests/contract
@@ -92,14 +100,9 @@ web-check:
 	cd web && npx vitest run
 
 web-e2e:
-	# Each suite documents its own precondition (a fresh database), so they run in sequence
-	# with a clean database each time rather than sharing accumulated state.
-	bash web/e2e/prepare-db.sh
-	cd web && npx playwright test e2e/web-console.spec.ts
-	bash web/e2e/prepare-db.sh
-	cd web && FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts
-	bash web/e2e/prepare-db.sh
-	cd web && FFWMS_EVIDENCE=p0006.3 npx playwright test e2e/console.spec.ts
+	./wms browser e2e/web-console.spec.ts
+	./wms browser e2e/designer.spec.ts
+	./wms browser e2e/console.spec.ts
 
 clean:
 	find backend -name '__pycache__' -type d -prune -exec rm -rf {} +

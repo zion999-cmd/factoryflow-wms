@@ -18,28 +18,11 @@ src/factoryflow/
 
 ## 本地运行
 
-```bash
-cd backend
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-export FFWMS_DATABASE_URL="postgresql+psycopg://USER:PASSWORD@localhost:5433/factoryflow_dev"
-.venv/bin/alembic upgrade head
-.venv/bin/uvicorn factoryflow.main:app --host 127.0.0.1 --port 8000
-```
-
-健康检查：`GET /health`；只读库存查询：`GET /v1/stock/balances`。
-
-仓库根目录提供统一入口：`make install` / `make migrate` / `make test` / `make lint` / `make ci`。
+在仓库根目录按[统一环境说明](../infra/local.md)安装依赖后，用 `./wms init`、`./wms build`、`./wms dev` 启动 DEV。产品体验站与开发共用 DEV，勿在此执行测试清理。
 
 ## 测试
 
-```bash
-export FFWMS_TEST_DATABASE_URL="postgresql+psycopg://USER:PASSWORD@localhost:5433/factoryflow_test"
-make test          # 或 cd backend && .venv/bin/pytest
-```
-
-测试使用真实 PostgreSQL（复用开发机共享实例），并实际执行 Alembic 迁移与追加只读触发器。
-测试库名称必须以 `factoryflow_test` 开头，否则 `tests/conftest.py` 在 `DROP SCHEMA` 前直接拒绝
-（见 `src/factoryflow/testing.py`）。
+在根目录用 `./wms test`、`./wms browser`、`./wms ci`。这些入口与后端测试夹具共用 TEST 互斥机制。CI 使用显式的独立 PostgreSQL 测试连接。临时库及旧环境按 [AGENTS §8.3](../AGENTS.md) 管理。
 
 ## 核心约束
 
@@ -69,13 +52,10 @@ make test          # 或 cd backend && .venv/bin/pytest
 运行：
 
 ```bash
-export FFWMS_ENVIRONMENT=development
-export FFWMS_LOG_FORMAT=json
-export FFWMS_DATABASE_URL="postgresql+psycopg://USER:PASSWORD@localhost:5433/factoryflow_dev"
-.venv/bin/alembic upgrade head
-.venv/bin/uvicorn factoryflow.main:app --port 8000
-curl -s localhost:8000/health/live
-curl -s localhost:8000/health/ready
+./wms dev
+# 另开终端核实
+curl -fsS http://127.0.0.1:18800/health/live
+curl -fsS http://127.0.0.1:18800/health/ready
 ```
 
 > 生产环境（`FFWMS_ENVIRONMENT=production`）会拒绝使用开发库默认值，并要求

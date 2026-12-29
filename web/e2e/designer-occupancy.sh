@@ -3,7 +3,7 @@
 # Used by the browser acceptance run so the assertion comes from the product's own read path.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:-postgresql+psycopg://factoryflow:factoryflow@localhost:5433/factoryflow_e2e}"
+export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:?请用 ./wms browser}"
 cd "${ROOT}/backend"
 PYTHONPATH=src:. .venv/bin/python "${ROOT}/tools/wms-ops/occupancy_total.py" \
   --warehouse "${1:-DSN-WH}"

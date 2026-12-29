@@ -6,7 +6,7 @@
 # the Designer's occupancy view and the putaway recommendation can be asserted on it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:-postgresql+psycopg://factoryflow:factoryflow@localhost:5433/factoryflow_e2e}"
+export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:?请用 ./wms browser}"
 cd "${ROOT}/backend"
 PYTHONPATH=src:. .venv/bin/python "${ROOT}/tools/wms-ops/seed_location_stock.py" \
   --warehouse "${1:-DSN-WH}" --location "${2:?location code}" --qty "${3:-1}"

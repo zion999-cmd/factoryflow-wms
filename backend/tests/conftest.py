@@ -14,12 +14,11 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from factoryflow.testing import assert_safe_test_database
+from factoryflow.testing import assert_safe_test_database, exclusive_test_database
 
-TEST_DATABASE_URL = os.environ.get(
-    "FFWMS_TEST_DATABASE_URL",
-    "postgresql+psycopg://localhost:5433/factoryflow_test",
-)
+TEST_DATABASE_URL = os.environ.get("FFWMS_TEST_DATABASE_URL")
+if not TEST_DATABASE_URL:
+    raise pytest.UsageError("请用 ./wms test，或在隔离 CI 显式指定 FFWMS_TEST_DATABASE_URL")
 # Route the application engine at the test database before factoryflow imports.
 os.environ["FFWMS_DATABASE_URL"] = TEST_DATABASE_URL
 
@@ -74,20 +73,18 @@ def temp_databases():
 def engine():
     _ensure_database()
     assert_safe_test_database(make_url(TEST_DATABASE_URL).database)
-    eng = create_engine(TEST_DATABASE_URL)
-    with eng.begin() as conn:
-        conn.execute(text("DROP SCHEMA public CASCADE"))
-        conn.execute(text("CREATE SCHEMA public"))
-
     from alembic import command
     from alembic.config import Config
 
-    cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
-    cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
-    command.upgrade(cfg, "head")
-
-    yield eng
-    eng.dispose()
+    with exclusive_test_database(TEST_DATABASE_URL, reset=True):
+        cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+        cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL.replace("%", "%%"))
+        command.upgrade(cfg, "head")
+        eng = create_engine(TEST_DATABASE_URL)
+        try:
+            yield eng
+        finally:
+            eng.dispose()
 
 
 @pytest.fixture()

@@ -233,3 +233,7 @@ P0007 D0029 直接复用 D0027 服务身份、路由版本、事务发件箱和�
 依据 [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 与[工具接口](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)适配。
 参考 [Ollama 模型工具调用](https://docs.ollama.com/capabilities/tool-calling)，只使用已安装模型做本机验证，不发行模型。
+
+## P0009 · 本机环境与角色配置（2026-12-29）
+
+DIRECT_REUSE — 现有 Alembic 链、system_init、PostgreSQL 16、pytest、Playwright、角色模板、IAM 复核与审计。ADAPT — 测试守卫、运行入口和现有权限矩阵按新任务书补入实例核实、套件互斥与角色目录。未复制第三方源码，未增加运行依赖。

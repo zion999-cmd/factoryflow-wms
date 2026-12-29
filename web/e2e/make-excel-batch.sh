@@ -6,7 +6,7 @@
 # whole batch must then be refused.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:-postgresql+psycopg://factoryflow:factoryflow@localhost:5433/factoryflow_e2e}"
+export FFWMS_DATABASE_URL="${FFWMS_E2E_DATABASE_URL:?请用 ./wms browser}"
 mkdir -p "${ROOT}/tmp"
 cd "${ROOT}/backend"
 WAREHOUSE="${1:-DSN-WH}"

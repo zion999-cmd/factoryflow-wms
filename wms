@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+exec backend/.venv/bin/python tools/wms-ops/local_env.py "$@"

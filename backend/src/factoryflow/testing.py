@@ -19,9 +19,9 @@ def assert_safe_test_database(name: str | None) -> str:
     Raises RuntimeError unless the name is a safe SQL identifier that starts
     with the dedicated test prefix.
     """
-    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+    if not isinstance(name, str) or len(name) > 63 or not _IDENTIFIER.fullmatch(name):
         raise RuntimeError(f"unsafe test database name: {name!r}")
-    if not name.startswith(_ALLOWED_PREFIX):
+    if name != _ALLOWED_PREFIX and not name.startswith(_ALLOWED_PREFIX + "_"):
         raise RuntimeError(
             f"refusing destructive operation on non-test database: {name!r}"
         )
@@ -90,3 +90,45 @@ class TestAdmissionClient:
                 )
 
         return _Scoped(session, **kwargs)
+
+
+@contextmanager
+def exclusive_test_database(url, *, reset):
+    """Hold a dedicated connection across reset, migration and the whole suite."""
+    import os
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.pool import NullPool
+
+    parsed = make_url(url)
+    name = assert_safe_test_database(parsed.database)
+    engine = create_engine(parsed, poolclass=NullPool)
+    try:
+        with engine.connect() as conn:
+            db, user, owner, cluster = conn.execute(text("""
+                SELECT current_database(), current_user, pg_get_userbyid(datdba),
+                       current_setting('cluster_name')
+                FROM pg_database WHERE datname=current_database()
+            """)).one()
+            expected = os.getenv("FFWMS_LOCAL_INSTANCE")
+            if db != name or owner != user or (parsed.username and parsed.username != user):
+                raise RuntimeError("测试连接与数据库身份不一致")
+            if expected or user == "ff_test":
+                if not expected or cluster != expected or user != "ff_test":
+                    raise RuntimeError("请通过 ./wms 验证本机测试实例")
+            if not conn.scalar(text("SELECT pg_try_advisory_lock(913725, 1)")):
+                raise RuntimeError("TEST 已有测试套件运行，拒绝并行重置")
+            if reset:
+                if conn.scalar(text("""
+                    SELECT EXISTS(SELECT FROM pg_stat_activity
+                    WHERE datname=current_database() AND pid<>pg_backend_pid()
+                    AND backend_type='client backend')
+                """)):
+                    raise RuntimeError("TEST 尚有业务连接，拒绝重置")
+                conn.execute(text("DROP SCHEMA public CASCADE"))
+                conn.execute(text("CREATE SCHEMA public"))
+            conn.commit()
+            yield
+    finally:
+        engine.dispose()

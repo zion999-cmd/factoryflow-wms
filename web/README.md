@@ -6,14 +6,14 @@ React + TypeScript + Vite 前端，构建为静态资源，由 FastAPI 在 `/app
 ## 环境要求
 
 - Node.js 20+（本项目在 22.x 上验证）与 npm 10+
-- 运行中的 FactoryFlow 后端（默认 `http://127.0.0.1:8000`）
+- 运行中的 FactoryFlow 后端（默认 `http://127.0.0.1:18800`）
 
 ## 安装与开发
 
 ```bash
 cd web
 npm ci                      # 可重复安装（package-lock.json 已提交）
-FFWMS_API=http://127.0.0.1:8000 npm run dev   # http://127.0.0.1:5173/app/
+cd .. && ./wms vite         # http://127.0.0.1:15173/app/，先启动 ./wms dev
 ```
 
 Vite 会把 `/v1` 与 `/health` 代理到 `FFWMS_API`，因此开发时的同源/Cookie 行为与生产一致。
@@ -28,7 +28,7 @@ npm run build               # 产出 web/dist
 后端启动时自动挂载 `web/dist`：
 
 ```bash
-FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory --port 8000
+./wms dev  # 仓库根目录
 ```
 
 - `/app` 与 `/app/*` 返回 `index.html`（SPA 路由），`/app/assets/*` 为静态资源；
@@ -42,7 +42,7 @@ FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory -
 | `npm run typecheck` | TypeScript 严格类型检查 |
 | `npm run lint` | ESLint（0 warning 策略） |
 | `npm test` | Vitest + Testing Library 单元/组件测试 |
-| `npm run e2e` | Playwright 浏览器验收（真实后端 + PostgreSQL） |
+| 根目录 `./wms browser` | Playwright 浏览器验收（真实后端 + PostgreSQL） |
 | `npm run gen:api` | 由 `docs/contracts/openapi.json` 生成 `src/api/schema.d.ts` |
 
 ## Warehouse Designer（P0006.2）
@@ -52,21 +52,19 @@ FFWMS_WEB_DIST=/path/to/web/dist uvicorn factoryflow.main:create_app --factory -
 接口在 `src/api/designer.ts`：只读走 `invokeRead`（不产生待确认命令），应用走
 `useSubmission().write()`（稳定 `command_ref`，失败先查命令）。
 
-E2E：`FFWMS_EVIDENCE=p0006.2 npx playwright test e2e/designer.spec.ts`（A–J，真实后端 + PostgreSQL）。
+E2E：`./wms browser e2e/designer.spec.ts`（A–J，真实后端 + PostgreSQL）。
 
 ## 浏览器验收（E2E）
 
 ```bash
-bash web/e2e/prepare-db.sh          # 全新库 + 迁移 + 两个引导账号
-cd web && npx playwright test       # 10 个场景 A–J，报告写入 docs/evidence/p0006.1/
+./wms build
+./wms browser e2e/web-console.spec.ts
 ```
 
-- `prepare-db.sh` 创建 `factoryflow_e2e`（可用 `FFWMS_E2E_DB` 覆盖），执行 `alembic upgrade head`，
-  再运行专用 `web/e2e/accounts.py` 建立历史组合岗位 `admin` 与 `approver`，仅限独立空白 E2E 库
-  （密码取自 `FFWMS_E2E_PASSWORD`，默认仅用于本地验收）。
+- 使用[统一 TEST](../infra/local.md)，浏览器、后端测试共用互斥保护，测试前重建专库中的 public 并迁移。测试岗仅在此安装。
 - E2E 自身通过界面创建业务主数据；库存通过 `web/e2e/seed-stock.sh` 调用真实 Core 服务生成
   （入库操作页属 P0006.3）。
-- 每次重跑前必须重建库：场景假设初始库为空（重复代码会被真实业务规则拒绝）。
+- 重复执行本组需重置 TEST：场景假设初始库为空（重复代码会被真实业务规则拒绝）。
 - 场景顺序有意义（`workers: 1`）：B 创建主数据、C/D 产生真实库存与审批、E 建立受限账号、
   F 维护角色/凭证/委托、G 验证响应丢失后的命令恢复、H 复用一个已存在的仓库做跨仓/跨货主隔离。
   单独运行 H 需要先跑 B/C。
