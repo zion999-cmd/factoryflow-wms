@@ -15,6 +15,7 @@ export function useCapabilityRead<T>(
   capabilityId: string,
   payload: Record<string, unknown> | null,
   extract?: (result: unknown) => T,
+  refreshKey?: number,
 ) {
   const { token, scopeGeneration } = useSession();
   const [data, setData] = useState<T | null>(null);
@@ -23,11 +24,13 @@ export function useCapabilityRead<T>(
   const sequence = useRef(0);
 
   const reload = useCallback(async () => {
+    const current = ++sequence.current;
     if (!token || payload === null) {
+      setLoading(false);
+      setError(null);
       setData(null);
       return;
     }
-    const current = ++sequence.current;
     setLoading(true);
     setError(null);
     try {
@@ -42,10 +45,12 @@ export function useCapabilityRead<T>(
       if (current === sequence.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, capabilityId, JSON.stringify(payload), scopeGeneration]);
+  }, [token, capabilityId, JSON.stringify(payload), scopeGeneration, refreshKey]);
 
   useEffect(() => {
+    const epoch=sequence;
     void reload();
+    return () => { epoch.current++; };
   }, [reload]);
 
   return { data, error, loading, reload };

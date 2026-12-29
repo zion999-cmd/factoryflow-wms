@@ -20,6 +20,7 @@ test('企业流程发布、双岗期初会签、停用后接续和实际建账',
     }
     await page.getByRole('button',{name:'检查并模拟'}).click();
     await expect(page.getByText('期初建账 → 独立签核 → 转原业务执行 → 等待正式凭证消费 → 结束')).toBeVisible();
+    await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:'../docs/evidence/p0009/run/flows.png',fullPage:true});
     await page.getByPlaceholder('填写保存或发布原因').fill('旧仓切换须双人会签');
     await page.getByRole('button',{name:'保存草稿'}).click();

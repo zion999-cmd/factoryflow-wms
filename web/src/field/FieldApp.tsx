@@ -119,19 +119,25 @@ function Station({name,children}:{name:string;children:React.ReactNode}) {
 function Scanner({ label, onCode }: { label: string; onCode: (code: string) => void }) {
   const [text, setText] = useState('');
   const oversized = text.trim().length > 180;
+  const [reads,count]=useState(0);
+  const input=useRef<import('antd').InputRef>(null);
   function submit(e: FormEvent) {
     e.preventDefault();
     const code = text.trim();
     if (!code || oversized) return;
+    count(n=>n+1);
     onCode(code);
+    input.current?.focus();
     setText('');
   }
-  return <form className="fieldScan" onSubmit={submit}>
-    <Input aria-label={label} prefix={<BarcodeOutlined/>} autoComplete="off" placeholder={label}
+  return <><form className="fieldScan" onSubmit={submit}>
+    <Input ref={input} aria-label={label} prefix={<BarcodeOutlined/>} autoComplete="off" placeholder={label}
       value={text} onChange={e => setText(e.target.value)}/>
-    {oversized && <Alert type="warning" message="编码超过 180 字符，请核实标签。"/>}
     <Button htmlType="submit" type="primary">识别</Button>
-  </form>;
+  </form>
+    {oversized?<Alert type="warning" message="编码超过 180 字符，请核实标签。"/>:
+      reads>0&&<div className="scanFeedback" role="status">已读取 {reads} 次 · 请核对业务结果</div>}
+  </>;
 }
 
 const modes = { hu_code: '容器', location: '库位', product: '物料', serial_no: '序列号', lot_code: '批次' };
@@ -140,14 +146,14 @@ type Mode = keyof typeof modes;
 function FindStock() {
   const [mode, setMode] = useState<Mode>('hu_code');
   const { token, scope } = useSession();
-  const [match, setMatch] = useState<{code:string; field:string; value:string|number}>();
+  const [match, setMatch] = useState<{code:string; field:string; value:string|number; read:number}>();
   const [error, setError] = useState('');
   const [offset, setOffset] = useState(0);
   const seq = useRef(0);
   const stock = useCapabilityRead<ConsolePage<StockRow>>('CAP-WEB-003', !match ? null : {
     warehouse_id: scope.warehouseId, owner_id: scope.ownerId ?? undefined,
     [match.field]: match.value, limit: 10, offset,
-  });
+  },undefined,match?.read);
   usePageBusinessContext({ module: '现场库存', warehouseId: scope.warehouseId, ownerId: scope.ownerId,
     row: match && { kind: mode, label: match.code } });
   async function search(code:string) {
@@ -159,8 +165,8 @@ function FindStock() {
         const exact = await loadPicker(token, mode, { ...scope, scan: code, limit: 2 });
         if (seqNow !== seq.current) return;
         if (!exact[0] || exact.length !== 1) return setError('无法唯一定位，请检查完整编码和货主。');
-        setMatch({ code:exact[0].code, field: mode + '_id', value: exact[0].id });
-      } else setMatch({code, field: mode, value: code});
+        setMatch({read:seqNow, code:exact[0].code, field: mode + '_id', value: exact[0].id });
+      } else setMatch({read:seqNow,code, field: mode, value: code});
     } catch (e) { if (seqNow === seq.current) setError(describeError(e)); }
   }
   return <>
@@ -170,7 +176,7 @@ function FindStock() {
     <Scanner key={mode} label={'扫描或输入' + modes[mode] + '编码'} onCode={search}/>
     {error && <Alert type="warning" message={error}/>}
     {match && <>
-      <Button icon={<SyncOutlined/>} onClick={stock.reload}>{match.code} · 刷新</Button>
+      <Button className="currentScan" icon={<SyncOutlined/>} onClick={stock.reload}>{match.code} · 刷新</Button>
       {stock.loading ? <p>正在核对实存…</p> : stock.error ? <Alert type="warning" message={stock.error}/> :
       stock.data && <>
         {!stock.data.total && <Empty description="当前授权范围未查到库存"/>}
@@ -209,7 +215,7 @@ function Queue() {
     <Button type={mine?'primary':'default'} onClick={() => { setMine(true); setOffset(0); }}>分派给我</Button>
     <Button type={!mine?'primary':'default'} onClick={() => { setMine(false); setOffset(0); }}>授权队列</Button>
     <Button aria-label="刷新队列" icon={<SyncOutlined/>} onClick={tasks.reload}/>
-    <Scanner label="扫描任务号" onCode={s => { setSearch(s); setOffset(0); }}/>
+    <Scanner label="扫描任务号" onCode={s => { if(s===search&&!offset)void reload();setSearch(s); setOffset(0); }}/>
     {search && <Button onClick={() => {setSearch('');setOffset(0);}}>清除筛选 · {search}</Button>}
     {!scope.warehouseId ? <p>请先选择仓库。</p> : tasks.loading ? <p>正在读取任务…</p> :
       tasks.error ? <Alert type="error" message={tasks.error}/> : tasks.data && <>

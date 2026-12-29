@@ -1,3 +1,4 @@
+import {operation} from '../approvals/operation';
 import { Alert, Card, Col, Drawer, Row, Space, Spin, Table, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RiskDesk } from './RiskDesk';
@@ -32,8 +33,8 @@ interface Sample {
   order_no?: string;
   transit_id?: number;
   qty?: string;
-  from_location_id?: number;
-  to_location_id?: number;
+  from_location_code?: string;
+  to_location_code?: string;
   id?: number;
   approval_id?: string;
   capability_id?: string;
@@ -65,6 +66,11 @@ interface Overview {
 type KpiKey = 'stock' | 'receipts' | 'putaway' | 'pick' | 'transit' | 'exceptions' | 'approvals' | 'held';
 
 export function DashboardPage() {
+  const {scopeGeneration}=useSession();
+  return <Shift key={scopeGeneration}/>;
+}
+
+function Shift() {
   const { token, scope, can, scopeGeneration } = useSession();
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,10 +90,7 @@ export function DashboardPage() {
     try {
       const payload: Record<string, unknown> = { warehouse_id: scope.warehouseId, limit: 20 };
       if (scope.ownerId !== null) payload.owner_id = scope.ownerId;
-      const generation = scopeGeneration;
       const response = await invokeRead<{ result: Overview }>(token, 'CAP-RPT-001', payload);
-      // A reply that arrives after the user switched warehouse/owner describes the old scope.
-      if (generation !== scopeGeneration) return;
       setData(response.result.result);
     } catch (cause) {
       setError(describeError(cause));
@@ -95,7 +98,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [canRead, token, scope.warehouseId, scope.ownerId, scopeGeneration]);
+  }, [canRead, token, scope.warehouseId, scope.ownerId]);
 
   useEffect(() => {
     void load();
@@ -157,9 +160,9 @@ export function DashboardPage() {
         <Table size="small" rowKey="transit_id" dataSource={data.in_transit.sample} pagination={false}
           columns={[
             { title: '任务号', dataIndex: 'task_no' },
-            { title: '数量', render: (_, row) => <Quantity value={row.qty} /> },
-            { title: '来源库位', dataIndex: 'from_location_id' },
-            { title: '目的库位', dataIndex: 'to_location_id' },
+            { title: '数量', render: (_, row) => <Quantity value={row.qty} uom={row.uom} /> },
+            { title: '来源库位', dataIndex: 'from_location_code' },
+            { title: '目的库位', dataIndex: 'to_location_code' },
             { title: '状态', render: (_, row) => <StatusTag state={row.state} /> },
           ]}
           locale={{ emptyText: <EmptyState text="没有在途记录" /> }} />
@@ -170,7 +173,7 @@ export function DashboardPage() {
         <Table size="small" rowKey="approval_id" dataSource={data.approvals.sample} pagination={false}
           columns={[
             { title: '审批号', render: (_, row) => <Link to={`/approvals/${row.approval_id}`}>{(row.approval_id ?? '').slice(0, 8)}</Link> },
-            { title: '能力', dataIndex: 'capability_id' },
+            { title: '业务操作', render: (_, row) => operation({capability_id:row.capability_id}) },
             { title: '申请人', dataIndex: 'requested_by' },
           ]}
           locale={{ emptyText: <EmptyState text="没有待审批事项" /> }} />
@@ -211,7 +214,7 @@ export function DashboardPage() {
 
   return (
     <Page title="运营工作台" breadcrumb={['运营工作台']}
-      description="显示当前业务作用域内的库存、任务与审批概况；每次刷新读取最新数据。">
+      description="按当前仓库和货主查看库存、任务与审批。选择指标查看明细。">
       <RiskDesk key={scopeGeneration} />
       {scope.warehouseId === null && (
         <Alert type="info" showIcon message="尚未选择仓库：请在顶部作用域中选择仓库。" />
@@ -234,7 +237,7 @@ export function DashboardPage() {
               ))}
             </div>
             <Row gutter={16}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Card variant="outlined" title="任务分布"
                   extra={<Link to="/tasks">任务中心</Link>}>
                   {Object.keys(data.tasks.by_kind).length === 0 ? (
@@ -249,7 +252,7 @@ export function DashboardPage() {
                   )}
                 </Card>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Card variant="outlined" title="异常与审批" extra={<Link to="/approvals">审批中心</Link>}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <Typography.Text>位置异常</Typography.Text>

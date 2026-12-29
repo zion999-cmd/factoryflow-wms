@@ -4,6 +4,8 @@ import { useSession } from '../app/session-context';
 import { describeError } from '../api/errors';
 import { t } from '../i18n';
 
+import {Identity} from '../layout/Identity';
+
 interface LoginForm {
   code: string;
   password: string;
@@ -14,21 +16,14 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: '#f5f6f8',
-      }}
-    >
-      <Card style={{ width: 380 }} variant="outlined">
-        <Typography.Title level={4} style={{ marginTop: 0 }}>
+    <div className="entryScreen">
+      <Card className="entryForm" variant="outlined">
+        <Identity/>
+        <Typography.Title level={4} style={{ marginTop: 14, fontSize:24 }}>
           {t('app.name')}
         </Typography.Title>
         <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
-          {t('app.tagline')} · 请使用已开通的账号登录；可见范围由你的授权决定。
+          {t('app.tagline')} · 使用岗位账号登录
         </Typography.Paragraph>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
         <Form<LoginForm>
@@ -43,7 +38,7 @@ export function LoginPage() {
           }}
         >
           <Form.Item name="code" label={t('auth.code')} rules={[{ required: true }]}>
-            <Input autoComplete="username" placeholder="例如 admin" />
+            <Input autoComplete="username" placeholder="输入登录账号" />
           </Form.Item>
           <Form.Item name="password" label={t('auth.password')} rules={[{ required: true }]}>
             <Input.Password autoComplete="current-password" />

@@ -536,6 +536,11 @@ def test_cross_warehouse_transit_needs_both_ends_in_scope(db, structure):
     assert from_source["in_transit"]["open"] == 1
     from_target = _overview(db, both_ends, warehouse_id=target_wh.id)
     assert from_target["in_transit"]["open"] == 1
+    assert not payload["in_transit"]["sample"]
+    for view in (from_target, from_source):
+        trip, = view["in_transit"]["sample"]
+        assert (trip["from_location_code"], trip["to_location_code"]) == (structure.loc_a.code, remote.code)
+        assert trip["uom"] == identity.uom and Decimal(trip["qty"]) == 2
     # A warehouse the caller does not hold at all is still refused, not answered with zero.
     with pytest.raises(ValidationError):
         _overview(db, source_only, warehouse_id=target_wh.id)

@@ -336,7 +336,10 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
     transit_count = session.scalar(
         select(func.count()).select_from(TaskTransit).where(*transit_filter)) or 0
     transits = session.execute(
-        select(TaskTransit, TaskLine, WarehouseTask)
+        select(TaskTransit, TaskLine, WarehouseTask,
+               select(Location.code).where(Location.id == TaskTransit.from_location_id).scalar_subquery(),
+               select(Location.code).where(Location.id == TaskTransit.to_location_id).scalar_subquery(),
+               select(InventoryIdentity.uom).where(InventoryIdentity.id == TaskTransit.identity_id).scalar_subquery())
         .join(TaskLine, TaskLine.id == TaskTransit.task_line_id)
         .join(WarehouseTask, WarehouseTask.id == TaskLine.task_id)
         .where(*transit_filter).order_by(TaskTransit.id.desc()).limit(sample)).all()
@@ -430,12 +433,13 @@ def overview(session: Session, *, scope, warehouse_id: int | None = None,
             "open": int(transit_count),
             "sample": [{"transit_id": transit.id, "task_id": task.id,
                         "task_no": task.task_no, "qty": str(transit.qty),
-                        "state": transit.state,
+                        "state": transit.state, "uom": unit,
+                        "from_location_code": source_code, "to_location_code": destination_code,
                         "from_location_id": transit.from_location_id,
                         "to_location_id": transit.to_location_id,
                         "started_at": None if transit.started_at is None
                         else transit.started_at.isoformat()}
-                       for transit, line, task in transits],
+                       for transit, line, task, source_code, destination_code, unit in transits],
         },
         "exceptions": {
             "position_mismatches": int(mismatches_count),

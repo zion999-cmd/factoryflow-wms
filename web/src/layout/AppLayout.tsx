@@ -1,10 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Button, Dropdown, Layout, Menu, Select, Space, Tag, Typography, message } from 'antd';
+import { Button, Dropdown, Layout, Drawer, Grid, Select, Space, Tag, Typography, message } from 'antd';
 import { MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from '@ant-design/icons';
 import { useState } from 'react';
 import { useSession } from '../app/session-context';
-import { NAV_GROUPS, NAV_ITEMS } from '../app/navigation';
+import { ModuleIndex } from './ModuleIndex';
 import { t } from '../i18n';
 import { PendingCommandsBar } from '../components/PendingCommandsBar';
 
@@ -14,70 +14,44 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const items = useMemo(() => {
-    const permissions = session?.permissions ?? [];
-    return NAV_GROUPS.map((group) => ({
-      key: group.key,
-      type: 'group' as const,
-      label: group.label,
-      children: NAV_ITEMS.filter(
-        (item) =>
-          item.group === group.key &&
-          (!item.permission || permissions.includes(item.permission)
-            || (item.anyPermission ?? []).some((needed) => permissions.includes(needed))),
-      ).map((item) => ({ key: item.path, label: item.label })),
-    })).filter((group) => group.children.length > 0);
-  }, [session]);
-
-  const selectedKey = useMemo(() => {
-    const match = NAV_ITEMS.filter((item) => item.path !== '/')
-      .map((item) => item.path)
-      .filter((path) => location.pathname.startsWith(path))
-      .sort((a, b) => b.length - a.length)[0];
-    return match ?? '/';
-  }, [location.pathname]);
-
-  const activeWarehouseLabel =
-    warehouses.find((row) => row.id === scope.warehouseId)?.name ?? '未选择';
+  const narrow=Grid.useBreakpoint().lg===false;
+  const [panel,show]=useState(false);
+  const [focus,requestFocus]=useState(0);
+  useEffect(()=>{
+    function keyboard(e:KeyboardEvent){
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!e.altKey&&!e.isComposing){
+        if(document.querySelector('.ant-modal-wrap:not([style*="display: none"]),.ant-drawer-open,.assistantBox'))return;
+        e.preventDefault();
+        if(narrow)show(true);else setCollapsed(false);
+        requestFocus(n=>n+1);
+      }
+    }
+    window.addEventListener('keydown',keyboard);
+    return()=>window.removeEventListener('keydown',keyboard);
+  },[narrow]);
+  const hidden=narrow?!panel:collapsed;
+  const index=<ModuleIndex focus={focus} close={()=>show(false)}/>;
   const activeOwnerLabel = owners.find((row) => row.id === scope.ownerId)?.name ?? '全部';
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Layout.Sider collapsible collapsed={collapsed} trigger={null} width={232} theme="light">
-        <div style={{ height: 56, display: 'flex', alignItems: 'center', padding: '0 16px' }}>
-          <Typography.Text strong style={{ fontSize: 15 }}>
-            {t('app.name')}
-          </Typography.Text>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[selectedKey]}
-          items={items}
-          onClick={({ key }) => navigate(key)}
-          style={{ borderInlineEnd: 0 }}
-        />
-      </Layout.Sider>
-      <Layout>
-        <Layout.Header
-          style={{
-            background: '#fff',
-            borderBottom: '1px solid #e6e8ec',
-            paddingInline: 16,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
+    <Layout className="ffShell">
+      {narrow?<Drawer title="岗位导航" placement="left" width={288} open={panel} onClose={()=>show(false)}
+          styles={{body:{padding:0}}} destroyOnClose>{index}</Drawer>:
+        <Layout.Sider className="ffRail" collapsed={collapsed} collapsedWidth={0} trigger={null} width={216}>
+          {!collapsed&&index}
+        </Layout.Sider>}
+      <Layout className="ffArea">
+        <Layout.Header className="ffHeader">
           <Button
             type="text"
-            aria-label={collapsed ? '展开导航' : '收起导航'}
-            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={() => setCollapsed((value) => !value)}
+            aria-label={hidden ? '展开导航' : '收起导航'}
+            icon={hidden ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => narrow ? show(!panel) : setCollapsed(value=>!value)}
           />
           <div className="ffwms-scope-bar">
             <Typography.Text type="secondary">{t('scope.warehouse')}</Typography.Text>
             <Select
-              style={{ minWidth: 180 }}
+              aria-label="当前仓库" popupMatchSelectWidth={false}
               showSearch
               optionFilterProp="label"
               value={scope.warehouseId ?? undefined}
@@ -90,12 +64,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 // Switching scope reloads dependent queries; the pages read the scope from
                 // this context, so nothing stale stays on screen.
                 setScope({ ...scope, warehouseId: value });
-                message.success(`${t('scope.switched')}：${activeWarehouseLabel}`);
+                message.success(`${t('scope.switched')}：${warehouses.find(row=>row.id===value)?.name??'未选择'}`);
               }}
             />
             <Typography.Text type="secondary">{t('scope.owner')}</Typography.Text>
             <Select
-              style={{ minWidth: 180 }}
+              aria-label="当前货主" popupMatchSelectWidth={false}
               showSearch
               optionFilterProp="label"
               value={scope.ownerId ?? undefined}
@@ -109,7 +83,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             />
             {scope.ownerId === null && <Tag>{activeOwnerLabel}</Tag>}
           </div>
-          <div style={{ marginInlineStart: 'auto' }}>
+          <div className="ffAccount">
             <Space>
               {session?.global_scope && <Tag color="blue">全局作用域</Tag>}
               <Button onClick={() => navigate('/pda')}>现场作业</Button>
@@ -122,7 +96,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   ],
                 }}
               >
-                <Button type="text" icon={<UserOutlined />}>
+                <Button className="ffUser" type="text" icon={<UserOutlined />}>
                   {session?.principal_id}
                 </Button>
               </Dropdown>
@@ -130,11 +104,11 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         </Layout.Header>
         <Layout.Content>
-          <div key={location.state?.assistantReceipt ? location.key : 'page'} style={{ maxWidth: 1440, margin: '0 auto' }}>
+          <div key={location.state?.assistantReceipt ? location.key : 'page'} className="ffContent">
             <PendingCommandsBar />
             {children}
           </div>
-          <div style={{ padding: '0 20px 24px', color: '#8c8c8c', fontSize: 12 }}>
+          <div className="ffFoot">
             {t('app.tagline')}
           </div>
         </Layout.Content>

@@ -85,3 +85,20 @@ body:has(.field) :is(.ant-modal .ant-btn,.ant-select-item,.ant-drawer .ant-btn) 
   body:has(.field) :is(.ant-drawer,.ant-modal) .ant-table-content table { width:max-content; min-width:100%; }
   body:has(.field) :is(.ant-drawer,.ant-modal) .ant-table-cell { max-width:245px; overflow-wrap:anywhere; }
 }
+
+.field header {background:#152e3b;min-height:50px;}
+.field header>a,.field .fieldBack {display:inline-flex;align-items:center;min-height:44px;padding-block:0;}
+.field .fieldMenu a {min-height:54px;border-radius:8px;padding:14px;border-color:#d1dfe3;}
+.field .fieldMenu a:is(:hover,:focus-visible){outline:3px solid #188875;}
+.field .fieldMenu a:active {background:#145d5c;color:white;}
+.field article {border-radius:8px;box-shadow:0 1px 2px #12354408;}
+.field article>b {font-size:17px;}
+.field .scanFeedback {margin:-4px 0 12px;padding:5px 10px;background:#deeee9;color:#145343;border-left:3px solid #177864;font-size:14px;}
+.field .currentScan {white-space:normal;max-width:100%;overflow-wrap:anywhere;}
+.field .ant-select,.field .ant-select-selector {min-width:0;}
+.field .ant-pagination :is(.ant-pagination-item,.ant-pagination-prev,.ant-pagination-next){min-width:44px;height:44px;line-height:42px;}
+@media(min-width:700px){
+  .field .fieldMenu a {padding:20px;font-size:18px;}
+  .field .fieldScan .ant-btn {min-width:112px;}
+  .field article {padding:20px;}
+}

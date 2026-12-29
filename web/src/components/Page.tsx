@@ -13,13 +13,13 @@ export interface PageProps {
 export function Page({ title, breadcrumb, description, extra, children }: PageProps) {
   return (
     <div className="ffwms-page">
-      {breadcrumb && breadcrumb.length > 0 && (
+      {breadcrumb && breadcrumb.length > 1 && (
         <Breadcrumb
           style={{ marginBottom: 8 }}
           items={breadcrumb.map((item) => ({ title: item }))}
         />
       )}
-      <div className="ffwms-toolbar" style={{ justifyContent: 'space-between' }}>
+      <div className="ffwms-toolbar pageHeading">
         <div>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {title}
@@ -30,7 +30,7 @@ export function Page({ title, breadcrumb, description, extra, children }: PagePr
             </Typography.Text>
           )}
         </div>
-        <div className="ffwms-toolbar">{extra}</div>
+        {extra&&<div className="ffwms-toolbar">{extra}</div>}
       </div>
       {children}
     </div>

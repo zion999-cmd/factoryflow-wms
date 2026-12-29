@@ -12,6 +12,7 @@ test('配置中心选型、选择功能区和回读分类版本',async({page})=>
   await page.locator('.ant-segmented').getByText('企业集成').click();
   await expect(page.getByText('外部系统与字段映射')).toBeVisible();
   await expect(page.getByRole('link',{name:/使用.*模板/})).toHaveCount(3);
+  await page.evaluate(()=>window.scrollTo(0,0));
   await page.screenshot({path:'../docs/evidence/p0009/run/center.png',fullPage:true});
   await page.getByRole('link',{name:/使用流程制造模板/}).click();
   await expect(page.getByRole('link',{name:/企业集成 · 核对映射/})).toBeVisible();

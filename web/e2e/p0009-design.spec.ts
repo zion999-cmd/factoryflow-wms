@@ -78,6 +78,7 @@ test('库存专岗按容器分组，下钻、改列和导出核对实际在手',
   expect(await readFile(await (await historical).path(),'utf8')).toEqual(file);
   await tab.getByRole('button',{name:'运行报表'}).click();
   await expect(tab.getByText('实时库存结构 · 1 行')).toBeVisible();
+  await page.evaluate(()=>window.scrollTo(0,0));
   await page.screenshot({path:'../docs/evidence/p0009/run/designer.png',fullPage:true});
   await tab.getByRole('button',{name:'下钻'}).click();
   const drawer=page.getByRole('dialog');

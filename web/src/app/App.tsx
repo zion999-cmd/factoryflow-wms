@@ -46,7 +46,18 @@ export function App() {
     !session.owner_ids.length && !session.permissions.some(p => ['admin.identity','admin.authorize'].includes(p));
 
   return (
-    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#1677ff', borderRadius: 6 } }}>
+    <ConfigProvider locale={zhCN} theme={{
+      token:{colorPrimary:'#096b62',colorInfo:'#18618c',colorLink:'#126893',colorText:'#172e3a',
+        colorTextSecondary:'#506676',colorBorder:'#cbd6dd',colorBorderSecondary:'#e0e8ed',
+        colorBgLayout:'#f2f5f7',colorError:'#b52c31',borderRadius:5,fontSize:14,
+        fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif'},
+      components:{
+        Table:{headerBg:'#f2f6f8',headerColor:'#355062',rowHoverBg:'#ecf7f5',cellPaddingBlockSM:10},
+        Button:{primaryShadow:'none',defaultShadow:'none'},
+        Menu:{darkItemBg:'#152e3b',darkItemSelectedBg:'#145d5c',darkItemHoverBg:'#223f4e',darkItemColor:'#d4dfe4',itemHeight:36},
+        Card:{headerFontSizeSM:15},Tabs:{horizontalItemGutter:22},
+      },
+    }}>
       {restoring ? (
         <Result status="info" title="正在恢复会话…" subTitle="正在校验已保存的登录凭证。" />
       ) : !session ? (

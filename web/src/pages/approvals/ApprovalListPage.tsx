@@ -1,3 +1,4 @@
+import {operation} from './operation';
 import { Alert, Button, Descriptions, Drawer, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { ShortEvidence, type Evidence } from '../inbound/ShortClose';
@@ -17,21 +18,6 @@ import { OpeningFacts } from '../config/Opening';
 import { KitFacts } from '../inventory/Kitting';
 
 type View = 'pending' | 'mine' | 'all';
-
-function operation(row: ApprovalSummary) {
-  if (row.capability_id === 'CAP-OPEN-002') return '期初建账';
-  if (row.capability_id === 'CAP-KIT-002') return '组拆套转换';
-  if (row.capability_id === 'CAP-MV-002') return '移库或调拨补偿';
-  if (row.capability_id === 'CAP-TASK-005') {
-    switch (row.task_review?.action) {
-      case 'mark_lost': return '登记在途丢失';
-      case 'restore_loss': return '找回并恢复';
-      case 'write_off_loss': return '核销在途损失';
-      default: return '在途损失处理';
-    }
-  }
-  return row.capability_id === 'CAP-IN-012' ? '入库短收' : row.capability_id;
-}
 
 export function ApprovalListPage() {
   const { token, can, session } = useSession();
