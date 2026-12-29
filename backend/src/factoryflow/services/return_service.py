@@ -604,8 +604,8 @@ def release_quarantine(
 
         _author(session, actor, "return.quality", warehouse_id, identity.owner_id)
     target_quality = "AVAILABLE" if approve else "BLOCKED"
-    quality_service.assert_transition("QUARANTINE", target_quality,
-                                      quality_service.rules_of(session, warehouse_id=warehouse_id)["transitions"])
+    applicable = quality_service.rules_of(session, warehouse_id=warehouse_id)
+    quality_service.assert_transition("QUARANTINE", target_quality, applicable["transitions"])
     facts = evidence(inspection, amount=amount, approve=approve, reason=reason,
                      whole=bool(identity.serial_id) or not session.get(Product, identity.product_id).decimals_allowed)
 
@@ -684,14 +684,18 @@ def release_quarantine(
     location = session.get(Location, location_id)
     if location is None:
         raise ValidationError(f"unknown location {location_id}")
-    session.add(QualityTransition(
+    conversion = QualityTransition(
         warehouse_id=location.warehouse_id, owner_id=identity.owner_id,
         product_id=identity.product_id, from_identity_id=identity.id,
         to_identity_id=new_identity_id, location_id=location_id,
         from_status="QUARANTINE", to_status=target_quality,
         qty=amount, uom=identity.uom, approval_id=None, command_ref=command_ref,
         reason=reason, actor=actor, inspection=facts,
-    ))
+    )
+    session.add(conversion)
+    session.flush()
+    from factoryflow.services.quality_policy import record_use
+    record_use(session, conversion, applicable)
     record_audit(
         session,
         action="return.quality_released" if approve else "return.quality_blocked",

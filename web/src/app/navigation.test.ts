@@ -13,11 +13,17 @@ describe('navigation model', () => {
     }
     // every operational module is real, so the console entries are all present
     expect(NAV_ITEMS.map((item) => item.key)).toEqual([
-      'dashboard', 'alerts', 'configuration', 'masterdata', 'designer', 'definitions', 'partners', 'onboarding',
+      'dashboard', 'alerts', 'configuration', 'masterdata', 'designer', 'definitions', 'quality-rules', 'partners', 'onboarding',
       'inbound', 'putaway', 'inspection', 'incidents', 'inventory',
       'outbound', 'production', 'tasks', 'operations', 'counting', 'reverse', 'strategy', 'reports',
       'approvals', 'integration', 'admin',
     ]);
+  });
+
+  it('keeps the warehouse quality page with the quality operator', () => {
+    expect(NAV_ITEMS.find(r => r.key === 'quality-rules')).toMatchObject({
+      permission:'return.quality',path:'/config/quality',group:'configuration',
+    });
   });
 
   it('keeps every business module behind a read permission', () => {

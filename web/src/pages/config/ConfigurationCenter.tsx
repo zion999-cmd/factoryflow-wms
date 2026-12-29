@@ -16,6 +16,8 @@ const destinations:Destination[]=[
     depends:'先确定货主、仓库、计量单位',outcome:'建立仓储结构、物料档案与包装换算'},
   {name:'分类与业务词汇',route:'/config/definitions',required:['masterdata.read'],
     depends:'物料建档前确认分类',outcome:'管理启用状态、核对版本与使用范围'},
+  {name:'质量转换规则',route:'/config/quality',required:['return.quality'],
+    depends:'仓库、质量岗位和审批人已确定',outcome:'核对本仓转换方向及审批要求，预览变更并发布'},
   {name:'客户与供应商',route:'/config/partners',required:['masterdata.read'],
     depends:'已有货主',outcome:'选择伙伴角色与货主关系，核对单据引用'},
   {name:'仓库与实物约束',route:'/designer',required:['designer.read'],

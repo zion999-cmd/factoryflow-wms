@@ -71,3 +71,14 @@
 - `./wms web-check && make capabilities docs-check` 退出 0，82 项前端单测通过。216 个契约，472 个动作分支，岗位目录包含引用查询所需的附加读权。
 - `./wms browser --build e2e/p0008-route.spec.ts e2e/console-strategy.spec.ts e2e/p0009-config.spec.ts e2e/p0009-reasons.spec.ts` 4 项通过，退出 0。真实收货、生成上架任务、确认和过账，停用第 2 版后在[策略记录](route-history.png)核对第 1 版优先区、实际建议和任务状态。包含 ABC、波次、布局优化、企业字典与库存冻结操作。
 - 补充独立货主 404 与发布事务回滚后，执行 `./wms test -vv --tb=short tests/test_p0009_strategy_evidence.py tests/test_p0008_strategy.py tests/test_p0008_route.py tests/test_p0009_roles.py tests/test_p00054_space_abc_slotting.py tests/test_p00051_http_outbound.py tests/test_p0007_putaway.py tests/test_p0009_configuration.py tests/test_p0007_foundation.py tests/test_p0008_action_receipts.py`，82 项通过，62.70 秒，退出 0。包含并发争用、失效版本拒绝、FEFO、物理约束和部分上架。
+
+## 质量状态方向与版本
+
+起点 41cad1d，0079。统一 TEST，真实 PostgreSQL 与 HTTP。使用质量岗位与管理员分别执行业务及设置测试前置条件。
+
+- 新增 test_legacy_cannot_overwrite_quality_rules 在旧实现首次复现，第二次不带版本发布返回 200，预期 409，退出 1。修复后只兼容没有旧规则、库存流水或入库单的首次初始化。已有业务的仓库即使未设置过规则，也须先预览。
+- `./wms test -vv --tb=short tests/test_p0009_quality_policy.py tests/test_p00055_freeze_quality.py tests/test_p0007_inspection.py tests/test_p0009_roles.py tests/test_p0007_reverse.py tests/test_p00051_http_returns_inventory.py tests/test_returns.py tests/test_w4_4_1_returns.py tests/test_w4_4_counting_returns.py tests/test_w4_5_reverse_documents.py tests/test_p0009_strategy_evidence.py`，140 项通过，117.08 秒，2 条测试辅助类收集警告，退出 0。验证预览无写入、篡改拒绝、同命令回放、实际转换后旧版本可查，竞争发布通过 PostgreSQL 锁等待确认先后。
+- 前端第一次 81/82 项，新增导航漏登，退出 2。补齐入口清单及岗位权限断言。两次 `./wms web-check && make capabilities docs-check lint` 均退出 0，类型、ESLint 和 83 项 Vitest 通过。216 个契约，473 个顶层动作。
+- `./wms browser --build e2e/p0009-quality.spec.ts e2e/p0007-inspection.spec.ts e2e/p0009-config.spec.ts e2e/p0007-foundation.spec.ts`，7 项通过，1.5 分钟，退出 0。仅单仓单货主、质量与主数据读权的人员在预览时 SQL 版本 0，确认后为 1。原有比例抽检、全检隔离和配置入口一并复测。
+- 追加实际转换分页后，`./wms test -vv --tb=short tests/test_p0009_quality_policy.py tests/test_p00055_freeze_quality.py tests/test_p0007_inspection.py tests/test_p0009_roles.py`，39 项通过，46.36 秒，退出 0。先后按两个版本各执行一次送检，按一条一页核实第 2 版与第 1 版、完整记录和结束标识。
+- `./wms browser --build e2e/p0009-quality.spec.ts` 复测 1 项通过，13.4 秒，退出 0。在正式入库上架 5 EA 后发布第 1 版，质量岗实际转待检 2 EA。[岗位回读](quality-policy.png)核对物料、库位、方向和实际采用版本。全页截屏右下助手覆盖版本尾字，浏览器断言核对完整文本，后续全局交互检查保留此情形。

@@ -225,6 +225,8 @@ def convert(
     )
     session.add(record)
     session.flush()
+    from factoryflow.services.quality_policy import record_use
+    record_use(session, record, configured)
     return {"from_identity_id": identity.id, "to_identity_id": to_identity_id,
             "from_status": identity.quality_status, "to_status": to_status,
             "qty": str(quantity), "uom": balance.uom,
@@ -241,14 +243,33 @@ def available_quantity(session: Session, *, identity: InventoryIdentity) -> Deci
 
 
 def history(session: Session, *, warehouse_id: int, product_id: int | None = None,
-            owner_id: int | None = None, limit: int = 200) -> list[dict[str, Any]]:
-    stmt = select(QualityTransition).where(QualityTransition.warehouse_id == warehouse_id)
+            owner_id: int | None = None, limit: int = 200,
+            offset: int = 0) -> list[dict[str, Any]]:
+    from factoryflow.domain.models import Location, Product
+
+    stmt = (select(QualityTransition, Product.sku, Location.code)
+            .join_from(QualityTransition, Product, Product.id == QualityTransition.product_id)
+            .join_from(QualityTransition, Location, (Location.id == QualityTransition.location_id)
+                       & (Location.warehouse_id == warehouse_id))
+            .where(QualityTransition.warehouse_id == warehouse_id))
     if product_id is not None:
         stmt = stmt.where(QualityTransition.product_id == product_id)
     if owner_id is not None:
         stmt = stmt.where(QualityTransition.owner_id == owner_id)
-    rows = session.scalars(stmt.order_by(QualityTransition.id.desc()).limit(limit)).all()
+    rows = session.execute(stmt.order_by(QualityTransition.id.desc()).offset(offset).limit(limit)).all()
+    from factoryflow.domain.masterdata import StrategyRun
+    from factoryflow.services.quality_policy import USE
+
+    key = StrategyRun.result["transition"].as_integer()
+    versions = dict(session.execute(
+        select(key, StrategyRun.params["version"].as_integer())
+        .join_from(StrategyRun, QualityTransition, QualityTransition.id == key)
+        .where(StrategyRun.code == USE, StrategyRun.warehouse_id == warehouse_id,
+               StrategyRun.owner_id == QualityTransition.owner_id,
+               QualityTransition.id.in_([r.id for r, _, _ in rows]))
+    ).all()) if rows else {}
     return [{"id": row.id, "product_id": row.product_id, "owner_id": row.owner_id,
+             "policy_version": versions.get(row.id), "sku": sku, "location": location,
              "inspection": row.inspection,
              "from": row.from_status, "to": row.to_status, "qty": str(row.qty),
              "uom": row.uom, "location_id": row.location_id,
@@ -256,7 +277,7 @@ def history(session: Session, *, warehouse_id: int, product_id: int | None = Non
              "to_identity_id": row.to_identity_id, "command_ref": row.command_ref,
              "approval_id": row.approval_id, "reason": row.reason, "actor": row.actor,
              "at": row.created_at.isoformat() if row.created_at else None}
-            for row in rows]
+            for row, sku, location in rows]
 
 
 def assert_usable(session: Session, *, identity_id: int, qty: Decimal) -> None:

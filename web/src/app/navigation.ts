@@ -27,6 +27,8 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'designer.read', group: 'configuration' },
   { key: 'definitions', path: '/config/definitions', label: t('nav.definitions'),
     permission: 'masterdata.read', group: 'configuration' },
+  { key: 'quality-rules', path: '/config/quality', label: '质量转换规则',
+    permission: 'return.quality', group: 'configuration' },
   { key: 'partners', path: '/config/partners', label: t('nav.partners'),
     permission: 'masterdata.read', group: 'configuration' },
   { key: 'onboarding', path: '/config/onboarding', label: t('nav.onboarding'),

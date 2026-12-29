@@ -6066,6 +6066,7 @@
             "convert",
             "history",
             "get_rules",
+            "preview_rule",
             "set_rule"
           ]
         },
@@ -6101,6 +6102,29 @@
         },
         "owner_id": {
           "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "change_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "impact_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "transitions": {
           "type": "object",
@@ -6149,7 +6173,8 @@
       "CONFLICT"
     ],
     "audit_events": [
-      "quality.converted"
+      "quality.converted",
+      "quality.rules_set"
     ],
     "documentation_ref": "help/capabilities/cap-ie-003-quality.md",
     "contract_version": "1.0.0",

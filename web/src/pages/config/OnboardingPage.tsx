@@ -140,6 +140,9 @@ function WarehouseSetup() {
       <Space wrap style={{marginBottom:12}}>
         <Link to="/config">返回配置中心</Link>
         <Link to="/masterdata">先建货主与仓库</Link>
+        {session?.permissions.includes('return.quality')&&<Link to="/config/quality">核对质量转换规则</Link>}
+        {session?.permissions.includes('stock.read')&&<Link to="/strategy">设置上架和拣选策略</Link>}
+        {session?.permissions.includes('admin.identity')&&<Link to="/admin">配置岗位与人员</Link>}
         {session?.permissions.includes('designer.read')&&<Link to="/designer">维护库位和容量</Link>}
         {session?.permissions.includes('config.manage')&&<Link to="/approvals">配置审批规则</Link>}
         {(mode==='企业集成'||mode==='自动化协同')&&session?.permissions.includes('integration.read')&&

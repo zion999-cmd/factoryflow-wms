@@ -21,7 +21,7 @@ def test_directory_matches_registry_and_real_access(db, admin):
     assert {r["code"] for r in data["permissions"]} == known_permissions()
     assert all(r["name"] != r["code"] for r in data["permissions"])
     assert {r["key"] for r in data["actions"]} == set(ADMITTED_CAPABILITIES)
-    assert len(data["actions"]) == 472
+    assert len(data["actions"]) == 473
     assert {r["action"]: r["extra"]["关联业务明细"] for r in data["actions"]
             if r["key"] == "CAP-RES-013" and "关联业务明细" in r["extra"]} == {
                 "putaway_references": ["task.read"], "allocation_references": ["outbound.read"]}

@@ -1208,6 +1208,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                                 "convert",
                                                 "history",
                                                 "get_rules",
+                                                "preview_rule",
                                                 "set_rule"
                                 ]
                 },
@@ -1244,6 +1245,11 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                 "owner_id": {
                                 "type": "integer"
                 },
+                "limit": {"type":"integer", "minimum":1, "maximum":50},
+                "offset": {"type":"integer", "minimum":0, "maximum":1000000},
+                "change_reason": {"type":"string", "minLength":1, "maxLength":255},
+                "expected_version": {"type":"integer", "minimum":0},
+                "impact_digest": {"type":"string", "pattern":"^[0-9a-f]{64}$"},
                 "transitions": {
                                 "type": "object",
                                 "description": "Per source status, the allowed target statuses; may narrow, never bypass approval.",
@@ -1271,7 +1277,7 @@ def build_registry(session_factory=None) -> CapabilityRegistry:
                                    "to_status"),
             error_codes=["VALIDATION_ERROR", "CONFLICT"],
             audit_events=[
-                "quality.converted"
+                "quality.converted", "quality.rules_set"
 ],
             documentation_ref="help/capabilities/cap-ie-003-quality.md",
         )
@@ -5499,27 +5505,22 @@ def make_handlers(session: Session, *, scope=None, principal: str | None = None,
                 "several owners"
             )
 
-        if action in ("history", "get_rules", "set_rule"):
+        from factoryflow.services import quality_policy
+        if action == "history" or action in quality_policy.ACTIONS:
             if not payload.get("warehouse_id"):
                 raise ValidationError("请选择仓库。")
             scope.assert_warehouse(payload["warehouse_id"])
         if action == "history":
-            return {"action": action, "rows": quality_service.history(
+            limit = payload.get("limit", 200)
+            rows = quality_service.history(
                 session, warehouse_id=payload["warehouse_id"],
-                product_id=payload.get("product_id"),
-                owner_id=_owner_scope(payload.get("owner_id"))), "result": {}}
-        if action == "get_rules":
-            # 规则（含 approval_required）直接出现在响应结果里，调用方不必猜嵌套结构
-            return {"action": action, "rows": [], **quality_service.rules_of(
-                session, warehouse_id=payload["warehouse_id"])}
-        if action == "set_rule":
-            rules = quality_service.set_rules(
-                session, warehouse_id=payload["warehouse_id"],
-                transitions=payload.get("transitions") or {})
-            audit_business(session, action="quality.rules_set", entity="strategy_config",
-                           entity_id=str(payload["warehouse_id"]), actor=_actor(),
-                           metadata={"configured": rules["configured"]})
-            return {"action": action, "rows": [], **rules}
+                product_id=payload.get("product_id"), limit=limit + 1,
+                offset=payload.get("offset", 0),
+                owner_id=_owner_scope(payload.get("owner_id")))
+            return {"action": action, "rows": rows[:limit], "more": len(rows) > limit,
+                    "result": {}}
+        if action in quality_policy.ACTIONS:
+            return quality_policy.handle(session, context, payload)
         if not all(payload.get(field) for field in ("identity_id", "location_id", "qty", "to_status")):
             raise ValidationError("质量转换需要库存身份、实际库位、数量及目标状态。")
         identity = session.get(InventoryIdentity, payload["identity_id"])

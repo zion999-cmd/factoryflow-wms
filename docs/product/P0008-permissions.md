@@ -196,10 +196,11 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-IE-002 Stock freeze and unfreeze|freeze|count.write|cycle-manager inventory-controller|WO|write|pages/inbound/InspectionPage pages/inventory/ProtectionWorkbench|InspectionPage|本人|岗位|
 |CAP-IE-002 Stock freeze and unfreeze|release|count.write|cycle-manager inventory-controller|WO|write|pages/inbound/InspectionPage pages/inventory/ProtectionWorkbench|InspectionPage|本人|岗位|
 |CAP-IE-002 Stock freeze and unfreeze|list|count.write|cycle-manager inventory-controller|WO|write|pages/inbound/InspectionPage pages/inventory/ProtectionWorkbench|InspectionPage|本人|岗位|
-|CAP-IE-003 Quality-status conversion|convert|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/inventory/SerialTrace|—|本人|岗位|
-|CAP-IE-003 Quality-status conversion|history|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/inventory/SerialTrace|—|本人|岗位|
-|CAP-IE-003 Quality-status conversion|get_rules|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/inventory/SerialTrace|—|本人|岗位|
-|CAP-IE-003 Quality-status conversion|set_rule|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/inventory/SerialTrace|—|本人|岗位|
+|CAP-IE-003 Quality-status conversion|convert|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/config/QualityRules pages/inventory/SerialTrace|—|本人|岗位|
+|CAP-IE-003 Quality-status conversion|history|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/config/QualityRules pages/inventory/SerialTrace|—|本人|岗位|
+|CAP-IE-003 Quality-status conversion|get_rules|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/config/QualityRules pages/inventory/SerialTrace|—|本人|岗位|
+|CAP-IE-003 Quality-status conversion|preview_rule|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/config/QualityRules pages/inventory/SerialTrace|—|本人|岗位|
+|CAP-IE-003 Quality-status conversion|set_rule|return.quality|quality-controller|WO|write identity_id location_id qty from_status to_status|pages/config/QualityRules pages/inventory/SerialTrace|—|本人|岗位|
 |CAP-IE-005 Cross-warehouse receipt and return to source|receive|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
 |CAP-IE-005 Cross-warehouse receipt and return to source|declare_short|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
 |CAP-IE-005 Cross-warehouse receipt and return to source|close|task.execute task.post|movement-posting vas-operator|W|write|pages/operations/OperationsPage|OperationsPage|本人|岗位|
@@ -945,4 +946,4 @@ Web 列为源码引用路径，PDA 列为现场模块复用线索，均不能当
 |CAP-TASK-004 exception|引用企业原因分类|masterdata.read|
 |CAP-TASK-009 直接|引用企业原因分类|masterdata.read|
 
-共 54 个模板，70 项权限，216 个契约，472 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
+共 54 个模板，70 项权限，216 个契约，473 个顶层动作分支。子类型、布尔开关及领域状态条件见对应契约和处理器。
