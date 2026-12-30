@@ -1,6 +1,8 @@
 # FactoryFlow WMS · 产品能力主地图
 
-**P0009 七阶段交付后定点整改，待技术复审及产品验收**　[批准范围](../proposals/P0009.md) · [分阶段入口与验证](../evidence/p0009/delivery.md#七阶段交付索引) · [三厂恢复与交班](../evidence/p0009/operations.md) · [业务回归明细](../evidence/p0009/browser.csv)。2026-12-30，p0009-enterprise，原交付 24b8218，整改产品 09fb1da，0083，222 项能力、509 个顶层动作分支、75 项权限、61 个岗位模板。体验站归 DEV，自动化归 TEST。见[统一环境及历史保留](../evidence/p0009/environments.md)。V1.0 仍未正式发布。
+**P0009 最终技术验收 PASS，工程专项 CLOSED**　2026-12-30，ChatGPT 已复审通过企业原因强制引用、仓储策略可视化独立审批两项整改。技术验收基线为 `401608eb9bad5205e61d97796682609f9bc1bd1b`。项目负责人产品验收待完成，V1.0 尚未正式发布。下表产品验收和生产验证状态保持不变，继续保留[现场联调及验证限制](../evidence/p0009/delivery.md#交付边界)。
+
+[批准范围](../proposals/P0009.md) · [分阶段入口与验证](../evidence/p0009/delivery.md#七阶段交付索引) · [三厂恢复与交班](../evidence/p0009/operations.md) · [业务回归明细](../evidence/p0009/browser.csv)。2026-12-30，p0009-enterprise，原交付 24b8218，整改产品 09fb1da，0083，222 项能力、509 个顶层动作分支、75 项权限、61 个岗位模板。体验站归 DEV，自动化归 TEST。见[统一环境及历史保留](../evidence/p0009/environments.md)。
 
 [定点整改证据](../evidence/p0009/rework.md)　配置中心的[企业原因必选](P0009-configuration.md#按操作引用企业原因)按八种用途独立管理。业务动作执行时复核，历史回执按原命令接续。[仓储策略发布](P0009-flows.md#仓储策略发布)从可视化编排到原经办人发布，覆盖上架评分、上架和拣选优先区。按审批链查实际发布，按策略版本查应用记录。
 
